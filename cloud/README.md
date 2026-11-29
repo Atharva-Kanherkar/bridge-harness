@@ -1,0 +1,74 @@
+# Bridge Cloud API
+
+A Cloudflare Worker that stores an owner's synced records. It is optional:
+signed out, or with sync off, the desktop app never calls it. It is its own npm
+package, not a workspace member of the app, and nothing in `src/` or
+`src-tauri/` imports it (`scripts/test/cloud-isolation.test.mjs` checks).
+
+- **Workers** serve `/v1`.
+- **D1** holds the directory: organizations, persons, owners, memberships,
+  devices, audit events (`migrations/`).
+- **One SQLite Durable Object per owner** (`OwnerStore`) holds that owner's
+  `records` and `blobs`.
+
+Data belongs to an owner (a person, a team or an organization), never to a
+person directly. A person reaches an owner only through a membership, checked
+on every request.
+
+## Commands
+
+```bash
+npm ci
+npm run lint        # oxlint
+npm run typecheck   # tsc --noEmit
+npm test            # Vitest inside the local Workers runtime
+npx wrangler d1 migrations apply DB --local
+npx wrangler dev    # http://127.0.0.1:8787
+```
+
+Tests run against local D1 and Durable Objects, with RSA keys generated per run
+and WorkOS replaced by a `fetch` stub. No test reaches the network.
+
+## Authentication
+
+`Authorization: Bearer <WorkOS access token>` and `X-Bridge-Device: <device id>`
+on every request. The token's `client_id` must be in `WORKOS_CLIENT_IDS`
+(comma-separated); its signature is checked against that client's JWKS, its
+`iss` against that client's OpenID configuration, and `exp` must be present and
+in the future. No `aud` check: AuthKit tokens carry none by default. The person
+is `sub`.
+
+`GET /v1/me` accepts optional display hints in `X-Bridge-Profile`:
+base64url JSON with `email`, `name` and `avatar_url`. They are shown, never
+used for access.
+
+## Endpoints
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices |
+| `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id` |
+| `GET /v1/devices` | List; revoked devices carry `revoked_at` |
+| `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
+| `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
+| `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
+| `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner, sole member only |
+
+Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
+of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
+`account` or `project:{owner}/{repo}`. Unknown JSON fields and query parameters
+are refused with 400. An owner the caller is not a member of answers 404, the
+same as one that does not exist.
+
+## Environments
+
+`wrangler.jsonc` defines local development at the top level, and `staging` and
+`production` as separate Workers with separate D1 databases. Their
+`database_id` values and `WORKOS_CLIENT_IDS` are placeholders until deploys are
+set up in the maintainer's Cloudflare account.
+
+## Logs
+
+One line per request: method, route template, status, error code, duration.
+Never a token, header value, payload, email, name or id. Cloudflare's own
+invocation logs are off in `wrangler.jsonc` because they would record headers.

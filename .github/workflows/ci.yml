@@ -140,6 +140,74 @@ jobs:
         timeout-minutes: 3
         run: npm run smoke:macos-app
 
+  # The Cloud API (cloud/) is its own npm package and Worker; nothing in the
+  # app imports it. Its job runs only when a change touches cloud/. A blobless,
+  # sparse clone is enough to diff trees without fetching the repo's history
+  # of binaries.
+  cloud-changes:
+    name: Cloud API changes
+    runs-on: ubuntu-latest
+    outputs:
+      cloud: ${{ steps.diff.outputs.cloud }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: cloud
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE"
+          else
+            # A new branch: everything since it left main.
+            base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+          fi
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud)" ]; then
+            echo "cloud=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cloud=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  cloud:
+    name: Cloud API
+    needs: cloud-changes
+    if: needs.cloud-changes.outputs.cloud == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cloud
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci
+
+      - name: Lint (oxlint)
+        run: npm run lint
+
+      - name: Typecheck (tsc)
+        run: npm run typecheck
+
+      - name: Tests (Vitest in the local Workers runtime)
+        run: npm test
+
   sidecar:
     name: Sidecar
     runs-on: ubuntu-latest
