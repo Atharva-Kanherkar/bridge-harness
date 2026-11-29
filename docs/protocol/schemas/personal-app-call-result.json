@@ -20,10 +20,22 @@
       "type": "object"
     },
     {
-      "description": "A write that waits for the person. `arguments_json` is the exact canonical JSON that approving `token` sends, byte for byte.",
+      "description": "A write that waits for the person. `arguments_json` is the exact canonical JSON that approving `token` sends, byte for byte. `account` and `cwd` name the connection it goes through, absent for the person's own login and a user-wide server.",
       "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "argumentsJson": {
           "type": "string"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "harness": {
           "type": "string"

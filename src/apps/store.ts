@@ -6,25 +6,48 @@
 // `apps/changed` (a burst collapses into one read every 250 ms), and keeps
 // only the newest answer. Until the first answer arrives every built-in reads
 // as on, unpinned and quiet, which is what a fresh install looks like.
+//
+// A read that fails never reads as an empty list: the status says it failed,
+// the last list stays, and the store tries again a few times on its own.
 
 import { useSyncExternalStore } from "react";
 import { bridgeApi } from "../api";
-import type { AppSummary, ListAppsResult, PersonalAppEntry } from "../protocol/generated/protocol";
+import { friendlyError } from "../errors";
+import type { AppSummary, ListAppsResult, PersonalAppEntry, UnreadablePersonalApp } from "../protocol/generated/protocol";
 import { BUILTIN_APPS, keyOfCoreId, personalEntry, type AppBadges, type AppKey, type BuiltinApp, type LaunchEntry, isAppId } from "./registry";
 
 export const COALESCE_MS = 250;
+/** After a failed read, the waits before each automatic retry. Then it stops
+ *  until a hint arrives or the person retries. */
+export const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
 /** Where slice 1 kept pins in this browser. Read once for the import. */
 export const PINS_KEY = "bridge.apps.pins.v1";
 export const MAX_PINS = 3;
 
-type Snapshot = { apps: readonly AppSummary[] | null; personal: readonly PersonalAppEntry[] };
+/** Where the list stands. `failed` with `stale` keeps an earlier list on
+ *  screen; without it nothing has loaded yet. */
+export type AppsStatus =
+  | { kind: "loading" }
+  | { kind: "ready" }
+  | { kind: "failed"; message: string; stale: boolean };
 
-const EMPTY: Snapshot = { apps: null, personal: [] };
+type Snapshot = {
+  apps: readonly AppSummary[] | null;
+  personal: readonly PersonalAppEntry[];
+  unreadable: readonly UnreadablePersonalApp[];
+  status: AppsStatus;
+};
+
+const LOADING: AppsStatus = { kind: "loading" };
+const READY: AppsStatus = { kind: "ready" };
+const EMPTY: Snapshot = { apps: null, personal: [], unreadable: [], status: LOADING };
 let snapshot: Snapshot = EMPTY;
 const listeners = new Set<() => void>();
 let started = false;
 let unlisten: (() => void) | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retries = 0;
 let requested = 0;
 let applied = 0;
 const firstLoadHooks: Array<() => void> = [];
@@ -33,20 +56,51 @@ function notify() {
   for (const listener of [...listeners]) listener();
 }
 
+function cancelRetry() {
+  if (retryTimer !== null) clearTimeout(retryTimer);
+  retryTimer = null;
+}
+
 /** Keep `result` unless a newer request already answered. */
 function apply(result: ListAppsResult, sequence: number) {
   if (sequence < applied) return;
   applied = sequence;
+  cancelRetry();
+  retries = 0;
   const first = snapshot.apps === null;
-  snapshot = { apps: result.apps, personal: result.personal ?? [] };
+  snapshot = { apps: result.apps, personal: result.personal ?? [], unreadable: result.unreadablePersonal ?? [], status: READY };
   notify();
   if (first) for (const hook of firstLoadHooks.splice(0)) hook();
 }
 
-/** Read the list now. Errors keep the last list; the next hint retries. */
+/** The newest read failed: say so, keep what is on screen, try again later. */
+function fail(error: unknown, sequence: number) {
+  // An older read failing says nothing while a newer one is out or answered.
+  if (sequence !== requested) return;
+  const message = friendlyError(error, "Couldn't load your apps.");
+  snapshot = { ...snapshot, status: { kind: "failed", message, stale: snapshot.apps !== null } };
+  notify();
+  cancelRetry();
+  const wait = RETRY_DELAYS_MS[retries];
+  if (wait === undefined) return;
+  retries += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    void loadApps();
+  }, wait);
+}
+
+/** Read the list now. A failure keeps the last list and is retried. */
 export function loadApps(): Promise<void> {
   const sequence = ++requested;
-  return bridgeApi.listApps().then(result => apply(result, sequence), () => undefined);
+  return bridgeApi.listApps().then(result => apply(result, sequence), error => fail(error, sequence));
+}
+
+/** The person asked to try again: read at once, with a fresh set of retries. */
+export function retryApps(): Promise<void> {
+  cancelRetry();
+  retries = 0;
+  return loadApps();
 }
 
 /** Read the list once the current burst of hints settles. */
@@ -91,6 +145,24 @@ function readPersonal(): readonly PersonalAppEntry[] {
 /** The person's locked apps ("My apps"), newest lock first, on or off. */
 export function usePersonalApps(): readonly PersonalAppEntry[] {
   return useSyncExternalStore(subscribeApps, readPersonal, readPersonal);
+}
+
+function readUnreadable(): readonly UnreadablePersonalApp[] {
+  return snapshot.unreadable;
+}
+
+/** Locked apps core could not read, by id and version. */
+export function useUnreadablePersonalApps(): readonly UnreadablePersonalApp[] {
+  return useSyncExternalStore(subscribeApps, readUnreadable, readUnreadable);
+}
+
+function readStatus(): AppsStatus {
+  return snapshot.status;
+}
+
+/** Whether the list is loading, loaded, or failed (and whether stale). */
+export function useAppsStatus(): AppsStatus {
+  return useSyncExternalStore(subscribeApps, readStatus, readStatus);
 }
 
 /** Run `hook` once, after the first list arrives. */
@@ -189,6 +261,8 @@ export function badgesOf(apps: readonly AppSummary[] | null): AppBadges {
 export function resetAppsStore() {
   if (timer !== null) clearTimeout(timer);
   timer = null;
+  cancelRetry();
+  retries = 0;
   unlisten?.();
   unlisten = null;
   started = false;
@@ -202,4 +276,9 @@ export function resetAppsStore() {
 /** Tests only: the list as the store holds it. */
 export function __snapshotForTests(): readonly AppSummary[] | null {
   return snapshot.apps;
+}
+
+/** Tests only: where the list stands, and what core could not read. */
+export function __statusForTests(): { status: AppsStatus; unreadable: readonly UnreadablePersonalApp[] } {
+  return { status: snapshot.status, unreadable: snapshot.unreadable };
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __snapshotForTests, badgesOf, COALESCE_MS, enabledApps, enabledPersonal, loadApps, pinsOf, PINS_KEY, resetAppsStore, subscribeApps } from "./store";
+import { __snapshotForTests, __statusForTests, badgesOf, COALESCE_MS, enabledApps, enabledPersonal, loadApps, pinsOf, PINS_KEY, resetAppsStore, retryApps, RETRY_DELAYS_MS, subscribeApps } from "./store";
 import { emitMockAppsChanged, MOCK_PERSONAL_APP, mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, resetMockApps } from "../appsMock";
 import { appsBadge, BUILTIN_APPS } from "./registry";
 import { bridgeApi } from "../api";
@@ -93,6 +93,94 @@ describe("the store", () => {
     for (let index = 0; index < 5; index += 1) await flush();
     expect(pinsOf((await bridgeApi.listApps()).apps)).toEqual(["pulls"]);
     expect(localStorage.getItem(PINS_KEY)).toBeNull();
+    off();
+  });
+});
+
+describe("a read that fails", () => {
+  const status = () => __statusForTests().status;
+
+  it("is loading before the first answer, and ready after it even when the answer is empty", async () => {
+    let answer!: (value: ListAppsResult) => void;
+    vi.spyOn(bridgeApi, "listApps").mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    const off = subscribeApps(() => undefined);
+    expect(status()).toEqual({ kind: "loading" });
+    answer({ apps: [], personal: [] });
+    await flush();
+    expect(status()).toEqual({ kind: "ready" });
+    expect(__snapshotForTests(), "an empty answer is a list, not nothing").toEqual([]);
+    off();
+  });
+
+  it(`a failed first read is failed, not empty, and retries after ${RETRY_DELAYS_MS.join(", ")} ms, then stops`, async () => {
+    vi.useFakeTimers();
+    const list = vi.spyOn(bridgeApi, "listApps").mockRejectedValue(new Error("Bridge daemon is unreachable"));
+    const off = subscribeApps(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status()).toEqual({ kind: "failed", message: "Bridge's background service isn't responding. Try again in a moment.", stale: false });
+    expect(__snapshotForTests(), "nothing pretends to be loaded").toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
+    let calls = 1;
+    for (const wait of RETRY_DELAYS_MS) {
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(list).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      calls += 1;
+      expect(list).toHaveBeenCalledTimes(calls);
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(list, "bounded: it stops after the last retry").toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
+    off();
+  });
+
+  it("a failed reread keeps the last list and says it is stale", async () => {
+    const list = vi.spyOn(bridgeApi, "listApps");
+    const off = subscribeApps(() => undefined);
+    await flush();
+    const shown = __snapshotForTests();
+    expect(shown).not.toBeNull();
+    list.mockRejectedValueOnce(new Error("database is locked"));
+    await loadApps();
+    expect(status()).toEqual({ kind: "failed", message: "Bridge is busy saving something else. Try again in a moment.", stale: true });
+    expect(__snapshotForTests()).toBe(shown);
+    off();
+  });
+
+  it("retryApps reads at once, and a success clears the failure and its retries", async () => {
+    vi.useFakeTimers();
+    const list = vi.spyOn(bridgeApi, "listApps").mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+    const off = subscribeApps(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status().kind).toBe("failed");
+    await retryApps();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(status().kind).toBe("failed");
+    await retryApps();
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(status()).toEqual({ kind: "ready" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(list, "no retry left over after a success").toHaveBeenCalledTimes(3);
+    off();
+  });
+
+  it("an older read failing while a newer one answers changes nothing", async () => {
+    const answers: Array<{ resolve: (value: ListAppsResult) => void; reject: (reason: unknown) => void }> = [];
+    vi.spyOn(bridgeApi, "listApps").mockImplementation(() => new Promise((resolve, reject) => answers.push({ resolve, reject })));
+    const off = subscribeApps(() => undefined);
+    const newer = loadApps();
+    answers[answers.length - 1].resolve(mockListApps());
+    await newer;
+    answers[0].reject(new Error("late failure"));
+    await flush();
+    expect(status()).toEqual({ kind: "ready" });
+    off();
+  });
+
+  it("apps core could not read reach the store", async () => {
+    vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...mockListApps(), unreadablePersonal: [{ id: "qa-broken", version: 2 }] });
+    const off = subscribeApps(() => undefined);
+    await flush();
+    expect(__statusForTests().unreadable).toEqual([{ id: "qa-broken", version: 2 }]);
     off();
   });
 });
