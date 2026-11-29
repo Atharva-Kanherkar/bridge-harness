@@ -1,0 +1,625 @@
+//! One sync pass: who am I, then per owner gather, pull and push.
+//!
+//! The database lock is taken for local work only and is never held across a
+//! request, so a slow or failing cloud cannot hold up anything else.
+
+use super::client::{CallError, Client, Me, Owner, PushResult, WireChange, PUSH_BATCH};
+use super::collection::{valid_record_id, valid_scope_key, Collection, LocalChange, PulledRecord};
+use super::config::Config;
+use super::store::{self, Device, OutboxRow};
+use crate::runtime::BridgeCore;
+use crate::BridgeError;
+use bridge_protocol::messages::AccountUser;
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, Transaction};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+const MAX_PAGES_PER_PASS: usize = 50;
+const MAX_PUSH_BATCHES: usize = 20;
+const ROW_BACKOFF_BASE: Duration = Duration::from_secs(30);
+const ROW_BACKOFF_CAP: Duration = Duration::from_secs(30 * 60);
+
+/// Where a pass gets its access token. In the app this is the Bridge account.
+pub(crate) trait Auth: Send + Sync {
+    fn token(&self) -> Option<Zeroizing<String>>;
+    /// Refresh once. `rejected` is the token the cloud just refused; a caller
+    /// that finds someone else already replaced it gets the new one for free.
+    fn refresh(&self, rejected: Option<&str>) -> Option<Zeroizing<String>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Idle {
+    NoAddress,
+    SignedOut,
+    NothingOn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Returned before any request.
+    Idle(Idle),
+    Synced { changed: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PassError {
+    SignInAgain,
+    Unreachable,
+    Server(u16),
+    Rejected(u16),
+    Malformed,
+    /// Someone else signed in during the pass. Nothing more was written.
+    PersonChanged,
+    Local(String),
+}
+
+impl PassError {
+    /// In plain words, for `sync/sync_status`. Never a token or a body.
+    pub fn message(&self) -> String {
+        match self {
+            Self::SignInAgain => "Bridge Cloud did not accept your sign-in. Sign in to Bridge again to sync.".into(),
+            Self::Unreachable => "Bridge could not reach Bridge Cloud. It will try again.".into(),
+            Self::Server(status) => format!("Bridge Cloud had a problem (error {status}). Bridge will try again."),
+            Self::Rejected(status) => format!("Bridge Cloud refused a request from this version of Bridge (error {status})."),
+            Self::Malformed => "Bridge Cloud sent an answer this version of Bridge cannot read.".into(),
+            Self::PersonChanged => String::new(),
+            Self::Local(message) => message.clone(),
+        }
+    }
+
+    /// Worth trying again on a timer. A refused sign-in waits for the person.
+    pub fn transient(&self) -> bool {
+        matches!(self, Self::Unreachable | Self::Server(_) | Self::Malformed | Self::Local(_))
+    }
+}
+
+impl From<CallError> for PassError {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Unauthorized => Self::SignInAgain,
+            CallError::NotFound | CallError::Malformed => Self::Malformed,
+            CallError::Unreachable => Self::Unreachable,
+            CallError::Server(status) => Self::Server(status),
+            CallError::Rejected(status) => Self::Rejected(status),
+        }
+    }
+}
+
+impl From<BridgeError> for PassError {
+    fn from(error: BridgeError) -> Self {
+        Self::Local(format!("Bridge could not update its sync records: {error}"))
+    }
+}
+
+impl From<rusqlite::Error> for PassError {
+    fn from(error: rusqlite::Error) -> Self {
+        BridgeError::from(error).into()
+    }
+}
+
+/// Exponential, with jitter between half and all of it, and a cap.
+pub(crate) fn backoff(attempt: u32, base: Duration, cap: Duration, unit: f64) -> Duration {
+    let full = base.saturating_mul(2u32.saturating_pow(attempt.min(16))).min(cap);
+    full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0))
+}
+
+/// A number in [0, 1] from the OS generator.
+pub(crate) fn jitter() -> f64 {
+    let bits = uuid::Uuid::new_v4().as_u128() as u64;
+    bits as f64 / u64::MAX as f64
+}
+
+fn signed_in(core: &BridgeCore) -> Result<Option<AccountUser>, PassError> {
+    let db = core.try_db()?;
+    Ok(crate::bridge_account::stored_user(&db)?)
+}
+
+/// The registered collections this person turned on.
+pub(crate) fn switched_on(core: &BridgeCore, person_id: &str, collections: &[Arc<dyn Collection>]) -> Result<Vec<Arc<dyn Collection>>, PassError> {
+    let db = core.try_db()?;
+    let switches = store::switches(&db, person_id)?;
+    Ok(collections
+        .iter()
+        .filter(|collection| switches.iter().any(|switch| switch.enabled && switch.collection == collection.name()))
+        .cloned()
+        .collect())
+}
+
+/// One pass. Returns before any request when there is no address, nobody is
+/// signed in, or nothing is on.
+pub(crate) fn run(
+    core: &BridgeCore,
+    config: Option<&Config>,
+    auth: &dyn Auth,
+    collections: &[Arc<dyn Collection>],
+    now: DateTime<Utc>,
+) -> Result<Outcome, PassError> {
+    let Some(config) = config else { return Ok(Outcome::Idle(Idle::NoAddress)) };
+    let Some(person) = signed_in(core)? else { return Ok(Outcome::Idle(Idle::SignedOut)) };
+    let on = switched_on(core, &person.id, collections)?;
+    if on.is_empty() {
+        return Ok(Outcome::Idle(Idle::NothingOn));
+    }
+    let device = {
+        let db = core.try_db()?;
+        store::device(&db, &person.id)?
+    };
+    let token = match auth.token() {
+        Some(token) => token,
+        None => auth.refresh(None).ok_or(PassError::SignInAgain)?,
+    };
+    let mut pass = Pass {
+        core,
+        client: Client::new(config)?,
+        auth,
+        token,
+        refreshed: false,
+        device,
+        person,
+        on,
+        now,
+        changed: false,
+        errored: BTreeSet::new(),
+    };
+    let me = pass.who_am_i()?;
+    pass.register(&me)?;
+    for owner in &me.owners {
+        pass.sync_owner(owner)?;
+    }
+    pass.finish()?;
+    Ok(Outcome::Synced { changed: pass.changed })
+}
+
+struct Pass<'a> {
+    core: &'a BridgeCore,
+    client: Client,
+    auth: &'a dyn Auth,
+    token: Zeroizing<String>,
+    refreshed: bool,
+    device: Device,
+    person: AccountUser,
+    on: Vec<Arc<dyn Collection>>,
+    now: DateTime<Utc>,
+    changed: bool,
+    /// Collections this pass found a problem with; their error stays.
+    errored: BTreeSet<&'static str>,
+}
+
+impl Pass<'_> {
+    /// A request, refreshing the token once on a 401 and trying again.
+    fn call<T>(&mut self, request: impl Fn(&Client, &str, &str) -> Result<T, CallError>) -> Result<T, CallError> {
+        match request(&self.client, &self.token, &self.device.id) {
+            Err(CallError::Unauthorized) if !self.refreshed => {
+                self.refreshed = true;
+                self.token = self.auth.refresh(Some(&self.token)).ok_or(CallError::Unauthorized)?;
+                request(&self.client, &self.token, &self.device.id)
+            }
+            other => other,
+        }
+    }
+
+    /// Stop before writing anything for a person who is no longer signed in.
+    fn same_person(&self) -> Result<(), PassError> {
+        match signed_in(self.core)? {
+            Some(person) if person.id == self.person.id => Ok(()),
+            _ => Err(PassError::PersonChanged),
+        }
+    }
+
+    fn who_am_i(&mut self) -> Result<Me, PassError> {
+        let person = self.person.clone();
+        match self.call(|client, token, device| client.me(token, device, &person)) {
+            Ok(me) => self.check(me),
+            Err(CallError::Unauthorized) => self.as_a_new_device(),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn check(&self, me: Me) -> Result<Me, PassError> {
+        if me.person.id == self.person.id {
+            Ok(me)
+        } else {
+            Err(PassError::SignInAgain)
+        }
+    }
+
+    /// The token and this device id were both refused, even after a refresh.
+    /// A revoked device id is refused for good, so ask once under a new id:
+    /// if that answers, the session is good and this install comes back as a
+    /// new device. The cloud also blocks a revoked device's session, so this
+    /// only succeeds once the person has signed in again.
+    fn as_a_new_device(&mut self) -> Result<Me, PassError> {
+        let candidate = Device { id: store::new_device_id(), name: self.device.name.clone() };
+        let me = self.client.me(&self.token, &candidate.id, &self.person).map_err(PassError::from)?;
+        let me = self.check(me)?;
+        self.same_person()?;
+        {
+            let db = self.core.try_db()?;
+            store::replace_device(&db, &self.person.id, &candidate.id)?;
+        }
+        self.device = candidate;
+        Ok(me)
+    }
+
+    fn register(&mut self, me: &Me) -> Result<(), PassError> {
+        if me.devices.iter().any(|device| device.id == self.device.id && device.revoked_at.is_none()) {
+            return Ok(());
+        }
+        let device = self.device.clone();
+        self.call(|client, token, _| client.register_device(token, &device)).map_err(PassError::from)
+    }
+
+    fn sync_owner(&mut self, owner: &Owner) -> Result<(), PassError> {
+        if !matches!(owner.kind.as_str(), "person" | "team" | "org") {
+            return Ok(());
+        }
+        let personal = owner.kind == "person";
+        let mut active = Vec::new();
+        let mut fresh = Vec::new();
+        for collection in self.on.clone() {
+            self.same_person()?;
+            let cursor = {
+                let db = self.core.try_db()?;
+                let cursor = store::cursor(&db, &owner.id, collection.name())?;
+                store::track(&db, &owner.id, &owner.kind, collection.name(), &self.person.id)?;
+                cursor
+            };
+            match cursor {
+                Some(cursor) if !cursor.enabled => continue,
+                Some(cursor) if cursor.watermark.is_some() => {
+                    if personal {
+                        self.gather(&owner.id, &collection, cursor.watermark)?;
+                    }
+                }
+                // Never gathered for this owner: pull first, so what the
+                // cloud already has wins over a new install's defaults.
+                _ => fresh.push(collection.clone()),
+            }
+            active.push(collection);
+        }
+        if active.is_empty() || !self.pull(&owner.id, &active)? {
+            return Ok(());
+        }
+        if personal {
+            for collection in &fresh {
+                self.gather(&owner.id, collection, None)?;
+            }
+        }
+        self.push(&owner.id, &active)
+    }
+
+    // ------------------------------------------------------------ gather
+
+    fn gather(&mut self, owner_id: &str, collection: &Arc<dyn Collection>, watermark: Option<String>) -> Result<(), PassError> {
+        self.same_person()?;
+        let name = collection.name();
+        let mut db = self.core.try_db()?;
+        let found = collection
+            .changes_since(&db, watermark.as_deref().filter(|mark| !mark.is_empty()))
+            .map_err(|error| PassError::Local(format!("Bridge could not read {name} changes: {error}")))?;
+        let tx = db.transaction()?;
+        for change in &found.changes {
+            if let Some(problem) = refusal(name, change) {
+                store::mark_error(&tx, &self.person.id, name, &problem)?;
+                self.errored.insert(name);
+                continue;
+            }
+            self.changed |= queue_change(&tx, owner_id, collection.as_ref(), change, self.now)?;
+        }
+        // An empty watermark still marks this owner and collection as
+        // gathered once, so the next pass gathers before it pulls.
+        let next = found.watermark.or(watermark).unwrap_or_default();
+        store::set_watermark(&tx, owner_id, name, &next)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ pull
+
+    /// Pull until caught up. False when the cloud no longer serves this owner.
+    fn pull(&mut self, owner_id: &str, active: &[Arc<dyn Collection>]) -> Result<bool, PassError> {
+        for _ in 0..MAX_PAGES_PER_PASS {
+            let after = {
+                let db = self.core.try_db()?;
+                let mut lowest = u64::MAX;
+                for collection in active {
+                    lowest = lowest.min(store::cursor(&db, owner_id, collection.name())?.map_or(0, |cursor| cursor.last_seq));
+                }
+                lowest
+            };
+            let page = match self.call(|client, token, device| client.pull(token, device, owner_id, after)) {
+                Ok(page) => page,
+                Err(CallError::NotFound) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            self.same_person()?;
+            self.apply_page(owner_id, active, &page)?;
+            if !page.has_more || page.records.is_empty() {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Every record on the page and every cursor move, in one transaction.
+    fn apply_page(&mut self, owner_id: &str, active: &[Arc<dyn Collection>], page: &super::client::Page) -> Result<(), PassError> {
+        let mut db = self.core.try_db()?;
+        let tx = db.transaction()?;
+        let applied = apply_records(&tx, owner_id, active, page);
+        match applied {
+            Ok(changed) => {
+                tx.commit()?;
+                self.changed |= changed;
+                Ok(())
+            }
+            Err((name, error)) => {
+                drop(tx);
+                let message = format!("Bridge could not apply a {name} change from another device: {error}");
+                store::mark_error(&db, &self.person.id, name, &message)?;
+                self.errored.insert(name);
+                Err(PassError::Local(message))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ push
+
+    fn push(&mut self, owner_id: &str, active: &[Arc<dyn Collection>]) -> Result<(), PassError> {
+        let names: Vec<&str> = active.iter().map(|collection| collection.name()).collect();
+        for _ in 0..MAX_PUSH_BATCHES {
+            self.same_person()?;
+            let rows = {
+                let db = self.core.try_db()?;
+                store::due(&db, owner_id, &names, self.now, PUSH_BATCH)?
+            };
+            if rows.is_empty() {
+                break;
+            }
+            let stale = self.push_rows(owner_id, &rows, false)?;
+            if stale.is_empty() {
+                continue;
+            }
+            // Someone wrote these first. Catch up on the owner, then try once
+            // more on top of what they wrote.
+            if !self.pull(owner_id, active)? {
+                return Ok(());
+            }
+            let retry = self.rebase(owner_id, &stale)?;
+            if !retry.is_empty() {
+                self.push_rows(owner_id, &retry, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Push rows; answer the ones the cloud found stale. On the last try a
+    /// stale row backs off instead.
+    fn push_rows(&mut self, owner_id: &str, rows: &[OutboxRow], last_try: bool) -> Result<Vec<(OutboxRow, u64)>, PassError> {
+        let changes: Vec<WireChange> = rows.iter().map(wire_change).collect();
+        let results = match self.call(|client, token, device| client.push(token, device, owner_id, &changes)) {
+            Ok(results) => results,
+            Err(CallError::NotFound) => return Ok(Vec::new()),
+            Err(error) => {
+                self.back_off(rows)?;
+                return Err(error.into());
+            }
+        };
+        self.same_person()?;
+        let mut db = self.core.try_db()?;
+        let tx = db.transaction()?;
+        let mut stale = Vec::new();
+        for (row, result) in rows.iter().zip(&results) {
+            match self.settle(&tx, owner_id, row, result)? {
+                Settled::Stale(_) if last_try => store::back_off(&tx, &row.id, self.now + row_delay(row.attempt_count))?,
+                Settled::Stale(rev) => stale.push((row.clone(), rev)),
+                Settled::Done => {}
+            }
+        }
+        tx.commit()?;
+        Ok(stale)
+    }
+
+    fn settle(&mut self, tx: &Transaction<'_>, owner_id: &str, row: &OutboxRow, result: &PushResult) -> Result<Settled, PassError> {
+        match result.status.as_str() {
+            "applied" => {
+                let rev = result.rev.ok_or(PassError::Malformed)?;
+                store::remove(tx, &row.id)?;
+                store::set_record_rev(tx, owner_id, &row.collection, &row.record_id, rev, &row.hash())?;
+                self.changed = true;
+                Ok(Settled::Done)
+            }
+            "stale" => Ok(Settled::Stale(result.rev.unwrap_or(0))),
+            "refused" => {
+                let reason = result.reason.as_deref().unwrap_or("refused");
+                store::park(tx, &row.id, reason)?;
+                store::mark_error(tx, &self.person.id, &row.collection, &refused_message(&row.collection, reason))?;
+                if let Some(name) = self.on.iter().map(|collection| collection.name()).find(|name| *name == row.collection) {
+                    self.errored.insert(name);
+                }
+                self.changed = true;
+                Ok(Settled::Done)
+            }
+            _ => Err(PassError::Malformed),
+        }
+    }
+
+    /// Stale rows still queued after the catch-up pull, on the newest rev.
+    fn rebase(&mut self, owner_id: &str, stale: &[(OutboxRow, u64)]) -> Result<Vec<OutboxRow>, PassError> {
+        let db = self.core.try_db()?;
+        let mut retry = Vec::new();
+        for (row, cloud_rev) in stale {
+            let Some(mut current) = store::queued(&db, owner_id, &row.collection, &row.record_id)? else { continue };
+            if current.parked {
+                continue;
+            }
+            let known = store::record_rev(&db, owner_id, &row.collection, &row.record_id)?.map_or(0, |rev| rev.rev);
+            current.base_rev = known.max(*cloud_rev);
+            store::set_base_rev(&db, &current.id, current.base_rev)?;
+            retry.push(current);
+        }
+        Ok(retry)
+    }
+
+    fn back_off(&self, rows: &[OutboxRow]) -> Result<(), PassError> {
+        let db = self.core.try_db()?;
+        for row in rows {
+            store::back_off(&db, &row.id, self.now + row_delay(row.attempt_count))?;
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), PassError> {
+        self.same_person()?;
+        let db = self.core.try_db()?;
+        for collection in &self.on {
+            // A refused change still waiting keeps its explanation on screen.
+            let clear = !self.errored.contains(collection.name()) && store::parked_count(&db, &self.person.id, collection.name())? == 0;
+            store::mark_synced(&db, &self.person.id, collection.name(), self.now, clear)?;
+        }
+        Ok(())
+    }
+}
+
+enum Settled {
+    Done,
+    Stale(u64),
+}
+
+fn row_delay(attempt: u32) -> chrono::Duration {
+    let delay = backoff(attempt, ROW_BACKOFF_BASE, ROW_BACKOFF_CAP, jitter());
+    chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::minutes(30))
+}
+
+fn wire_change(row: &OutboxRow) -> WireChange {
+    let payload = row.payload_value();
+    WireChange {
+        collection: row.collection.clone(),
+        id: row.record_id.clone(),
+        scope_key: row.scope_key.clone(),
+        schema_version: row.schema_version,
+        deleted: payload.is_none(),
+        payload,
+        base_rev: row.base_rev,
+    }
+}
+
+fn refused_message(collection: &str, reason: &str) -> String {
+    let why = match reason {
+        "payload_too_large" => "it is larger than Bridge Cloud takes",
+        "locked" => "your organization locked that record",
+        "audit_required" => "Bridge Cloud does not accept changes to organization records yet",
+        _ => "Bridge Cloud did not accept it",
+    };
+    format!("A {collection} change was not synced: {why}.")
+}
+
+/// Why a local change must not leave this device, if it must not.
+fn refusal(collection: &str, change: &LocalChange) -> Option<String> {
+    if !valid_record_id(&change.record_id) || !valid_scope_key(&change.scope_key) {
+        return Some(format!("A {collection} change has an id or scope Bridge Cloud does not accept, so it was not sent."));
+    }
+    let payload = change.payload.as_ref()?;
+    let text = payload.to_string();
+    if text.len() > MAX_PAYLOAD_BYTES {
+        return Some(format!("A {collection} change is larger than Bridge Cloud takes (64 KB), so it was not sent."));
+    }
+    let sanitized = crate::secret_interception::sanitize(&text);
+    if !sanitized.interceptions.is_empty() || sanitized.text != text {
+        return Some(format!("A {collection} change looked like it held a secret, so it was not sent."));
+    }
+    None
+}
+
+/// Queue one change unless it is what was last synced. True when queued.
+fn queue_change(db: &Connection, owner_id: &str, collection: &dyn Collection, change: &LocalChange, now: DateTime<Utc>) -> Result<bool, PassError> {
+    let name = collection.name();
+    let hash = store::state_hash(change.payload.as_ref());
+    let rev = store::record_rev(db, owner_id, name, &change.record_id)?;
+    match store::queued(db, owner_id, name, &change.record_id)? {
+        Some(queued) if !queued.parked && queued.hash() == hash => return Ok(false),
+        Some(_) => {}
+        None => {
+            let echo = rev.as_ref().and_then(|rev| rev.synced_hash.as_deref()) == Some(hash.as_str());
+            let never_synced_delete = rev.is_none() && change.payload.is_none();
+            if echo || never_synced_delete {
+                return Ok(false);
+            }
+        }
+    }
+    store::queue(
+        db,
+        &store::Queued {
+            owner_id,
+            collection: name,
+            record_id: &change.record_id,
+            scope_key: &change.scope_key,
+            schema_version: collection.schema_version(),
+            base_rev: rev.map_or(0, |rev| rev.rev),
+            payload: change.payload.as_ref(),
+        },
+        now,
+    )?;
+    Ok(true)
+}
+
+/// Apply a page's records. On failure, which collection and why.
+fn apply_records(
+    tx: &Transaction<'_>,
+    owner_id: &str,
+    active: &[Arc<dyn Collection>],
+    page: &super::client::Page,
+) -> Result<bool, (&'static str, String)> {
+    let mut changed = false;
+    for record in &page.records {
+        let Some(collection) = active.iter().find(|collection| collection.name() == record.collection) else { continue };
+        let name = collection.name();
+        let last_seq = store::cursor(tx, owner_id, name)
+            .map_err(|error| (name, error.to_string()))?
+            .map_or(0, |cursor| cursor.last_seq);
+        if record.seq <= last_seq {
+            continue;
+        }
+        changed |= apply_record(tx, owner_id, collection.as_ref(), record).map_err(|error| (name, error.to_string()))?;
+    }
+    for collection in active {
+        store::advance(tx, owner_id, collection.name(), page.next_after).map_err(|error| (collection.name(), error.to_string()))?;
+    }
+    Ok(changed)
+}
+
+/// Apply one pulled record, unless a local change to it is still queued: then
+/// the local change wins and goes out next, on top of this rev. A queued
+/// change equal to what the cloud now has already landed and is dropped.
+fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collection, record: &super::client::WireRecord) -> Result<bool, BridgeError> {
+    let name = collection.name();
+    let payload = (!record.deleted).then_some(&record.payload);
+    let hash = store::state_hash(payload);
+    if let Some(queued) = store::queued(tx, owner_id, name, &record.id)? {
+        if queued.hash() == hash {
+            store::remove(tx, &queued.id)?;
+        }
+        if !queued.parked || queued.hash() == hash {
+            store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
+            return Ok(false);
+        }
+    }
+    match payload {
+        Some(payload) => collection.apply_record(
+            tx,
+            &PulledRecord {
+                record_id: &record.id,
+                scope_key: &record.scope_key,
+                schema_version: record.schema_version,
+                rev: record.rev,
+                payload,
+            },
+        )?,
+        None => collection.apply_tombstone(tx, &record.id)?,
+    }
+    store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
+    Ok(true)
+}

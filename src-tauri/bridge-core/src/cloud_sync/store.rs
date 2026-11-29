@@ -9,11 +9,13 @@ use sha2::{Digest, Sha256};
 
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
-        "CREATE TABLE IF NOT EXISTS sync_device (
-            id TEXT PRIMARY KEY,
+        "-- This install as each person's device. The cloud binds a device id
+        -- to one person, so a second person on the same Mac gets their own.
+        CREATE TABLE IF NOT EXISTS sync_device (
+            person_id TEXT PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            singleton INTEGER NOT NULL DEFAULT 1 UNIQUE CHECK (singleton = 1)
+            created_at TEXT NOT NULL
         );
         -- The person's own switch per collection. A different person on the
         -- same install has no rows, so everything starts off for them.
@@ -130,20 +132,33 @@ pub(crate) struct Device {
     pub name: String,
 }
 
-/// This install's device, made the first time it is asked for.
-pub(crate) fn device(db: &Connection) -> Result<Device, BridgeError> {
+/// This install as `person_id`'s device, made the first time it is asked for.
+pub(crate) fn device(db: &Connection, person_id: &str) -> Result<Device, BridgeError> {
     let read = |db: &Connection| {
-        db.query_row("SELECT id, name FROM sync_device", [], |row| Ok(Device { id: row.get(0)?, name: row.get(1)? }))
-            .optional()
+        db.query_row("SELECT id, name FROM sync_device WHERE person_id = ?1", [person_id], |row| {
+            Ok(Device { id: row.get(0)?, name: row.get(1)? })
+        })
+        .optional()
     };
     if let Some(device) = read(db)? {
         return Ok(device);
     }
     db.execute(
-        "INSERT INTO sync_device(id, name, created_at) VALUES(?1, ?2, ?3) ON CONFLICT(singleton) DO NOTHING",
-        params![format!("dev_{}", uuid::Uuid::new_v4().simple()), device_name(), stamp(Utc::now())],
+        "INSERT INTO sync_device(person_id, id, name, created_at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(person_id) DO NOTHING",
+        params![person_id, new_device_id(), device_name(), stamp(Utc::now())],
     )?;
     read(db)?.ok_or_else(|| BridgeError::Invalid("Bridge could not record this device.".into()))
+}
+
+pub(crate) fn new_device_id() -> String {
+    format!("dev_{}", uuid::Uuid::new_v4().simple())
+}
+
+/// The cloud revoked this person's device id: from now on this install is a
+/// new device for them, under `id`.
+pub(crate) fn replace_device(db: &Connection, person_id: &str, id: &str) -> Result<(), BridgeError> {
+    db.execute("UPDATE sync_device SET id = ?2, created_at = ?3 WHERE person_id = ?1", params![person_id, id, stamp(Utc::now())])?;
+    Ok(())
 }
 
 /// What the person will recognise in a device list: the computer's name.
@@ -200,11 +215,13 @@ pub(crate) fn set_enabled(db: &Connection, person_id: &str, collection: &str, en
     Ok(())
 }
 
-/// A collection finished a pass: when, and no error.
-pub(crate) fn mark_synced(db: &Connection, person_id: &str, collection: &str, at: DateTime<Utc>) -> Result<(), BridgeError> {
+/// A collection finished a pass: when, and (unless the pass itself found a
+/// problem with it) no error any more.
+pub(crate) fn mark_synced(db: &Connection, person_id: &str, collection: &str, at: DateTime<Utc>, clear_error: bool) -> Result<(), BridgeError> {
     db.execute(
-        "UPDATE sync_collections SET last_synced_at = ?3, last_error = NULL WHERE person_id = ?1 AND collection = ?2",
-        params![person_id, collection, stamp(at)],
+        "UPDATE sync_collections SET last_synced_at = ?3, last_error = CASE WHEN ?4 THEN NULL ELSE last_error END
+         WHERE person_id = ?1 AND collection = ?2",
+        params![person_id, collection, stamp(at), clear_error],
     )?;
     Ok(())
 }
@@ -312,6 +329,8 @@ pub(crate) struct OutboxRow {
     /// JSON text, or `None` for a delete.
     pub payload: Option<String>,
     pub attempt_count: u32,
+    /// The cloud refused it; it waits for a newer local change.
+    pub parked: bool,
 }
 
 impl OutboxRow {
@@ -362,7 +381,7 @@ pub(crate) fn queue(db: &Connection, change: &Queued<'_>, now: DateTime<Utc>) ->
     Ok(())
 }
 
-const OUTBOX_COLUMNS: &str = "id, owner_id, collection, record_id, scope_key, schema_version, base_rev, payload, attempt_count";
+const OUTBOX_COLUMNS: &str = "id, owner_id, collection, record_id, scope_key, schema_version, base_rev, payload, attempt_count, status";
 
 fn outbox_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
     Ok(OutboxRow {
@@ -375,6 +394,7 @@ fn outbox_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
         base_rev: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
         payload: row.get(7)?,
         attempt_count: row.get(8)?,
+        parked: row.get::<_, String>(9)? == "parked",
     })
 }
 

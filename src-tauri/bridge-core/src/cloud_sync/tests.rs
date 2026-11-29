@@ -50,7 +50,7 @@ fn migration_113_creates_the_sync_tables_with_no_token_columns() {
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    assert_eq!(columns("sync_device"), ["id", "name", "created_at", "singleton"]);
+    assert_eq!(columns("sync_device"), ["person_id", "id", "name", "created_at"]);
     assert_eq!(columns("sync_collections"), ["person_id", "collection", "enabled", "last_synced_at", "last_error", "updated_at"]);
     assert_eq!(columns("sync_state"), ["owner_id", "owner_kind", "collection", "last_seq", "enabled", "local_watermark", "person_id"]);
     assert_eq!(
@@ -66,14 +66,25 @@ fn migration_113_creates_the_sync_tables_with_no_token_columns() {
 #[test]
 fn device_row_is_made_once() {
     let db = db();
-    let first = store::device(&db).unwrap();
-    let second = store::device(&db).unwrap();
+    let first = store::device(&db, "user_a").unwrap();
+    let second = store::device(&db, "user_a").unwrap();
     assert_eq!(first, second);
     assert!(first.id.starts_with("dev_") && first.id.len() == 36, "{}", first.id);
     assert!(!first.name.trim().is_empty() && first.name.chars().count() <= 100);
     let rows: i64 = db.query_row("SELECT COUNT(*) FROM sync_device", [], |row| row.get(0)).unwrap();
     assert_eq!(rows, 1);
-    assert!(db.execute("INSERT INTO sync_device(id, name, created_at) VALUES('dev_x', 'x', 'now')", []).is_err(), "one row only");
+}
+
+#[test]
+fn two_people_on_one_install_get_their_own_device_ids() {
+    let db = db();
+    let ana = store::device(&db, "user_a").unwrap();
+    let ben = store::device(&db, "user_b").unwrap();
+    assert_ne!(ana.id, ben.id, "the cloud binds a device id to one person");
+    let replacement = store::new_device_id();
+    store::replace_device(&db, "user_a", &replacement).unwrap();
+    assert_eq!(store::device(&db, "user_a").unwrap().id, replacement);
+    assert_eq!(store::device(&db, "user_b").unwrap(), ben);
 }
 
 #[test]
@@ -140,4 +151,518 @@ fn the_state_hash_tells_a_tombstone_from_any_payload() {
         "nested objects too"
     );
     assert_ne!(store::state_hash(Some(&serde_json::json!(["a", "b"]))), store::state_hash(Some(&serde_json::json!(["b", "a"]))), "arrays keep their order");
+}
+
+// ---------------------------------------------------------------- engine, against a fake cloud
+
+mod fake;
+
+use crate::runtime::BridgeCore;
+use engine::{Auth, Idle, Outcome, PassError};
+use fake::{owner_of, FakeCloud};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const ITEMS: &str = "test_items";
+
+/// A collection kept in its own table. Every write bumps `seq`, including the
+/// ones the engine applies, so the engine's echo check is what keeps a pulled
+/// record from going straight back out.
+#[derive(Default)]
+struct TestItems {
+    fail_on: Mutex<Option<String>>,
+}
+
+fn next_seq(db: &rusqlite::Connection) -> i64 {
+    db.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM test_sync_items", [], |row| row.get(0)).unwrap()
+}
+
+fn write_item(db: &rusqlite::Connection, id: &str, payload: Option<&Value>) {
+    db.execute(
+        "INSERT INTO test_sync_items(id, scope_key, payload, seq) VALUES(?1, 'account', ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, seq = excluded.seq",
+        rusqlite::params![id, payload.map(Value::to_string), next_seq(db)],
+    )
+    .unwrap();
+}
+
+impl Collection for TestItems {
+    fn name(&self) -> &'static str {
+        ITEMS
+    }
+
+    fn schema_version(&self) -> u32 {
+        1
+    }
+
+    fn changes_since(&self, db: &rusqlite::Connection, watermark: Option<&str>) -> Result<LocalChanges, crate::BridgeError> {
+        let after: i64 = watermark.and_then(|mark| mark.parse().ok()).unwrap_or(0);
+        let mut statement = db.prepare("SELECT id, scope_key, payload, seq FROM test_sync_items WHERE seq > ?1 ORDER BY seq")?;
+        let rows = statement
+            .query_map([after], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let watermark = rows.last().map(|row| row.3.to_string());
+        Ok(LocalChanges {
+            changes: rows
+                .into_iter()
+                .map(|(record_id, scope_key, payload, _)| LocalChange {
+                    record_id,
+                    scope_key,
+                    payload: payload.and_then(|text| serde_json::from_str(&text).ok()),
+                })
+                .collect(),
+            watermark,
+        })
+    }
+
+    fn apply_record(&self, tx: &rusqlite::Transaction<'_>, record: &PulledRecord<'_>) -> Result<(), crate::BridgeError> {
+        if self.fail_on.lock().unwrap().as_deref() == Some(record.record_id) {
+            return Err(crate::BridgeError::Invalid("this test record cannot be applied".into()));
+        }
+        write_item(tx, record.record_id, Some(record.payload));
+        Ok(())
+    }
+
+    fn apply_tombstone(&self, tx: &rusqlite::Transaction<'_>, record_id: &str) -> Result<(), crate::BridgeError> {
+        write_item(tx, record_id, None);
+        Ok(())
+    }
+}
+
+/// Hands out a token and counts refreshes. `refreshed` is what a refresh
+/// returns.
+struct FakeAuth {
+    token: Mutex<Option<String>>,
+    refreshed: Mutex<Option<String>>,
+    refreshes: AtomicUsize,
+}
+
+impl FakeAuth {
+    fn with(token: &str) -> Self {
+        Self { token: Mutex::new(Some(token.into())), refreshed: Mutex::new(Some(token.into())), refreshes: AtomicUsize::new(0) }
+    }
+}
+
+impl Auth for FakeAuth {
+    fn token(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.token.lock().unwrap().clone().map(zeroize::Zeroizing::new)
+    }
+
+    fn refresh(&self, _rejected: Option<&str>) -> Option<zeroize::Zeroizing<String>> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        let fresh = self.refreshed.lock().unwrap().clone();
+        *self.token.lock().unwrap() = fresh.clone();
+        fresh.map(zeroize::Zeroizing::new)
+    }
+}
+
+/// One install: a core with the test collection's table, signed in or not.
+struct Install {
+    _dir: tempfile::TempDir,
+    core: Arc<BridgeCore>,
+    items: Arc<TestItems>,
+    auth: FakeAuth,
+}
+
+impl Install {
+    fn new(person: Option<&str>, token: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        core.db
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TABLE test_sync_items (id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, payload TEXT, seq INTEGER NOT NULL)")
+            .unwrap();
+        let install = Self { _dir: dir, core, items: Arc::new(TestItems::default()), auth: FakeAuth::with(token) };
+        if let Some(person) = person {
+            install.sign_in(person);
+            install.turn_on(person);
+        }
+        install
+    }
+
+    fn sign_in(&self, person: &str) {
+        let db = self.core.db.lock().unwrap();
+        db.execute("DELETE FROM bridge_account", []).unwrap();
+        db.execute(
+            "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, ?2, 'Test Person', 'now')",
+            rusqlite::params![person, format!("{person}@example.com")],
+        )
+        .unwrap();
+    }
+
+    fn sign_out(&self) {
+        self.core.db.lock().unwrap().execute("DELETE FROM bridge_account", []).unwrap();
+    }
+
+    fn turn_on(&self, person: &str) {
+        store::set_enabled(&self.core.db.lock().unwrap(), person, ITEMS, true).unwrap();
+    }
+
+    fn put(&self, id: &str, payload: Value) {
+        write_item(&self.core.db.lock().unwrap(), id, Some(&payload));
+    }
+
+    fn delete(&self, id: &str) {
+        write_item(&self.core.db.lock().unwrap(), id, None);
+    }
+
+    fn items(&self) -> BTreeMap<String, Value> {
+        let db = self.core.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT id, payload FROM test_sync_items WHERE payload IS NOT NULL").unwrap();
+        statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .unwrap()
+            .map(|row| {
+                let (id, payload) = row.unwrap();
+                (id, serde_json::from_str(&payload).unwrap())
+            })
+            .collect()
+    }
+
+    fn collections(&self) -> Vec<Arc<dyn Collection>> {
+        vec![self.items.clone() as Arc<dyn Collection>]
+    }
+
+    fn sync_at(&self, cloud: Option<&FakeCloud>, at: chrono::DateTime<chrono::Utc>) -> Result<Outcome, PassError> {
+        engine::run(&self.core, cloud.map(|cloud| &cloud.config), &self.auth, &self.collections(), at)
+    }
+
+    fn sync(&self, cloud: &FakeCloud) -> Result<Outcome, PassError> {
+        self.sync_at(Some(cloud), chrono::Utc::now())
+    }
+
+    fn outbox(&self) -> Vec<(String, String, String)> {
+        let db = self.core.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT owner_id, record_id, status FROM sync_outbox ORDER BY owner_id, record_id").unwrap();
+        statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn collection_error(&self, person: &str) -> Option<String> {
+        store::switches(&self.core.db.lock().unwrap(), person).unwrap().into_iter().find(|switch| switch.collection == ITEMS).and_then(|switch| switch.last_error)
+    }
+}
+
+fn cloud_with(people: &[(&str, &str)]) -> FakeCloud {
+    let cloud = FakeCloud::start();
+    for (person, token) in people {
+        cloud.sign_in(person, token, &format!("session_{token}"));
+    }
+    cloud
+}
+
+fn synced(outcome: Result<Outcome, PassError>) {
+    assert!(matches!(outcome, Ok(Outcome::Synced { .. })), "{outcome:?}");
+}
+
+#[test]
+fn zero_requests_when_signed_out_without_an_address_or_with_everything_off() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let no_address = Install::new(Some("ana"), "tok_ana");
+    no_address.put("a", json!({ "v": 1 }));
+    assert_eq!(no_address.sync_at(None, chrono::Utc::now()), Ok(Outcome::Idle(Idle::NoAddress)));
+
+    let signed_out = Install::new(None, "tok_ana");
+    signed_out.put("a", json!({ "v": 1 }));
+    assert_eq!(signed_out.sync(&cloud), Ok(Outcome::Idle(Idle::SignedOut)));
+
+    let all_off = Install::new(None, "tok_ana");
+    all_off.sign_in("ana");
+    all_off.put("a", json!({ "v": 1 }));
+    assert_eq!(all_off.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn)));
+
+    assert_eq!(cloud.request_count(), 0, "not one request to Bridge Cloud");
+    assert_eq!(all_off.auth.refreshes.load(Ordering::SeqCst), 0, "not even a token refresh");
+}
+
+#[test]
+fn two_stores_converge_after_create_edit_and_delete_on_either_side() {
+    let cloud = cloud_with(&[("ana", "tok_mac1"), ("ana", "tok_mac2")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+
+    mac1.put("theme", json!({ "value": "dark" }));
+    mac1.put("font", json!({ "size": 13 }));
+    synced(mac1.sync(&cloud));
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac2.items(), mac1.items());
+
+    mac2.put("theme", json!({ "value": "light" }));
+    mac2.delete("font");
+    mac2.put("density", json!({ "value": "compact" }));
+    synced(mac2.sync(&cloud));
+    synced(mac1.sync(&cloud));
+    assert_eq!(mac1.items(), mac2.items());
+    assert_eq!(mac1.items(), BTreeMap::from([("theme".into(), json!({ "value": "light" })), ("density".into(), json!({ "value": "compact" }))]));
+
+    mac1.delete("density");
+    synced(mac1.sync(&cloud));
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac2.items(), BTreeMap::from([("theme".into(), json!({ "value": "light" }))]));
+    assert!(mac1.outbox().is_empty() && mac2.outbox().is_empty());
+    let records = cloud.records(&owner_of("ana"));
+    assert!(records["font"].deleted && records["density"].deleted, "deletes are tombstones in the cloud");
+}
+
+#[test]
+fn offline_edits_on_both_sides_end_with_one_winner() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    synced(mac2.sync(&cloud));
+
+    mac1.put("theme", json!({ "value": "from mac1" }));
+    mac2.put("theme", json!({ "value": "from mac2" }));
+    synced(mac2.sync(&cloud));
+    synced(mac1.sync(&cloud)); // stale, pulls, retries on top: the last to push wins
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac1.items(), mac2.items());
+    assert_eq!(mac1.items()["theme"], json!({ "value": "from mac1" }));
+    assert_eq!(cloud.records(&owner_of("ana"))["theme"].rev, 3);
+    assert!(mac1.outbox().is_empty() && mac2.outbox().is_empty());
+}
+
+#[test]
+fn an_offline_delete_against_an_edit_is_not_lost() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    synced(mac2.sync(&cloud));
+
+    mac2.put("theme", json!({ "value": "edited" }));
+    mac1.delete("theme");
+    synced(mac2.sync(&cloud));
+    synced(mac1.sync(&cloud)); // the delete is stale, then goes out on top of the edit
+    synced(mac2.sync(&cloud));
+    assert!(mac1.items().is_empty() && mac2.items().is_empty(), "both end deleted");
+    assert!(cloud.records(&owner_of("ana"))["theme"].deleted);
+}
+
+#[test]
+fn a_crash_between_push_and_ack_does_not_duplicate() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("theme", json!({ "value": "dark" }));
+    cloud.with(|state| state.lose_push_acks = true);
+    assert_eq!(mac1.sync(&cloud), Err(PassError::Server(500)));
+    assert_eq!(mac1.outbox().len(), 1, "unacknowledged, so still queued");
+
+    cloud.with(|state| state.lose_push_acks = false);
+    let later = chrono::Utc::now() + chrono::Duration::hours(2);
+    synced(mac1.sync_at(Some(&cloud), later));
+    let records = cloud.records(&owner_of("ana"));
+    assert_eq!(records.len(), 1);
+    assert_eq!(records["theme"].rev, 1, "the queued change matched what the cloud had, so it was dropped, not pushed again");
+    assert!(mac1.outbox().is_empty());
+}
+
+#[test]
+fn a_secret_in_a_payload_is_refused_locally_and_never_sent() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    let token = format!("ghp_{}", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ");
+    assert!(!crate::secret_interception::sanitize(&token).interceptions.is_empty(), "the fixture is a secret to the detectors");
+    mac1.put("leaky", json!({ "note": format!("use {token}") }));
+    mac1.put("fine", json!({ "value": 1 }));
+    synced(mac1.sync(&cloud));
+    let records = cloud.records(&owner_of("ana"));
+    assert!(records.contains_key("fine"));
+    assert!(!records.contains_key("leaky"));
+    assert!(mac1.outbox().is_empty(), "never queued");
+    let error = mac1.collection_error("ana").expect("a visible error");
+    assert!(error.contains("secret") && !error.contains("ghp_"), "{error}");
+    assert_eq!(cloud.with(|state| state.requests.iter().filter(|line| line.contains("leaky")).count()), 0);
+}
+
+#[test]
+fn an_echo_of_a_pulled_record_is_not_pushed_back() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    mac1.put("theme", json!({ "b": 2, "a": 1 }));
+    synced(mac1.sync(&cloud));
+    let pushes = cloud.requests_matching("records:push");
+    synced(mac2.sync(&cloud));
+    synced(mac2.sync(&cloud));
+    assert_eq!(cloud.requests_matching("records:push"), pushes, "mac2 applied it and has nothing of its own to send");
+    assert_eq!(cloud.records(&owner_of("ana"))["theme"].rev, 1);
+}
+
+#[test]
+fn the_first_sync_of_a_new_install_keeps_the_cloud_version() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("theme", json!({ "value": "chosen on mac1" }));
+    synced(mac1.sync(&cloud));
+
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    mac2.put("theme", json!({ "value": "a new install's default" }));
+    mac2.put("only_here", json!({ "value": 7 }));
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac2.items()["theme"], json!({ "value": "chosen on mac1" }));
+    let records = cloud.records(&owner_of("ana"));
+    assert_eq!(records["theme"].rev, 1, "the default did not overwrite the cloud");
+    assert_eq!(records["only_here"].payload, json!({ "value": 7 }), "what only the new install had still goes up");
+}
+
+#[test]
+fn a_refused_change_is_parked_and_not_retried() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.with(|state| {
+        state.refuse_ids.insert("huge".into());
+    });
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("huge", json!({ "value": "x" }));
+    synced(mac1.sync(&cloud));
+    assert_eq!(mac1.outbox(), vec![(owner_of("ana"), "huge".into(), "parked".into())]);
+    assert!(mac1.collection_error("ana").unwrap().contains("larger than Bridge Cloud takes"));
+    let pushes = cloud.requests_matching("records:push");
+    synced(mac1.sync_at(Some(&cloud), chrono::Utc::now() + chrono::Duration::hours(3)));
+    assert_eq!(cloud.requests_matching("records:push"), pushes, "a parked row is not sent again");
+    assert!(mac1.collection_error("ana").is_some(), "and its error stays until something replaces it");
+
+    cloud.with(|state| state.refuse_ids.clear());
+    mac1.put("huge", json!({ "value": "smaller now" }));
+    synced(mac1.sync_at(Some(&cloud), chrono::Utc::now() + chrono::Duration::hours(3)));
+    assert!(mac1.outbox().is_empty(), "a newer change replaced it and went out");
+    assert_eq!(mac1.collection_error("ana"), None);
+}
+
+#[test]
+fn a_401_refreshes_once_then_gives_up() {
+    let cloud = cloud_with(&[("ana", "tok_good")]);
+    let mac1 = Install::new(Some("ana"), "tok_expired");
+    *mac1.auth.refreshed.lock().unwrap() = Some("tok_good".into());
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    assert_eq!(mac1.auth.refreshes.load(Ordering::SeqCst), 1);
+
+    let mac2 = Install::new(Some("ana"), "tok_bad");
+    *mac2.auth.refreshed.lock().unwrap() = Some("tok_still_bad".into());
+    assert_eq!(mac2.sync(&cloud), Err(PassError::SignInAgain));
+    assert_eq!(mac2.auth.refreshes.load(Ordering::SeqCst), 1, "once, then it gives up until the next wake");
+
+    let mac3 = Install::new(Some("ana"), "unused");
+    *mac3.auth.token.lock().unwrap() = None;
+    *mac3.auth.refreshed.lock().unwrap() = None;
+    let before = cloud.request_count();
+    assert_eq!(mac3.sync(&cloud), Err(PassError::SignInAgain));
+    assert_eq!(cloud.request_count(), before, "no token at all: no request");
+}
+
+#[test]
+fn a_different_person_never_pushes_the_previous_persons_outbox() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    mac.put("anas", json!({ "value": 1 }));
+    // Ana's push lands but its answer is lost: her change stays queued.
+    cloud.with(|state| state.lose_push_acks = true);
+    assert_eq!(mac.sync(&cloud), Err(PassError::Server(500)));
+    cloud.with(|state| state.lose_push_acks = false);
+    let anas_rows = mac.outbox();
+    assert_eq!(anas_rows, vec![(owner_of("ana"), "anas".into(), "pending".into())]);
+    let anas_owner_route = format!("/v1/owners/{}/", owner_of("ana"));
+    let before = cloud.requests_matching(&anas_owner_route);
+
+    mac.sign_out();
+    mac.sign_in("ben");
+    mac.turn_on("ben");
+    *mac.auth.token.lock().unwrap() = Some("tok_ben".into());
+    *mac.auth.refreshed.lock().unwrap() = Some("tok_ben".into());
+    synced(mac.sync_at(Some(&cloud), chrono::Utc::now() + chrono::Duration::hours(2)));
+
+    assert_eq!(cloud.requests_matching(&anas_owner_route), before, "nothing reached Ana's owner while Ben was signed in");
+    assert!(mac.outbox().contains(&(owner_of("ana"), "anas".into(), "pending".into())), "her queued change is left as it was");
+    let bens = cloud.devices_of("ben");
+    assert_eq!(bens.len(), 1, "Ben registered a device of his own");
+    assert!(cloud.devices_of("ana").iter().all(|(id, _)| id != &bens[0].0));
+}
+
+#[test]
+fn a_page_is_applied_with_its_cursor_in_one_transaction() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("first", json!({ "value": 1 }));
+    mac1.put("second", json!({ "value": 2 }));
+    synced(mac1.sync(&cloud));
+
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    *mac2.items.fail_on.lock().unwrap() = Some("second".into());
+    assert!(matches!(mac2.sync(&cloud), Err(PassError::Local(_))));
+    assert!(mac2.items().is_empty(), "the first record went back with the failed page");
+    let cursor = store::cursor(&mac2.core.db.lock().unwrap(), &owner_of("ana"), ITEMS).unwrap().unwrap();
+    assert_eq!(cursor.last_seq, 0, "and so did the cursor");
+    assert!(mac2.collection_error("ana").unwrap().contains("could not apply"));
+
+    *mac2.items.fail_on.lock().unwrap() = None;
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac2.items(), mac1.items());
+    assert_eq!(mac2.collection_error("ana"), None, "a clean pass clears it");
+}
+
+#[test]
+fn turning_a_collection_off_stops_requests_and_clears_nothing() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    store::set_enabled(&mac1.core.db.lock().unwrap(), "ana", ITEMS, false).unwrap();
+    mac1.put("theme", json!({ "value": "light" }));
+    let before = cloud.request_count();
+    assert_eq!(mac1.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(cloud.request_count(), before);
+    let db = mac1.core.db.lock().unwrap();
+    assert!(store::cursor(&db, &owner_of("ana"), ITEMS).unwrap().is_some(), "the cursor stays");
+    assert!(store::record_rev(&db, &owner_of("ana"), ITEMS, "theme").unwrap().is_some(), "and the revs");
+}
+
+#[test]
+fn the_device_registers_itself_and_a_revoked_device_comes_back_only_after_a_new_sign_in() {
+    let cloud = cloud_with(&[("ana", "tok_first")]);
+    let mac1 = Install::new(Some("ana"), "tok_first");
+    synced(mac1.sync(&cloud));
+    let first = store::device(&mac1.core.db.lock().unwrap(), "ana").unwrap().id;
+    assert_eq!(cloud.devices_of("ana"), vec![(first.clone(), false)], "it registered itself, under its own id");
+
+    cloud.revoke_device(&first);
+    assert_eq!(mac1.sync(&cloud), Err(PassError::SignInAgain), "the revoked device and its session are refused");
+    assert_eq!(store::device(&mac1.core.db.lock().unwrap(), "ana").unwrap().id, first, "no new device without a new sign-in");
+
+    cloud.sign_in("ana", "tok_second", "session_second");
+    *mac1.auth.token.lock().unwrap() = Some("tok_second".into());
+    *mac1.auth.refreshed.lock().unwrap() = Some("tok_second".into());
+    synced(mac1.sync(&cloud));
+    let second = store::device(&mac1.core.db.lock().unwrap(), "ana").unwrap().id;
+    assert_ne!(second, first);
+    assert_eq!(cloud.devices_of("ana").len(), 2);
+    assert!(cloud.devices_of("ana").contains(&(second, false)));
+}
+
+#[test]
+fn backoff_grows_with_jitter_and_is_capped() {
+    use std::time::Duration;
+    let base = Duration::from_secs(30);
+    let cap = Duration::from_secs(1800);
+    assert_eq!(engine::backoff(0, base, cap, 1.0), base);
+    assert_eq!(engine::backoff(0, base, cap, 0.0), base / 2);
+    assert_eq!(engine::backoff(3, base, cap, 1.0), base * 8);
+    assert_eq!(engine::backoff(40, base, cap, 1.0), cap);
+    for _ in 0..100 {
+        let unit = engine::jitter();
+        assert!((0.0..=1.0).contains(&unit));
+        let delay = engine::backoff(2, base, cap, unit);
+        assert!(delay >= base * 2 && delay <= base * 4);
+    }
 }

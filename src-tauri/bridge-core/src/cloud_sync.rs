@@ -10,8 +10,10 @@
 //! by a person directly: cursors, the outbox and record revs are all keyed by
 //! owner, and only the owners the signed-in person belongs to are touched.
 
+mod client;
 pub mod collection;
 mod config;
+pub(crate) mod engine;
 pub(crate) mod store;
 
 pub use collection::{Collection, LocalChange, LocalChanges, PulledRecord};
