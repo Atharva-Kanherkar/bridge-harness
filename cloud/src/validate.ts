@@ -103,15 +103,45 @@ export function queryInt(raw: string | undefined, fallback: number, where: strin
   return value;
 }
 
+const bodyTooLarge = () => new HttpError(413, "body_too_large");
+
+/**
+ * The body, counted while it streams. A body with no `Content-Length`
+ * (chunked, or HTTP/2) is cut off as soon as it passes the limit instead of
+ * being buffered whole first.
+ */
+async function readBody(request: Request): Promise<Uint8Array> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > LIMITS.maxBodyBytes) throw bodyTooLarge();
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = (await reader.read()) as ReadableStreamReadResult<Uint8Array>;
+    if (done) break;
+    total += value.byteLength;
+    if (total > LIMITS.maxBodyBytes) {
+      await reader.cancel();
+      throw bodyTooLarge();
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
 export async function readJson(request: Request): Promise<unknown> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^application\/json(\s*;|$)/i.test(type)) {
     throw new HttpError(415, "unsupported_media_type");
   }
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > LIMITS.maxBodyBytes) throw new HttpError(413, "body_too_large");
-  const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > LIMITS.maxBodyBytes) throw new HttpError(413, "body_too_large");
+  const bytes = await readBody(request);
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
