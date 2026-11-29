@@ -83,7 +83,7 @@ knows nothing about what a collection means.
 
 ## Unit Tests
 
-`cloud/test/` (Vitest, `@cloudflare/vitest-pool-workers`):
+`cloud/test/` (Vitest, `@cloudflare/vitest-plugin`, the renamed `@cloudflare/vitest-pool-workers`):
 
 - `auth.test.ts`
   - forged signature → 401, no rows
@@ -130,8 +130,8 @@ acceptance line plus the extras from the issue:
 
 ## Smoke Tests
 
-- `cd cloud && bun run test` green.
-- `cd cloud && bunx wrangler dev` starts locally; `curl /v1/me` without a token
+- `cd cloud && npm test` green.
+- `cd cloud && npx wrangler dev` starts locally; `curl /v1/me` without a token
   → 401 JSON.
 
 ## E2E Tests
@@ -142,8 +142,8 @@ slice: staging and production need the maintainer's Cloudflare account.
 ## Manual / cURL Tests
 
 ```bash
-cd cloud && bun install && bunx wrangler d1 migrations apply DB --local
-bunx wrangler dev --port 8787 &
+cd cloud && npm ci && npx wrangler d1 migrations apply DB --local
+npx wrangler dev --port 8787 &
 curl -s -i http://127.0.0.1:8787/v1/me -H 'X-Bridge-Device: dev_local_0001'
 # HTTP/1.1 401, {"error":"unauthorized"}
 curl -s -i http://127.0.0.1:8787/v1/me -H 'Authorization: Bearer not.a.jwt' -H 'X-Bridge-Device: dev_local_0001'
@@ -154,6 +154,6 @@ curl -s -i http://127.0.0.1:8787/nope
 
 ## Repo checks
 
-- `cd cloud && bun run lint && bun run typecheck && bun run test`
+- `cd cloud && npm run lint && npm run typecheck && npm test`
 - root `bun run lint`, `bunx tsc -b`, `node --test scripts/test/*.test.mjs`
   (the isolation test lives there) stay green.
