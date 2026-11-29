@@ -109,6 +109,19 @@ pub struct ListAppsResult {
     /// The person's locked personal apps ("My apps"), newest lock first.
     #[serde(default)]
     pub personal: Vec<PersonalAppEntry>,
+    /// Locked personal apps whose latest stored version cannot be read. They
+    /// are listed so the person can see and delete them; they never hide the
+    /// apps that can be read. Left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_personal: Vec<UnreadablePersonalApp>,
+}
+
+/// A locked personal app Bridge cannot read: its id and latest version only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadablePersonalApp {
+    pub id: String,
+    pub version: u32,
 }
 
 /// A locked personal app as the Store, the launcher and the sidebar see it.
@@ -444,9 +457,14 @@ mod tests {
         round_trip(manifest());
         let summary = AppSummary { manifest: manifest(), enabled: true, can_disable: true, pinned: Some(0), badge: Some(AppBadge { count: 2 }) };
         round_trip(summary.clone());
-        round_trip(ListAppsResult { apps: vec![summary.clone()], personal: Vec::new() });
+        round_trip(ListAppsResult { apps: vec![summary.clone()], personal: Vec::new(), unreadable_personal: Vec::new() });
         let legacy: ListAppsResult = serde_json::from_value(json!({"apps": [serde_json::to_value(&summary).unwrap()]})).unwrap();
         assert!(legacy.personal.is_empty(), "an older daemon's list has no personal apps");
+        assert!(legacy.unreadable_personal.is_empty(), "nor unreadable ones");
+        let broken = ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1 }] };
+        round_trip(broken.clone());
+        assert_eq!(serde_json::to_value(&broken).unwrap()["unreadablePersonal"], json!([{"id": "qa-broken", "version": 1}]));
+        assert!(serde_json::to_value(ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: Vec::new() }).unwrap().get("unreadablePersonal").is_none(), "left out when there are none");
         round_trip(SetAppPinnedParams { id: "notes".into(), pinned: true });
         round_trip(SetAppEnabledParams { id: "notes".into(), enabled: false });
     }

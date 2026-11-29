@@ -4080,6 +4080,11 @@ export interface TurnImage {
   mediaType: string;
 }
 
+export interface UnreadablePersonalApp {
+  id: string;
+  version: number;
+}
+
 export interface UsageAccountMetric {
   id: string;
   label: string;
@@ -6230,6 +6235,7 @@ export interface EmptyTrashResult {
 export interface ListAppsResult {
   apps: AppSummary[];
   personal?: PersonalAppEntry[];
+  unreadablePersonal?: UnreadablePersonalApp[];
 }
 
 export interface SetAppPinnedParams {

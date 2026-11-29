@@ -323,6 +323,24 @@
         "writes"
       ],
       "type": "object"
+    },
+    "UnreadablePersonalApp": {
+      "description": "A locked personal app Bridge cannot read: its id and latest version only.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -337,6 +355,13 @@
       "description": "The person's locked personal apps (\"My apps\"), newest lock first.",
       "items": {
         "$ref": "#/definitions/PersonalAppEntry"
+      },
+      "type": "array"
+    },
+    "unreadablePersonal": {
+      "description": "Locked personal apps whose latest stored version cannot be read. They are listed so the person can see and delete them; they never hide the apps that can be read. Left out when there are none.",
+      "items": {
+        "$ref": "#/definitions/UnreadablePersonalApp"
       },
       "type": "array"
     }

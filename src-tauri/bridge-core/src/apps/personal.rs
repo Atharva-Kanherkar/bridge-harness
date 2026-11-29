@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use bridge_protocol::messages::{LockPersonalAppResult, PersonalApp, PersonalAppConnection, PersonalAppSummary};
+use bridge_protocol::messages::{LockPersonalAppResult, PersonalApp, PersonalAppConnection, PersonalAppSummary, UnreadablePersonalApp};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -448,8 +448,18 @@ pub fn lock(
     Ok(LockPersonalAppResult::Locked { app: version.summary() })
 }
 
-/// The latest version of every app, most recently locked first.
-pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
+/// Every locked app: the ones that can be read, and the ones that cannot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalogue {
+    /// The latest version of every readable app, most recently locked first.
+    pub apps: Vec<PersonalAppSummary>,
+    /// Apps whose latest stored version does not parse, in the same order.
+    pub unreadable: Vec<UnreadablePersonalApp>,
+}
+
+/// Every locked app's latest version. One that cannot be read is reported
+/// on its own and never hides the others.
+pub fn catalogue(db: &Connection) -> Result<Catalogue, BridgeError> {
     let mut statement = db.prepare(
         "SELECT v.app_id, v.version, v.manifest, v.content_hash, v.locked_at
          FROM personal_app_versions v
@@ -459,12 +469,24 @@ pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
     let rows = statement.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))
     })?;
-    let mut apps = Vec::new();
+    let mut catalogue = Catalogue::default();
     for row in rows {
         let (app_id, version, manifest, content_hash, locked_at) = row?;
-        apps.push(Version { app_id, version, manifest: parse_manifest(&manifest)?, content_hash, locked_at }.summary());
+        match parse_manifest(&manifest) {
+            Ok(manifest) => catalogue.apps.push(Version { app_id, version, manifest, content_hash, locked_at }.summary()),
+            Err(error) => {
+                // The parser's position, never the stored content.
+                crate::diagnostics::record(&format!("personal apps: {app_id} v{version} was skipped: {error}"));
+                catalogue.unreadable.push(UnreadablePersonalApp { id: app_id, version });
+            }
+        }
     }
-    Ok(apps)
+    Ok(catalogue)
+}
+
+/// The latest version of every readable app, most recently locked first.
+pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
+    Ok(catalogue(db)?.apps)
 }
 
 /// The latest version of one app, with its view.
@@ -801,6 +823,26 @@ mod tests {
         let LockPersonalAppResult::Locked { app: own } = locked(&db, None, &manifest(), false) else { panic!("locked") };
         assert_eq!((own.account, own.cwd), (None, None), "the person's own login, user-wide");
         assert_eq!(list(&db).unwrap().iter().filter(|app| app.account.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn one_unreadable_app_never_hides_the_others() {
+        let db = db();
+        locked(&db, None, &manifest(), false);
+        db.execute(
+            "INSERT INTO personal_app_versions(app_id,version,manifest,content_hash,locked_at) VALUES('qa-broken',1,'{','sha256:invalid',?1)",
+            [now().to_rfc3339()],
+        )
+        .unwrap();
+        let found = catalogue(&db).unwrap();
+        assert_eq!(found.apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), vec!["slack-dm"]);
+        assert_eq!(found.unreadable, vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1 }]);
+        assert_eq!(list(&db).unwrap().len(), 1, "the readable app is still listed");
+        let listed = super::super::open::listing(&db).unwrap();
+        assert_eq!(listed.len(), 1, "apps_open still names the readable app: {listed:?}");
+        assert!(get(&db, "qa-broken").unwrap_err().to_string().contains("unreadable"), "opening it still says why");
+        assert!(delete(&db, "qa-broken").unwrap(), "and the person can delete it");
+        assert!(catalogue(&db).unwrap().unreadable.is_empty());
     }
 
     #[test]

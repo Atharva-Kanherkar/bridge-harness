@@ -273,8 +273,10 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 ///
 /// **1.65 names a personal app's connection**: optional `account` and `cwd`
 /// on personal app summaries, drafts, opens and write approvals, and
-/// `before`/`after` connections on a widening lock. Every field is optional
-/// and only in results: a 1.64 client ignores them, and a 1.65 client reads
+/// `before`/`after` connections on a widening lock. `apps/list_apps` also
+/// reports `unreadablePersonal`, the locked apps whose stored version cannot
+/// be read, instead of failing the whole list. Every field is optional and
+/// only in results: a 1.64 client ignores them, and a 1.65 client reads
 /// their absence as an older daemon.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
