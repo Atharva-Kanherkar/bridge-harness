@@ -247,6 +247,8 @@ fn load(
         name: manifest.name,
         intent: manifest.intent,
         harness: manifest.harness,
+        account: manifest.account,
+        cwd: manifest.cwd,
         server: manifest.server,
         reads: manifest.reads,
         writes: manifest.writes,
@@ -404,6 +406,21 @@ mod tests {
         assert!(get(&db, &p, now + Duration::hours(24)).is_err());
         db.execute("UPDATE personal_app_drafts SET manifest=replace(manifest,'Send','Changed') WHERE id=?1",[&d.id]).unwrap();
         assert!(get(&db, &p, now).is_err());
+    }
+    #[test]
+    fn the_draft_card_names_the_account_and_project() {
+        let (_dir, core) = fixture();
+        let db = core.db.lock().unwrap();
+        let now = Utc::now();
+        let mut m = manifest();
+        m.account = Some("work".into());
+        m.cwd = Some("/Users/me/repo".into());
+        let d = store(&db, "chat", None, &m, now).unwrap();
+        let card = get(&db, &params(&d), now).unwrap();
+        assert_eq!((card.account.as_deref(), card.cwd.as_deref()), (Some("work"), Some("/Users/me/repo")));
+        let own = store(&db, "chat", None, &manifest(), now).unwrap();
+        let card = get(&db, &params(&own), now).unwrap();
+        assert_eq!((card.account, card.cwd), (None, None));
     }
     #[test]
     fn locked_preview_reloads_original_version_and_writes_stay_dry_run() {

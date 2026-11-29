@@ -332,6 +332,8 @@ pub fn get(db: &Db, p: &GetPersonalAppOpenParams) -> Result<PersonalAppOpen, Bri
         name: manifest.name,
         intent: manifest.intent,
         harness: manifest.harness,
+        account: manifest.account,
+        cwd: manifest.cwd,
         server: manifest.server,
         reads: manifest.reads,
         writes: manifest.writes,
@@ -370,6 +372,8 @@ pub fn call(core: &Arc<BridgeCore>, p: &CallPersonalAppToolParams) -> Result<Per
             Ok(PersonalAppCallResult::ApprovalRequired {
                 token: token.0,
                 harness: manifest.harness.clone(),
+                account: manifest.account.clone(),
+                cwd: manifest.cwd.clone(),
                 server: manifest.server.clone(),
                 tool: p.tool.clone(),
                 arguments_json: token.1,

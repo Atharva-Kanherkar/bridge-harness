@@ -243,9 +243,23 @@
     "PersonalAppSummary": {
       "description": "One locked version of a personal app, without its view.",
       "properties": {
+        "account": {
+          "description": "The account on that harness; absent for the person's own login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "contentHash": {
           "description": "`sha256:` over the app's canonical content.",
           "type": "string"
+        },
+        "cwd": {
+          "description": "The project folder the server is configured in; absent for a user-wide server.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "harness": {
           "description": "The harness whose MCP connection the app uses.",
