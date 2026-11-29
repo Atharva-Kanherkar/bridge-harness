@@ -57,6 +57,40 @@ it("requires explicit second confirmation before locking wider access", async ()
   expect(lock).toHaveBeenLastCalledWith({ draftId: MOCK_APP_DRAFT_ID, contentHash: MOCK_APP_HASH, allowWider: true });
   expect(container.textContent).toContain("Version locked");
 });
+it("wider access names an account-only change and a project-only change", async () => {
+  const own = { harness: "claude", server: "claude.ai Slack" };
+  const lock = vi.spyOn(bridgeApi, "lockPersonalApp")
+    .mockResolvedValueOnce({ kind: "widens", addedReads: [], addedWrites: [], targetChanged: true, before: own, after: { ...own, account: "work" } });
+  await render();
+  await click("Lock version");
+  const confirm = () => container.querySelector('[aria-label="Confirm wider access"]')!.textContent;
+  expect(confirm()).toContain("Account changes from your own login to work.");
+  expect(confirm()).not.toContain("Project changes");
+  await click("Cancel");
+  lock.mockResolvedValueOnce({ kind: "widens", addedReads: [], addedWrites: [], targetChanged: true, before: own, after: { ...own, cwd: "/tmp/qa-work" } });
+  await click("Lock version");
+  expect(confirm()).toContain("Project changes from user-wide to /tmp/qa-work.");
+  expect(confirm()).not.toContain("Account changes");
+  expect(confirm(), "never the old sentence that repeats the label").not.toContain("Target changes to");
+});
+it("an older daemon's widening without connections keeps the old sentence", async () => {
+  vi.spyOn(bridgeApi, "lockPersonalApp").mockResolvedValueOnce({ kind: "widens", addedReads: [], addedWrites: [], targetChanged: true });
+  await render();
+  await click("Lock version");
+  expect(container.querySelector('[aria-label="Confirm wider access"]')!.textContent).toContain("Target changes to claude.ai Slack via Claude Code.");
+});
+it("the access details and header name the account and project", async () => {
+  vi.mocked(bridgeApi.getPersonalAppDraft).mockResolvedValueOnce({ ...draft(), harness: "codex", account: "work", cwd: "/Users/me/repo" });
+  await render();
+  expect(container.textContent).toContain("claude.ai Slack · via Codex · work account · project repo");
+  const details = container.querySelector("details")!.textContent;
+  expect(details).toContain("Account: work");
+  expect(details).toContain("Project: /Users/me/repo");
+  act(() => root.unmount()); root = createRoot(container);
+  await render();
+  expect(container.querySelector("details")!.textContent).toContain("Account: your own login");
+  expect(container.querySelector("details")!.textContent).toContain("Project: user-wide");
+});
 it("history disables Lock and Revise, and locked previews remain labelled preview-only", async () => {
   await render(true);expect(button("Lock version").disabled).toBe(true);expect(button("Revise").disabled).toBe(true);
   expect(container.textContent).toContain("Live tools and changes are disabled");

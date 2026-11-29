@@ -11,7 +11,7 @@ import { AppWindow, Pin, PinOff, Power, PowerOff, Trash2 } from "lucide-react";
 import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, personalKey, type AppId, type AppKey } from "../apps/registry";
 import { setPinned } from "../apps/pins";
 import { applyAnswer, loadApps, useApps, usePersonalApps } from "../apps/store";
-import { connectionLabel } from "./personalAppShared";
+import { connectionExtras, connectionLabel } from "./personalAppShared";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
@@ -174,7 +174,7 @@ function MyApps({ apps, onOpenApp, onStatus }: { apps: readonly PersonalAppEntry
                   {!enabled && <span className="rounded-md bg-muted px-1.5 py-0.5 text-caption font-normal text-muted-foreground">Off</span>}
                 </h3>
                 <p className="text-meta leading-snug text-muted-foreground">{app.intent}</p>
-                <p className="mt-1 truncate text-caption text-muted-foreground">{app.server} · via {connectionLabel(app.harness)} · v{app.version}</p>
+                <p className="mt-1 truncate text-caption text-muted-foreground">{[app.server, `via ${connectionLabel(app.harness)}`, ...connectionExtras(app), `v${app.version}`].join(" · ")}</p>
               </div>
             </div>
             {confirming === app.id

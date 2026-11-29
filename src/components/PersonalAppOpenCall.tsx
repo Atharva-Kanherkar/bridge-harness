@@ -7,7 +7,7 @@ import type { PersonalAppOpen } from "../protocol/generated/protocol";
 import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
 import { useDarkTheme } from "./Markdown";
-import { connectionLabel, connectionNote, LIVE_READS_UNAVAILABLE } from "./personalAppShared";
+import { accountName, connectionExtras, connectionLabel, connectionNote, connectionPhrase, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { VisualActionsContext } from "./VisualCall";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
@@ -18,6 +18,8 @@ type Offer = {
   tool: string;
   server: string;
   harness: string;
+  account?: string | null;
+  cwd?: string | null;
   argumentsJson: string;
   arguments: Record<string, unknown>;
 };
@@ -168,7 +170,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   return <div ref={ref} data-personal-app-state="open" className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{app.name}</div><div className="truncate text-xs text-muted-foreground">{app.server} · via {connectionLabel(app.harness)}</div></div>
+      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{app.name}</div><div className="truncate text-xs text-muted-foreground">{[app.server, `via ${connectionLabel(app.harness)}`, ...connectionExtras(app)].join(" · ")}</div></div>
       <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">v{app.version}</span>
     </div>
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
@@ -178,14 +180,14 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
       {readOnly && <p>History. Live tools are disabled.</p>}
       {!readOnly && isolated === false && <p>{LIVE_READS_UNAVAILABLE}</p>}
       <details><summary className="cursor-pointer">Access · {app.reads.length} {app.reads.length === 1 ? "read" : "reads"} · {app.writes.length} {app.writes.length === 1 ? "write" : "writes"}</summary>
-        <div className="mt-2 space-y-1 break-words"><p>Reads: {app.reads.join(", ") || "None"}</p><p>Writes: {app.writes.join(", ") || "None"}</p><p className="break-all font-mono text-micro">{app.contentHash}</p></div>
+        <div className="mt-2 space-y-1 break-words"><p>Reads: {app.reads.join(", ") || "None"}</p><p>Writes: {app.writes.join(", ") || "None"}</p><p>Account: {accountName(app.account)}</p><p>Project: {projectName(app.cwd)}</p><p className="break-all font-mono text-micro">{app.contentHash}</p></div>
       </details>
     </div>
     {live && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
       personalView={{ html: app.viewHtml, resourceUri: `ui://bridge/personal/${app.appId}@${app.contentHash}` }}
       onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
     {pending && <ConnectorApprovalSheet inFlow busy={busy} onApprove={() => void approve()} onDeny={deny}
-      effect={`${pending.tool} on ${pending.server} via ${connectionLabel(pending.harness)}. Nothing is sent until you send it.`}
+      effect={`${pending.tool} on ${connectionPhrase(pending)}. Nothing is sent until you send it.`}
       detail={pending.argumentsJson} />}
     {sessionId && <div className="flex items-center gap-2 border-t border-border px-4 py-3">
       <Button size="sm" variant="ghost" disabled={readOnly || !actions?.ask} onClick={() => actions?.ask?.(`Revise the personal app “${app.name}” (app_id: ${app.appId}), starting from version ${app.version}. Keep its current server and tool access unless I ask to change them. `)}><Pencil aria-hidden="true" />Revise</Button>

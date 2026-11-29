@@ -73,6 +73,30 @@ it("a write waits in the sheet with the exact JSON and sends only on approval", 
   expect(container.querySelector('[aria-label="Exact arguments"]')).toBeNull();
 });
 
+it("the write sheet and the access details name the account and project", async () => {
+  vi.mocked(bridgeApi.getPersonalAppOpen).mockResolvedValueOnce({ ...open(), harness: "codex", account: "work", cwd: "/tmp/qa-work" });
+  vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce({ kind: "approvalRequired", token: "t1", harness: "codex", account: "work", cwd: "/tmp/qa-work", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson: exact });
+  await render();
+  expect(container.textContent).toContain("claude.ai Slack · via Codex · work account · project qa-work");
+  expect(container.querySelector("details")!.textContent).toContain("Account: work");
+  expect(container.querySelector("details")!.textContent).toContain("Project: /tmp/qa-work");
+  const waiting = callView("slack_send_message", { text: "hi", recipient: "Ada" });
+  await settle();
+  expect(container.querySelector('[role="dialog"]')!.textContent).toContain("slack_send_message on claude.ai Slack via Codex, work account, project /tmp/qa-work. Nothing is sent until you send it.");
+  act(() => button("Cancel")!.click());
+  await expect(waiting).rejects.toThrow(WRITE_DECLINED);
+});
+
+it("an approval for the person's own login says so", async () => {
+  vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce({ kind: "approvalRequired", token: "t1", harness: "claude", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson: exact });
+  await render();
+  const waiting = callView("slack_send_message", { text: "hi" });
+  await settle();
+  expect(container.querySelector('[role="dialog"]')!.textContent).toContain("via Claude Code, your own login, user-wide.");
+  act(() => button("Cancel")!.click());
+  await expect(waiting).rejects.toThrow(WRITE_DECLINED);
+});
+
 it("cancelling refuses the view's call and sends nothing", async () => {
   const call = vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce({ kind: "approvalRequired", token: "t1", harness: "claude", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson: exact });
   await render();

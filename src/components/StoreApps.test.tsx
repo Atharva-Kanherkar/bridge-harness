@@ -106,6 +106,13 @@ describe("My apps", () => {
     expect(onOpenApp).toHaveBeenCalledWith("personal:slack-dm");
   });
 
+  it("a row names a non-default account and project", async () => {
+    const listed = await bridgeApi.listApps();
+    vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...listed, personal: listed.personal!.map(entry => ({ ...entry, app: { ...entry.app, harness: "codex", account: "work", cwd: "/Users/me/repo" } })) });
+    await render(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    expect(host.querySelector('[data-personal-app="slack-dm"]')?.textContent).toContain("claude.ai Slack · via Codex · work account · project repo · v1");
+  });
+
   it("pins, turns off and on, and deletes only after confirming", async () => {
     await render(<MarketplaceScreen onOpenApp={vi.fn()} />);
     await click(button("Pin Slack DM"));
