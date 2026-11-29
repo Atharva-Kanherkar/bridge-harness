@@ -1906,7 +1906,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
           failure is the message, the actions are a footnote to it. */}
       <div className="flex min-w-0 items-start gap-2">
         <b className="min-w-0 flex-1 text-meta">{degraded ? item.title ?? "Unavailable history entry" : described.title}</b>
-        {retryPrompt && (onRetryTurn || onEditTurn) && <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5">
+        {retryPrompt && ((onRetryTurn && offerRetry) || onEditTurn) && <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5">
           {onRetryTurn && offerRetry && <Button disabled={retrying} loading={retrying} variant="quiet" size="2xs" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
             <RotateCcw className="size-2.75" aria-hidden="true"/>
             Retry
@@ -1919,7 +1919,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
       <p className="mt-1 text-meta leading-relaxed break-words text-muted-foreground">{degraded ? friendlyError(item.text, "This history entry could not be read.") : described.message}</p>
       {!degraded && described.explanation && <p className="mt-1.5 border-l-2 border-border pl-2 text-meta leading-relaxed break-words text-muted-foreground">{described.explanation}</p>}
       {!degraded && described.learnMoreUrl && <LearnMoreLink url={described.learnMoreUrl}/>}
-      {described.kind === "usage-limit" && errorContext?.allowReset && (item.harness ?? errorContext.harness) === "codex" && <LimitResetOffer />}
+      {!degraded && described.kind === "usage-limit" && errorContext?.allowReset && (item.harness ?? errorContext.harness) === "codex" && <LimitResetOffer />}
     </div>
   </div>;
 }
@@ -1978,7 +1978,8 @@ function ModelChangedRow({ item }: { item: ConversationItem }) {
     model ? modelLabel(String(model)) : undefined,
   ].filter(Boolean).join(" · ");
   // A provider's reroute names its two models as `fromModel`/`toModel`.
-  const reroute = typeof item.data.fromModel === "string" && typeof item.data.toModel === "string";
+  const reroute = typeof item.data.fromModel === "string" && item.data.fromModel.trim().length > 0
+    && typeof item.data.toModel === "string" && item.data.toModel.trim().length > 0;
   const from = reroute ? side(undefined, item.data.fromModel) : side(item.data.previousHarness, item.data.previousModel);
   const to = reroute ? side(undefined, item.data.toModel) : side(item.data.harness, item.data.model);
   const detail = reroute ? rerouteReason(item.data, from) ?? (item.text || null) : modelChangeDetail(item.data);
@@ -1997,7 +1998,8 @@ export function rerouteReason(data: Record<string, unknown>, from: string): stri
   if (data.reason === "highRiskCyberActivity") return "rerouted: OpenAI flagged possible high-risk cyber activity";
   if (data.reason === "refusal") {
     const category = typeof data.category === "string" && data.category ? ` (${data.category} safeguards)` : "";
-    return `rerouted: ${from || "the model"} declined the turn${category}`;
+    const subject = data.scope === "local" ? "a subagent's reply" : "the turn";
+    return `rerouted: ${from || "the model"} declined ${subject}${category}`;
   }
   return null;
 }

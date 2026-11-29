@@ -22,6 +22,17 @@ describe("classifyErrorKind", () => {
       ["Selected model is at capacity. Please try a different model.", "capacity"],
       ["Prompt is too long", "context"],
       ["There's an issue with the selected model (fable-5-1). It may not exist or you may not have access to it.", "model"],
+      ["Failed to authenticate: OAuth session expired and could not be refreshed", "auth"],
+      ["Please run /login", "auth"],
+      ["Your access token could not be refreshed", "auth"],
+      ["API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)", "network"],
+      ["stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)", "network"],
+      ["Cannot connect to API: Unable to connect. Is the computer able to access the url?", "network"],
+      ["ECONNRESET", "network"],
+      ["API Error: 500 Internal Server Error", "server"],
+      ["503 Service Unavailable", "capacity"],
+      ["max_output_tokens exceeded", "output"],
+      ["The operation was aborted.", "aborted"],
     ];
     for (const [text, kind] of cases) expect(classifyErrorKind(text), text).toBe(kind);
   });

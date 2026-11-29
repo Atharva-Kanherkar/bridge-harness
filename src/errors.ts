@@ -63,10 +63,10 @@ interface FailureHints {
 // pattern, so a 429 — which every provider returns for bursts a retry clears —
 // produced "you're out of usage on your plan". Exhaustion is checked first:
 // a frame that says both ("429: monthly quota exceeded") is exhaustion.
-const USAGE_LIMIT = /(usage[\s_-]?limit|\bquota\b|out of (?:usage|credits?|tokens)|insufficient[\s_]?quota|(?:monthly|weekly|daily|plan|usage) limit|usage cap|no (?:remaining|credits)|credit balance is too low)/i;
+const USAGE_LIMIT = /(usage[\s_-]?limit|\bquota\b|out of (?:usage|credits?|tokens)|insufficient[\s_]?quota|(?:monthly|weekly|daily|plan|usage|spend) limit|usage cap|no (?:remaining|credits)|credit balance is too low)/i;
 const RATE_LIMIT = /(rate[\s_-]?limit|too many requests|\b429\b|retry[\s_-]?after|requests per (?:minute|second|hour))/i;
-const AUTH = /(unauthorized|\b401\b|\b403\b|forbidden|not (?:logged|signed) in|authentication failed|invalid api key|api[\s_-]?key|expired (?:token|credentials)|please (?:log|sign) ?in|logged out|re-?authenticate)/i;
-const NETWORK = /(econnrefused|etimedout|timed out|network error|dns|offline|failed to fetch|connection (?:refused|reset|closed)|unreachable|socket hang up)/i;
+const AUTH = /(unauthorized|\b401\b|\b403\b|forbidden|not (?:logged|signed) in|authentication failed|failed to authenticate|authentication_error|oauth session expired|please run \/login|access token could not be refreshed|token has been revoked|sign in again|invalid api key|api[\s_-]?key|expired (?:token|credentials)|please (?:log|sign) ?in|logged out|re-?authenticate)/i;
+const NETWORK = /(econnrefused|econnreset|enotfound|etimedout|timed out|network error|\bdns\b|offline|failed to fetch|fetch failed|can't reach the api server|stream disconnected|unable to connect|error sending request|no response from api|connection (?:refused|reset|closed)|unreachable|socket hang up)/i;
 // A spent plan in the wordings that lack "usage limit": Claude's "You've hit
 // your session limit" and "5-hour limit", OpenCode's "Insufficient account
 // funds". Checked with USAGE_LIMIT, before the throttle.
@@ -78,8 +78,12 @@ const SAFETY_ANTHROPIC_CYBER = /safeguards flagged this message/i;
 const SAFETY_USAGE_POLICY = /(violates? our usage policy|violation of our usage policy|can't help with this[\s\S]*(?:usage policy|anthropic\.com\/legal\/aup))/i;
 const SAFETY_CONTENT_FILTER = /(content[\s_]filter|content management policy)/i;
 const CAPACITY = /(at capacity|overloaded)/i;
+const CAPACITY_HTTP = /\b503\b/;
 const CONTEXT = /(prompt is too long|context window|context[\s_]length|maximum context length|input is too long)/i;
-const MODEL = /(issue with the selected model|does not support this model|is not supported when using|requires explicit opt in|model[\s_]not[\s_]found)/i;
+const OUTPUT = /(max[\s_]output[\s_]tokens|output token limit|output length)/i;
+const MODEL = /(issue with the selected model|does not support this model|is not supported when using|requires explicit opt in|model[\s_]not[\s_]found|may not exist or you may not have access)/i;
+const SERVER = /(internal server error|server error|\b(?:500|502|504)\b)/i;
+const ABORTED_EXACT = new Set(["aborted", "request was aborted", "api error: request was aborted", "the operation was aborted"]);
 
 // What the text blames, when it names a credential at all.
 const API_KEY_AUTH = /(api[\s_-]?key|apikey|_API_KEY|bearer token)/i;
@@ -127,9 +131,13 @@ export function classifyErrorKind(raw: string | undefined | null): ErrorKind {
   if (CAPACITY.test(text)) return "capacity";
   if (RATE_LIMIT.test(text)) return "rate-limit";
   if (CONTEXT.test(text)) return "context";
+  if (OUTPUT.test(text)) return "output";
   if (MODEL.test(text)) return "model";
   if (AUTH.test(text)) return "auth";
   if (NETWORK.test(text)) return "network";
+  if (SERVER.test(text)) return "server";
+  if (CAPACITY_HTTP.test(text)) return "capacity";
+  if (ABORTED_EXACT.has(text.trim().replace(/\.+$/, "").toLowerCase())) return "aborted";
   return "generic";
 }
 
@@ -310,7 +318,7 @@ function describeAs(kind: ErrorKind, text: string, options: DescribeOptions, hin
  * Sentences are cut whole; nothing inside one is rewritten.
  */
 function withoutLinkSentences(explanation: string | undefined): string | undefined {
-  const sentences = (explanation ?? "").trim().split(/(?<=[.!?])\s+/);
+  const sentences = (explanation ?? "").trim().split(/(?<=[.!?])\s+|\r?\n+/);
   const kept = sentences.filter(sentence => !/https?:\/\//i.test(sentence)).join(" ").trim();
   return kept || undefined;
 }

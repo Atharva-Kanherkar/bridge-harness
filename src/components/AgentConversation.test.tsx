@@ -159,6 +159,21 @@ describe("AgentConversation", () => {
     ]} onResolve={() => undefined} />);
     expect(codex).toContain("OpenAI flagged possible high-risk cyber activity");
     expect(codex).not.toContain("Used 1 tool");
+    // A subagent-local refusal reroute names the subagent reply rather than the whole turn,
+    // and stored replay renders identically.
+    const localStored: SessionEntry = {
+      id: "e-reroute", sessionId: "s", parentEntryId: null, sequence: 2, semanticSchemaVersion: 2,
+      kind: "model.rerouted",
+      payload: {
+        status: "completed", title: "Model rerouted",
+        text: "Claude retried a subagent's reply on claude-sonnet-5-5 after claude-opus-5-5 declined it (cyber safeguards).",
+        data: { fromModel: "claude-opus-5-5", toModel: "claude-sonnet-5-5", reason: "refusal", category: "cyber", scope: "local" },
+      },
+      providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now",
+    };
+    const replayed = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat", status: "idle" }} forestEntries={[localStored]} activeLeafId="e-reroute" onResolve={() => undefined} />);
+    expect(replayed).toContain("declined a subagent&#x27;s reply (cyber safeguards)");
+    expect(replayed).not.toContain("Used 1 tool");
   });
   it("draws a provider's own reconnect as a status line, not an error card", () => {
     const html = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat" }} events={[

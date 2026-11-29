@@ -451,22 +451,42 @@ export function formatTurnTime(at: number, now = Date.now()): string {
   return `${when.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
 }
 
+function isReroute(item: ConversationItem): boolean {
+  return text(item.data.fromModel) !== undefined || text(item.data.toModel) !== undefined;
+}
+
 /**
  * The model that ran each turn, keyed by turn.
  *
  * A model change sits at the end of the turn it followed, so a turn is run by
  * the model in effect when it opened. Turns before the first change ran the
  * model that change switched away from; with no change at all, every turn ran
- * the chat's current model.
+ * the chat's current model. A provider's mid-turn reroute credits the turn it
+ * answered to `toModel`, and updates subsequent turns only when session-scoped;
+ * a subagent-local reroute never alters the chat's model.
  */
 export function turnModels(items: readonly ConversationItem[], sessionModel?: string | null): Map<number, string> {
-  const changes = items.filter(item => item.type === "model-change");
-  let current = text(changes[0]?.data.previousModel) ?? (changes.length ? undefined : text(sessionModel));
+  const changes = items.filter(item => item.type === "model-change" && item.data.scope !== "local");
+  const first = changes[0];
+  let current = (first ? text(first.data.previousModel) ?? text(first.data.fromModel) : undefined)
+    ?? (changes.length ? undefined : text(sessionModel));
   const out = new Map<number, string>();
   for (const item of items) {
-    // A switch that names only a harness leaves the model unknown, not unchanged.
-    if (item.type === "model-change") current = text(item.data.model);
-    else if (!out.has(item.turn) && current) out.set(item.turn, current);
+    if (item.type === "model-change") {
+      if (item.data.scope === "local") continue;
+      if (isReroute(item)) {
+        const reroutedTo = text(item.data.toModel);
+        if (reroutedTo) {
+          out.set(item.turn, reroutedTo);
+          if (item.data.scope === "session") current = reroutedTo;
+        }
+        continue;
+      }
+      // A switch that names only a harness leaves the model unknown, not unchanged.
+      current = text(item.data.model);
+      continue;
+    }
+    if (!out.has(item.turn) && current) out.set(item.turn, current);
   }
   return out;
 }
@@ -474,7 +494,8 @@ export function turnModels(items: readonly ConversationItem[], sessionModel?: st
 /** Bookkeeping a turn carries past its last real row: never the place its end is drawn. */
 function isBookkeeping(item: ConversationItem): boolean {
   return item.type === "checkpoint" || item.type === "compaction" || item.type === "context-compacted"
-    || item.type === "branch-summary" || item.type === "model-change" || item.type === "raw" || item.data.staleBase === true;
+    || item.type === "branch-summary" || item.type === "model-change" || item.type === "raw"
+    || item.data.staleBase === true || (item.type === "error" && item.status === "retrying");
 }
 
 function entryTurn(entry: Rendered): number | undefined {

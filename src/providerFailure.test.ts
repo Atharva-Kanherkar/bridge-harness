@@ -33,6 +33,8 @@ describe("readProviderFailure", () => {
     expect(readProviderFailure({ failure: { ...cyber, learnMoreUrl: "https://evil.example/cyber" } })?.learnMoreUrl).toBeUndefined();
     expect(readProviderFailure({ failure: { ...cyber, learnMoreUrl: "javascript:alert(1)" } })?.learnMoreUrl).toBeUndefined();
     expect(readProviderFailure({ failure: cyber })?.learnMoreUrl).toBe("https://chatgpt.com/cyber");
+    // Only a safety block may keep a learn-more link.
+    expect(readProviderFailure({ failure: { category: "usage_limit", retryable: false, source: "typed", learnMoreUrl: "https://chatgpt.com/explore/pro" } })?.learnMoreUrl).toBeUndefined();
   });
 });
 
@@ -71,6 +73,11 @@ describe("describeFailure", () => {
       explanation: "This request triggered cyber-related safeguards. To learn about the Cyber Verification Program and apply for access, visit our help center: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude.",
       learnMoreUrl: "https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude" }, CLAUDE_CYBER);
     expect(linked.explanation).toBe("This request triggered cyber-related safeguards.");
+    // A newline-separated link line does not wipe out the explanation before it.
+    const multiline = describeFailure({ category: "safety_block", reason: "cyber", vendor: "anthropic", retryable: false, source: "typed",
+      explanation: "This request triggered cyber-related safeguards\nLearn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude",
+      learnMoreUrl: "https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude" }, CLAUDE_CYBER);
+    expect(multiline.explanation).toBe("This request triggered cyber-related safeguards");
     // Without a link on the card, the explanation stays whole.
     const unlinked = describeFailure({ category: "safety_block", reason: "misalignment", vendor: "openai", retryable: false, source: "typed",
       explanation: "The request asked for credentials outside the task. See https://evil.example/x." }, "x");
@@ -137,6 +144,17 @@ describe("foldRepeatedFailures", () => {
     // A synthetic message with no matching error is a real message.
     const notice = item("message", "/btw isn't available in this environment.", { role: "assistant", data: { model: "<synthetic>" } });
     expect(foldRepeatedFailures([notice])).toEqual([notice]);
+  });
+
+  it("keeps the stronger typed class when folding duplicate errors and drops out-of-order synthetics", () => {
+    const ask = item("message", "scan it", { role: "user" });
+    const weak = item("error", OPENAI_CYBER, { data: { failure: { category: "unknown", retryable: true, source: "text" } } });
+    const fake = item("message", OPENAI_CYBER, { role: "assistant", data: { model: "<synthetic>" } });
+    const strong = item("error", OPENAI_CYBER, { data: { failure: cyber } });
+    const trailingWeak = item("error", OPENAI_CYBER, { data: { failure: { category: "unknown", retryable: true, source: "text" } } });
+    const folded = foldRepeatedFailures([ask, weak, fake, strong, trailingWeak]);
+    expect(folded.map(row => row.key)).toEqual([ask.key, weak.key]);
+    expect(readProviderFailure(folded[1].data)).toMatchObject({ category: "safety_block", source: "typed" });
   });
 
   it("leaves retrying status rows alone", () => {

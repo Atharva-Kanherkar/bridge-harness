@@ -42,7 +42,7 @@ export function readProviderFailure(data: Record<string, unknown> | undefined): 
     code: text(raw.code),
     vendor: text(raw.vendor),
     explanation: text(raw.explanation),
-    learnMoreUrl: vendorUrl(raw.learnMoreUrl),
+    learnMoreUrl: category === "safety_block" ? vendorUrl(raw.learnMoreUrl) : undefined,
   };
 }
 
@@ -103,6 +103,12 @@ function sameText(left: string, right: string): boolean {
  * A user message ends the turn; nothing folds across it. A failure keeps its
  * class: when only the dropped twin carried one, the kept row takes it.
  */
+function failureRank(failure: ProviderFailure | null): number {
+  if (!failure) return 0;
+  const known = failure.category !== "unknown" ? 1 : 0;
+  return (failure.source === "typed" ? 3 : 1) + known;
+}
+
 export function foldRepeatedFailures(items: readonly ConversationItem[]): ConversationItem[] {
   const dropped = new Set<number>();
   const adopted = new Map<number, unknown>();
@@ -114,18 +120,22 @@ export function foldRepeatedFailures(items: readonly ConversationItem[]): Conver
       continue;
     }
     if (item.type !== "error" || item.status === "retrying" || item.status === "degraded") continue;
+    let matchedError: number | undefined;
     for (let earlier = turnStart; earlier < index; earlier += 1) {
       const candidate = items[earlier];
       if (dropped.has(earlier) || !sameText(candidate.text, item.text)) continue;
-      if (candidate.type === "error" && candidate.status !== "retrying" && candidate.status !== "degraded") {
-        dropped.add(index);
-        if (!readProviderFailure(candidate.data) && readProviderFailure(item.data)) {
-          adopted.set(earlier, dataField(item, "failure"));
-        }
-        break;
-      }
       if (candidate.type === "message" && candidate.role === "assistant" && dataField(candidate, "model") === "<synthetic>") {
         dropped.add(earlier);
+        continue;
+      }
+      if (matchedError === undefined && candidate.type === "error" && candidate.status !== "retrying" && candidate.status !== "degraded") {
+        matchedError = earlier;
+        dropped.add(index);
+        const current = readProviderFailure(adopted.has(earlier) ? { failure: adopted.get(earlier) } : candidate.data);
+        const incoming = readProviderFailure(item.data);
+        if (failureRank(incoming) > failureRank(current)) {
+          adopted.set(earlier, dataField(item, "failure"));
+        }
       }
     }
   }
