@@ -676,7 +676,7 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
         // one the person removed. Nothing to refresh with.
         None => Err(AuthError::Rejected),
     };
-    {
+    let signed_out = {
         let mut inner = core.account.lock();
         if inner.epoch != epoch || inner.pending.is_some() {
             return;
@@ -687,6 +687,7 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
                     eprintln!("bridge account: could not keep the refreshed session: {error}");
                     return;
                 }
+                false
             }
             Err(AuthError::Unreachable) => return,
             Err(AuthError::Rejected) => {
@@ -696,10 +697,18 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
                 keychain::delete().ok();
                 clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
                 core.notes.set_person(None);
+                true
             }
         }
+    };
+    if signed_out {
+        announce(core);
+    } else {
+        // The same person, with a fresh token. Clients may reread, but sync
+        // is not woken: a sync pass that asked for this refresh would
+        // otherwise wake itself straight away, and never back off.
+        core.events.publish(CoreEvent::AccountChanged);
     }
-    announce(core);
 }
 
 /// Refresh once, off the boot path. Startup never waits on WorkOS.

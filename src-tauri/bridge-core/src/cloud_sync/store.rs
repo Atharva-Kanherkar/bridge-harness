@@ -61,14 +61,16 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
             UNIQUE (owner_id, collection, record_id)
         );
         CREATE INDEX IF NOT EXISTS idx_sync_outbox_due ON sync_outbox(owner_id, status, next_attempt_at);
-        -- The last rev seen per record, for the next push's base_rev, and a
-        -- hash of the last synced state, so an echo is not pushed back.
+        -- The last rev seen per record, for the next push's base_rev; a
+        -- fingerprint of the last synced state (scope and payload) and its
+        -- schema version, so an echo is not pushed back.
         CREATE TABLE IF NOT EXISTS sync_record_revs (
             owner_id TEXT NOT NULL,
             collection TEXT NOT NULL,
             record_id TEXT NOT NULL,
             rev INTEGER NOT NULL,
             synced_hash TEXT,
+            synced_schema INTEGER,
             PRIMARY KEY (owner_id, collection, record_id)
         );",
     )?;
@@ -80,15 +82,18 @@ pub(crate) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// A hash of a record's state: its canonical JSON, or a tombstone. Keys are
-/// sorted first: this workspace keeps JSON objects in insertion order, and
-/// two devices may write the same record with its keys in another order.
-pub(crate) fn state_hash(payload: Option<&serde_json::Value>) -> String {
-    let text = payload.map_or_else(|| "\u{0}tombstone".to_owned(), |value| {
-        let mut out = String::new();
-        canonical(value, &mut out);
-        out
-    });
+/// A fingerprint of a record's state: its scope and its canonical JSON, or a
+/// tombstone. Keys are sorted first: this workspace keeps JSON objects in
+/// insertion order, and two devices may write the same record with its keys
+/// in another order. The scope is part of it, so a record that only moved
+/// scope still counts as changed.
+pub(crate) fn fingerprint(scope_key: &str, payload: Option<&serde_json::Value>) -> String {
+    let mut text = String::from(scope_key);
+    text.push('\u{0}');
+    match payload {
+        Some(value) => canonical(value, &mut text),
+        None => text.push_str("\u{0}tombstone"),
+    }
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
@@ -294,23 +299,38 @@ pub(crate) fn advance(db: &Connection, owner_id: &str, collection: &str, seq: u6
 pub(crate) struct RecordRev {
     pub rev: u64,
     pub synced_hash: Option<String>,
+    pub synced_schema: Option<u32>,
 }
 
 pub(crate) fn record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<RecordRev>, BridgeError> {
     Ok(db
         .query_row(
-            "SELECT rev, synced_hash FROM sync_record_revs WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+            "SELECT rev, synced_hash, synced_schema FROM sync_record_revs WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
             params![owner_id, collection, record_id],
-            |row| Ok(RecordRev { rev: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0), synced_hash: row.get(1)? }),
+            |row| {
+                Ok(RecordRev {
+                    rev: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                    synced_hash: row.get(1)?,
+                    synced_schema: row.get(2)?,
+                })
+            },
         )
         .optional()?)
 }
 
-pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str, rev: u64, hash: &str) -> Result<(), BridgeError> {
+/// What the cloud now has for a record: its rev, fingerprint and schema version.
+pub(crate) struct Synced<'a> {
+    pub rev: u64,
+    pub hash: &'a str,
+    pub schema: u32,
+}
+
+pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str, synced: &Synced<'_>) -> Result<(), BridgeError> {
     db.execute(
-        "INSERT INTO sync_record_revs(owner_id, collection, record_id, rev, synced_hash) VALUES(?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET rev = excluded.rev, synced_hash = excluded.synced_hash",
-        params![owner_id, collection, record_id, i64::try_from(rev).unwrap_or(i64::MAX), hash],
+        "INSERT INTO sync_record_revs(owner_id, collection, record_id, rev, synced_hash, synced_schema) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET
+            rev = excluded.rev, synced_hash = excluded.synced_hash, synced_schema = excluded.synced_schema",
+        params![owner_id, collection, record_id, i64::try_from(synced.rev).unwrap_or(i64::MAX), synced.hash, synced.schema],
     )?;
     Ok(())
 }
@@ -339,7 +359,7 @@ impl OutboxRow {
     }
 
     pub fn hash(&self) -> String {
-        state_hash(self.payload_value().as_ref())
+        fingerprint(&self.scope_key, self.payload_value().as_ref())
     }
 }
 

@@ -529,3 +529,19 @@ fn notes_records_the_signed_in_account_and_forgets_it_on_sign_out() {
     refresh_with(&core, &expired);
     assert_eq!(core.notes.person(), None);
 }
+
+#[test]
+fn a_refresh_that_keeps_the_person_does_not_wake_sync() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    core.sync.take_woken();
+    let (config, _seen) = fake_workos(|seen| if seen.path.starts_with("/user_management/authenticate") { (200, session_body(REFRESH_2)) } else { (302, serde_json::Value::Null) });
+    refresh_with(&core, &config);
+    assert!(access_token(&core).is_some());
+    assert!(!core.sync.take_woken(), "a fresh token for the same person is not news to sync");
+
+    let (expired, _seen) = fake_workos(|_| (400, serde_json::json!({ "error": "invalid_grant" })));
+    refresh_with(&core, &expired);
+    assert!(core.sync.take_woken(), "being signed out is");
+}

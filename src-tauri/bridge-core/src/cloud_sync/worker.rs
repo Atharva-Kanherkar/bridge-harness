@@ -34,7 +34,13 @@ pub struct SyncRuntime {
 
 #[derive(Default)]
 struct Signal {
+    /// Run a pass now: the account changed, a switch was turned on, or
+    /// "sync now".
     woken: bool,
+    /// A collection wrote something locally. Starts a pass too, unless the
+    /// last one ended in "sign in again": then only the person can fix it,
+    /// and another pass would just ask the cloud to refuse it again.
+    local_change: bool,
     syncing: bool,
     last: Option<Result<Outcome, PassError>>,
     failures: u32,
@@ -62,6 +68,12 @@ impl SyncRuntime {
         self.signal().passes
     }
 
+    /// Whether a wake is waiting, clearing it. Tests use it to see who wakes.
+    #[cfg(test)]
+    pub(crate) fn take_woken(&self) -> bool {
+        std::mem::take(&mut self.signal().woken)
+    }
+
     pub(crate) fn state(&self) -> WorkerState {
         let signal = self.signal();
         let last_error = match &signal.last {
@@ -75,7 +87,8 @@ impl SyncRuntime {
     fn wait(&self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         let mut signal = self.signal();
-        while !signal.woken {
+        let blocked = matches!(signal.last, Some(Err(PassError::SignInAgain)));
+        while !(signal.woken || (signal.local_change && !blocked)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -83,6 +96,7 @@ impl SyncRuntime {
             signal = self.wake.wait_timeout(signal, remaining).map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
         }
         signal.woken = false;
+        signal.local_change = false;
     }
 
     /// How long to sleep after the last pass.
@@ -118,9 +132,11 @@ pub fn wake(core: &BridgeCore) {
     core.sync.wake.notify_all();
 }
 
-/// A collection wrote something locally that may need to go up.
+/// A collection wrote something locally that may need to go up. Cheap and
+/// never blocks.
 pub fn notify_local_change(core: &BridgeCore) {
-    wake(core);
+    core.sync.signal().local_change = true;
+    core.sync.wake.notify_all();
 }
 
 /// The Bridge account as the token source.

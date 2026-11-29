@@ -17,6 +17,7 @@ pub struct Rec {
     pub payload: Value,
     pub deleted: bool,
     pub scope_key: String,
+    pub schema_version: u64,
 }
 
 struct FakeDevice {
@@ -34,6 +35,9 @@ pub struct State {
     records: HashMap<String, BTreeMap<(String, String), Rec>>,
     seq: HashMap<String, u64>,
     pub requests: Vec<String>,
+    /// Requests as they arrive, before any delay: a test can act while one
+    /// is in flight.
+    pub arrived: Vec<String>,
     /// Answer every request with this status.
     pub fail_with: Option<u16>,
     /// Apply pushes, then answer 500 as if the process died before the ack.
@@ -76,7 +80,11 @@ impl FakeCloud {
                     device: header("x-bridge-device"),
                     body: serde_json::from_str(&body).unwrap_or(Value::Null),
                 };
-                let delay = shared.lock().unwrap().delay;
+                let delay = {
+                    let mut state = shared.lock().unwrap();
+                    state.arrived.push(format!("{} {}", call.method, call.url));
+                    state.delay
+                };
                 std::thread::sleep(delay);
                 let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
                 request
@@ -128,6 +136,10 @@ impl FakeCloud {
 
     pub fn request_count(&self) -> usize {
         self.state.lock().unwrap().requests.len()
+    }
+
+    pub fn arrived_matching(&self, needle: &str) -> usize {
+        self.state.lock().unwrap().arrived.iter().filter(|line| line.contains(needle)).count()
     }
 
     pub fn requests_matching(&self, needle: &str) -> usize {
@@ -221,7 +233,7 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
                 .take(limit)
                 .map(|((collection, id), rec)| {
                     json!({
-                        "collection": collection, "id": id, "scope_key": rec.scope_key, "schema_version": 1,
+                        "collection": collection, "id": id, "scope_key": rec.scope_key, "schema_version": rec.schema_version,
                         "payload": if rec.deleted { Value::Null } else { rec.payload.clone() },
                         "rev": rec.rev, "seq": rec.seq, "deleted": rec.deleted,
                     })
@@ -266,6 +278,7 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
             payload: if deleted { Value::Null } else { change["payload"].clone() },
             deleted,
             scope_key: change["scope_key"].as_str().unwrap_or("account").to_owned(),
+            schema_version: change["schema_version"].as_u64().unwrap_or(1),
         };
         state.records.entry(owner.to_owned()).or_default().insert(key, rec.clone());
         results.push(json!({ "status": "applied", "collection": collection, "id": id, "rev": rec.rev, "seq": seq }));

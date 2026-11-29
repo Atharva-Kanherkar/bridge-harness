@@ -57,7 +57,7 @@ fn migration_114_creates_the_sync_tables_with_no_token_columns() {
         columns("sync_outbox"),
         ["id", "owner_id", "collection", "record_id", "scope_key", "schema_version", "base_rev", "payload", "deleted", "status", "last_error", "attempt_count", "next_attempt_at", "created_at"]
     );
-    assert_eq!(columns("sync_record_revs"), ["owner_id", "collection", "record_id", "rev", "synced_hash"]);
+    assert_eq!(columns("sync_record_revs"), ["owner_id", "collection", "record_id", "rev", "synced_hash", "synced_schema"]);
     for table in ["sync_device", "sync_collections", "sync_state", "sync_outbox", "sync_record_revs"] {
         assert!(columns(table).iter().all(|column| !column.contains("token") && !column.contains("secret")), "{table}");
     }
@@ -139,18 +139,20 @@ fn cursors_only_move_forward() {
 }
 
 #[test]
-fn the_state_hash_tells_a_tombstone_from_any_payload() {
+fn the_fingerprint_tells_a_tombstone_from_any_payload_and_one_scope_from_another() {
+    let state_hash = |payload: Option<&serde_json::Value>| store::fingerprint("account", payload);
     let payload = serde_json::json!({ "b": 2, "a": 1 });
-    assert_eq!(store::state_hash(Some(&payload)), store::state_hash(Some(&serde_json::json!({ "a": 1, "b": 2 }))));
-    assert_ne!(store::state_hash(Some(&payload)), store::state_hash(None));
-    assert_ne!(store::state_hash(Some(&serde_json::Value::Null)), store::state_hash(None));
+    assert_eq!(state_hash(Some(&payload)), state_hash(Some(&serde_json::json!({ "a": 1, "b": 2 }))));
+    assert_ne!(state_hash(Some(&payload)), state_hash(None));
+    assert_ne!(state_hash(Some(&serde_json::Value::Null)), state_hash(None));
+    assert_ne!(store::fingerprint("account", Some(&payload)), store::fingerprint("project:acme/api", Some(&payload)), "a scope move is a change");
     let nested = |inner: serde_json::Value| serde_json::json!({ "outer": inner, "list": [inner.clone()] });
     assert_eq!(
-        store::state_hash(Some(&nested(serde_json::json!({ "y": 1, "x": 2 })))),
-        store::state_hash(Some(&nested(serde_json::json!({ "x": 2, "y": 1 })))),
+        state_hash(Some(&nested(serde_json::json!({ "y": 1, "x": 2 })))),
+        state_hash(Some(&nested(serde_json::json!({ "x": 2, "y": 1 })))),
         "nested objects too"
     );
-    assert_ne!(store::state_hash(Some(&serde_json::json!(["a", "b"]))), store::state_hash(Some(&serde_json::json!(["b", "a"]))), "arrays keep their order");
+    assert_ne!(state_hash(Some(&serde_json::json!(["a", "b"]))), state_hash(Some(&serde_json::json!(["b", "a"]))), "arrays keep their order");
 }
 
 // ---------------------------------------------------------------- engine, against a fake cloud
@@ -173,6 +175,8 @@ const ITEMS: &str = "test_items";
 #[derive(Default)]
 struct TestItems {
     fail_on: Mutex<Option<String>>,
+    /// Schema 2 instead of 1, like a newer install of the same collection.
+    newer_schema: std::sync::atomic::AtomicBool,
 }
 
 fn next_seq(db: &rusqlite::Connection) -> i64 {
@@ -180,10 +184,14 @@ fn next_seq(db: &rusqlite::Connection) -> i64 {
 }
 
 fn write_item(db: &rusqlite::Connection, id: &str, payload: Option<&Value>) {
+    write_item_in(db, id, "account", payload);
+}
+
+fn write_item_in(db: &rusqlite::Connection, id: &str, scope_key: &str, payload: Option<&Value>) {
     db.execute(
-        "INSERT INTO test_sync_items(id, scope_key, payload, seq) VALUES(?1, 'account', ?2, ?3)
-         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, seq = excluded.seq",
-        rusqlite::params![id, payload.map(Value::to_string), next_seq(db)],
+        "INSERT INTO test_sync_items(id, scope_key, payload, seq) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET scope_key = excluded.scope_key, payload = excluded.payload, seq = excluded.seq",
+        rusqlite::params![id, scope_key, payload.map(Value::to_string), next_seq(db)],
     )
     .unwrap();
 }
@@ -194,7 +202,11 @@ impl Collection for TestItems {
     }
 
     fn schema_version(&self) -> u32 {
-        1
+        if self.newer_schema.load(Ordering::SeqCst) {
+            2
+        } else {
+            1
+        }
     }
 
     fn changes_since(&self, db: &rusqlite::Connection, watermark: Option<&str>) -> Result<LocalChanges, crate::BridgeError> {
@@ -221,7 +233,7 @@ impl Collection for TestItems {
         if self.fail_on.lock().unwrap().as_deref() == Some(record.record_id) {
             return Err(crate::BridgeError::Invalid("this test record cannot be applied".into()));
         }
-        write_item(tx, record.record_id, Some(record.payload));
+        write_item_in(tx, record.record_id, record.scope_key, Some(record.payload));
         Ok(())
     }
 
@@ -909,6 +921,125 @@ fn a_retired_core_runs_no_more_passes() {
     wake(&mac1.core);
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(mac1.core.sync.passes(), passes, "the worker stopped with its core");
+}
+
+// ---------------------------------------------------------------- review fixes
+
+/// Run one pass on another thread, so a test can act while a request is in flight.
+fn pass_in_background(mac: &Arc<Install>, cloud: &FakeCloud) -> std::thread::JoinHandle<Result<Outcome, PassError>> {
+    let mac = mac.clone();
+    let config = cloud.config.clone();
+    std::thread::spawn(move || engine::run(&mac.core, Some(&config), &mac.auth, &mac.collections(), chrono::Utc::now()))
+}
+
+#[test]
+fn an_edit_made_while_a_pull_is_in_flight_survives_and_goes_out() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Arc::new(Install::new(Some("ana"), "tok_mac1"));
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    synced(mac2.sync(&cloud));
+    mac2.put("theme", json!({ "value": "from mac2" }));
+    synced(mac2.sync(&cloud));
+
+    cloud.with(|state| state.delay = std::time::Duration::from_millis(500));
+    let pulls_before = cloud.arrived_matching("/records?");
+    let running = pass_in_background(&mac1, &cloud);
+    wait_until("mac1's pull is in flight", || cloud.arrived_matching("/records?") > pulls_before);
+    mac1.put("theme", json!({ "value": "edited during the pull" }));
+    synced(running.join().unwrap());
+    cloud.with(|state| state.delay = std::time::Duration::ZERO);
+
+    assert_eq!(mac1.items()["theme"], json!({ "value": "edited during the pull" }), "the pulled record did not overwrite it");
+    assert_eq!(cloud.records(&owner_of("ana"))["theme"].payload, json!({ "value": "edited during the pull" }), "and it went out");
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac2.items(), mac1.items());
+}
+
+#[test]
+fn a_collection_turned_off_mid_pass_gets_no_more_requests() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Arc::new(Install::new(Some("ana"), "tok_mac1"));
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    mac1.put("theme", json!({ "value": "light" }));
+
+    cloud.with(|state| state.delay = std::time::Duration::from_millis(500));
+    let pulls_before = cloud.arrived_matching("/records?");
+    let pushes_before = cloud.arrived_matching("records:push");
+    let running = pass_in_background(&mac1, &cloud);
+    wait_until("the pull is in flight", || cloud.arrived_matching("/records?") > pulls_before);
+    store::set_enabled(&mac1.core.db.lock().unwrap(), "ana", ITEMS, false).unwrap();
+    running.join().unwrap().ok();
+
+    assert_eq!(cloud.arrived_matching("records:push"), pushes_before, "no push after it was turned off");
+    assert_eq!(mac1.outbox(), vec![(owner_of("ana"), "theme".into(), "pending".into())], "the change is kept for when it is on again");
+}
+
+#[test]
+fn a_scope_only_move_is_pushed_and_an_older_schema_never_downgrades() {
+    let cloud = cloud_with(&[("ana", "tok_old")]);
+    cloud.sign_in("ana", "tok_new", "session_new");
+    let old = Install::new(Some("ana"), "tok_old");
+    old.put("rule", json!({ "text": "early returns" }));
+    synced(old.sync(&cloud));
+
+    // The same payload in another scope is a change.
+    write_item_in(&old.core.db.lock().unwrap(), "rule", "project:acme/api", Some(&json!({ "text": "early returns" })));
+    synced(old.sync(&cloud));
+    let record = cloud.records(&owner_of("ana"))["rule"].clone();
+    assert_eq!((record.scope_key.as_str(), record.rev), ("project:acme/api", 2));
+
+    // A newer install upgrades the record once.
+    let new = Install::new(Some("ana"), "tok_new");
+    new.items.newer_schema.store(true, Ordering::SeqCst);
+    synced(new.sync(&cloud));
+    let record = cloud.records(&owner_of("ana"))["rule"].clone();
+    assert_eq!((record.schema_version, record.rev), (2, 3), "the newer install wrote it as schema 2");
+
+    // The older install takes it and never writes it back down.
+    synced(old.sync(&cloud));
+    synced(old.sync(&cloud));
+    synced(new.sync(&cloud));
+    let record = cloud.records(&owner_of("ana"))["rule"].clone();
+    assert_eq!((record.schema_version, record.rev), (2, 3), "no ping-pong between versions");
+}
+
+#[test]
+fn a_locally_refused_change_publishes_a_sync_hint() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    register_collection(&mac1.core, mac1.items.clone()).unwrap();
+    let events = mac1.core.events.subscribe();
+    mac1.put("leaky", json!({ "note": format!("ghp_{}", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ") }));
+    synced(worker::run_once(&mac1.core, Some(&cloud.config), &mac1.auth));
+    assert!(mac1.collection_error("ana").is_some());
+    assert!(
+        events.reconciliation_events().iter().any(|event| matches!(event, crate::events::CoreEvent::SyncChanged)),
+        "a client is told to reread the status and finds the error"
+    );
+}
+
+#[test]
+fn after_sign_in_again_local_changes_do_not_start_passes() {
+    let cloud = cloud_with(&[]);
+    let mac1 = Install::new(Some("ana"), "tok_unknown_to_the_cloud");
+    mac1.start_worker(&cloud);
+    wake(&mac1.core);
+    wait_until("the first pass ran", || mac1.core.sync.passes() >= 1);
+    assert_eq!(mac1.core.sync.state().last_error.as_deref(), Some(PassError::SignInAgain.message().as_str()));
+    let requests = cloud.request_count();
+    for _ in 0..3 {
+        mac1.put("theme", json!({ "value": "dark" }));
+        notify_local_change(&mac1.core);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(mac1.core.sync.passes(), 1, "local changes wait for the person to sign in again");
+    assert_eq!(cloud.request_count(), requests);
+    wake(&mac1.core);
+    wait_until("an account change or sync now still runs a pass", || mac1.core.sync.passes() >= 2);
 }
 
 /// Against the real staging API, so it is not part of the normal run:
