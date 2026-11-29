@@ -691,7 +691,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: 64 };
         let steps = ProtocolVersion { major: 1, minor: 65 };
         assert_eq!(PROTOCOL_VERSION, steps);
-        assert!(!steps.accepts(before), "a 1.57 client would save every step's servers and files away");
+        assert!(!steps.accepts(before), "a 1.64 client would save every step's servers and files away");
         assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 56 }));
         assert!(!before.accepts(steps), "a 1.65 client's steps would be refused by a 1.64 daemon");
         assert!(steps.accepts(steps));
@@ -764,7 +764,6 @@ mod tests {
     fn a_1_63_client_pairs_with_a_daemon_that_has_accounts() {
         let before = ProtocolVersion { major: 1, minor: 63 };
         let accounts = ProtocolVersion { major: 1, minor: 64 };
-        assert_eq!(PROTOCOL_VERSION, accounts);
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));
