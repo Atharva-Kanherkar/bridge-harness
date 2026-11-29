@@ -4700,6 +4700,7 @@ export interface WorkflowRun {
   sessionId?: string | null;
   startedAt?: string | null;
   status: WorkflowRunStatus;
+  steps?: WorkflowRunStep[];
   summary?: string | null;
   tokens?: number | null;
   triggerKind: WorkflowTriggerKind;
@@ -4708,6 +4709,20 @@ export interface WorkflowRun {
 }
 
 export type WorkflowRunStatus = "queued" | "waiting_quota" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled" | "unverified" | "skipped";
+
+export interface WorkflowRunStep {
+  costMicrousd?: number | null;
+  failureCode?: string | null;
+  finishedAt?: string | null;
+  harness: HarnessId;
+  index: number;
+  model: string;
+  sessionId: string;
+  startedAt: string;
+  status: WorkflowRunStatus;
+  summary?: string | null;
+  tokens?: number | null;
+}
 
 export interface WorkflowServerOption {
   connected?: boolean | null;
@@ -4723,9 +4738,11 @@ export interface WorkflowSettings {
 
 export interface WorkflowStep {
   effort?: string | null;
+  files?: WorkflowFiles | null;
   harness: HarnessId;
   instructions: string;
   model: string;
+  servers?: string[] | null;
 }
 
 export interface WorkflowSummary {

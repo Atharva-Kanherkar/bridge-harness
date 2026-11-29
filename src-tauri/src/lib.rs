@@ -3883,9 +3883,15 @@ fn select_host(
         let handle = reveal_handle.clone();
         let _ = reveal_handle.run_on_main_thread(move || {
             if let Some(window) = handle.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+                if let Err(error) = window.show() {
+                    eprintln!("bridge: could not show the main window ({error})");
+                }
+                if let Err(error) = window.unminimize() {
+                    eprintln!("bridge: could not unminimize the main window ({error})");
+                }
+                if let Err(error) = window.set_focus() {
+                    eprintln!("bridge: could not set focus the main window ({error})");
+                }
             }
         });
     });
@@ -4517,9 +4523,15 @@ pub fn run() -> i32 {
                 return;
             }
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+                if let Err(error) = window.show() {
+                    eprintln!("bridge: could not show the main window ({error})");
+                }
+                if let Err(error) = window.unminimize() {
+                    eprintln!("bridge: could not unminimize the main window ({error})");
+                }
+                if let Err(error) = window.set_focus() {
+                    eprintln!("bridge: could not set focus the main window ({error})");
+                }
             }
             if let Some(launch) = launch {
                 deliver_launch(app, launch);
@@ -4557,8 +4569,12 @@ pub fn run() -> i32 {
             } else { Ok(false) };
             if !matches!(native_menu, Ok(true)) {
                 if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
-                let _ = meter_tray::build_panel(app);
-                let _ = meter_tray::build(app);
+                if let Err(error) = meter_tray::build_panel(app) {
+                    eprintln!("bridge: could not create the usage panel ({error})");
+                }
+                if let Err(error) = meter_tray::build(app) {
+                    eprintln!("bridge: could not create the usage tray ({error})");
+                }
             }
             if let Err(error) = result {
                 let message = format!("Bridge could not start: {error}");
