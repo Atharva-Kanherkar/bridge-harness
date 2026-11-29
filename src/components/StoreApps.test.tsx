@@ -96,6 +96,55 @@ describe("the Store's Apps tab", () => {
 
 describe("My apps", () => {
   const mine = () => [...host.querySelectorAll('[aria-label="My apps"] h3')].map(node => node.textContent);
+  const alert = () => host.querySelector('[role="alert"]');
+  const text = (label: string) => [...host.querySelectorAll("button")].find(node => node.textContent === label) as HTMLButtonElement | undefined;
+
+  it("shows a skeleton while loading, never \"No apps yet\"", async () => {
+    vi.spyOn(bridgeApi, "listApps").mockReturnValue(new Promise(() => undefined));
+    await act(async () => root.render(<MarketplaceScreen />));
+    expect(host.querySelector('[aria-label="Loading your apps"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("No apps yet");
+  });
+
+  it("a failed catalogue shows an error with Retry, and Retry loads the list", async () => {
+    const list = vi.spyOn(bridgeApi, "listApps").mockRejectedValue(new Error("Bridge daemon is unreachable"));
+    await render(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    expect(alert()?.textContent).toContain("Couldn't load your apps");
+    expect(alert()?.textContent).toContain("Bridge's background service isn't responding.");
+    expect(host.textContent, "a failure never reads as an empty list").not.toContain("No apps yet");
+    expect(host.textContent).toContain("Your apps show here once the list loads.");
+    list.mockRestore();
+    await click(text("Retry")!);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(alert()).toBeNull();
+    expect(mine()).toEqual(["Slack DM"]);
+  });
+
+  it("a failed reread keeps the list and says so", async () => {
+    const list = vi.spyOn(bridgeApi, "listApps");
+    await render(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    list.mockRejectedValueOnce(new Error("database is locked"));
+    await act(async () => { await loadApps(); });
+    expect(alert()?.textContent).toContain("Couldn't refresh your apps");
+    expect(alert()?.textContent).toContain("Showing the last list.");
+    expect(mine()).toEqual(["Slack DM"]);
+  });
+
+  it("an unreadable app is listed as unreadable and can be deleted after confirming", async () => {
+    const listed = await bridgeApi.listApps();
+    vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...listed, unreadablePersonal: [{ id: "qa-broken", version: 3 }] });
+    const remove = vi.spyOn(bridgeApi, "deletePersonalApp").mockResolvedValue({ apps: [] });
+    await render(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    expect(mine(), "the readable app is still listed").toContain("Slack DM");
+    const row = host.querySelector('[data-personal-app-unreadable="qa-broken"]')!;
+    expect(row.textContent).toContain("Unreadable");
+    expect(row.textContent).toContain("stored version 3");
+    await click(button("Delete qa-broken"));
+    expect(remove).not.toHaveBeenCalled();
+    const confirm = [...host.querySelectorAll('[aria-label="Delete qa-broken?"] button')].find(node => node.textContent === "Delete") as HTMLButtonElement;
+    await click(confirm);
+    expect(remove).toHaveBeenCalledWith("qa-broken");
+  });
 
   it("lists the person's apps with their connection, and opens one in its pane", async () => {
     const onOpenApp = vi.fn();
