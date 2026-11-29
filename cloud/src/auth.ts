@@ -27,10 +27,13 @@ const REFETCH_COOLDOWN_MS = 30 * 1000;
 const FETCH_TIMEOUT_MS = 5_000;
 const BEARER = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 const MAX_SUBJECT_CHARS = 255;
+const SESSION_ID = /^[A-Za-z0-9_]{1,128}$/;
 
 export interface Caller {
   /** The WorkOS user id: the token's `sub`. */
   personId: string;
+  /** The WorkOS session: the token's `sid`. Device revocation ends it here. */
+  sessionId: string;
   clientId: string;
 }
 
@@ -155,13 +158,14 @@ export async function verifyCaller(
     const { payload } = await jwtVerify(token, createLocalJWKSet(keys.jwks), {
       algorithms: ["RS256"],
       issuer: keys.issuer,
-      requiredClaims: ["exp", "sub"],
+      requiredClaims: ["exp", "sub", "sid"],
       currentDate: new Date(now),
     });
-    const sub = payload.sub;
+    const { sub, sid } = payload;
     if (payload.client_id !== clientId) return null;
     if (typeof sub !== "string" || sub.length === 0 || sub.length > MAX_SUBJECT_CHARS) return null;
-    return { personId: sub, clientId };
+    if (typeof sid !== "string" || !SESSION_ID.test(sid)) return null;
+    return { personId: sub, sessionId: sid, clientId };
   } catch (error) {
     if (error instanceof errors.JOSEError) return null;
     throw error;

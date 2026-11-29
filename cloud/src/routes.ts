@@ -88,9 +88,18 @@ async function getMe(ctx: Context): Promise<Response> {
 async function postDevice(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const input = parseDeviceInput(await readJson(ctx.request));
+  // A device registers itself. The header check already refused an id that is
+  // revoked or someone else's, so this closes the way around it.
+  if (input.id !== ctx.deviceId) throw badRequest("body.id: must match X-Bridge-Device");
   const { DB } = ctx.env;
   await ensurePerson(DB, ctx.caller.personId, iso(ctx.now));
-  const outcome = await registerDevice(DB, ctx.caller.personId, input, iso(ctx.now));
+  const outcome = await registerDevice(
+    DB,
+    ctx.caller.personId,
+    ctx.caller.sessionId,
+    input,
+    iso(ctx.now),
+  );
   switch (outcome.kind) {
     case "created":
       return json(201, { device: deviceView(outcome.device) });

@@ -38,6 +38,11 @@ on every request. The token's `client_id` must be in `WORKOS_CLIENT_IDS`
 in the future. No `aud` check: AuthKit tokens carry none by default. The person
 is `sub`.
 
+Each device records the WorkOS session (`sid`) that last used it. Revoking a
+device ends that session for this API: any token from it gets 401, whatever
+device id it sends. A device registers only itself (`body.id` must equal
+`X-Bridge-Device`).
+
 `GET /v1/me` accepts optional display hints in `X-Bridge-Profile`:
 base64url JSON with `email`, `name` and `avatar_url`. They are shown, never
 used for access.

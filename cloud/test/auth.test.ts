@@ -111,9 +111,11 @@ describe("token verification", () => {
     await expectRefused(null, `bearer ${token}`);
   });
 
-  it("refuses a token without sub or without exp", async () => {
+  it("refuses a token without sub, sid or exp, or with a malformed sid", async () => {
     await expectRefused(await mintToken({ key, sub: null }));
     await expectRefused(await mintToken({ key, sub: "user_no_exp", expiresIn: null }));
+    await expectRefused(await mintToken({ key, sub: "user_no_sid", sid: null }));
+    await expectRefused(await mintToken({ key, sub: "user_bad_sid", sid: "session/../x" }));
   });
 
   it("refuses an HS256 token even when signed with a published key's bytes", async () => {

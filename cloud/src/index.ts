@@ -1,5 +1,5 @@
 import { parseAllowlist, verifyCaller } from "./auth";
-import { getDevice, touchDevice } from "./directory";
+import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logRequest } from "./log";
@@ -35,6 +35,7 @@ async function handle(request: Request, env: Env, route: Route, params: string[]
     now,
   );
   if (!caller) throw unauthorized();
+  if (await sessionRevoked(env.DB, caller.sessionId)) throw unauthorized();
 
   const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
   const device = await getDevice(env.DB, deviceId);
@@ -44,7 +45,7 @@ async function handle(request: Request, env: Env, route: Route, params: string[]
   if (route.device === "registered" && !device) {
     throw new HttpError(403, "device_not_registered");
   }
-  if (device) await touchDevice(env.DB, device, now);
+  if (device) await touchDevice(env.DB, device, caller.sessionId, now);
 
   const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now };
   return route.handle(ctx);

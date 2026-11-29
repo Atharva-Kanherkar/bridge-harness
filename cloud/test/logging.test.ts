@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { call, callJson, change, CLIENT_ID, FakeWorkOS, makeKey, mintToken, pull, push, signIn } from "./helpers";
+import {
+  call,
+  callJson,
+  change,
+  CLIENT_ID,
+  defaultSession,
+  FakeWorkOS,
+  makeKey,
+  mintToken,
+  pull,
+  push,
+  signIn,
+} from "./helpers";
 
 const EMAIL = "log-probe@example.com";
 const NAME = "Probe Person";
@@ -61,6 +73,7 @@ describe("logs", () => {
       PAYLOAD_MARKER,
       RECORD_ID,
       SUB,
+      defaultSession(SUB),
       DEVICE,
       who.ownerId,
       profile,

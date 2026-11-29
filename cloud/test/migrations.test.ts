@@ -17,7 +17,7 @@ const CONTRACT: Record<string, string[]> = {
     "deleted_at",
   ],
   memberships: ["owner_id", "person_id", "role", "source", "created_at"],
-  devices: ["id", "person_id", "name", "platform", "last_seen_at", "revoked_at"],
+  devices: ["id", "person_id", "name", "platform", "session_id", "last_seen_at", "revoked_at"],
   audit_events: [
     "id",
     "org_id",

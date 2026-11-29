@@ -46,16 +46,19 @@ const NOW = "2026-11-29T00:00:00.000Z";
 const NOT_FOUND = { status: 404, body: { error: "not_found" } };
 const randomOwnerId = () => `own_${crypto.randomUUID().replace(/-/g, "")}`;
 
+/** The same person on a second Mac: its own device id and its own WorkOS session. */
 async function secondDevice(who: SignedIn): Promise<SignedIn> {
   const other = device();
+  const sub = (await callJson<MeBody>("/v1/me", { token: who.token, device: who.device })).body.person.id;
+  const token = await mintToken({ key, sub, sid: `session_${other}` });
   const response = await call("/v1/devices", {
     method: "POST",
-    token: who.token,
+    token,
     device: other,
     body: { id: other, name: "Second Mac", platform: "macos" },
   });
   expect(response.status).toBe(201);
-  return { ...who, device: other };
+  return { ...who, token, device: other };
 }
 
 function base64Url(text: string): string {
@@ -220,18 +223,15 @@ describe("devices", () => {
   it("refuses a device id bound to another person, on register and as a header", async () => {
     const ana = await signIn(key, person(), device());
     const benToken = await mintToken({ key, sub: person() });
-    const benDevice = device();
+    const unauthorized = { status: 401, body: { error: "unauthorized" } };
     const register = await callJson("/v1/devices", {
       method: "POST",
       token: benToken,
-      device: benDevice,
+      device: ana.device,
       body: { id: ana.device, name: "Mine now", platform: "macos" },
     });
-    expect(register).toEqual({ status: 409, body: { error: "device_taken" } });
-    expect(await callJson("/v1/me", { token: benToken, device: ana.device })).toEqual({
-      status: 401,
-      body: { error: "unauthorized" },
-    });
+    expect(register).toEqual(unauthorized);
+    expect(await callJson("/v1/me", { token: benToken, device: ana.device })).toEqual(unauthorized);
     const row = await env.DB.prepare("SELECT name FROM devices WHERE id = ?1").bind(ana.device).first();
     expect(row).toEqual({ name: "Test Mac" });
   });
@@ -262,15 +262,15 @@ describe("devices", () => {
       }),
     ).toEqual(unauthorized);
 
-    // From a device that still works, re-registering the revoked id is refused.
+    // Even a session that still works cannot bring the revoked id back.
     expect(
       await callJson("/v1/devices", {
         method: "POST",
         token: other.token,
-        device: other.device,
+        device: who.device,
         body: { id: who.device, name: "Back", platform: "macos" },
       }),
-    ).toEqual({ status: 409, body: { error: "device_revoked" } });
+    ).toEqual(unauthorized);
 
     // Revoking twice is fine and keeps the first timestamp.
     const again = await callJson<{ device: { revoked_at: string } }>(`/v1/devices/${who.device}`, {
@@ -289,6 +289,60 @@ describe("devices", () => {
     // Its records are untouched.
     const records = await pull(other);
     expect(records.body.records.map((r) => r.id)).toEqual(["before_revoke"]);
+  });
+
+  it("ends the revoked device's session: a new device id with the same token gets 401", async () => {
+    const who = await signIn(key, person(), device());
+    const other = await secondDevice(who);
+    const revoked = await call(`/v1/devices/${who.device}`, {
+      method: "DELETE",
+      token: other.token,
+      device: other.device,
+    });
+    expect(revoked.status).toBe(200);
+
+    const fresh = device();
+    const unauthorized = { status: 401, body: { error: "unauthorized" } };
+    expect(await callJson("/v1/me", { token: who.token, device: fresh })).toEqual(unauthorized);
+    expect(
+      await callJson("/v1/devices", {
+        method: "POST",
+        token: who.token,
+        device: fresh,
+        body: { id: fresh, name: "New id", platform: "macos" },
+      }),
+    ).toEqual(unauthorized);
+    expect(await pull({ ...who, device: fresh })).toEqual(unauthorized);
+    expect(await count("devices", "id = ?1", fresh)).toBe(0);
+    // The other Mac's session is untouched.
+    expect((await pull(other)).status).toBe(200);
+  });
+
+  it("keeps a device working when it signs back in, and revocation follows the new session", async () => {
+    const sub = person();
+    const id = device();
+    const first = await signIn(key, sub, id, "session_first_sign_in");
+    const again = await mintToken({ key, sub, sid: "session_second_sign_in" });
+    expect((await call("/v1/me", { token: again, device: id })).status).toBe(200);
+    const row = await env.DB.prepare("SELECT session_id FROM devices WHERE id = ?1").bind(id).first();
+    expect(row).toEqual({ session_id: "session_second_sign_in" });
+    expect((await pull({ ...first, token: again })).status).toBe(200);
+
+    expect((await call(`/v1/devices/${id}`, { method: "DELETE", token: again, device: id })).status).toBe(200);
+    expect((await call("/v1/me", { token: again, device: device() })).status).toBe(401);
+  });
+
+  it("registers only the calling device", async () => {
+    const token = await mintToken({ key, sub: person() });
+    const header = device();
+    const response = await callJson("/v1/devices", {
+      method: "POST",
+      token,
+      device: header,
+      body: { id: device(), name: "Someone else", platform: "macos" },
+    });
+    expect(response.status).toBe(400);
+    expect(await count("devices", "id = ?1", header)).toBe(0);
   });
 
   it("cannot revoke someone else's device", async () => {

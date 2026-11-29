@@ -72,12 +72,19 @@ export interface TokenOptions {
   expiresIn?: number | null;
   key: SigningKey;
   kid?: string;
+  /** The WorkOS session. Defaults to one per person; null omits `sid`. */
+  sid?: string | null;
 }
+
+/** One session per person unless a test asks for another. */
+export const defaultSession = (sub: string) => `session_${sub.replace(/[^A-Za-z0-9_]/g, "_")}`;
 
 export async function mintToken(options: TokenOptions): Promise<string> {
   const clientId = options.clientId ?? CLIENT_ID;
   const now = Math.floor(Date.now() / 1000);
-  const claims: Record<string, unknown> = { client_id: clientId, sid: "session_test" };
+  const sid = options.sid === undefined ? defaultSession(options.sub ?? "user_test_default") : options.sid;
+  const claims: Record<string, unknown> = { client_id: clientId };
+  if (sid !== null) claims.sid = sid;
   const jwt = new SignJWT(claims)
     .setProtectedHeader({ alg: "RS256", kid: options.kid ?? options.key.kid, typ: "JWT" })
     .setIssuer(options.issuer ?? issuerFor(clientId))
@@ -130,8 +137,13 @@ export interface SignedIn {
 }
 
 /** Sign a person in on one device: `/me`, then register the device. */
-export async function signIn(key: SigningKey, sub: string, device: string): Promise<SignedIn> {
-  const token = await mintToken({ key, sub });
+export async function signIn(
+  key: SigningKey,
+  sub: string,
+  device: string,
+  sid?: string,
+): Promise<SignedIn> {
+  const token = await mintToken({ key, sub, sid });
   const me = await callJson<MeBody>("/v1/me", { token, device });
   if (me.status !== 200) throw new Error(`/me answered ${me.status}`);
   const personal = me.body.owners.find((owner) => owner.kind === "person");

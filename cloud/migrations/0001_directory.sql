@@ -75,16 +75,21 @@ CREATE TABLE memberships (
 
 CREATE INDEX memberships_person ON memberships (person_id);
 
+-- session_id is the WorkOS session (the token's sid) that last used the
+-- device. Revoking a device ends that session here: a token from it is refused
+-- whatever device id it sends next.
 CREATE TABLE devices (
   id TEXT PRIMARY KEY,
   person_id TEXT NOT NULL REFERENCES persons (id),
   name TEXT NOT NULL,
   platform TEXT NOT NULL,
+  session_id TEXT NOT NULL,
   last_seen_at TEXT,
   revoked_at TEXT
 );
 
 CREATE INDEX devices_person ON devices (person_id);
+CREATE INDEX devices_session ON devices (session_id);
 
 CREATE TABLE audit_events (
   id TEXT PRIMARY KEY,

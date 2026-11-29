@@ -28,11 +28,13 @@ export interface Device {
   person_id: string;
   name: string;
   platform: string;
+  session_id: string;
   last_seen_at: string | null;
   revoked_at: string | null;
 }
 
-export type DeviceView = Omit<Device, "person_id">;
+/** A device as the API shows it: no owner id, no session id. */
+export type DeviceView = Omit<Device, "person_id" | "session_id">;
 
 /** How often `last_seen_at` is refreshed at most. */
 const LAST_SEEN_INTERVAL_MS = 5 * 60 * 1000;
@@ -176,11 +178,24 @@ export async function markOwnerDeleted(db: D1Database, ownerId: string, now: str
 
 // ---------------------------------------------------------------- devices
 
-const DEVICE_COLUMNS = "id, person_id, name, platform, last_seen_at, revoked_at";
+const DEVICE_COLUMNS = "id, person_id, name, platform, session_id, last_seen_at, revoked_at";
 
 export function deviceView(device: Device): DeviceView {
-  const { person_id: _personId, ...view } = device;
+  const { person_id: _personId, session_id: _sessionId, ...view } = device;
   return view;
+}
+
+/**
+ * True when the WorkOS session last used by a revoked device is calling. The
+ * device id is the client's to choose; the session is not, so a revoked
+ * laptop cannot come back under a new id with the same sign-in.
+ */
+export async function sessionRevoked(db: D1Database, sessionId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS hit FROM devices WHERE session_id = ?1 AND revoked_at IS NOT NULL LIMIT 1")
+    .bind(sessionId)
+    .first<{ hit: number }>();
+  return row !== null;
 }
 
 export async function getDevice(db: D1Database, deviceId: string): Promise<Device | null> {
@@ -206,15 +221,17 @@ export type RegisterOutcome =
 export async function registerDevice(
   db: D1Database,
   personId: string,
+  sessionId: string,
   input: { id: string; name: string; platform: string },
   now: string,
 ): Promise<RegisterOutcome> {
   const inserted = await db
     .prepare(
-      `INSERT INTO devices (id, person_id, name, platform, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5)
+      `INSERT INTO devices (id, person_id, name, platform, session_id, last_seen_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (id) DO NOTHING`,
     )
-    .bind(input.id, personId, input.name, input.platform, now)
+    .bind(input.id, personId, input.name, input.platform, sessionId, now)
     .run();
   if (inserted.meta.changes === 1) {
     const device = await getDevice(db, input.id);
@@ -225,10 +242,10 @@ export async function registerDevice(
   if (existing.revoked_at !== null) return { kind: "revoked" };
   await db
     .prepare(
-      `UPDATE devices SET name = ?3, platform = ?4, last_seen_at = ?5
+      `UPDATE devices SET name = ?3, platform = ?4, session_id = ?5, last_seen_at = ?6
        WHERE id = ?1 AND person_id = ?2 AND revoked_at IS NULL`,
     )
-    .bind(input.id, personId, input.name, input.platform, now)
+    .bind(input.id, personId, input.name, input.platform, sessionId, now)
     .run();
   const device = await getDevice(db, input.id);
   if (!device || device.revoked_at !== null) return { kind: "revoked" };
@@ -252,15 +269,22 @@ export async function revokeDevice(
     .first<Device>();
 }
 
-/** Refresh `last_seen_at` when it is older than the interval. */
-export async function touchDevice(db: D1Database, device: Device, nowMs: number): Promise<void> {
+/**
+ * Refresh `last_seen_at` when it is older than the interval, and record the
+ * session when the device is used under a new one (signed out and back in),
+ * so revoking the device ends the session it actually holds.
+ */
+export async function touchDevice(
+  db: D1Database,
+  device: Device,
+  sessionId: string,
+  nowMs: number,
+): Promise<void> {
   const threshold = new Date(nowMs - LAST_SEEN_INTERVAL_MS).toISOString();
-  if (device.last_seen_at !== null && device.last_seen_at >= threshold) return;
+  const fresh = device.last_seen_at !== null && device.last_seen_at >= threshold;
+  if (fresh && device.session_id === sessionId) return;
   await db
-    .prepare(
-      `UPDATE devices SET last_seen_at = ?2
-       WHERE id = ?1 AND revoked_at IS NULL AND (last_seen_at IS NULL OR last_seen_at < ?3)`,
-    )
-    .bind(device.id, new Date(nowMs).toISOString(), threshold)
+    .prepare("UPDATE devices SET last_seen_at = ?2, session_id = ?3 WHERE id = ?1 AND revoked_at IS NULL")
+    .bind(device.id, new Date(nowMs).toISOString(), sessionId)
     .run();
 }
