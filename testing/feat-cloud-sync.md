@@ -19,8 +19,10 @@ knowing what a record means. Real collections are C3; the UI is C4.
 
 ### Local store (migration 113)
 
-- `sync_device(id, name, created_at)`: one row, made on first use, id
-  `dev_` + 32 hex characters.
+- `sync_device(person_id, id, name, created_at)`: one row per person who
+  syncs on this install, made on first use, id `dev_` + 32 hex characters.
+  The cloud binds a device id to one person and answers 401 to anyone else
+  using it, so a second person on the same Mac needs their own.
 - `sync_collections(person_id, collection, enabled, last_synced_at,
   last_error, updated_at)`: the person's own switch per collection. Off unless
   set. A different person on the same install starts with everything off.
@@ -73,8 +75,11 @@ knowing what a record means. Real collections are C3; the UI is C4.
    then retry once with the latest rev; stale again → backoff. `refused` →
    row parked with the reason, never retried. Network error or 5xx → rows back
    off with `attempt_count` and `next_attempt_at`.
-8. A 401 refreshes once and retries the call once; a second 401 ends the pass
-   with "sign in again".
+8. A 401 refreshes once and retries the call once. A second 401 on `/me`
+   tries `/me` once more under a new device id: if that answers, the old id
+   was revoked (the person has since signed in again, or the cloud would still
+   refuse the session), so this person's device row is replaced and sync
+   continues as a new device. Otherwise the pass ends with "sign in again".
 9. If the signed-in person changes during a pass, the pass stops before its
    next write.
 10. Owners not in this person's `/me` are never pushed or pulled, and their
@@ -135,6 +140,8 @@ requests):
 - `status_is_unavailable_with_a_reason_when_signed_out_or_without_an_address`
 - `a_slow_server_never_blocks_status_or_run_now`
 - `the_device_registers_itself_and_a_revoked_device_stops_sync`
+- `a_revoked_device_comes_back_as_a_new_device_after_a_new_sign_in`
+- `two_people_on_one_install_get_their_own_device_ids`
 - `backoff_grows_with_jitter_and_is_capped`
 
 `bridge_account`:
