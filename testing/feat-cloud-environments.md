@@ -46,8 +46,11 @@ people.
 - `workflow_dispatch` with an `environment` choice (`staging`, `production`)
   deploys the chosen one. Production is refused unless the run is on
   `refs/heads/main`.
-- The job uses the GitHub environment of the same name. `production` in
-  GitHub requires the maintainer's approval and allows `main` only.
+- The job uses the GitHub environment `cloud-<env>` (`cloud-staging`,
+  `cloud-production`). The prefix keeps them apart from the `Production` and
+  `Preview` environments the Vercel integration already uses; GitHub matches
+  environment names case-insensitively. `cloud-production` requires the
+  maintainer's approval and allows `main` only.
 - Steps, in order: sparse checkout of `cloud/`, Node 22, `npm ci`, lint,
   typecheck, tests, `wrangler d1 migrations apply DB --env <env> --remote`,
   `wrangler deploy --env <env>`, smoke check against that environment's
@@ -60,12 +63,13 @@ people.
 
 ### GitHub settings
 
-- Environments `staging` and `production` exist. `production` has a required
-  reviewer (the maintainer) and a deployment branch policy of `main` only.
-  `staging` allows `main` only.
+- Environments `cloud-staging` and `cloud-production` exist.
+  `cloud-production` has a required reviewer (the maintainer) and a deployment
+  branch policy of `main` only. `cloud-staging` allows `main` only. Vercel's
+  `Production` and `Preview` environments are untouched.
 - Repository variable `CLOUDFLARE_ACCOUNT_ID` is set.
-- `CLOUDFLARE_API_TOKEN` is set by the maintainer in both environments; this
-  PR does not set or read it.
+- `CLOUDFLARE_API_TOKEN` is set by the maintainer in both `cloud-*`
+  environments; this PR does not set or read it.
 
 ### Live
 
@@ -130,7 +134,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://bridge-cloud-staging.<account>.
 # not served: workers.dev is off
 cd cloud && npx wrangler d1 migrations list DB --env staging --remote
 # 0001_directory.sql applied
-gh api repos/Atharva-Kanherkar/bridge-harness/environments/production --jq '.protection_rules[].type'
+gh api repos/Atharva-Kanherkar/bridge-harness/environments/cloud-production --jq '.protection_rules[].type'
 # required_reviewers, branch_policy
 ```
 
