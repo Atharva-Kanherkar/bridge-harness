@@ -167,6 +167,8 @@ jobs:
           # Public OAuth client id for Bridge sign-in, compiled into the app.
           # A repository variable, not a secret: no WorkOS key belongs here.
           BRIDGE_WORKOS_CLIENT_ID: ${{ vars.BRIDGE_WORKOS_CLIENT_ID }}
+          # Bridge Cloud for people: release builds sync with production.
+          BRIDGE_CLOUD_URL: https://bridge-cloud.agentclash.dev
         run: sh scripts/release-dmg.sh
 
       - name: Remove temporary signing credentials
