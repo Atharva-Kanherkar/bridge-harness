@@ -52,7 +52,26 @@ impl Hlc {
     pub fn now(&mut self) -> String {
         self.tick(chrono::Utc::now().timestamp_millis())
     }
+
+    /// Take in a stamp another device wrote, so this device's next stamp
+    /// sorts after it. A stamp more than [`MAX_AHEAD_MILLIS`] ahead of the
+    /// wall clock is not followed: one device with a wrong clock must not
+    /// drag every other one into the future.
+    pub fn observe(&mut self, stamp: &str, wall_millis: i64) {
+        let Some((millis, counter)) = parse(stamp) else { return };
+        if millis > wall_millis + MAX_AHEAD_MILLIS {
+            return;
+        }
+        if (millis, counter) > (self.last_millis, self.counter) {
+            self.last_millis = millis;
+            self.counter = counter;
+        }
+    }
 }
+
+/// How far ahead of this device's wall clock a remote stamp may be and still
+/// move the clock.
+pub const MAX_AHEAD_MILLIS: i64 = 60_000;
 
 fn parse(stamp: &str) -> Option<(i64, u32)> {
     let mut parts = stamp.splitn(3, '-');
@@ -88,5 +107,22 @@ mod tests {
         let mut resumed = Hlc::resume("dev1", Some(&d));
         let e = resumed.tick(500);
         assert!(d < e, "a resumed clock must not reuse {d}: got {e}");
+    }
+
+    #[test]
+    fn hlc_observes_a_remote_stamp() {
+        let mut clock = Hlc::new("dev1");
+        clock.tick(1_000);
+        // Another device wrote at 5000; this one's wall clock still says 1000.
+        let remote = "0000000005000-000003-dev2";
+        clock.observe(remote, 4_990);
+        let next = clock.tick(1_001);
+        assert!(remote < next.as_str(), "{next} should sort after {remote}");
+        // An older stamp changes nothing.
+        clock.observe("0000000000500-000000-dev2", 4_990);
+        assert!(next < clock.tick(1_002));
+        // A stamp far in the future is not followed.
+        clock.observe("0009999999999-000000-dev2", 6_000);
+        assert!(clock.tick(6_000).starts_with("0000000006000-"));
     }
 }

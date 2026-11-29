@@ -466,13 +466,16 @@ fn option_group(kind: PropertyType, group: &Option<String>) -> Result<Option<Str
 }
 
 pub struct NotesService {
-    db: Mutex<Connection>,
-    clock: Mutex<Hlc>,
-    device: String,
-    space: String,
+    pub(super) db: Mutex<Connection>,
+    pub(super) clock: Mutex<Hlc>,
+    pub(super) device: String,
+    pub(super) space: String,
+    /// The Bridge account signed in on this install, stamped on every change
+    /// it makes. `None` signed out. See [`NotesService::set_person`].
+    person: Mutex<Option<String>>,
     root: Mutex<PathBuf>,
     project_exists: ProjectCheck,
-    listener: Mutex<Option<ChangeListener>>,
+    pub(super) listener: Mutex<Option<ChangeListener>>,
     progress_listener: Mutex<Option<ProgressListener>>,
     uploads: assets::Uploads,
     /// Held for a whole file import, so two importers (the poll and a list)
@@ -506,6 +509,7 @@ impl NotesService {
             db: Mutex::new(connection),
             device,
             space,
+            person: Mutex::new(None),
             root: Mutex::new(root),
             project_exists,
             listener: Mutex::new(None),
@@ -603,12 +607,12 @@ impl NotesService {
             let Some(first) = first else { return Ok(NoteHistory { versions: Vec::new() }) };
             let (page, _) = doc::load_page(db, id, Some(first - 1))?;
             let mut body = page.body();
-            let mut statement = db.prepare("SELECT seq, hlc, actor, update_bytes FROM page_updates WHERE page_id=?1 AND seq>=?2 ORDER BY seq")?;
-            let rows = statement.query_map(params![id, first], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?)))?;
+            let mut statement = db.prepare("SELECT seq, hlc, actor, update_bytes, scope FROM page_updates WHERE page_id=?1 AND seq>=?2 ORDER BY seq")?;
+            let rows = statement.query_map(params![id, first], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, String>(4)?)))?;
             let mut versions = Vec::new();
             for row in rows {
-                let (seq, hlc, actor, bytes) = row?;
-                page.apply(&bytes)?;
+                let (seq, hlc, actor, bytes, scope) = row?;
+                page.apply_scoped(doc::Scope::parse(&scope), &bytes)?;
                 let next = page.body();
                 let (added, removed) = changed_chars(&body, &next);
                 versions.push(NoteVersion { seq, actor, at: hlc_time(&hlc), body_changed: next != body, added, removed, title: page.props().title });
@@ -644,6 +648,17 @@ impl NotesService {
 
     pub fn space(&self) -> &str {
         &self.space
+    }
+
+    /// Say who is signed in to Bridge on this install (their account's user
+    /// id), or `None` when nobody is. Every change made from now on records
+    /// it, whoever the actor is: a person typing, an agent, a model pass.
+    pub fn set_person(&self, person: Option<String>) {
+        *self.person.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = person.filter(|id| !id.trim().is_empty());
+    }
+
+    pub fn person(&self) -> Option<String> {
+        self.person.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     pub fn set_listener(&self, listener: ChangeListener) {
@@ -1663,12 +1678,15 @@ impl NotesService {
         };
         for page in &pages {
             let (live, seq) = doc::load_page(&transaction, page, None)?;
+            // Bridge's own bookkeeping rows are not anyone's last edit: the
+            // newest row by a person, an agent or another install is.
             let (actor, hlc): (String, String) = transaction.query_row(
-                "SELECT actor, hlc FROM page_updates WHERE page_id=?1 ORDER BY seq DESC LIMIT 1",
-                params![page],
+                "SELECT actor, hlc FROM page_updates WHERE page_id=?1 ORDER BY actor=?2, seq DESC LIMIT 1",
+                params![page, SYSTEM],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            upsert_index(&transaction, page, &live, seq, &actor, &stamp_time(&hlc), &self.space, false)?;
+            let space = doc::page_space(&transaction, page)?.unwrap_or_else(|| self.space.clone());
+            upsert_index(&transaction, page, &live, seq, &actor, &stamp_time(&hlc), &space, false)?;
             if let Some((_, path, hash, projected)) = paths.iter().find(|(id, _, _, _)| id == page) {
                 transaction.execute("UPDATE pages SET path=?2, content_hash=?3, projected_seq=?4 WHERE id=?1", params![page, path, hash, projected])?;
             } else if let Some((path, hash)) = files.get(page) {
@@ -1755,16 +1773,32 @@ impl NotesService {
             let db = self.db.lock().unwrap();
             let transaction = db.unchecked_transaction()?;
             let (live, current_seq) = doc::load_page(&transaction, page_id, None)?;
-            let update = change(&transaction, &live, current_seq)?;
-            let (seq, changed) = match update {
-                Some(bytes) => {
+            let shared = change(&transaction, &live, current_seq)?;
+            // A change to the project or the chat links is logged as its own
+            // local row, so the shared rows stay free of this install's ids.
+            let local = live.take_local();
+            let (seq, changed) = if shared.is_none() && local.is_none() {
+                (current_seq, false)
+            } else {
+                // A page keeps the space of its first row. A new page is in
+                // the space its creator named, this install's own by default.
+                let space = match doc::page_space(&transaction, page_id)? {
+                    Some(space) => space,
+                    None => live.props().space_id.unwrap_or_else(|| self.space.clone()),
+                };
+                let person = self.person();
+                let mut seq = current_seq;
+                for (scope, bytes) in [(doc::Scope::Shared, shared), (doc::Scope::Local, local)] {
+                    let Some(bytes) = bytes else { continue };
                     let hlc = self.clock.lock().unwrap().now();
-                    let seq = doc::append_update(&transaction, page_id, &bytes, actor, &hlc, &self.device)?;
+                    seq = doc::append_update(
+                        &transaction,
+                        &doc::NewUpdate { page_id, bytes: &bytes, scope, space: &space, actor, hlc: &hlc, device: &self.device, person: person.as_deref() },
+                    )?;
                     doc::maybe_snapshot(&transaction, page_id, seq, &live)?;
-                    upsert_index(&transaction, page_id, &live, seq, actor, &now(), &self.space, true)?;
-                    (seq, true)
                 }
-                None => (current_seq, false),
+                upsert_index(&transaction, page_id, &live, seq, actor, &now(), &space, true)?;
+                (seq, true)
             };
             transaction.commit()?;
             let note = db.query_row(&format!("SELECT {NOTE_COLUMNS} FROM pages WHERE id=?1"), params![page_id], note_from_row)?;
@@ -1887,6 +1921,11 @@ impl NotesService {
         Ok(())
     }
 
+    /// Held while a space is dropped, so no mirror writes a file back.
+    pub(super) fn projection_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.projection_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Exclusive right to import outside file edits; see `projector::import_changes`.
     pub(crate) fn import_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.import_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1946,11 +1985,15 @@ pub(crate) fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
 }
 
 /// `resolve` is false during a rebuild, which resolves each space once at the end.
+///
+/// `space` is the page's space as its log rows give it. The `spaceId` property
+/// is not consulted: a page written on another install names that install's
+/// space, which this one does not have.
 #[allow(clippy::too_many_arguments)]
-fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: i64, actor: &str, updated_at: &str, default_space: &str, resolve: bool) -> Result<(), BridgeError> {
+pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: i64, actor: &str, updated_at: &str, space: &str, resolve: bool) -> Result<(), BridgeError> {
     let props = live.props();
     let body = live.body();
-    let space = props.space_id.clone().unwrap_or_else(|| default_space.to_owned());
+    let space = space.to_owned();
     let system = props.created_by.as_deref() == Some(SYSTEM) && props.kind.as_deref() == Some("database");
     let created_at = props.created_at.clone().unwrap_or_else(|| updated_at.to_owned());
     db.execute(
@@ -2054,12 +2097,12 @@ fn read_structured(db: &Connection, page_id: &str, current_hash: &str) -> Result
     }))
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// The wall time a clock stamp was taken at.
-fn stamp_time(stamp: &str) -> String {
+pub(super) fn stamp_time(stamp: &str) -> String {
     let millis = stamp.split('-').next().and_then(|millis| millis.parse::<i64>().ok()).unwrap_or(0);
     Utc.timestamp_millis_opt(millis).single().unwrap_or_else(Utc::now).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }

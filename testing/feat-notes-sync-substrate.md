@@ -45,7 +45,7 @@ The parts of multiplayer and cloud Notes that need no server: a page's change lo
 - `project_and_chat_ids_stay_out_of_the_shared_document`: after create, link and unlink, no shared row's document holds either key; the note reads them back; a rebuild restores them.
 - `a_second_install_takes_the_first_ones_changes`: export from A, apply on B: same title, body, tags, parent and state, listed on B, mirrored to a file, announced once per page; B's project and chat links for the page stay B's.
 - `a_change_delivered_twice_is_stored_once`: applied 1 then 0, log length unchanged, `seq` unchanged.
-- `changes_apply_in_any_order_and_converge`: both installs edit the same page offline (body at both ends, title on one, tags on the other), swap in both orders across two fresh pairs: identical body, title and tags on all four.
+- `changes_apply_in_any_order_and_converge`: both installs edit the same page offline (body on both, title on one, tags on the other) and swap: identical body, title and tags. A third install is handed every change newest first, one at a time, and ends the same, file included.
 - `a_delete_and_an_edit_converge`, `a_database_row_converges`: tombstone wins on both; a row's cells and its database's schema match and the values index answers the same query.
 - `export_pages_through_the_cursor`: `limit`, `next_after`, `has_more`, `authored_here`; local rows and the system database never appear.
 - `remote_changes_are_refused_when_they_do_not_fit`: bad id, bad bytes, unknown space, wrong space, system database; nothing written.
@@ -58,7 +58,10 @@ The parts of multiplayer and cloud Notes that need no server: a page's change lo
 - `v5_migrates_to_v6_and_moves_local_links`: a v5 store with a page that has a project, two chat links and a mirrored file: after opening, the note reads the same project and links, its shared document has neither key, `updated_at` and `last_actor` are unchanged, `projected_seq` equals `seq`, every row has `update_id`, `space_id` and an increasing `n`, and a second open changes nothing.
 
 `notes/doc.rs`:
-- `local_properties_replay_from_their_own_rows`, `a_snapshot_keeps_local_properties`.
+- `local_properties_replay_from_their_own_rows`, `a_snapshot_keeps_local_properties`, `a_change_that_arrives_before_the_one_it_builds_on_waits_for_it`.
+
+`bridge_account/tests.rs`:
+- `notes_records_the_signed_in_account_and_forgets_it_on_sign_out`.
 
 `notes/ids.rs`:
 - `hlc_observes_a_remote_stamp`.
@@ -72,7 +75,7 @@ The parts of multiplayer and cloud Notes that need no server: a page's change lo
 - The full `bun run test` runs in CI.
 
 ## E2E Tests
-- None: no surface changes. The migration is exercised on a copy of a real `notes.db`, with page count, link count and file hashes compared before and after.
+- None: no surface changes. The migration is exercised on a copy of a real `notes.db` by the ignored test `a_copy_of_a_real_store_migrates_without_changing_what_it_shows`, which compares every page's project, chat links, author, time, body hash and file hash before and after.
 
 ## Manual / cURL Tests
 - `sqlite3 notes.db "SELECT scope, COUNT(*) FROM page_updates GROUP BY scope"` after the migration shows `local` rows for pages that had a project or a chat link.

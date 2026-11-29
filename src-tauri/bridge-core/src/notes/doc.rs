@@ -6,6 +6,12 @@
 //! rebuilt by replaying that log from the newest snapshot at or before the
 //! wanted sequence.
 //!
+//! A page is two documents. The shared one is what another install or another
+//! person receives. The local one holds what only this install can resolve:
+//! the project and the chats a page is linked to ([`LOCAL_KEYS`]). Both are
+//! logged in `page_updates`, told apart by [`Scope`], and only shared rows
+//! ever leave the device.
+//!
 //! A person's save carries the full text and the `seq` the editor started
 //! from. [`merge_save`] replays the page to that `seq`, applies the text
 //! difference there as a fresh client, and returns that update; applied to the
@@ -42,8 +48,46 @@ pub const RETIRED: &str = "retired";
 pub const VALUES: &str = "values";
 /// The one entry of `Y.Map("database")`.
 pub const SCOPE: &str = "scope";
+/// The one map of the local document.
+pub const LOCAL: &str = "local";
+/// Properties that name things only this install has. They are written to the
+/// local document and never to the shared one.
+pub const LOCAL_KEYS: [&str; 2] = [key::WORKSPACE, key::SESSIONS];
 /// Updates between snapshots of one page.
 pub const SNAPSHOT_EVERY: i64 = 500;
+
+/// Which of a page's two documents a logged change belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Part of the page everyone with the page sees.
+    Shared,
+    /// This install's own links. Never exported.
+    Local,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Local => "local",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        if raw == "local" {
+            Self::Local
+        } else {
+            Self::Shared
+        }
+    }
+}
+
+/// A change's identity on every install: a hash of its bytes. The same change
+/// delivered twice has the same id, and applying it twice changes nothing.
+pub fn update_id(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+}
 
 /// A page's properties as the doc holds them. Everything the index needs to
 /// rebuild a page lives here, so `pages` can be reconstructed from the log.
@@ -103,6 +147,12 @@ impl PropsPatch {
     pub fn list(self, key: &'static str, values: &[String]) -> Self {
         let encoded = (!values.is_empty()).then(|| serde_json::to_string(values).unwrap_or_else(|_| "[]".into()));
         self.maybe(key, encoded)
+    }
+
+    /// The patch as its shared part and its local part.
+    fn split(&self) -> (Self, Self) {
+        let (local, shared) = self.0.iter().cloned().partition(|(name, _)| LOCAL_KEYS.contains(name));
+        (Self(shared), Self(local))
     }
 }
 
@@ -358,6 +408,11 @@ fn json_string(value: &impl Serialize) -> String {
 
 pub struct PageDoc {
     doc: Doc,
+    /// This install's links for the page. See [`LOCAL_KEYS`].
+    local: Doc,
+    /// The local change made since the last [`PageDoc::take_local`], for the
+    /// write path to log beside the shared one.
+    pending_local: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 fn yrs_error(error: impl std::fmt::Display) -> BridgeError {
@@ -366,7 +421,7 @@ fn yrs_error(error: impl std::fmt::Display) -> BridgeError {
 
 impl Default for PageDoc {
     fn default() -> Self {
-        Self { doc: Doc::new() }
+        Self { doc: Doc::new(), local: Doc::new(), pending_local: std::sync::Mutex::new(None) }
     }
 }
 
@@ -387,9 +442,71 @@ impl PageDoc {
         Ok(page)
     }
 
+    /// Apply a change to the shared document.
     pub fn apply(&self, update: &[u8]) -> Result<(), BridgeError> {
+        self.apply_scoped(Scope::Shared, update)
+    }
+
+    /// Apply a logged change to the document its row names.
+    pub fn apply_scoped(&self, scope: Scope, update: &[u8]) -> Result<(), BridgeError> {
         let update = Update::decode_v1(update).map_err(yrs_error)?;
-        self.doc.transact_mut().apply_update(update).map_err(yrs_error)
+        let target = match scope {
+            Scope::Shared => &self.doc,
+            Scope::Local => &self.local,
+        };
+        target.transact_mut().apply_update(update).map_err(yrs_error)
+    }
+
+    /// The local change made by the edits since the last call, if any.
+    pub fn take_local(&self) -> Option<Vec<u8>> {
+        self.pending_local.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    /// Change local properties and hold the update for [`Self::take_local`].
+    fn change_local(&self, patch: &PropsPatch) -> Result<(), BridgeError> {
+        if patch.0.is_empty() {
+            return Ok(());
+        }
+        let map = self.local.get_or_insert_map(LOCAL);
+        let bytes = {
+            let mut txn = self.local.transact_mut();
+            apply_props(&mut txn, &map, patch);
+            txn.encode_update_v1()
+        };
+        let Some(bytes) = self.some_update(bytes)? else { return Ok(()) };
+        let mut pending = self.pending_local.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *pending = Some(match pending.take() {
+            Some(earlier) => yrs::merge_updates_v1([earlier.as_slice(), bytes.as_slice()]).map_err(yrs_error)?,
+            None => bytes,
+        });
+        Ok(())
+    }
+
+    /// Project and chat links an older build wrote to the shared document:
+    /// the raw `workspaceId` and `sessionIds` values still there.
+    pub fn legacy_local(&self) -> Vec<(&'static str, String)> {
+        let map = self.doc.get_or_insert_map(PROPS);
+        let txn = self.doc.transact();
+        LOCAL_KEYS
+            .into_iter()
+            .filter_map(|name| match map.get(&txn, name) {
+                Some(Out::Any(Any::String(value))) => Some((name, value.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Move those links to the local document and take them out of the shared
+    /// one. Returns the shared update; the local one waits in
+    /// [`Self::take_local`]. `None` when the shared document holds neither.
+    pub fn move_legacy_local(&self) -> Result<Option<Vec<u8>>, BridgeError> {
+        let legacy = self.legacy_local();
+        if legacy.is_empty() {
+            return Ok(None);
+        }
+        self.change_local(&PropsPatch(legacy.iter().map(|(name, value)| (*name, Some(value.clone()))).collect()))?;
+        let scrub = PropsPatch(legacy.iter().map(|(name, _)| (*name, None)).collect());
+        self.change(|txn, _, map| apply_props(txn, map, &scrub))
     }
 
     pub fn body(&self) -> String {
@@ -406,16 +523,25 @@ impl PageDoc {
             _ => None,
         };
         let list = |name: &str| string(name).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        // The project and chat links are read from the local document alone:
+        // a shared document that names them (an older build's, or another
+        // install's) says nothing about this one.
+        let local_map = self.local.get_or_insert_map(LOCAL);
+        let local_txn = self.local.transact();
+        let local = |name: &str| match local_map.get(&local_txn, name) {
+            Some(Out::Any(Any::String(value))) => Some(value.to_string()),
+            _ => None,
+        };
         Props {
             space_id: string(key::SPACE),
             title: string(key::TITLE),
             kind: string(key::KIND),
             tags: list(key::TAGS),
-            workspace_id: string(key::WORKSPACE),
+            workspace_id: local(key::WORKSPACE),
             state: string(key::STATE),
             parent_id: string(key::PARENT),
             source_id: string(key::SOURCE),
-            session_ids: list(key::SESSIONS),
+            session_ids: local(key::SESSIONS).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
             source_excerpt: string(key::EXCERPT),
             created_by: string(key::CREATED_BY),
             created_at: string(key::CREATED_AT),
@@ -423,9 +549,14 @@ impl PageDoc {
         }
     }
 
-    /// The whole document as one update, for a snapshot.
+    /// The whole shared document as one update, for a snapshot.
     pub fn encode_state(&self) -> Vec<u8> {
         self.doc.transact().encode_state_as_update_v1(&StateVector::default())
+    }
+
+    /// The whole local document as one update, for a snapshot.
+    pub fn encode_local_state(&self) -> Vec<u8> {
+        self.local.transact().encode_state_as_update_v1(&StateVector::default())
     }
 
     /// Run one transaction and return its update, or `None` if it changed nothing.
@@ -462,7 +593,12 @@ impl PageDoc {
     }
 
     /// Change the body (when `body` is given) and properties in one transaction.
+    ///
+    /// Only the shared update is returned. Local properties in `patch` change
+    /// the local document, and that update waits in [`Self::take_local`].
     pub fn edit(&self, body: Option<&str>, patch: &PropsPatch) -> Result<Option<Vec<u8>>, BridgeError> {
+        let (patch, local) = patch.split();
+        self.change_local(&local)?;
         let current = body.map(|_| self.body());
         self.change(|txn, text, map| {
             if let (Some(next), Some(current)) = (body, current.as_deref()) {
@@ -470,7 +606,7 @@ impl PageDoc {
                     apply_text_diff(txn, text, current, next);
                 }
             }
-            apply_props(txn, map, patch);
+            apply_props(txn, map, &patch);
         })
     }
 
@@ -538,6 +674,9 @@ impl PageDoc {
     /// Change the body, properties and records in one transaction, for a page
     /// created as a database with its seeded views.
     pub fn edit_page(&self, body: Option<&str>, patch: &PropsPatch, records: &RecordsPatch) -> Result<Option<Vec<u8>>, BridgeError> {
+        let (patch, local) = patch.split();
+        let patch = &patch;
+        self.change_local(&local)?;
         let text = self.doc.get_or_insert_text(BODY);
         let props = self.doc.get_or_insert_map(PROPS);
         let maps = self.record_maps(records);
@@ -669,49 +808,88 @@ fn apply_text_diff(txn: &mut TransactionMut, text: &yrs::TextRef, old: &str, new
 #[derive(Debug, Clone)]
 pub struct LoggedUpdate {
     pub seq: i64,
+    pub scope: Scope,
     pub bytes: Vec<u8>,
 }
 
-/// Append one update for `page_id` and return its sequence number.
-pub fn append_update(
-    db: &Connection,
-    page_id: &str,
-    bytes: &[u8],
-    actor: &str,
-    hlc: &str,
-    device: &str,
-) -> Result<i64, BridgeError> {
+/// A change about to be logged.
+#[derive(Debug, Clone, Copy)]
+pub struct NewUpdate<'a> {
+    pub page_id: &'a str,
+    pub bytes: &'a [u8],
+    pub scope: Scope,
+    /// The space the page belongs to. The same on every row of a page.
+    pub space: &'a str,
+    pub actor: &'a str,
+    pub hlc: &'a str,
+    pub device: &'a str,
+    /// The Bridge account signed in where the change was made, if any.
+    pub person: Option<&'a str>,
+}
+
+/// Append one update for its page and return its sequence number.
+pub fn append_update(db: &Connection, update: &NewUpdate<'_>) -> Result<i64, BridgeError> {
     let seq: i64 = db.query_row(
         "SELECT COALESCE(MAX(seq), 0) + 1 FROM page_updates WHERE page_id=?1",
-        params![page_id],
+        params![update.page_id],
         |row| row.get(0),
     )?;
     db.execute(
-        "INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![page_id, seq, hlc, actor, device, bytes],
+        "INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes, scope, space_id, update_id, person_id)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![
+            update.page_id,
+            seq,
+            update.hlc,
+            update.actor,
+            update.device,
+            update.bytes,
+            update.scope.as_str(),
+            update.space,
+            update_id(update.bytes),
+            update.person
+        ],
     )?;
     Ok(seq)
+}
+
+/// The space a page's log rows put it in, or `None` for a page with no rows.
+pub fn page_space(db: &Connection, page_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row("SELECT space_id FROM page_updates WHERE page_id=?1 ORDER BY seq LIMIT 1", params![page_id], |row| row.get(0))
+        .optional()?)
 }
 
 /// Rebuild a page as of `upto` (inclusive; `None` = the latest).
 pub fn load_page(db: &Connection, page_id: &str, upto: Option<i64>) -> Result<(PageDoc, i64), BridgeError> {
     let limit = upto.unwrap_or(i64::MAX);
-    let snapshot: Option<(i64, Vec<u8>)> = db
+    let snapshot: Option<(i64, Vec<u8>, Option<Vec<u8>>)> = db
         .query_row(
-            "SELECT seq, state FROM page_snapshots WHERE page_id=?1 AND seq<=?2 ORDER BY seq DESC LIMIT 1",
+            "SELECT seq, state, local_state FROM page_snapshots WHERE page_id=?1 AND seq<=?2 ORDER BY seq DESC LIMIT 1",
             params![page_id, limit],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let from = snapshot.as_ref().map(|(seq, _)| *seq).unwrap_or(0);
+    let from = snapshot.as_ref().map(|(seq, _, _)| *seq).unwrap_or(0);
     let mut statement = db.prepare(
-        "SELECT seq, update_bytes FROM page_updates WHERE page_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq",
+        "SELECT seq, scope, update_bytes FROM page_updates WHERE page_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq",
     )?;
     let updates: Vec<LoggedUpdate> = statement
-        .query_map(params![page_id, from, limit], |row| Ok(LoggedUpdate { seq: row.get(0)?, bytes: row.get(1)? }))?
+        .query_map(params![page_id, from, limit], |row| {
+            Ok(LoggedUpdate { seq: row.get(0)?, scope: Scope::parse(&row.get::<_, String>(1)?), bytes: row.get(2)? })
+        })?
         .collect::<Result<_, _>>()?;
     let last = updates.last().map(|update| update.seq).unwrap_or(from);
-    let page = PageDoc::load(snapshot.as_ref().map(|(_, state)| state.as_slice()), updates.iter().map(|update| update.bytes.as_slice()))?;
+    let page = PageDoc::new();
+    if let Some((_, state, local)) = &snapshot {
+        page.apply_scoped(Scope::Shared, state)?;
+        if let Some(local) = local {
+            page.apply_scoped(Scope::Local, local)?;
+        }
+    }
+    for update in &updates {
+        page.apply_scoped(update.scope, &update.bytes)?;
+    }
     Ok((page, last))
 }
 
@@ -721,8 +899,8 @@ pub fn maybe_snapshot(db: &Connection, page_id: &str, seq: i64, page: &PageDoc) 
         return Ok(false);
     }
     db.execute(
-        "INSERT OR REPLACE INTO page_snapshots(page_id, seq, state) VALUES(?1,?2,?3)",
-        params![page_id, seq, page.encode_state()],
+        "INSERT OR REPLACE INTO page_snapshots(page_id, seq, state, local_state) VALUES(?1,?2,?3,?4)",
+        params![page_id, seq, page.encode_state(), page.encode_local_state()],
     )?;
     Ok(true)
 }
@@ -746,7 +924,71 @@ mod tests {
     }
 
     fn log(db: &Connection, page: &str, bytes: Option<Vec<u8>>) -> i64 {
-        append_update(db, page, &bytes.expect("a change"), "person", "0000000000001-000000-dev", "dev").unwrap()
+        let bytes = bytes.expect("a change");
+        append_update(db, &NewUpdate { page_id: page, bytes: &bytes, scope: Scope::Shared, space: "space", actor: "person", hlc: "0000000000001-000000-dev", device: "dev", person: None }).unwrap()
+    }
+
+    #[test]
+    fn local_properties_replay_from_their_own_rows() {
+        let (_dir, db) = db();
+        let page = PageDoc::new();
+        let patch = PropsPatch::default().set(key::TITLE, "Launch").set(key::WORKSPACE, "ws-1").list(key::SESSIONS, &["chat-1".into()]);
+        let shared = page.set_props(&patch).unwrap().expect("the title is shared");
+        let local = page.take_local().expect("the project and the chat are local");
+        assert!(page.take_local().is_none(), "a local change is handed over once");
+        // The shared update names neither; the local one names both.
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(!text(&shared).contains("ws-1") && !text(&shared).contains("chat-1"));
+        assert!(text(&local).contains("ws-1") && text(&local).contains("chat-1"));
+        log(&db, "p1", Some(shared));
+        append_update(&db, &NewUpdate { page_id: "p1", bytes: &local, scope: Scope::Local, space: "space", actor: "person", hlc: "0000000000002-000000-dev", device: "dev", person: None }).unwrap();
+        let (replayed, seq) = load_page(&db, "p1", None).unwrap();
+        assert_eq!((seq, replayed.props().workspace_id.as_deref(), replayed.props().session_ids.len()), (2, Some("ws-1"), 1));
+        assert!(replayed.legacy_local().is_empty());
+        // Before the local row, the page had no project.
+        assert_eq!(load_page(&db, "p1", Some(1)).unwrap().0.props().workspace_id, None);
+        // A local-only patch makes no shared update at all.
+        assert!(replayed.set_props(&PropsPatch::default().clear(key::WORKSPACE)).unwrap().is_none());
+        assert!(replayed.take_local().is_some());
+        assert_eq!(page_space(&db, "p1").unwrap().as_deref(), Some("space"));
+        assert_eq!(page_space(&db, "nobody").unwrap(), None);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_local_properties() {
+        let (_dir, db) = db();
+        let page = PageDoc::new();
+        page.set_props(&PropsPatch::default().set(key::WORKSPACE, "ws-1")).unwrap();
+        let local = page.take_local().unwrap();
+        append_update(&db, &NewUpdate { page_id: "p1", bytes: &local, scope: Scope::Local, space: "space", actor: "person", hlc: "0000000000001-000000-dev", device: "dev", person: None }).unwrap();
+        let mut seq = 1;
+        while seq < SNAPSHOT_EVERY {
+            seq = log(&db, "p1", page.insert_body(page.body().len(), "x").unwrap());
+        }
+        assert!(maybe_snapshot(&db, "p1", seq, &page).unwrap());
+        // Replay starts at the snapshot, so the rows before it are not read.
+        db.execute("UPDATE page_updates SET update_bytes=x'00' WHERE page_id='p1' AND seq<?1", params![seq]).unwrap();
+        let (replayed, last) = load_page(&db, "p1", None).unwrap();
+        assert_eq!((last, replayed.props().workspace_id.as_deref(), replayed.body().len()), (SNAPSHOT_EVERY, Some("ws-1"), (SNAPSHOT_EVERY - 1) as usize));
+    }
+
+    #[test]
+    fn a_change_that_arrives_before_the_one_it_builds_on_waits_for_it() {
+        let author = PageDoc::new();
+        let first = author.set_body("ship").unwrap().unwrap();
+        let second = author.insert_body(4, " it").unwrap().unwrap();
+        let late = PageDoc::new();
+        late.apply(&second).unwrap();
+        assert_eq!(late.body(), "");
+        // A snapshot taken while it waits still carries it.
+        let resumed = PageDoc::new();
+        resumed.apply(&late.encode_state()).unwrap();
+        resumed.apply(&first).unwrap();
+        late.apply(&first).unwrap();
+        assert_eq!((late.body().as_str(), resumed.body().as_str()), ("ship it", "ship it"));
+        assert_eq!(update_id(&first), update_id(&first.clone()));
+        assert_ne!(update_id(&first), update_id(&second));
+        assert_eq!(update_id(&first).len(), 32);
     }
 
     #[test]

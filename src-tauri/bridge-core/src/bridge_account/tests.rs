@@ -465,3 +465,28 @@ fn account_tokens_do_not_survive_redaction() {
         assert!(!sanitized.contains(access), "{sanitized}");
     }
 }
+
+#[test]
+fn notes_records_the_signed_in_account_and_forgets_it_on_sign_out() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    assert_eq!(core.notes.person(), None, "nobody is signed in on a fresh install");
+    signed_in(&core);
+    let (config, seen) = fake_workos(|seen| if seen.path.starts_with("/user_management/authenticate") { (200, session_body(REFRESH_2)) } else { (302, serde_json::Value::Null) });
+    refresh_with(&core, &config);
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(core.notes.person().as_deref(), Some("user_1"));
+    let note = core.notes.capture("written signed in", crate::notes::service::PERSON).unwrap();
+    let author: Option<String> = core.notes.with_db(|db| Ok(db.query_row("SELECT person_id FROM page_updates WHERE page_id=?1", [&note.id], |row| row.get(0))?)).unwrap();
+    assert_eq!(author.as_deref(), Some("user_1"));
+
+    sign_out_with(&core, Some(config)).unwrap();
+    assert_eq!(core.notes.person(), None);
+
+    // A session WorkOS ended signs the install out, and Notes with it.
+    signed_in(&core);
+    core.notes.set_person(Some("user_1".into()));
+    let (expired, _seen) = fake_workos(|_| (400, serde_json::json!({ "error": "invalid_grant" })));
+    refresh_with(&core, &expired);
+    assert_eq!(core.notes.person(), None);
+}
