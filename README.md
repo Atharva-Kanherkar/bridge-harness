@@ -1,0 +1,1 @@
+Screenshots for the MCP Apps QA fixes (issue 1238). before-* is main at d790aea3, after-* is fix/mcp-apps-qa-findings; Chromium, light and dark, demo data. after-light-real-daemon-unreadable-app.png is the web client on a scratch bridged daemon with one corrupt manifest row.
