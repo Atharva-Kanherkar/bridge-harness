@@ -11,7 +11,7 @@ knows nothing about what a collection means.
 
 - `Authorization: Bearer <token>` is required. Missing, malformed, a forged
   signature, an expired token, a wrong `iss`, a `client_id` outside
-  `WORKOS_CLIENT_IDS`, or a token with no `sub` or no `exp` → `401
+  `WORKOS_CLIENT_IDS`, or a token with no `sub`, `sid` or `exp` → `401
   {"error":"unauthorized"}`, and no row is written anywhere.
 - Keys come from `https://api.workos.com/sso/jwks/<client_id>`, the issuer from
   `https://api.workos.com/user_management/<client_id>/.well-known/openid-configuration`.
@@ -31,6 +31,11 @@ knows nothing about what a collection means.
 - Every request sends `X-Bridge-Device`. Missing or malformed → `400`.
 - A device that is revoked, or bound to another person → `401`, on every route
   including `GET /me`.
+- Revocation follows the WorkOS session, not only the header: each device
+  records the `sid` of the token that last used it, and any token whose `sid`
+  belongs to a revoked device → `401` on every route, whatever device id it
+  sends. A registered device used under a new session (signed out and back
+  in) records the new `sid`.
 - Owner routes need the device registered to the caller (else `403
   {"error":"device_not_registered"}`). `GET /me` and the device routes do not.
 - `last_seen_at` is refreshed at most every 5 minutes.
@@ -40,12 +45,12 @@ knows nothing about what a collection means.
 | Route | Behavior |
 | --- | --- |
 | `GET /v1/me` | Upserts the person. First call creates one owner (`kind` `person`, `org_id` null) and one `member` membership. Concurrent first calls still create exactly one. Returns `person`, `owners` (`id`, `kind`, `name`, `org_id`, `role`) and `devices`. |
-| `POST /v1/devices` | `{id, name, platform}`. `201` when created, `200` when it already is the caller's (name and platform updated). An id bound to another person → `409 device_taken`. A revoked id → `409 device_revoked`. |
+| `POST /v1/devices` | `{id, name, platform}`; `id` must equal `X-Bridge-Device` (else `400`), so a device registers only itself. `201` when created, `200` when it already is the caller's (name, platform and session updated). An id bound to another person or revoked is refused by the header check (`401`); `409 device_taken` and `409 device_revoked` remain for races. |
 | `GET /v1/devices` | The caller's devices, revoked ones included with `revoked_at`. |
 | `DELETE /v1/devices/{id}` | Sets `revoked_at` on the caller's device; idempotent. Someone else's or unknown → `404`. |
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`. `device_id` must equal the header. Per change, in order: `applied` with new `rev` and `seq`, `stale` with current `rev`, or `refused` with a `reason`. `base_rev` 0 creates. |
-| `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, ascending, tombstones included, plus `next_after` and `has_more`. `after` defaults to 0, `limit` to 500. |
-| `DELETE /v1/owners/{owner_id}` | Personal owner, by its sole member only (another kind → `403 not_personal`). Wipes every record and blob, then the owner's storage; marks the owner deleted and drops its membership. Person and devices stay. The next `GET /me` creates a fresh personal owner with a new id. |
+| `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, ascending, tombstones included, plus `next_after` and `has_more`. `after` defaults to 0, `limit` to 500. A page also stops once its payloads pass 4 MiB of UTF-8 (always at least one record), so a full page never nears the RPC or isolate memory limits. |
+| `DELETE /v1/owners/{owner_id}` | Personal owner, by its sole member only (another kind → `403 not_personal`; a personal owner inside an organization → `403 audit_required`, rule 12). Wipes every record and blob, then the owner's storage; marks the owner deleted and drops its membership. Person and devices stay. The next `GET /me` creates a fresh personal owner with a new id. |
 
 ### Push rules
 
@@ -61,6 +66,8 @@ knows nothing about what a collection means.
   for any owner with an `org_id` (rule 12: no audit trail in C1, so no
   org-owned write may land yet).
 - More than 100 changes, or a pull `limit` over 500 → `400`.
+- A body over 8 MiB → `413`, counted while it streams, so a body without
+  `Content-Length` is cut off rather than buffered whole.
 - After a wipe, the store refuses everything, so a racing push cannot land.
 
 ### Tenancy
@@ -120,8 +127,17 @@ acceptance line plus the extras from the issue:
 - bad collection name → `refused invalid_collection`
 - 101 changes → 400; pull `limit=501` → 400
 - unknown body field and unknown query parameter → 400
-- revoked device → 401 on every later call; re-registering it → 409
-- device bound to another person → 409 on register, 401 as header
+- revoked device → 401 on every later call; the same session under a new
+  device id → 401 on `/me`, register and pull; another session still works
+- register with `body.id` different from the header → 400
+- device bound to another person → 401 as header, register refused
+- signing back in on a device (new `sid`) keeps it working
+- personal owner inside an organization → delete `403 audit_required`,
+  records intact
+- 300 records of about 60 KB each containing `→` → default pull is `200`
+  with `has_more`, and paging returns all 300
+- body over 8 MiB streamed without `Content-Length` → 413 before it is read
+  whole
 - two interleaved pushes to one record from two devices with the same
   `base_rev` → one `applied`, one `stale`
 - org owner without org membership → hidden from `/me` and 404 on routes;
