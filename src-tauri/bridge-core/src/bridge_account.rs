@@ -583,6 +583,8 @@ fn adopt(core: &BridgeCore, inner: &mut Inner, session: Session) -> Result<(), B
         keychain::delete().ok();
         return Err(error);
     }
+    // Notes records which account made each change from here on.
+    core.notes.set_person(Some(session.user.id.clone()));
     inner.epoch += 1;
     inner.access_token = Some(session.access_token);
     Ok(())
@@ -621,6 +623,7 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
     };
     let removed = keychain::delete();
     clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))?;
+    core.notes.set_person(None);
     announce(core);
     if let (Some(config), Some(session_id)) = (config.clone(), access_token.as_deref().and_then(|token| session_id(token))) {
         std::thread::Builder::new()
@@ -692,6 +695,7 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
                 inner.error = Some(EXPIRED.into());
                 keychain::delete().ok();
                 clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
+                core.notes.set_person(None);
             }
         }
     }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, ShieldCheck } from "lucide-react";
+import { Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { bridgeApi } from "../../api";
-import type { Project, Workflow, WorkflowDefinition, WorkflowEventKind, WorkflowEventSample, WorkflowGrant, WorkflowOptions, WorkflowTrigger, WorkflowTriggerPreview } from "../../protocol/generated/protocol";
+import type { Project, Workflow, WorkflowDefinition, WorkflowEventKind, WorkflowEventSample, WorkflowFiles, WorkflowGrant, WorkflowOptions, WorkflowStep, WorkflowTrigger, WorkflowTriggerPreview } from "../../protocol/generated/protocol";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
@@ -104,6 +104,118 @@ export function harnessRefusal(options: WorkflowOptions | null, harnessId: strin
   return null;
 }
 
+/** The most steps one workflow runs; the daemon holds the same limit. */
+export const MAX_STEPS = 5;
+
+/** The granted servers step `index` uses: its own list, or every grant. */
+export function stepServers(definition: WorkflowDefinition, index: number): string[] {
+  return definition.steps[index]?.servers ?? (definition.grants ?? []).map(grant => grant.server);
+}
+
+/** Which files step `index` works on: its own choice, or the workflow's. */
+export function stepFiles(definition: WorkflowDefinition, index: number): WorkflowFiles {
+  return definition.steps[index]?.files ?? definition.files;
+}
+
+/** Why `harnessId` cannot run step `index` as it is set up, or null. */
+export function stepRefusal(options: WorkflowOptions | null, definition: WorkflowDefinition, index: number, harnessId = definition.steps[index]?.harness ?? ""): string | null {
+  const servers = stepServers(definition, index);
+  return harnessRefusal(options, harnessId, { files: stepFiles(definition, index), grants: (definition.grants ?? []).filter(grant => servers.includes(grant.server)) });
+}
+
+/** What the steps' shares of connectors and files leave wrong, or null. One
+ * step is checked too, as the daemon checks it. */
+export function stepsProblem(definition: WorkflowDefinition): string | null {
+  const indexes = definition.steps.map((_, index) => index);
+  const used = new Set(indexes.flatMap(index => stepServers(definition, index)));
+  const unused = (definition.grants ?? []).find(grant => !used.has(grant.server));
+  if (unused) return `No step uses ${unused.server}. Give it to a step, or remove it.`;
+  const both = indexes.find(index => stepFiles(definition, index) === "worktree" && stepServers(definition, index).length > 0);
+  if (both !== undefined) return `Step ${both + 1} works in the worktree, so it cannot use connectors.`;
+  if (definition.files === "worktree" && !indexes.some(index => stepFiles(definition, index) === "worktree")) return "No step works in the worktree. Choose one, or turn the worktree off.";
+  return null;
+}
+
+/** A connector's name inside `mcp__<server>__<tool>`. */
+const wireServerName = (server: string) => server.replace(/[^A-Za-z0-9_-]/g, "_");
+
+/**
+ * The workflow left with its first step alone. That step keeps exactly what
+ * it had, with no settings of its own, since one step has no controls for
+ * them: in the worktree, the worktree and no connectors; otherwise the grants
+ * it used and their always-allowed tools.
+ */
+export function asOneStep(definition: WorkflowDefinition): WorkflowDefinition {
+  const files = stepFiles(definition, 0);
+  const servers = files === "worktree" ? [] : stepServers(definition, 0);
+  const grants = (definition.grants ?? []).filter(grant => servers.includes(grant.server));
+  const wire = grants.map(grant => wireServerName(grant.server));
+  const alwaysAllow = (definition.alwaysAllow ?? []).filter(identity => wire.some(name => identity.startsWith(`mcp__${name}__`)));
+  return { ...definition, files, grants, alwaysAllow, steps: [{ ...definition.steps[0], servers: null, files: null }] };
+}
+
+/** A new step: Claude when it may run one, with nothing granted yet. */
+function newStep(options: WorkflowOptions | null): WorkflowStep {
+  const agent = options?.harnesses.find(harness => harness.id === "claude" && harness.connectorsAllowed) ?? options?.harnesses.find(harness => harness.connectorsAllowed);
+  return { harness: agent?.id ?? "claude", model: agent?.defaultModel ?? agent?.models[0]?.id ?? "", instructions: "", servers: [], files: "none" };
+}
+
+/** Which of the granted connectors a step uses, and whether it works in the worktree. */
+function StepShare({ definition, index, onChange }: { definition: WorkflowDefinition; index: number; onChange: (change: Partial<WorkflowStep>) => void }) {
+  const label = `Step ${index + 1}`;
+  const servers = stepServers(definition, index);
+  const worktree = stepFiles(definition, index) === "worktree";
+  const grants = definition.grants ?? [];
+  if (grants.length === 0 && definition.files !== "worktree") return null;
+  return <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-muted-foreground">
+    {grants.length > 0 && <span>Uses</span>}
+    {grants.map(grant => <label key={grant.server} className="flex min-w-0 items-center gap-1.5">
+      <Checkbox aria-label={`${label} uses ${grant.server}`} disabled={worktree} checked={!worktree && servers.includes(grant.server)} onCheckedChange={checked => {
+        const next = checked ? [...servers.filter(server => server !== grant.server), grant.server] : servers.filter(server => server !== grant.server);
+        onChange({ servers: next });
+      }}/><span className="break-all font-mono">{grant.server}</span>
+    </label>)}
+    {definition.files === "worktree" && <label className="flex items-center gap-1.5">
+      <Checkbox aria-label={`${label} works in the worktree`} checked={worktree} onCheckedChange={checked => onChange(checked ? { files: "worktree", servers: [] } : { files: "none" })}/>Works in the worktree
+    </label>}
+  </div>;
+}
+
+/** Step 2 and later: its own agent, model, instructions and share. */
+function StepCard({ definition, index, options, onChange, onRemove }: { definition: WorkflowDefinition; index: number; options: WorkflowOptions | null; onChange: (change: Partial<WorkflowStep>) => void; onRemove: () => void }) {
+  const step = definition.steps[index];
+  const label = `Step ${index + 1}`;
+  const agent = options?.harnesses.find(candidate => candidate.id === step.harness);
+  const refusal = stepRefusal(options, definition, index);
+  return <section aria-label={label} className="min-w-0 space-y-2.5 rounded-xl border border-border px-3 py-2.5">
+    <div className="flex items-center justify-between"><span className="text-caption font-medium text-foreground">{label}</span>
+      <Button variant="text" size="inline" aria-label={`Remove step ${index + 1}`} onClick={onRemove}><X size={11}/>Remove</Button></div>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className={FIELD}>Agent
+        <SelectField label={`${label} agent`} className="mt-1" value={step.harness} onChange={value => {
+          if (value === step.harness) return;
+          const next = options?.harnesses.find(candidate => candidate.id === value);
+          onChange({ harness: value, model: next?.defaultModel ?? next?.models[0]?.id ?? "" });
+        }} options={(options?.harnesses ?? []).map(candidate => {
+          const reason = stepRefusal(options, definition, index, candidate.id) ?? (candidate.available ? null : "not installed");
+          return { value: candidate.id, label: `${candidate.label}${reason ? ` (${reason})` : ""}`, disabled: Boolean(reason) && candidate.id !== step.harness };
+        })}/>
+      </label>
+      <label className={FIELD}>Model
+        {agent && agent.models.length > 0
+          ? <SelectField label={`${label} model`} className="mt-1" value={step.model} onChange={model => onChange({ model })} options={[
+            ...(!agent.models.some(model => model.id === step.model) ? [{ value: step.model, label: step.model || "Choose a model", disabled: true }] : []),
+            ...agent.models.map(model => ({ value: model.id, label: model.label })),
+          ]}/>
+          : <Input aria-label={`${label} model`} className="mt-1" value={step.model} onChange={event => onChange({ model: event.target.value })}/>}
+      </label>
+    </div>
+    <label className={FIELD}>Instructions<Textarea aria-label={`${label} instructions`} className="mt-1" value={step.instructions} onChange={event => onChange({ instructions: event.target.value })}/></label>
+    <StepShare definition={definition} index={index} onChange={onChange}/>
+    {refusal && <p className="text-caption text-muted-foreground">{agent?.label ?? step.harness} cannot run this step: {refusal}.</p>}
+  </section>;
+}
+
 export function WorkflowEditor({ open, workflow, initial, notes = [], options, projects, busy, error, onCancel, onSubmit, onRefreshConnectors, refreshing = false }: {
   open: boolean;
   /** The workflow being edited, or null to create one. */
@@ -142,9 +254,16 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
   const [preview, setPreview] = useState<{ key: string; result: WorkflowTriggerPreview } | null>(null);
   const step = definition.steps[0];
   const grants = definition.grants ?? [];
+  const multi = definition.steps.length > 1;
   const harness = options?.harnesses.find(candidate => candidate.id === step.harness);
   const update = (change: Partial<WorkflowDefinition>) => setDefinition(current => ({ ...current, ...change }));
-  const updateStep = (change: Partial<typeof step>) => setDefinition(current => ({ ...current, steps: [{ ...current.steps[0], ...change }] }));
+  const updateStepAt = (index: number, change: Partial<WorkflowStep>) => setDefinition(current => ({ ...current, steps: current.steps.map((existing, at) => at === index ? { ...existing, ...change } : existing) }));
+  const updateStep = (change: Partial<WorkflowStep>) => updateStepAt(0, change);
+  const addStep = () => setDefinition(current => current.steps.length >= MAX_STEPS ? current : { ...current, steps: [...current.steps, newStep(options)] });
+  const removeStep = (index: number) => setDefinition(current => {
+    const next = { ...current, steps: current.steps.filter((_, at) => at !== index) };
+    return next.steps.length === 1 ? asOneStep(next) : next;
+  });
 
   const composed = useMemo<WorkflowDefinition>(() => {
     if (preset === "event") {
@@ -185,20 +304,28 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
     const model = candidate?.defaultModel ?? candidate?.models[0]?.id;
     // A model chosen here makes the next pass a no-op, so this settles at once.
     // oxlint-disable-next-line react/set-state-in-effect -- fills a model only while the step has none
-    if (model) setDefinition(current => ({ ...current, steps: [{ ...current.steps[0], model }] }));
+    if (model) updateStepAt(0, { model });
   }, [options, step.harness, step.model]);
 
   const grantFor = (server: string): WorkflowGrant | undefined => grants.find(grant => grant.server === server);
   const setGrant = (server: string, next: WorkflowGrant | null) => {
     const rest = grants.filter(grant => grant.server !== server);
-    update({ grants: next ? [...rest, next] : rest });
+    // A connector that is no longer granted leaves every step that used it.
+    setDefinition(current => ({
+      ...current,
+      grants: next ? [...rest, next] : rest,
+      steps: next ? current.steps : current.steps.map(existing => existing.servers ? { ...existing, servers: existing.servers.filter(name => name !== server) } : existing),
+    }));
   };
-  const refusal = harnessRefusal(options, step.harness, composed);
+  const refusal = stepRefusal(options, composed, 0);
+  const anyRefused = composed.steps.some((_, index) => stepRefusal(options, composed, index) !== null);
+  const problem = stepsProblem(composed);
   // A filter the event cannot run without: a GitHub repository, a Notion database.
   const filters = eventFilters(eventKind);
   const missingRepo = composed.trigger.kind === "event" && Boolean(filters.repo?.required) && !composed.trigger.repo;
   const missingChannel = composed.trigger.kind === "event" && Boolean(filters.channel?.required) && !composed.trigger.channel;
-  const ready = composed.name.length > 0 && step.instructions.trim().length > 0 && step.model.trim().length > 0 && !refusal && !missingRepo && !missingChannel;
+  const stepsFilled = composed.steps.every(entry => entry.instructions.trim().length > 0 && entry.model.trim().length > 0);
+  const ready = composed.name.length > 0 && stepsFilled && !anyRefused && !problem && !missingRepo && !missingChannel;
   // Only the preview of the trigger as it is now: an older one's sample may be
   // another event entirely.
   const shown = preview?.key === triggerKey ? preview.result : null;
@@ -220,7 +347,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
           <label className={FIELD}>Project
             <SelectField label="Workflow project" className="mt-1" value={definition.projectId ?? ""} options={[{ value: "", label: "No project (runs in a private folder)" }, ...projects.map(project => ({ value: project.id, label: project.name }))]} onChange={next => {
               const projectId = next || null;
-              update({ projectId, files: projectId ? definition.files : "none" });
+              setDefinition(current => projectId ? { ...current, projectId } : { ...current, projectId, files: "none", steps: current.steps.map(existing => ({ ...existing, files: null })) });
             }}/>
           </label>
           <label className={FIELD}>When
@@ -270,7 +397,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         <div className={FIELD}>Agent
           <RadioGroup aria-label="Agent" value={step.harness} onValueChange={value => { const candidate = options?.harnesses.find(item => item.id === value); if (candidate) updateStep({ harness: candidate.id, model: candidate.defaultModel ?? candidate.models[0]?.id ?? "" }); }} className="mt-1"><div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
             {(options?.harnesses ?? []).map(candidate => {
-              const reason = harnessRefusal(options, candidate.id, composed);
+              const reason = stepRefusal(options, composed, 0, candidate.id);
               const selected = candidate.id === step.harness;
               return <Tip key={candidate.id} label={reason}><label className={cn("flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-ui", selected ? "bg-accent text-foreground" : reason ? "text-muted-foreground opacity-70" : "text-foreground")}>
                 <Radio value={candidate.id} aria-label={candidate.label} disabled={!!reason || !candidate.available}/>
@@ -286,15 +413,23 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
             : <Input aria-label="Workflow model" className="mt-1" value={step.model} onChange={event => updateStep({ model: event.target.value })}/>}
         </label>
 
-        <label className={FIELD}>Instructions<Textarea aria-label="Workflow instructions" className="mt-1" value={step.instructions} onChange={event => updateStep({ instructions: event.target.value })}/></label>
+        <label className={FIELD}>{multi ? "Step 1 instructions" : "Instructions"}<Textarea aria-label="Workflow instructions" className="mt-1" value={step.instructions} onChange={event => updateStep({ instructions: event.target.value })}/></label>
+        {multi && <StepShare definition={definition} index={0} onChange={updateStep}/>}
+        {definition.steps.map((_, index) => index === 0 ? null : <StepCard key={index} definition={definition} index={index} options={options} onChange={change => updateStepAt(index, change)} onRemove={() => removeStep(index)}/>)}
+        {definition.steps.length < MAX_STEPS && <Button variant="text" size="inline" aria-label="Add a step" onClick={addStep}><Plus size={11}/>Add a step, with its own agent</Button>}
         <label className={FIELD}>What a finished run looks like<Input aria-label="Expected result" className="mt-1" value={definition.expectedResult ?? ""} onChange={event => update({ expectedResult: event.target.value })}/></label>
 
         {definition.projectId && <label className="flex items-center gap-2 text-caption text-muted-foreground">
-          <Checkbox aria-label="Work in a worktree" checked={definition.files === "worktree"} onCheckedChange={checked => update({ files: checked ? "worktree" : "none", grants: checked ? [] : grants })}/>
-          Work in its own copy of the project (a worktree). Connectors are off for worktree jobs for now.
+          <Checkbox aria-label="Work in a worktree" checked={definition.files === "worktree"} onCheckedChange={on => {
+            // One step: the worktree replaces connectors. Several: each step
+            // chooses, and the ones in the worktree use no connectors.
+            if (!multi) update({ files: on ? "worktree" : "none", grants: on ? [] : grants });
+            else setDefinition(current => ({ ...current, files: on ? "worktree" : "none", steps: on ? current.steps : current.steps.map(existing => ({ ...existing, files: null })) }));
+          }}/>
+          {multi ? "Work in its own copy of the project (a worktree). Steps that work there use no connectors." : "Work in its own copy of the project (a worktree). Connectors are off for worktree jobs for now."}
         </label>}
 
-        {definition.files === "none" && <div className={FIELD}><span className="flex items-center justify-between">Can use
+        {(definition.files === "none" || multi) && <div className={FIELD}><span className="flex items-center justify-between">Can use
           {onRefreshConnectors && <Button variant="text" size="inline" onClick={onRefreshConnectors} disabled={refreshing} loading={refreshing}><RefreshCw size={11}/>Refresh</Button>}</span>
           <div className="mt-1 divide-y divide-border rounded-lg border border-border">
             {options?.connectorsError
@@ -323,7 +458,8 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
           <label className={FIELD}>Tool calls<Input aria-label="Tool call limit" type="number" min={1} max={256} className="mt-1" value={definition.budget.maxToolCalls} onChange={event => update({ budget: { ...definition.budget, maxToolCalls: Number(event.target.value) || 1 } })}/></label>
           <label className="flex items-end gap-2 pb-1.5 text-caption text-muted-foreground"><Checkbox aria-label="Notify on success" checked={definition.notify?.onSuccess ?? false} onCheckedChange={onSuccess => update({ notify: { onSuccess } })}/>Notify me on success too</label>
         </div>
-        {refusal && <p className="text-caption text-muted-foreground">This agent cannot run this workflow: {refusal}.</p>}
+        {refusal && <p className="text-caption text-muted-foreground">{multi ? "Step 1's agent cannot run this step" : "This agent cannot run this workflow"}: {refusal}.</p>}
+        {problem && <p className="text-caption text-muted-foreground">{problem}</p>}
         {!options && <SkeletonRows label="Loading agents and connectors" rows={3} lead="dot" meta={false} framed={false} density="menu" />}
         {missingRepo && <p className="text-caption text-muted-foreground">Choose the repository to watch, as owner/name.</p>}
         {missingChannel && <p className="text-caption text-muted-foreground">Choose the Notion database to watch, by name or link.</p>}

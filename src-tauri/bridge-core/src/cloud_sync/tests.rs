@@ -40,7 +40,7 @@ fn config_prefers_the_run_time_value_and_defaults_to_staging_only_in_debug() {
 }
 
 #[test]
-fn migration_113_creates_the_sync_tables_with_no_token_columns() {
+fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     let db = db();
     let columns = |table: &str| -> Vec<String> {
         db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))

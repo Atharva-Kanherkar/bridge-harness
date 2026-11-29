@@ -271,13 +271,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// accepts or returns a token. A 1.63 client still pairs: it never calls
 /// `account/*` and ignores the hint.
 ///
-/// **1.65 adds the sync domain**: `sync/sync_status`,
+/// **1.65 names a personal app's connection**: optional `account` and `cwd`
+/// on personal app summaries, drafts, opens and write approvals, and
+/// `before`/`after` connections on a widening lock. `apps/list_apps` also
+/// reports `unreadablePersonal`, the locked apps whose stored version cannot
+/// be read, instead of failing the whole list. Every field is optional and
+/// only in results: a 1.64 client ignores them, and a 1.65 client reads
+/// their absence as an older daemon.
+///
+/// **1.66 adds the sync domain**: `sync/sync_status`,
 /// `sync/set_sync_collection`, `sync/run_sync_now` and the `sync/changed`
-/// hint. No method carries a token or a record payload. A 1.64 client still
+/// hint. No method carries a token or a record payload. A 1.65 client still
 /// pairs: it never calls `sync/*` and ignores the hint.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 65,
+    minor: 66,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -298,6 +306,7 @@ impl ProtocolVersion {
         const TRAIL_ISSUES_MINOR: u32 = 35;
         const WORKFLOW_EVENTS_MINOR: u32 = 54;
         const MORE_TRIGGERS_MINOR: u32 = 55;
+        const MULTI_STEP_MINOR: u32 = 65;
         self.major == client.major
             && client.minor <= self.minor
             && !(self.major == 1
@@ -321,6 +330,11 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= MORE_TRIGGERS_MINOR
                 && client.minor < MORE_TRIGGERS_MINOR)
+            // A workflow step's own servers and files, and a run's steps: an
+            // older client would drop them and save every step as the first.
+            && !(self.major == 1
+                && self.minor >= MULTI_STEP_MINOR
+                && client.minor < MULTI_STEP_MINOR)
     }
 }
 
@@ -684,6 +698,16 @@ mod tests {
     }
 
     #[test]
+    fn multi_step_workflows_pair_only_with_a_matching_daemon_and_client() {
+        let before = ProtocolVersion { major: 1, minor: 64 };
+        let steps = ProtocolVersion { major: 1, minor: 65 };
+        assert!(!steps.accepts(before), "a 1.64 client would save every step's servers and files away");
+        assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 56 }));
+        assert!(!before.accepts(steps), "a 1.65 client's steps would be refused by a 1.64 daemon");
+        assert!(steps.accepts(steps));
+    }
+
+    #[test]
     fn a_1_57_client_pairs_with_a_reviewer_activity_daemon() {
         let before = ProtocolVersion { major: 1, minor: 57 };
         let activity = ProtocolVersion { major: 1, minor: 58 };
@@ -747,12 +771,12 @@ mod tests {
     }
 
     #[test]
-    fn a_1_64_client_pairs_with_a_daemon_that_syncs() {
-        let before = ProtocolVersion { major: 1, minor: 64 };
-        let sync = ProtocolVersion { major: 1, minor: 65 };
+    fn a_1_65_client_pairs_with_a_daemon_that_syncs() {
+        let before = ProtocolVersion { major: 1, minor: 65 };
+        let sync = ProtocolVersion { major: 1, minor: 66 };
         assert_eq!(PROTOCOL_VERSION, sync);
-        assert!(sync.accepts(before), "a 1.64 client never calls sync/* and ignores the hint");
-        assert!(!before.accepts(sync), "a 1.65 client needs the sync domain");
+        assert!(sync.accepts(before), "a 1.65 client never calls sync/* and ignores the hint");
+        assert!(!before.accepts(sync), "a 1.66 client needs the sync domain");
         assert!(MethodName::domains().contains(&"sync"));
     }
 
@@ -763,6 +787,16 @@ mod tests {
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));
+    }
+
+    #[test]
+    fn a_1_64_client_pairs_with_a_daemon_that_names_app_connections() {
+        let before = ProtocolVersion { major: 1, minor: 64 };
+        let identity = ProtocolVersion { major: 1, minor: 65 };
+        // The connection fields alone would let a 1.64 client pair, but 1.65
+        // also brought multi-step workflows, which a 1.64 client would break.
+        assert!(!identity.accepts(before), "1.65 shares its number with multi-step workflows");
+        assert!(identity.accepts(identity));
     }
 
     #[test]

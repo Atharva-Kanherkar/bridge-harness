@@ -109,6 +109,19 @@ pub struct ListAppsResult {
     /// The person's locked personal apps ("My apps"), newest lock first.
     #[serde(default)]
     pub personal: Vec<PersonalAppEntry>,
+    /// Locked personal apps whose latest stored version cannot be read. They
+    /// are listed so the person can see and delete them; they never hide the
+    /// apps that can be read. Left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_personal: Vec<UnreadablePersonalApp>,
+}
+
+/// A locked personal app Bridge cannot read: its id and latest version only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadablePersonalApp {
+    pub id: String,
+    pub version: u32,
 }
 
 /// A locked personal app as the Store, the launcher and the sidebar see it.
@@ -143,6 +156,24 @@ pub struct SetAppEnabledParams {
 // person locks each version, and the lock binds to the exact content they
 // previewed (its draft id and content hash).
 
+/// Which MCP server a personal app calls, through which agent sign-in, from
+/// which project folder. Ids and a path only: never a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalAppConnection {
+    /// The harness whose MCP connection the app uses.
+    pub harness: String,
+    /// The account on that harness; absent for the person's own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The project folder the server is configured in; absent for a
+    /// user-wide server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The MCP server as that harness configures it.
+    pub server: String,
+}
+
 /// One locked version of a personal app, without its view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -157,6 +188,13 @@ pub struct PersonalAppSummary {
     pub intent: String,
     /// The harness whose MCP connection the app uses.
     pub harness: String,
+    /// The account on that harness; absent for the person's own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The project folder the server is configured in; absent for a
+    /// user-wide server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// The MCP server as that harness configures it (`claude.ai Slack`).
     pub server: String,
     /// Tools the view may call without asking. Each is a read by Bridge's
@@ -222,8 +260,14 @@ pub enum LockPersonalAppResult {
         added_reads: Vec<String>,
         /// Tools the app could not call before and now may, with approval.
         added_writes: Vec<String>,
-        /// The app now uses another harness or server.
+        /// The app now uses another harness, account, project folder or server.
         target_changed: bool,
+        /// The locked version's connection. Absent from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<PersonalAppConnection>,
+        /// This version's connection. Absent from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PersonalAppConnection>,
     },
 }
 
@@ -263,6 +307,12 @@ pub struct PersonalAppDraft {
     pub name: String,
     pub intent: String,
     pub harness: String,
+    /// The account on that harness; absent for the person's own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The project folder the server is configured in; absent for user-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub server: String,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
@@ -294,6 +344,12 @@ pub struct PersonalAppOpen {
     pub name: String,
     pub intent: String,
     pub harness: String,
+    /// The account on that harness; absent for the person's own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The project folder the server is configured in; absent for user-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub server: String,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
@@ -355,9 +411,21 @@ pub enum PersonalAppCallResult {
     #[serde(rename_all = "camelCase")]
     Result { result: serde_json::Value },
     /// A write that waits for the person. `arguments_json` is the exact
-    /// canonical JSON that approving `token` sends, byte for byte.
+    /// canonical JSON that approving `token` sends, byte for byte. `account`
+    /// and `cwd` name the connection it goes through, absent for the
+    /// person's own login and a user-wide server.
     #[serde(rename_all = "camelCase")]
-    ApprovalRequired { token: String, harness: String, server: String, tool: String, arguments_json: String },
+    ApprovalRequired {
+        token: String,
+        harness: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        server: String,
+        tool: String,
+        arguments_json: String,
+    },
 }
 
 #[cfg(test)]
@@ -389,9 +457,14 @@ mod tests {
         round_trip(manifest());
         let summary = AppSummary { manifest: manifest(), enabled: true, can_disable: true, pinned: Some(0), badge: Some(AppBadge { count: 2 }) };
         round_trip(summary.clone());
-        round_trip(ListAppsResult { apps: vec![summary.clone()], personal: Vec::new() });
+        round_trip(ListAppsResult { apps: vec![summary.clone()], personal: Vec::new(), unreadable_personal: Vec::new() });
         let legacy: ListAppsResult = serde_json::from_value(json!({"apps": [serde_json::to_value(&summary).unwrap()]})).unwrap();
         assert!(legacy.personal.is_empty(), "an older daemon's list has no personal apps");
+        assert!(legacy.unreadable_personal.is_empty(), "nor unreadable ones");
+        let broken = ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1 }] };
+        round_trip(broken.clone());
+        assert_eq!(serde_json::to_value(&broken).unwrap()["unreadablePersonal"], json!([{"id": "qa-broken", "version": 1}]));
+        assert!(serde_json::to_value(ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: Vec::new() }).unwrap().get("unreadablePersonal").is_none(), "left out when there are none");
         round_trip(SetAppPinnedParams { id: "notes".into(), pinned: true });
         round_trip(SetAppEnabledParams { id: "notes".into(), enabled: false });
     }
@@ -413,6 +486,8 @@ mod tests {
             name: "Slack DM".into(),
             intent: "message a teammate on Slack".into(),
             harness: "claude".into(),
+            account: None,
+            cwd: None,
             server: "claude.ai Slack".into(),
             reads: vec!["slack_search_users".into()],
             writes: vec!["slack_send_message".into()],
@@ -432,7 +507,7 @@ mod tests {
         for result in [
             LockPersonalAppResult::Locked { app: personal() },
             LockPersonalAppResult::Unchanged { app: personal() },
-            LockPersonalAppResult::Widens { added_reads: vec!["a_read".into()], added_writes: vec![], target_changed: true },
+            LockPersonalAppResult::Widens { added_reads: vec!["a_read".into()], added_writes: vec![], target_changed: true, before: None, after: None },
         ] {
             round_trip(result);
         }
@@ -440,10 +515,48 @@ mod tests {
         assert_eq!(app["viewHtml"], "<p>hi</p>");
         assert_eq!(app["app"]["contentHash"], "sha256:00");
         assert_eq!(app["app"]["lockedAt"], "2026-11-16T00:00:00Z");
-        let widens = serde_json::to_value(LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec!["x".into()], target_changed: false }).unwrap();
+        let widens = serde_json::to_value(LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec!["x".into()], target_changed: false, before: None, after: None }).unwrap();
         assert_eq!(widens, json!({"kind": "widens", "addedReads": [], "addedWrites": ["x"], "targetChanged": false}));
         let params: LockPersonalAppParams = serde_json::from_value(json!({"draftId": "d", "contentHash": "h"})).unwrap();
         assert!(!params.allow_wider, "allowWider defaults to false");
+    }
+
+    #[test]
+    fn personal_app_identity_round_trips_and_is_omitted_when_it_is_the_default() {
+        let work = PersonalAppConnection { harness: "codex".into(), account: Some("work".into()), cwd: Some("/tmp/qa-work".into()), server: "slack".into() };
+        let own = PersonalAppConnection { harness: "codex".into(), account: None, cwd: None, server: "slack".into() };
+        round_trip(work.clone());
+        assert_eq!(serde_json::to_value(&own).unwrap(), json!({"harness": "codex", "server": "slack"}), "the defaults are left out");
+        let summary = PersonalAppSummary { account: Some("work".into()), cwd: Some("/tmp/qa-work".into()), ..personal() };
+        round_trip(summary.clone());
+        let value = serde_json::to_value(&summary).unwrap();
+        assert_eq!((value["account"].as_str(), value["cwd"].as_str()), (Some("work"), Some("/tmp/qa-work")));
+        let plain = serde_json::to_value(personal()).unwrap();
+        assert!(plain.get("account").is_none() && plain.get("cwd").is_none(), "an own-login, user-wide app sends neither");
+        let widens = LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: Some(own), after: Some(work) };
+        round_trip(widens.clone());
+        let value = serde_json::to_value(&widens).unwrap();
+        assert_eq!(value["before"], json!({"harness": "codex", "server": "slack"}));
+        assert_eq!(value["after"], json!({"harness": "codex", "account": "work", "cwd": "/tmp/qa-work", "server": "slack"}));
+        let approval = PersonalAppCallResult::ApprovalRequired { token: "t".into(), harness: "codex".into(), account: Some("work".into()), cwd: None, server: "s".into(), tool: "send".into(), arguments_json: "{}".into() };
+        round_trip(approval.clone());
+        assert_eq!(serde_json::to_value(&approval).unwrap()["account"], "work");
+        for text in ["token", "authToken", "homePath", "CODEX_HOME"] {
+            assert!(!serde_json::to_string(&widens).unwrap().contains(text), "{text}: identity carries no credential");
+        }
+    }
+
+    #[test]
+    fn an_older_payload_without_identity_still_decodes() {
+        let summary: PersonalAppSummary = serde_json::from_value(json!({
+            "id": "slack-dm", "version": 1, "name": "Slack DM", "intent": "i", "harness": "claude", "server": "claude.ai Slack",
+            "reads": [], "writes": ["slack_send_message"], "contentHash": "sha256:00", "viewBytes": 1, "lockedAt": "2026-11-16T00:00:00Z"
+        })).unwrap();
+        assert_eq!((summary.account, summary.cwd), (None, None));
+        let widens: LockPersonalAppResult = serde_json::from_value(json!({"kind": "widens", "addedReads": [], "addedWrites": [], "targetChanged": true})).unwrap();
+        assert_eq!(widens, LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: None, after: None });
+        let approval: PersonalAppCallResult = serde_json::from_value(json!({"kind": "approvalRequired", "token": "t", "harness": "codex", "server": "s", "tool": "send", "argumentsJson": "{}"})).unwrap();
+        assert!(matches!(approval, PersonalAppCallResult::ApprovalRequired { account: None, cwd: None, .. }));
     }
 
     #[test]
@@ -465,7 +578,7 @@ mod tests {
         assert!(serde_json::from_value::<OpenPersonalAppSurfaceParams>(json!({"appId":"a","sessionId":"s"})).is_err(), "a surface open takes no chat");
         round_trip(CallPersonalAppToolParams { session_id:Some("s".into()),open_id:"o".into(),content_hash:"h".into(),tool:"send".into(),arguments:json!({"to":"Ada"}),approval_token:Some("t".into()) });
         assert!(serde_json::from_value::<CallPersonalAppToolParams>(json!({"sessionId":"s","openId":"o","contentHash":"h","tool":"send","arguments":{},"approved":true})).is_err());
-        assert_eq!(serde_json::to_value(PersonalAppCallResult::ApprovalRequired { token:"t".into(),harness:"codex".into(),server:"s".into(),tool:"send".into(),arguments_json:"{}".into() }).unwrap()["kind"], "approvalRequired");
+        assert_eq!(serde_json::to_value(PersonalAppCallResult::ApprovalRequired { token:"t".into(),harness:"codex".into(),account:None,cwd:None,server:"s".into(),tool:"send".into(),arguments_json:"{}".into() }).unwrap()["kind"], "approvalRequired");
     }
 
     #[test]

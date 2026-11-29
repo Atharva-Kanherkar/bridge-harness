@@ -1,4 +1,4 @@
-//! The sync tables (migration 113). Local first: everything here is the
+//! The sync tables (migration 114). Local first: everything here is the
 //! engine's own bookkeeping, next to data that collections keep elsewhere.
 //! No column holds a token.
 

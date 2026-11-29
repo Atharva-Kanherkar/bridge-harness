@@ -944,22 +944,26 @@ pub fn list_apps(core: &Arc<BridgeCore>) -> Result<wire::ListAppsResult, BridgeE
     };
     let db = core.try_db()?;
     let apps = crate::apps::badges::summaries(&db, &notes, Some(cached))?;
-    let personal = personal_entries(&db)?;
-    Ok(wire::ListAppsResult { apps, personal })
+    let (personal, unreadable_personal) = personal_entries(&db)?;
+    Ok(wire::ListAppsResult { apps, personal, unreadable_personal })
 }
 
-/// The person's locked apps with whether each is on and where it is pinned.
-fn personal_entries(db: &rusqlite::Connection) -> Result<Vec<wire::PersonalAppEntry>, BridgeError> {
+/// The person's locked apps with whether each is on and where it is pinned,
+/// and the ones whose stored version cannot be read.
+fn personal_entries(db: &rusqlite::Connection) -> Result<(Vec<wire::PersonalAppEntry>, Vec<wire::UnreadablePersonalApp>), BridgeError> {
     let off = crate::apps::registry::disabled_ids(db)?;
     let pins = crate::apps::registry::pins(db)?;
-    Ok(crate::apps::personal::list(db)?
+    let catalogue = crate::apps::personal::catalogue(db)?;
+    let entries = catalogue
+        .apps
         .into_iter()
         .map(|app| wire::PersonalAppEntry {
             enabled: !off.contains(&app.id),
             pinned: pins.iter().position(|pin| pin == &app.id).map(|index| index as u32),
             app,
         })
-        .collect())
+        .collect();
+    Ok((entries, catalogue.unreadable))
 }
 
 /// The person opens one of their apps from the Store or the launcher.
@@ -7889,11 +7893,11 @@ pub(crate) fn workflow_harness_options(core: &Arc<BridgeCore>) -> Vec<wire::Work
             let default_model = workflow_default_model(resolved, &descriptor.models);
             wire::WorkflowHarnessOption {
                 connectors_allowed: gate.is_ok(),
-                // Validation refuses every workflow, worktree jobs included,
-                // on an adapter that cannot hold its run to exact tools (a
-                // worktree run must still be kept from MCP). Offer what save
-                // accepts; `connectors_reason` says why not.
-                worktree_allowed: gate.is_ok(),
+                // A worktree step must still be kept from every connector:
+                // Claude by exact tools, Codex by launching with every
+                // connector off. Offer what save accepts; `connectors_reason`
+                // says why not.
+                worktree_allowed: crate::workflows::worktree_step_allowed(&descriptor.id).is_ok(),
                 connectors_reason: gate.err().map(|refusal| refusal.reason()),
                 default_model,
                 models: descriptor

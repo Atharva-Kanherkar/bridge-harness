@@ -563,6 +563,9 @@ impl BridgeCore {
             &config.data_dir,
             crate::notes::live::project_check(db_path.clone()),
         )?);
+        // Whoever was signed in when Bridge last ran is still the author of
+        // what this install writes.
+        notes.set_person(crate::bridge_account::stored_user(&connection).ok().flatten().map(|user| user.id));
         {
             let events = events.clone();
             notes.set_listener(Arc::new(move |change: &bridge_protocol::messages::NotePageChanged| {

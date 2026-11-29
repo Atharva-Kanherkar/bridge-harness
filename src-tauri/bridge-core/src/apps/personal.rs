@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use bridge_protocol::messages::{LockPersonalAppResult, PersonalApp, PersonalAppSummary};
+use bridge_protocol::messages::{LockPersonalAppResult, PersonalApp, PersonalAppConnection, PersonalAppSummary, UnreadablePersonalApp};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,16 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// The connection the app calls through, as the person is shown it.
+    pub fn identity(&self) -> PersonalAppConnection {
+        PersonalAppConnection {
+            harness: self.harness.clone(),
+            account: self.account.clone(),
+            cwd: self.cwd.clone(),
+            server: self.server.clone(),
+        }
+    }
+
     /// The same manifest with its tool lists sorted, the form that is hashed
     /// and stored.
     fn normalized(&self) -> Self {
@@ -288,6 +298,8 @@ impl Version {
             name: self.manifest.name.clone(),
             intent: self.manifest.intent.clone(),
             harness: self.manifest.harness.clone(),
+            account: self.manifest.account.clone(),
+            cwd: self.manifest.cwd.clone(),
             server: self.manifest.server.clone(),
             reads: self.manifest.reads.clone(),
             writes: self.manifest.writes.clone(),
@@ -367,9 +379,10 @@ fn widening(before: &Manifest, after: &Manifest) -> Option<LockPersonalAppResult
     // A read that becomes a write starts asking: that narrows.
     let added_reads: Vec<String> = after.reads.iter().filter(|tool| !reads.contains(tool)).cloned().collect();
     let added_writes: Vec<String> = after.writes.iter().filter(|tool| !callable.contains(tool)).cloned().collect();
-    let target_changed = before.harness != after.harness || before.account != after.account || before.cwd != after.cwd || before.server != after.server;
+    let (from, to) = (before.identity(), after.identity());
+    let target_changed = from != to;
     (!added_reads.is_empty() || !added_writes.is_empty() || target_changed)
-        .then_some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed })
+        .then_some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before: Some(from), after: Some(to) })
 }
 
 /// Lock a draft the person previewed. See the module docs for the rules.
@@ -435,8 +448,18 @@ pub fn lock(
     Ok(LockPersonalAppResult::Locked { app: version.summary() })
 }
 
-/// The latest version of every app, most recently locked first.
-pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
+/// Every locked app: the ones that can be read, and the ones that cannot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalogue {
+    /// The latest version of every readable app, most recently locked first.
+    pub apps: Vec<PersonalAppSummary>,
+    /// Apps whose latest stored version does not parse, in the same order.
+    pub unreadable: Vec<UnreadablePersonalApp>,
+}
+
+/// Every locked app's latest version. One that cannot be read is reported
+/// on its own and never hides the others.
+pub fn catalogue(db: &Connection) -> Result<Catalogue, BridgeError> {
     let mut statement = db.prepare(
         "SELECT v.app_id, v.version, v.manifest, v.content_hash, v.locked_at
          FROM personal_app_versions v
@@ -446,12 +469,24 @@ pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
     let rows = statement.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))
     })?;
-    let mut apps = Vec::new();
+    let mut catalogue = Catalogue::default();
     for row in rows {
         let (app_id, version, manifest, content_hash, locked_at) = row?;
-        apps.push(Version { app_id, version, manifest: parse_manifest(&manifest)?, content_hash, locked_at }.summary());
+        match parse_manifest(&manifest) {
+            Ok(manifest) => catalogue.apps.push(Version { app_id, version, manifest, content_hash, locked_at }.summary()),
+            Err(error) => {
+                // The parser's position, never the stored content.
+                crate::diagnostics::record(&format!("personal apps: {app_id} v{version} was skipped: {error}"));
+                catalogue.unreadable.push(UnreadablePersonalApp { id: app_id, version });
+            }
+        }
     }
-    Ok(apps)
+    Ok(catalogue)
+}
+
+/// The latest version of every readable app, most recently locked first.
+pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
+    Ok(catalogue(db)?.apps)
 }
 
 /// The latest version of one app, with its view.
@@ -691,6 +726,8 @@ mod tests {
                 added_reads: vec!["slack_list_channels".into()],
                 added_writes: vec!["slack_add_reaction".into()],
                 target_changed: false,
+                before: Some(manifest().identity()),
+                after: Some(wider.identity()),
             }
         );
         assert_eq!(get(&db, "slack-dm").unwrap().app.version, 1, "nothing stored");
@@ -712,7 +749,7 @@ mod tests {
         let draft = create_draft(&db, Some("slack-dm"), &moved, now()).unwrap();
         assert_eq!(
             lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap(),
-            LockPersonalAppResult::Widens { added_reads: vec!["slack_read_thread".into()], added_writes: vec![], target_changed: false }
+            LockPersonalAppResult::Widens { added_reads: vec!["slack_read_thread".into()], added_writes: vec![], target_changed: false, before: Some(base.identity()), after: Some(moved.identity()) }
         );
     }
 
@@ -725,11 +762,87 @@ mod tests {
         let draft = create_draft(&db, Some("slack-dm"), &other, now()).unwrap();
         assert_eq!(
             lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap(),
-            LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true }
+            LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: Some(manifest().identity()), after: Some(other.identity()) }
         );
         let mut before = manifest();
         before.harness = "codex".into();
         assert!(widening(&before, &manifest()).is_some());
+    }
+
+    #[test]
+    fn widening_reports_the_connection_before_and_after() {
+        let db = db();
+        let mut first = manifest();
+        first.harness = "opencode".into();
+        first.account = Some("personal".into());
+        first.cwd = Some("/tmp/qa-personal".into());
+        locked(&db, None, &first, false);
+        let mut revised = first.clone();
+        revised.account = Some("work".into());
+        revised.cwd = Some("/tmp/qa-work".into());
+        let draft = create_draft(&db, Some("slack-dm"), &revised, now()).unwrap();
+        let LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after } = lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap() else { panic!("widens") };
+        assert!(added_reads.is_empty() && added_writes.is_empty() && target_changed);
+        let before = before.unwrap();
+        let after = after.unwrap();
+        assert_eq!((before.harness.as_str(), before.account.as_deref(), before.cwd.as_deref(), before.server.as_str()), ("opencode", Some("personal"), Some("/tmp/qa-personal"), "claude.ai Slack"));
+        assert_eq!((after.harness.as_str(), after.account.as_deref(), after.cwd.as_deref(), after.server.as_str()), ("opencode", Some("work"), Some("/tmp/qa-work"), "claude.ai Slack"));
+    }
+
+    #[test]
+    fn account_only_and_project_only_changes_are_distinguishable() {
+        let base = manifest();
+        let mut account = base.clone();
+        account.account = Some("work".into());
+        let mut project = base.clone();
+        project.cwd = Some("/Users/me/repo".into());
+        let changed = |after: &Manifest| match widening(&base, after) {
+            Some(LockPersonalAppResult::Widens { before: Some(before), after: Some(after), target_changed: true, .. }) => {
+                let mut parts = Vec::new();
+                if before.harness != after.harness { parts.push("harness"); }
+                if before.account != after.account { parts.push("account"); }
+                if before.cwd != after.cwd { parts.push("project"); }
+                if before.server != after.server { parts.push("server"); }
+                parts
+            }
+            other => panic!("expected a target change, got {other:?}"),
+        };
+        assert_eq!(changed(&account), vec!["account"], "same agent and server, another account");
+        assert_eq!(changed(&project), vec!["project"], "same agent and server, another project");
+    }
+
+    #[test]
+    fn summaries_carry_the_account_and_project() {
+        let db = db();
+        let mut m = manifest();
+        m.harness = "codex".into();
+        m.account = Some("work".into());
+        m.cwd = Some("/Users/me/repo".into());
+        let LockPersonalAppResult::Locked { app } = locked(&db, None, &m, false) else { panic!("locked") };
+        assert_eq!((app.account.as_deref(), app.cwd.as_deref()), (Some("work"), Some("/Users/me/repo")));
+        let LockPersonalAppResult::Locked { app: own } = locked(&db, None, &manifest(), false) else { panic!("locked") };
+        assert_eq!((own.account, own.cwd), (None, None), "the person's own login, user-wide");
+        assert_eq!(list(&db).unwrap().iter().filter(|app| app.account.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn one_unreadable_app_never_hides_the_others() {
+        let db = db();
+        locked(&db, None, &manifest(), false);
+        db.execute(
+            "INSERT INTO personal_app_versions(app_id,version,manifest,content_hash,locked_at) VALUES('qa-broken',1,'{','sha256:invalid',?1)",
+            [now().to_rfc3339()],
+        )
+        .unwrap();
+        let found = catalogue(&db).unwrap();
+        assert_eq!(found.apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), vec!["slack-dm"]);
+        assert_eq!(found.unreadable, vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1 }]);
+        assert_eq!(list(&db).unwrap().len(), 1, "the readable app is still listed");
+        let listed = super::super::open::listing(&db).unwrap();
+        assert_eq!(listed.len(), 1, "apps_open still names the readable app: {listed:?}");
+        assert!(get(&db, "qa-broken").unwrap_err().to_string().contains("unreadable"), "opening it still says why");
+        assert!(delete(&db, "qa-broken").unwrap(), "and the person can delete it");
+        assert!(catalogue(&db).unwrap().unreadable.is_empty());
     }
 
     #[test]

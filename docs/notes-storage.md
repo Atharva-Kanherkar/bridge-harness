@@ -23,6 +23,52 @@ live page, with its ID breaking ties. Unresolved links resolve when their target
 arrives; deleted sources disappear from backlinks. Each backlink includes its
 source page, kind, quoting line (at most 200 characters), and update timestamp.
 
+## What another install needs
+
+Schema v6 makes the change log something a second install, or a second person,
+can take. Nothing here talks to a network: `notes/sync.rs` hands changes out
+and takes them in, and whatever carries them is someone else's job.
+
+A page is two Yjs documents. The shared one holds the words, the properties and
+a database's records. The local one holds what only this install can resolve:
+the project (`workspaceId`) and the chats (`sessionIds`) a page is linked to.
+Both are logged in `page_updates`, told apart by `scope` (`shared` or `local`),
+and replayed together, so a note reads the same as before and `rebuild_index`
+still restores everything from the log. Only shared rows ever leave the device.
+Opening an older store moves each page's project and chat links into local rows
+and removes them from the shared document; the bytes of older rows are not
+rewritten, so they still name those ids.
+
+Every row also carries:
+
+| Column | Meaning |
+| --- | --- |
+| `n` | This device's order across all pages. The cursor an export resumes from. |
+| `update_id` | The first 16 bytes of the SHA-256 of the update, in hex. The same on every install, so a change delivered twice is stored once. |
+| `space_id` | The space the page belongs to, the same on every row of a page. The index takes a page's space from here, not from its `spaceId` property, because a personal space has a different id on every install. |
+| `person_id` | The Bridge account signed in where the change was made, or null. `actor` still says what kind of writer it was. |
+
+`export_updates(space, after, limit, authored_here)` returns shared rows after
+`n`, oldest first. `apply_remote(space, updates)` takes rows written elsewhere
+through the write path's own steps (log, index, links, values, Markdown file,
+`notes/page_changed`), keeping the sender's stamp, actor, device and account.
+It is idempotent and order-free. A page whose changes do not fit is refused
+whole and reported: an id that does not match the bytes, bytes that are not an
+update, a page that belongs to another space, a page that would be a system
+database. The clock follows remote stamps, up to a minute ahead of the wall
+clock. `space_sync` keeps a `pushed` and a `pulled` position per space and peer.
+
+A space can name the cloud owner it belongs to (`owner_id`, `owner_kind`: a
+person, a team or an organization), one space per owner. `create_space` makes a
+team space, and `drop_space` removes one whole, files included, for a
+membership that ended. The personal space is never dropped.
+
+Not shared yet: each space's system database (the Notes list's saved tabs stay
+per install), images (`assets` rows), and reading a team space through the
+`notes/*` methods. Two installs that move pages under each other at the same
+moment can leave a cycle; the 64-ancestor bound stops traversal, and nothing
+repairs it yet.
+
 ## Reads
 
 `notes/query_database` answers from SQL for the filter, sort, group and page,

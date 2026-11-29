@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::ids::new_id;
 use crate::BridgeError;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 pub const FILE_NAME: &str = "notes.db";
 
 const SCHEMA_V1: &str = "
@@ -244,7 +244,140 @@ CREATE TABLE page_notices(
 );
 ";
 
+/// v6: what a second install needs from the log. `page_updates` is rebuilt
+/// with `n` (this device's order across pages, the export cursor), `scope`
+/// (`local` rows never leave the device), `space_id`, `update_id` (the
+/// change's identity on every install) and `person_id` (the Bridge account
+/// that made it). A space can name its cloud owner, and keeps a cursor per
+/// peer.
+const SCHEMA_V6: &str = "
+CREATE TABLE page_updates_v6(
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    page_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    hlc TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    update_bytes BLOB NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'shared' CHECK(scope IN ('shared','local')),
+    space_id TEXT NOT NULL,
+    update_id TEXT NOT NULL,
+    person_id TEXT,
+    UNIQUE(page_id, seq)
+);
+ALTER TABLE page_snapshots ADD COLUMN local_state BLOB;
+ALTER TABLE spaces ADD COLUMN owner_id TEXT;
+ALTER TABLE spaces ADD COLUMN owner_kind TEXT CHECK(owner_kind IN ('person','team','org'));
+CREATE UNIQUE INDEX idx_spaces_owner ON spaces(owner_id) WHERE owner_id IS NOT NULL;
+CREATE TABLE space_sync(
+    space_id TEXT NOT NULL REFERENCES spaces(id),
+    peer TEXT NOT NULL,
+    pushed INTEGER NOT NULL DEFAULT 0,
+    pulled INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(space_id, peer)
+);
+";
+
+const SCHEMA_V6_SWAP: &str = "
+DROP TABLE page_updates;
+ALTER TABLE page_updates_v6 RENAME TO page_updates;
+CREATE INDEX idx_page_updates_export ON page_updates(space_id, scope, n);
+CREATE INDEX idx_page_updates_id ON page_updates(page_id, update_id);
+";
+
+/// Copy the log into its v6 shape in the order it was written, then move
+/// every page's project and chat links out of the shared document.
+fn migrate_v6(transaction: &Connection) -> Result<(), BridgeError> {
+    transaction.execute_batch(SCHEMA_V6)?;
+    ensure_personal_space(transaction)?;
+    ensure_device_id(transaction)?;
+    let personal = personal_space(transaction)?;
+    {
+        let mut read = transaction.prepare(
+            "SELECT u.page_id, u.seq, u.hlc, u.actor, u.device_id, u.update_bytes, p.space_id
+             FROM page_updates u LEFT JOIN pages p ON p.id=u.page_id ORDER BY u.rowid",
+        )?;
+        let mut write = transaction.prepare(
+            "INSERT INTO page_updates_v6(page_id, seq, hlc, actor, device_id, update_bytes, scope, space_id, update_id)
+             VALUES(?1,?2,?3,?4,?5,?6,'shared',?7,?8)",
+        )?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let bytes: Vec<u8> = row.get(5)?;
+            // A page the index lost is one of this install's own.
+            let space: String = row.get::<_, Option<String>>(6)?.unwrap_or_else(|| personal.clone());
+            write.execute(params![
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                bytes,
+                space,
+                super::doc::update_id(&bytes),
+            ])?;
+        }
+    }
+    transaction.execute_batch(SCHEMA_V6_SWAP)?;
+    move_local_links(transaction)
+}
+
+/// The actor of Bridge's own bookkeeping rows. The same string as
+/// `service::SYSTEM`.
+const SYSTEM: &str = "system";
+
+/// Pages written by an older build keep their project and chat links in the
+/// shared document. Log each page's links as a local change and take them out
+/// of the shared one. Nothing a person sees changes: the index row keeps its
+/// project, links, `updated_at` and `last_actor`, and a file that was up to
+/// date stays up to date.
+fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
+    use super::doc::{self, NewUpdate, Scope};
+
+    let pages: Vec<(String, String, i64)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, space_id, seq FROM pages WHERE workspace_id IS NOT NULL OR session_ids != '[]' ORDER BY id",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
+        rows
+    };
+    if pages.is_empty() {
+        return Ok(());
+    }
+    let device = device_id(transaction)?;
+    let mut clock = super::ids::Hlc::resume(device.clone(), newest_stamp(transaction, &device)?.as_deref());
+    for (page_id, space, indexed_seq) in pages {
+        let (live, _) = doc::load_page(transaction, &page_id, None)?;
+        let shared = live.move_legacy_local()?;
+        let mut seq = indexed_seq;
+        for (scope, bytes) in [(Scope::Local, live.take_local()), (Scope::Shared, shared)] {
+            let Some(bytes) = bytes else { continue };
+            let hlc = clock.now();
+            seq = doc::append_update(
+                transaction,
+                &NewUpdate { page_id: &page_id, bytes: &bytes, scope, space: &space, actor: SYSTEM, hlc: &hlc, device: &device, person: None },
+            )?;
+            doc::maybe_snapshot(transaction, &page_id, seq, &live)?;
+        }
+        if seq == indexed_seq {
+            continue;
+        }
+        // A file written from the page as it stood is still current: the
+        // project it names did not change. A file that was already behind
+        // stays behind, so the changes it lacks are still written.
+        transaction.execute(
+            "UPDATE pages SET seq=?2, projected_seq=CASE WHEN projected_seq=?3 THEN ?2 ELSE projected_seq END WHERE id=?1",
+            params![page_id, seq, indexed_seq],
+        )?;
+    }
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection) -> Result<(), BridgeError> {
+    migrate_to(connection, SCHEMA_VERSION)
+}
+
+fn migrate_to(connection: &mut Connection, target: i64) -> Result<(), BridgeError> {
     let current: i64 = connection.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM notes_schema_version",
         [],
@@ -255,7 +388,7 @@ fn migrate(connection: &mut Connection) -> Result<(), BridgeError> {
             "notes.db is at schema {current}, newer than this build understands ({SCHEMA_VERSION})"
         )));
     }
-    for version in (current + 1)..=SCHEMA_VERSION {
+    for version in (current + 1)..=target {
         let transaction = connection.transaction()?;
         match version {
             1 => transaction.execute_batch(SCHEMA_V1)?,
@@ -266,6 +399,7 @@ fn migrate(connection: &mut Connection) -> Result<(), BridgeError> {
             }
             4 => transaction.execute_batch(SCHEMA_V4)?,
             5 => transaction.execute_batch(SCHEMA_V5)?,
+            6 => migrate_v6(&transaction)?,
             _ => unreachable!("every version up to SCHEMA_VERSION has an arm"),
         }
         transaction.execute(
@@ -430,12 +564,192 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         drop(v3_fixture(&path));
         let db = open(&path).unwrap();
-        assert_eq!(db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
         assert!(tables(&db).contains(&"page_notices".to_string()));
         assert_eq!(db.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 3, "every page kept");
         db.execute("INSERT INTO page_notices(space_id, page_id, kind, property, raw, expected, seq, created_at) VALUES('space','plan','unreadableValue','p','three','number',1,'now')", []).unwrap();
         // One notice per page, kind and property.
         assert!(db.execute("INSERT INTO page_notices(space_id, page_id, kind, property, raw, expected, seq, created_at) VALUES('space','plan','unreadableValue','p','four','number',2,'now')", []).is_err());
+    }
+
+    /// A store as the last build before v6 left it: one page with a project,
+    /// two chat links and a mirrored file, all in the shared document.
+    fn v5_fixture(path: &Path) -> (String, String) {
+        use yrs::{Map, Text, Transact};
+        let mut db = Connection::open(path).unwrap();
+        db.execute_batch("CREATE TABLE notes_schema_version(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)").unwrap();
+        migrate_to(&mut db, 5).unwrap();
+        ensure_personal_space(&db).unwrap();
+        ensure_device_id(&db).unwrap();
+        let space = personal_space(&db).unwrap();
+        let shared = yrs::Doc::new();
+        let (text, props) = (shared.get_or_insert_text("body"), shared.get_or_insert_map("props"));
+        let mut updates = Vec::new();
+        for step in 0..2 {
+            let mut txn = shared.transact_mut();
+            if step == 0 {
+                text.insert(&mut txn, 0, "ship it");
+                for (name, value) in [("spaceId", space.as_str()), ("title", "Launch"), ("kind", "note"), ("state", "open"), ("createdBy", "person"), ("createdAt", "2026-10-01T10:00:00.000Z"), ("workspaceId", "ws-1")] {
+                    props.insert(&mut txn, name, value);
+                }
+            } else {
+                props.insert(&mut txn, "sessionIds", r#"["chat-1","chat-2"]"#);
+            }
+            updates.push(txn.encode_update_v1());
+        }
+        for (index, bytes) in updates.iter().enumerate() {
+            db.execute(
+                "INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('launch', ?1, ?2, 'person', 'olddev', ?3)",
+                params![index as i64 + 1, format!("000000000{}000-000000-olddev", index + 1), bytes],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO pages(id, space_id, title, kind, workspace_id, state, session_ids, path, content_hash, projected_seq, body, body_hash, seq, created_by, last_actor, created_at, updated_at, link_key)
+             VALUES('launch', ?1, 'Launch', 'note', 'ws-1', 'open', '[\"chat-1\",\"chat-2\"]', '/notes/launch.md', 'filehash', 2, 'ship it', 'h', 2, 'person', 'person', '2026-10-01T10:00:00.000Z', '2026-10-02T09:00:00.000Z', 'launch')",
+            params![space],
+        )
+        .unwrap();
+        // The same page again, with a file two changes behind: something
+        // failed before Bridge could write it.
+        for (index, bytes) in updates.iter().enumerate() {
+            db.execute(
+                "INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('lagging', ?1, ?2, 'person', 'olddev', ?3)",
+                params![index as i64 + 1, format!("000000000{}500-000000-olddev", index + 1), bytes],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO pages(id, space_id, title, kind, workspace_id, state, session_ids, path, content_hash, projected_seq, body, body_hash, seq, created_by, last_actor, created_at, updated_at)
+             VALUES('lagging', ?1, 'Launch', 'note', 'ws-1', 'open', '[\"chat-1\",\"chat-2\"]', '/notes/lagging.md', 'oldhash', 1, 'ship it', 'h', 2, 'person', 'person', 'then', 'then')",
+            params![space],
+        )
+        .unwrap();
+        // A page with neither link is left exactly as it was.
+        db.execute("INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('plain', 1, '0000000003000-000000-olddev', 'person', 'olddev', x'0000')", []).unwrap();
+        db.execute(
+            "INSERT INTO pages(id, space_id, kind, state, body_hash, seq, created_by, last_actor, created_at, updated_at) VALUES('plain', ?1, 'note', 'open', 'h', 1, 'person', 'person', 'then', 'then')",
+            params![space],
+        )
+        .unwrap();
+        (space, device_id(&db).unwrap())
+    }
+
+    #[test]
+    fn v5_migrates_to_v6_and_moves_local_links() {
+        use crate::notes::doc;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let (space, device) = v5_fixture(&path);
+        let db = open(&path).unwrap();
+        assert_eq!(db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+        // The page reads the same project and chats, now from its local rows.
+        let (page, seq) = doc::load_page(&db, "launch", None).unwrap();
+        let props = page.props();
+        assert_eq!((props.workspace_id.as_deref(), props.session_ids.as_slice(), page.body().as_str()), (Some("ws-1"), ["chat-1".to_owned(), "chat-2".to_owned()].as_slice(), "ship it"));
+        assert!(page.legacy_local().is_empty(), "the shared document still names {:?}", page.legacy_local());
+        let rows: Vec<(i64, i64, String, String, String, String, String, String)> = db
+            .prepare("SELECT n, seq, scope, actor, device_id, space_id, update_id, hex(update_bytes) FROM page_updates WHERE page_id='launch' ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.iter().map(|row| (row.1, row.2.as_str(), row.3.as_str(), row.4.as_str())).collect::<Vec<_>>(), [
+            (1, "shared", "person", "olddev"),
+            (2, "shared", "person", "olddev"),
+            (3, "local", "system", device.as_str()),
+            (4, "shared", "system", device.as_str()),
+        ]);
+        assert_eq!(seq, 4);
+        // Every row has its space, an id that is the hash of its bytes, and a
+        // place in this device's order that follows the order it was written.
+        let all: Vec<(i64, String, String, Vec<u8>)> = db
+            .prepare("SELECT n, space_id, update_id, update_bytes FROM page_updates ORDER BY n")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(all.iter().map(|row| row.0).collect::<Vec<_>>(), (1..=9).collect::<Vec<i64>>());
+        assert!(all.iter().all(|row| row.1 == space && row.2 == doc::update_id(&row.3)));
+        // Nothing a person sees moved: same project, links, author and time,
+        // and the file is still current.
+        let index: (i64, Option<i64>, String, String, String, String, String) = db
+            .query_row("SELECT seq, projected_seq, workspace_id, session_ids, last_actor, updated_at, content_hash FROM pages WHERE id='launch'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })
+            .unwrap();
+        assert_eq!(index, (4, Some(4), "ws-1".into(), r#"["chat-1","chat-2"]"#.into(), "person".into(), "2026-10-02T09:00:00.000Z".into(), "filehash".into()));
+        assert_eq!(db.query_row("SELECT seq FROM pages WHERE id='plain'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        // A file that was behind is still behind, by the same changes: the
+        // next start writes them instead of taking the file for current.
+        let lagging: (i64, Option<i64>) = db.query_row("SELECT seq, projected_seq FROM pages WHERE id='lagging'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(lagging, (4, Some(1)));
+        // A version from before the move reads as an older build left it.
+        assert_eq!(doc::load_page(&db, "launch", Some(2)).unwrap().0.legacy_local().len(), 2);
+        // The new columns and tables are there, and a second open is a no-op.
+        let columns = |table: &str| -> Vec<String> {
+            db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        assert!(columns("spaces").contains(&"owner_id".to_owned()) && columns("page_snapshots").contains(&"local_state".to_owned()));
+        assert!(tables(&db).contains(&"space_sync".to_owned()));
+        drop(db);
+        let again = open(&path).unwrap();
+        assert_eq!(again.query_row("SELECT count(*) FROM page_updates", [], |r| r.get::<_, i64>(0)).unwrap(), 9);
+    }
+
+    /// Run by hand on a copy of a real store (never the live file):
+    /// `sqlite3 notes.db ".backup /tmp/copy/notes.db"`, then
+    /// `BRIDGE_NOTES_DB_COPY=/tmp/copy/notes.db cargo test ... -- --ignored --nocapture`.
+    /// Opens the database only, so no Markdown file is read or written.
+    #[test]
+    #[ignore = "needs BRIDGE_NOTES_DB_COPY, a copy of a real notes.db from before schema 6"]
+    fn a_copy_of_a_real_store_migrates_without_changing_what_it_shows() {
+        use crate::notes::doc;
+        let path = std::path::PathBuf::from(std::env::var("BRIDGE_NOTES_DB_COPY").expect("BRIDGE_NOTES_DB_COPY"));
+        type Shown = (String, String, Option<String>, String, String, String, String, Option<String>, Option<String>);
+        let shown = |db: &Connection| -> Vec<Shown> {
+            db.prepare("SELECT id, space_id, workspace_id, session_ids, last_actor, updated_at, body_hash, title, content_hash FROM pages ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let (before, rows_before, version, stale_before) = {
+            let db = Connection::open(&path).unwrap();
+            let version: i64 = db.query_row("SELECT MAX(version) FROM notes_schema_version", [], |r| r.get(0)).unwrap();
+            assert!(version < 6, "the copy is already at schema {version}");
+            let rows: i64 = db.query_row("SELECT COUNT(*) FROM page_updates", [], |r| r.get(0)).unwrap();
+            let stale: i64 = db.query_row("SELECT COUNT(*) FROM pages WHERE projected_seq IS NOT seq", [], |r| r.get(0)).unwrap();
+            (shown(&db), rows, version, stale)
+        };
+        let started = std::time::Instant::now();
+        let db = open(&path).unwrap();
+        let took = started.elapsed();
+        assert_eq!(shown(&db), before, "a page shows something else after the migration");
+        let linked: Vec<&Shown> = before.iter().filter(|page| page.2.is_some() || page.3 != "[]").collect();
+        for page in &linked {
+            let live = doc::load_page(&db, &page.0, None).unwrap().0;
+            let props = live.props();
+            assert_eq!((props.workspace_id, serde_json::to_string(&props.session_ids).unwrap()), (page.2.clone(), page.3.clone()), "{}", page.0);
+            assert!(live.legacy_local().is_empty(), "{} still names its links in the shared document", page.0);
+        }
+        let (rows, local, unidentified): (i64, i64, i64) = db
+            .query_row("SELECT COUNT(*), SUM(scope='local'), SUM(update_id='' OR space_id='') FROM page_updates", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(unidentified, 0);
+        assert!(rows >= rows_before && rows <= rows_before + 2 * linked.len() as i64);
+        let stale: i64 = db.query_row("SELECT COUNT(*) FROM pages WHERE projected_seq IS NOT seq", [], |r| r.get(0)).unwrap();
+        assert_eq!(stale, stale_before, "the migration left a file to rewrite");
+        let orphans: i64 = db.query_row("SELECT COUNT(*) FROM page_updates WHERE space_id NOT IN (SELECT id FROM spaces)", [], |r| r.get(0)).unwrap();
+        assert_eq!(orphans, 0);
+        eprintln!(
+            "schema {version} -> {SCHEMA_VERSION} in {took:?}: {} pages, {rows_before} -> {rows} log rows, {} pages with a project or chat link, {local} local rows, {stale} files waiting before and after",
+            before.len(),
+            linked.len()
+        );
     }
 
     #[test]

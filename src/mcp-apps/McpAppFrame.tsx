@@ -14,10 +14,14 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/client";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { personalViewDocument, viewDocument } from "./viewDocument";
+import { useRetainedView } from "./retention";
 import { useLatest } from "../useLatest";
 export { VIEW_CSP, viewDocument } from "./viewDocument";
 
@@ -83,10 +87,35 @@ type Bridge = {
   close(): Promise<void>;
 };
 
+/** What the frame loads on first use, and the page reload that clears a
+ *  module the browser failed to load. Kept apart so tests can replace them. */
+export const frameRuntime = {
+  bridge: () => import("@modelcontextprotocol/ext-apps/app-bridge"),
+  visual: () => import("./visual/generated/visual.html?raw").then(module => module.default),
+  reload: () => window.location.reload(),
+};
+
+/** How long loading the host's modules and connecting the bridge may take. */
+export const STARTUP_TIMEOUT_MS = 15_000;
+
+/** Why a frame did not start, in the person's terms. */
+class StartupError extends Error {
+  constructor(message: string, readonly load = false) { super(message); }
+}
+
+/** What the card says about a start that failed: a sentence Bridge wrote. */
+type Failure = { text: string; load: boolean };
+
 export function McpAppFrame({ input, theme, displayMode = "inline", actions, className, initialHeight = 320, onHeight, title, personalView, onToolCall }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<Bridge | null>(null);
   const [height, setHeight] = useState(initialHeight);
+  // A start that failed shows why, and each Try again is a fresh frame.
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  // Chromium keeps a module that failed to load failed until the page
+  // reloads, so a second load failure offers that too. WebKit fetches again.
+  const [loadFailures, setLoadFailures] = useState(0);
   const latest = useLatest({ input, theme, displayMode, actions, onHeight, onToolCall });
   // The frame is rebuilt only when the view itself changes, so the effect
   // reads it as plain values rather than as an object made each render.
@@ -98,21 +127,40 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
     const node = frame.current;
     if (!node) return;
     let cancelled = false;
+    // A bridge made but not yet connected. Whoever ends the start closes it.
+    let partial: Bridge | null = null;
+    const closePartial = () => {
+      const open = partial;
+      partial = null;
+      void open?.close().catch(() => undefined);
+    };
+    const fail = (reason: unknown) => {
+      if (cancelled) return;
+      cancelled = true;
+      clearTimeout(timer);
+      closePartial();
+      const known = reason instanceof StartupError ? reason : new StartupError("Bridge couldn't connect to this view.");
+      if (known.load) setLoadFailures(count => count + 1);
+      setFailure({ text: known.message, load: known.load });
+    };
+    const timer = setTimeout(() => fail(new StartupError("It took too long to start.")), STARTUP_TIMEOUT_MS);
     void (async () => {
       // Both load on the first visual, not with the app: the view alone is
       // over half a megabyte.
       const [{ AppBridge, PostMessageTransport }, viewHtml] = await Promise.all([
-        import("@modelcontextprotocol/ext-apps/app-bridge"),
-        personal ? Promise.resolve(personalHtml) : import("./visual/generated/visual.html?raw").then(module => module.default),
-      ]);
+        frameRuntime.bridge(),
+        personal ? Promise.resolve(personalHtml) : frameRuntime.visual(),
+      ]).catch(() => { throw new StartupError("Bridge couldn't load what this view needs.", true); });
       const target = node.contentWindow;
-      if (cancelled || !target) return;
+      if (cancelled) return;
+      if (!target) throw new StartupError("Bridge couldn't connect to this view.");
       const app = new AppBridge(
         null,
         { name: "bridge", version: "1" },
         personal ? { serverTools: {} } : { openLinks: {}, message: { text: {} } },
         { hostContext: hostContext(latest.current.theme, latest.current.displayMode) },
       );
+      partial = app as unknown as Bridge;
       app.oninitialized = () => {
         void app.sendToolInput({ arguments: latest.current.input });
       };
@@ -143,27 +191,51 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
       };
       await app.connect(new PostMessageTransport(target, target));
       if (cancelled) {
-        void app.close();
+        closePartial();
         return;
       }
+      clearTimeout(timer);
+      partial = null;
+      setLoadFailures(0);
       bridge.current = app as unknown as Bridge;
       // Only now that the bridge listens does the view get its document.
       const initial = { theme: latest.current.theme, variables: styleVariables() };
       node.srcdoc = personal ? personalViewDocument(viewHtml, initial) : viewDocument(viewHtml, initial);
-    })();
+    })().catch(fail);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      closePartial();
       void bridge.current?.close();
       bridge.current = null;
     };
-  }, [personal, personalHtml, personalUri, latest]);
+  }, [personal, personalHtml, personalUri, latest, attempt]);
 
   useEffect(() => {
     bridge.current?.setHostContext(hostContext(theme, displayMode));
   }, [theme, displayMode]);
 
+  if (failure !== null) {
+    const reload = failure.load && loadFailures > 1;
+    return (
+      <div className="p-3" data-mcp-app-failed={personalView?.resourceUri ?? "ui://bridge/visual"}>
+        <Alert variant="error">
+          <AlertTitle>{title} didn't start.</AlertTitle>
+          <AlertDescription>{reload ? `${failure.text} Reloading Bridge usually fixes this.` : failure.text}</AlertDescription>
+          <AlertAction>
+            <Button size="sm" variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
+              <RotateCcw aria-hidden="true" />Try again
+            </Button>
+            {reload && <Button size="sm" variant="ghost" onClick={() => frameRuntime.reload()}>Reload Bridge</Button>}
+          </AlertAction>
+        </Alert>
+      </div>
+    );
+  }
+
   return (
     <iframe
+      key={attempt}
       ref={frame}
       title={title}
       sandbox="allow-scripts"
@@ -178,7 +250,8 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
 /**
  * Mount the frame only while the card is near the viewport. A long chat with
  * many visuals keeps a handful of live frames, and an unmounted card holds
- * the height its view last reported so nothing jumps.
+ * the height its view last reported so nothing jumps. Personal app cards use
+ * `useRetainedFrame`, because their views hold state a redraw cannot restore.
  */
 export function useNearViewport<T extends Element>(margin = "800px"): [React.RefObject<T>, boolean] {
   const ref = useRef<T>(null);
@@ -193,4 +266,17 @@ export function useNearViewport<T extends Element>(margin = "800px"): [React.Ref
     return () => observer.disconnect();
   }, [margin]);
   return [ref, near];
+}
+
+/**
+ * For a personal app card: mount the view near the viewport, and keep it
+ * mounted after it scrolls away while it is one of the few most recently
+ * seen (see `retention.ts`). Wrap each call the view waits on in `hold`, so
+ * the view is never released while a call or an approval is pending. A
+ * visual redraws from its input and keeps the plain `useNearViewport`.
+ */
+export function useRetainedFrame<T extends Element>(): [React.RefObject<T>, boolean, <R>(call: Promise<R>) => Promise<R>] {
+  const [ref, near] = useNearViewport<T>();
+  const [live, hold] = useRetainedView(near);
+  return [ref, live, hold];
 }
