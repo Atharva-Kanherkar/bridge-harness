@@ -638,6 +638,39 @@ describe("tenancy", () => {
 });
 
 describe("DELETE /v1/owners/{id}", () => {
+  it("refuses a personal owner inside an organization and keeps its records", async () => {
+    const who = await signIn(key, person(), device());
+    const sub = (await callJson<MeBody>("/v1/me", { token: who.token, device: who.device })).body.person.id;
+    const orgId = next("org");
+    const orgOwner = randomOwnerId();
+    const managed = randomOwnerId();
+    const member = (owner: string) =>
+      env.DB.prepare(
+        "INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES (?1, ?2, 'member', 'manual', ?3)",
+      ).bind(owner, sub, NOW);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO organizations (id, name, created_at) VALUES (?1, 'Acme', ?2)").bind(orgId, NOW),
+      env.DB.prepare(
+        "INSERT INTO owners (id, kind, name, org_id, created_at) VALUES (?1, 'org', 'Acme', ?2, ?3)",
+      ).bind(orgOwner, orgId, NOW),
+      env.DB.prepare(
+        "INSERT INTO owners (id, kind, name, org_id, created_at) VALUES (?1, 'person', 'Managed', ?2, ?3)",
+      ).bind(managed, orgId, NOW),
+      member(orgOwner),
+      member(managed),
+    ]);
+    // Seed a record straight into the store; pushes to it are refused for the same reason.
+    const stub = env.OWNER_STORE.get(env.OWNER_STORE.idFromName(managed));
+    await stub.push({ personId: sub, deviceId: who.device, orgOwned: false }, [change({ id: "kept" })]);
+
+    expect(
+      await callJson(`/v1/owners/${managed}`, { method: "DELETE", token: who.token, device: who.device }),
+    ).toEqual({ status: 403, body: { error: "audit_required" } });
+    const left = await pull(who, "", managed);
+    expect(left.body.records.map((r) => r.id)).toEqual(["kept"]);
+    expect(await count("owners", "id = ?1 AND deleted_at IS NULL", managed)).toBe(1);
+  });
+
   it("leaves no record for the owner, and the person and devices stay", async () => {
     const mac1 = await signIn(key, person(), device());
     const mac2 = await secondDevice(mac1);

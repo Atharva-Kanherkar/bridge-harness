@@ -177,6 +177,9 @@ async function deleteOwner(ctx: Context): Promise<Response> {
   const owner = await memberOwner(ctx);
   strictQuery(ctx.url, []);
   if (owner.kind !== "person") throw new HttpError(403, "not_personal");
+  // A personal owner inside an organization follows its rules: deleting it is
+  // a write rule 12 must audit, and C1 has no audit trail yet.
+  if (owner.org_id !== null) throw new HttpError(403, "audit_required");
   if ((await countMembers(ctx.env.DB, owner.id)) !== 1) throw new HttpError(403, "not_sole_member");
   await storeFor(ctx.env, owner.id).wipe(iso(ctx.now));
   await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));
