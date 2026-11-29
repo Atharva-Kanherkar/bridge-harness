@@ -921,7 +921,13 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             105 => crate::memory_ledger::install_taste_fields(&transaction)?,
             // The taste layer's decision log, with every review decision and
             // fix already stored copied in.
-            106 => crate::taste::signals::install(&transaction)?,
+            106 => {
+                // The backfill reads each finding's category and hidden state.
+                // Install those columns before copying historical reviews;
+                // schema 107 repeats this idempotently for existing v106 stores.
+                crate::taste::suppress::install(&transaction)?;
+                crate::taste::signals::install(&transaction)?;
+            }
             // A review finding's own category, and why the taste layer hid it.
             107 => crate::taste::suppress::install(&transaction)?,
             // The taste learner's runs, so a group is offered again only once
