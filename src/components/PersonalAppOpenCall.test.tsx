@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import { MOCK_APP_HASH, MOCK_APP_OPEN_ID, mockGetPersonalAppOpen } from "../personalAppMock";
-import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
+import { CLOSED_BEFORE_SENT, CLOSED_WHILE_SENDING, PersonalAppOpenCard, WRITE_DECLINED, WRITE_WAITING } from "./PersonalAppOpenCall";
 import { VisualActionsContext } from "./VisualCall";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -68,6 +68,136 @@ it("cancelling refuses the view's call and sends nothing", async () => {
   act(() => button("Cancel")!.click());
   await expect(waiting).rejects.toThrow("declined");
   expect(call).toHaveBeenCalledTimes(1);
+});
+
+type Answer = Awaited<ReturnType<typeof bridgeApi.callPersonalAppTool>>;
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+const offered = (token: string, argumentsJson: string): Answer => ({ kind: "approvalRequired", token, harness: "claude", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson });
+/** Every settlement of a view call, in order. */
+function track(call: Promise<unknown>, log: string[], name: string) {
+  void call.then(() => { log.push(`${name} resolved`); }, (error: Error) => { log.push(`${name} rejected: ${error.message}`); });
+}
+
+describe("one write at a time, each call settled once", () => {
+  it("a second write while the first is being offered is refused at once and never reaches core", async () => {
+    const offer = deferred<Answer>();
+    const call = vi.spyOn(bridgeApi, "callPersonalAppTool").mockReturnValueOnce(offer.promise);
+    await render();
+    const log: string[] = [];
+    track(frame.onToolCall!("slack_send_message", { text: "hi" }), log, "first");
+    track(frame.onToolCall!("slack_send_message", { text: "hi" }), log, "double click");
+    await settle();
+    expect(log).toEqual([`double click rejected: ${WRITE_WAITING}`]);
+    expect(call).toHaveBeenCalledTimes(1);
+    offer.resolve(offered("t1", '{"text":"hi"}'));
+    await settle();
+    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"hi"}');
+  });
+
+  it("two different writes: only the first is offered and the sheet shows its exact arguments", async () => {
+    const call = vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce(offered("t1", '{"text":"one"}'));
+    await render();
+    const log: string[] = [];
+    track(frame.onToolCall!("slack_send_message", { text: "one" }), log, "one");
+    track(frame.onToolCall!("slack_send_message", { text: "two", recipient: "Grace" }), log, "two");
+    await settle();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call.mock.calls[0][0].arguments).toEqual({ text: "one" });
+    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"one"}');
+    expect(log).toEqual([`two rejected: ${WRITE_WAITING}`]);
+  });
+
+  it("the first offer answering after the second was refused still opens the sheet for the first", async () => {
+    const first = deferred<Answer>();
+    const call = vi.spyOn(bridgeApi, "callPersonalAppTool").mockReturnValueOnce(first.promise);
+    await render();
+    const log: string[] = [];
+    track(frame.onToolCall!("slack_send_message", { text: "one" }), log, "one");
+    track(frame.onToolCall!("slack_send_message", { text: "two" }), log, "two");
+    await settle();
+    expect(log, "the second answers first").toEqual([`two rejected: ${WRITE_WAITING}`]);
+    first.resolve(offered("t1", '{"text":"one"}'));
+    await settle();
+    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"one"}');
+    act(() => button("Cancel")!.click());
+    await settle();
+    expect(log).toEqual([`two rejected: ${WRITE_WAITING}`, `one rejected: ${WRITE_DECLINED}`]);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("a rejected offer settles the call with its error and frees the slot", async () => {
+    const call = vi.spyOn(bridgeApi, "callPersonalAppTool")
+      .mockRejectedValueOnce(new Error("Bridge's background service isn't responding"))
+      .mockRejectedValueOnce("a bare string from the host")
+      .mockResolvedValueOnce(offered("t3", '{"text":"third"}'));
+    await render();
+    await expect(frame.onToolCall!("slack_send_message", { text: "first" })).rejects.toThrow("background service");
+    await expect(frame.onToolCall!("slack_send_message", { text: "second" })).rejects.toThrow("a bare string from the host");
+    const third = frame.onToolCall!("slack_send_message", { text: "third" });
+    await settle();
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"third"}');
+    act(() => button("Cancel")!.click());
+    await expect(third).rejects.toThrow(WRITE_DECLINED);
+  });
+
+  it("unmounting while an offer is in flight rejects once and ignores the late answer", async () => {
+    const offer = deferred<Answer>();
+    vi.spyOn(bridgeApi, "callPersonalAppTool").mockReturnValueOnce(offer.promise);
+    await render();
+    const log: string[] = [];
+    track(frame.onToolCall!("slack_send_message", { text: "hi" }), log, "write");
+    await settle();
+    act(() => root.unmount()); root = createRoot(container);
+    await settle();
+    expect(log).toEqual([`write rejected: ${CLOSED_BEFORE_SENT}`]);
+    offer.resolve(offered("t1", '{"text":"hi"}'));
+    await settle();
+    expect(log, "no second settlement").toHaveLength(1);
+    expect(container.querySelector('[aria-label="Exact arguments"]')).toBeNull();
+  });
+
+  it("every call settles exactly once across approve, deny, refusal, failure and unmount", async () => {
+    const sending = deferred<Answer>();
+    vi.spyOn(bridgeApi, "callPersonalAppTool")
+      .mockResolvedValueOnce(offered("t1", '{"text":"approve"}'))
+      .mockResolvedValueOnce({ kind: "result", result: { content: [{ type: "text", text: "sent" }] } })
+      .mockResolvedValueOnce(offered("t2", '{"text":"deny"}'))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(offered("t3", '{"text":"closing"}'))
+      .mockReturnValueOnce(sending.promise);
+    await render();
+    const log: string[] = [];
+    track(frame.onToolCall!("slack_send_message", { text: "approve" }), log, "approve");
+    await settle();
+    track(frame.onToolCall!("slack_send_message", { text: "refused" }), log, "refused");
+    act(() => button("Send")!.click());
+    await settle();
+    track(frame.onToolCall!("slack_send_message", { text: "deny" }), log, "deny");
+    await settle();
+    act(() => button("Cancel")!.click());
+    await settle();
+    track(frame.onToolCall!("slack_send_message", { text: "fail" }), log, "fail");
+    await settle();
+    track(frame.onToolCall!("slack_send_message", { text: "closing" }), log, "closing");
+    await settle();
+    act(() => button("Send")!.click());
+    await settle();
+    act(() => root.unmount()); root = createRoot(container);
+    sending.resolve({ kind: "result", result: { content: [{ type: "text", text: "late" }] } });
+    await settle();
+    expect(log).toEqual([
+      `refused rejected: ${WRITE_WAITING}`,
+      "approve resolved",
+      `deny rejected: ${WRITE_DECLINED}`,
+      "fail rejected: offline",
+      `closing rejected: ${CLOSED_WHILE_SENDING}`,
+    ]);
+  });
 });
 
 it("reads answer at once, need isolation, and history is read-only", async () => {
