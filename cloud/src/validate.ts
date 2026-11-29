@@ -1,0 +1,283 @@
+import { badRequest, HttpError } from "./http";
+
+/**
+ * Input rules. A request whose JSON has the wrong shape (a missing or unknown
+ * field, a wrong type, too many changes) is refused whole with a 400. A change
+ * whose values break a rule is refused alone, with a reason, so one bad
+ * change never blocks the rest of a push.
+ */
+export const LIMITS = {
+  maxChanges: 100,
+  maxPullLimit: 500,
+  maxPayloadBytes: 64 * 1024,
+  /** 100 changes of 64 KB each, plus their envelopes. */
+  maxBodyBytes: 8 * 1024 * 1024,
+  /** Longest string accepted in a field before it is a shape error. */
+  maxFieldChars: 512,
+} as const;
+
+export const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/;
+export const OWNER_ID = /^own_[0-9a-f]{32}$/;
+const COLLECTION = /^[a-z][a-z0-9_]{1,31}$/;
+const RECORD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const PLATFORM = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const SLUG_PART = /^[A-Za-z0-9._-]{1,100}$/;
+const PROJECT_SCOPE = /^project:([^/]+)\/([^/]+)$/;
+const DECIMAL = /^(0|[1-9][0-9]{0,15})$/;
+
+/** Read a JSON object, refusing any key outside `allowed`. */
+export function strictObject(
+  value: unknown,
+  allowed: readonly string[],
+  where: string,
+): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw badRequest(`${where}: expected an object`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw badRequest(`${where}: unknown field, allowed are ${allowed.join(", ")}`);
+    }
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireKeys(obj: Record<string, unknown>, keys: readonly string[], where: string): void {
+  for (const key of keys) {
+    if (!(key in obj)) throw badRequest(`${where}: missing ${key}`);
+  }
+}
+
+function string(value: unknown, where: string): string {
+  if (typeof value !== "string") throw badRequest(`${where}: expected a string`);
+  if (value.length > LIMITS.maxFieldChars) throw badRequest(`${where}: too long`);
+  return value;
+}
+
+function number(value: unknown, where: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw badRequest(`${where}: expected a number`);
+  }
+  return value;
+}
+
+function boolean(value: unknown, where: string): boolean {
+  if (typeof value !== "boolean") throw badRequest(`${where}: expected a boolean`);
+  return value;
+}
+
+/** Printable text: no control characters, 1 to `max` characters. */
+function displayText(value: string, max: number): boolean {
+  if (value.length === 0 || value.length > max) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+/** Refuse any query parameter outside `allowed`, and any repeated one. */
+export function strictQuery(url: URL, allowed: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [key, value] of url.searchParams) {
+    if (!allowed.includes(key)) throw badRequest("query: unknown parameter");
+    if (out.has(key)) throw badRequest("query: repeated parameter");
+    out.set(key, value);
+  }
+  return out;
+}
+
+/** A non-negative safe integer from a query string, or the fallback when absent. */
+export function queryInt(raw: string | undefined, fallback: number, where: string): number {
+  if (raw === undefined) return fallback;
+  if (!DECIMAL.test(raw)) throw badRequest(`${where}: expected a non-negative integer`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) throw badRequest(`${where}: too large`);
+  return value;
+}
+
+export async function readJson(request: Request): Promise<unknown> {
+  const type = request.headers.get("content-type") ?? "";
+  if (!/^application\/json(\s*;|$)/i.test(type)) {
+    throw new HttpError(415, "unsupported_media_type");
+  }
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > LIMITS.maxBodyBytes) throw new HttpError(413, "body_too_large");
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > LIMITS.maxBodyBytes) throw new HttpError(413, "body_too_large");
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    // The parser's message quotes the body, so it is dropped, not forwarded.
+    throw badRequest("body: not valid JSON");
+  }
+}
+
+// ---------------------------------------------------------------- devices
+
+export interface DeviceInput {
+  id: string;
+  name: string;
+  platform: string;
+}
+
+export function parseDeviceHeader(raw: string | null): string {
+  if (raw === null) throw badRequest("X-Bridge-Device: missing");
+  if (!DEVICE_ID.test(raw)) throw badRequest("X-Bridge-Device: malformed");
+  return raw;
+}
+
+export function parseDeviceInput(body: unknown): DeviceInput {
+  const obj = strictObject(body, ["id", "name", "platform"], "body");
+  requireKeys(obj, ["id", "name", "platform"], "body");
+  const id = string(obj.id, "body.id");
+  const name = string(obj.name, "body.name");
+  const platform = string(obj.platform, "body.platform");
+  if (!DEVICE_ID.test(id)) throw badRequest("body.id: malformed");
+  if (!displayText(name, 100)) throw badRequest("body.name: 1 to 100 printable characters");
+  if (!PLATFORM.test(platform)) throw badRequest("body.platform: malformed");
+  return { id, name, platform };
+}
+
+// ---------------------------------------------------------------- profile hints
+
+/** Display hints only. They never take part in an access decision. */
+export interface DisplayHints {
+  email: string | null;
+  name: string | null;
+  avatar_url: string | null;
+}
+
+function base64UrlToText(raw: string): string {
+  if (!/^[A-Za-z0-9_-]*$/.test(raw)) throw new Error("not base64url");
+  const padded = raw.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(raw.length / 4) * 4, "=");
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+}
+
+/** `X-Bridge-Profile`: base64url of `{"email","name","avatar_url"}`, each optional. */
+const invalidProfile = () => new HttpError(400, "invalid_profile");
+
+export function parseProfileHeader(raw: string | null): DisplayHints | null {
+  if (raw === null) return null;
+  const invalid = invalidProfile;
+  if (raw.length > 4096) throw invalid();
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(base64UrlToText(raw));
+  } catch {
+    throw invalid();
+  }
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) throw invalid();
+  const obj = decoded as Record<string, unknown>;
+  const hints: DisplayHints = { email: null, name: null, avatar_url: null };
+  for (const [key, value] of Object.entries(obj)) {
+    if (!(key in hints)) throw invalid();
+    if (value === null) continue;
+    if (typeof value !== "string") throw invalid();
+    const ok =
+      key === "email"
+        ? displayText(value, 320) && value.includes("@")
+        : key === "name"
+          ? displayText(value, 200)
+          : displayText(value, 2048) && value.startsWith("https://");
+    if (!ok) throw invalid();
+    hints[key as keyof DisplayHints] = value;
+  }
+  return hints;
+}
+
+// ---------------------------------------------------------------- records
+
+export interface Change {
+  collection: string;
+  id: string;
+  scope_key: string;
+  schema_version: number;
+  /** Absent or null on a delete. */
+  payload: unknown;
+  base_rev: number;
+  deleted: boolean;
+}
+
+export interface PushInput {
+  device_id: string;
+  changes: Change[];
+}
+
+const CHANGE_FIELDS = [
+  "collection",
+  "id",
+  "scope_key",
+  "schema_version",
+  "payload",
+  "base_rev",
+  "deleted",
+] as const;
+const REQUIRED_CHANGE_FIELDS = CHANGE_FIELDS.filter((field) => field !== "payload");
+
+export function parsePushInput(body: unknown): PushInput {
+  const obj = strictObject(body, ["device_id", "changes"], "body");
+  requireKeys(obj, ["device_id", "changes"], "body");
+  const deviceId = string(obj.device_id, "body.device_id");
+  if (!Array.isArray(obj.changes)) throw badRequest("body.changes: expected an array");
+  if (obj.changes.length > LIMITS.maxChanges) {
+    throw badRequest(`body.changes: at most ${LIMITS.maxChanges} per push`);
+  }
+  const changes = obj.changes.map((raw: unknown, index): Change => {
+    const where = `body.changes[${index}]`;
+    const change = strictObject(raw, CHANGE_FIELDS, where);
+    requireKeys(change, REQUIRED_CHANGE_FIELDS, where);
+    return {
+      collection: string(change.collection, `${where}.collection`),
+      id: string(change.id, `${where}.id`),
+      scope_key: string(change.scope_key, `${where}.scope_key`),
+      schema_version: number(change.schema_version, `${where}.schema_version`),
+      payload: change.payload ?? null,
+      base_rev: number(change.base_rev, `${where}.base_rev`),
+      deleted: boolean(change.deleted, `${where}.deleted`),
+    };
+  });
+  return { device_id: deviceId, changes };
+}
+
+export type Refusal =
+  | "invalid_collection"
+  | "invalid_id"
+  | "invalid_scope_key"
+  | "invalid_schema_version"
+  | "invalid_base_rev"
+  | "payload_required"
+  | "payload_too_large"
+  | "locked"
+  | "audit_required";
+
+export function validScopeKey(value: string): boolean {
+  if (value === "account") return true;
+  const match = PROJECT_SCOPE.exec(value);
+  if (!match) return false;
+  return [match[1], match[2]].every(
+    (part) => part !== undefined && SLUG_PART.test(part) && part !== "." && part !== "..",
+  );
+}
+
+export function payloadBytes(payload: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(payload)).byteLength;
+}
+
+/** The value rules one change must meet, or the reason it is refused. */
+export function refusalFor(change: Change): Refusal | null {
+  if (!COLLECTION.test(change.collection)) return "invalid_collection";
+  if (!RECORD_ID.test(change.id)) return "invalid_id";
+  if (!validScopeKey(change.scope_key)) return "invalid_scope_key";
+  if (!Number.isInteger(change.schema_version) || change.schema_version < 1 || change.schema_version > 1_000_000) {
+    return "invalid_schema_version";
+  }
+  if (!Number.isSafeInteger(change.base_rev) || change.base_rev < 0) return "invalid_base_rev";
+  if (!change.deleted) {
+    if (change.payload === null || change.payload === undefined) return "payload_required";
+    if (payloadBytes(change.payload) > LIMITS.maxPayloadBytes) return "payload_too_large";
+  }
+  return null;
+}

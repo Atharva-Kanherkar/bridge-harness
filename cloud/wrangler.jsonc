@@ -1,0 +1,58 @@
+// Bridge Cloud API. The top level is local development and tests; staging and
+// production are separate Workers with separate D1 databases. Their
+// database_id values belong to the maintainer's Cloudflare account and are
+// filled in when deploys are set up.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bridge-cloud-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  // Request logs would carry headers; the Worker writes its own redacted line.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  "vars": { "WORKOS_CLIENT_IDS": "" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bridge-cloud-dev",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "OWNER_STORE", "class_name": "OwnerStore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OwnerStore"] }],
+  "env": {
+    "staging": {
+      "name": "bridge-cloud-staging",
+      "vars": { "WORKOS_CLIENT_IDS": "" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "bridge-cloud-staging",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [{ "name": "OWNER_STORE", "class_name": "OwnerStore" }]
+      }
+    },
+    "production": {
+      "name": "bridge-cloud-production",
+      "vars": { "WORKOS_CLIENT_IDS": "" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "bridge-cloud-production",
+          "database_id": "00000000-0000-0000-0000-000000000002",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [{ "name": "OWNER_STORE", "class_name": "OwnerStore" }]
+      }
+    }
+  }
+}
