@@ -878,6 +878,39 @@ fn status_counts_pending_and_explains_a_refused_change() {
     assert!(items.last_synced_at.is_some());
 }
 
+#[test]
+fn a_pass_stops_before_writing_when_someone_else_signs_in_mid_pass() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    cloud.with(|state| state.delay = std::time::Duration::from_millis(600));
+    let mac = Arc::new(Install::new(Some("ana"), "tok_ana"));
+    mac.put("anas", json!({ "value": 1 }));
+    let running = {
+        let mac = mac.clone();
+        let config = cloud.config.clone();
+        std::thread::spawn(move || engine::run(&mac.core, Some(&config), &mac.auth, &mac.collections(), chrono::Utc::now()))
+    };
+    wait_until("the pass has asked who this is", || cloud.request_count() > 0);
+    mac.sign_in("ben");
+    assert_eq!(running.join().unwrap(), Err(PassError::PersonChanged));
+    let tracked: i64 = mac.core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sync_state", [], |row| row.get(0)).unwrap();
+    assert_eq!(tracked, 0, "no cursor was written for Ana once Ben was signed in");
+    assert!(mac.outbox().is_empty(), "and nothing of Ana's was queued");
+}
+
+#[test]
+fn a_retired_core_runs_no_more_passes() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.start_worker(&cloud);
+    wake(&mac1.core);
+    wait_until("a pass ran", || mac1.core.sync.passes() >= 1);
+    mac1.core.retire();
+    let passes = mac1.core.sync.passes();
+    wake(&mac1.core);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(mac1.core.sync.passes(), passes, "the worker stopped with its core");
+}
+
 /// Against the real staging API, so it is not part of the normal run:
 /// `cargo test -p bridge-core --lib cloud_sync::tests::live -- --ignored`
 #[test]
