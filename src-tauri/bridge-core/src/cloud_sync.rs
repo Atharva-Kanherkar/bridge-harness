@@ -14,18 +14,22 @@ mod client;
 pub mod collection;
 mod config;
 pub(crate) mod engine;
+mod status;
 pub(crate) mod store;
 mod worker;
 
 pub use collection::{Collection, LocalChange, LocalChanges, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};
+pub use status::{run_now, set_collection, status};
 pub use worker::{notify_local_change, register_collection, start_cloud_sync, wake, SyncRuntime};
 
+use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
 
-/// Something a client shows about sync moved. The `sync/changed` hint is
-/// published from here once the sync protocol exists.
-fn announce(_core: &BridgeCore) {}
+/// Something `sync/sync_status` reports moved: tell clients to read it again.
+fn announce(core: &BridgeCore) {
+    core.events.publish(CoreEvent::SyncChanged);
+}
 
 #[cfg(test)]
 mod tests;

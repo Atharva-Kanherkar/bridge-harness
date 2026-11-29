@@ -782,3 +782,113 @@ fn a_collection_name_the_cloud_refuses_is_not_registered() {
     assert!(register_collection(&mac1.core, Arc::new(Bad)).is_err());
     assert!(mac1.core.sync.collections().is_empty());
 }
+
+// ---------------------------------------------------------------- status and the switch
+
+use bridge_protocol::messages::SetSyncCollectionParams;
+
+fn switch(collection: &str, enabled: bool) -> SetSyncCollectionParams {
+    SetSyncCollectionParams { collection: collection.into(), enabled }
+}
+
+#[test]
+fn status_is_unavailable_with_a_reason_when_signed_out_or_without_an_address() {
+    let cloud = cloud_with(&[]);
+    let mac = Install::new(None, "tok");
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    let reason = |config: Option<&Config>, account| status::status_with(&mac.core, config, account).unwrap().reason;
+    assert_eq!(reason(None, true).as_deref(), Some("This build of Bridge has no Bridge Cloud address, so it does not sync."));
+    assert_eq!(reason(Some(&cloud.config), false).as_deref(), Some("Sync needs a Bridge sign-in, which this build of Bridge does not have."));
+    assert_eq!(reason(Some(&cloud.config), true).as_deref(), Some("Sign in to Bridge to sync."));
+    let signed_out = status::status_with(&mac.core, Some(&cloud.config), true).unwrap();
+    assert!(!signed_out.available);
+    assert_eq!(signed_out.collections.len(), 1, "what this build can sync is listed even signed out");
+    assert!(!signed_out.collections[0].enabled);
+
+    mac.sign_in("ana");
+    let signed_in = status::status_with(&mac.core, Some(&cloud.config), true).unwrap();
+    assert!(signed_in.available && signed_in.reason.is_none());
+    assert!(!signed_in.collections[0].enabled, "off until the person turns it on");
+}
+
+#[test]
+fn the_switch_needs_an_available_host_and_a_known_collection() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac = Install::new(None, "tok_mac1");
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    let refused = status::set_collection_with(&mac.core, Some(&cloud.config), true, &switch(ITEMS, true)).unwrap_err();
+    assert_eq!(refused.to_string(), crate::BridgeError::Invalid("Sign in to Bridge to sync.".into()).to_string());
+
+    mac.sign_in("ana");
+    let unknown = status::set_collection_with(&mac.core, Some(&cloud.config), true, &switch("not_synced", true)).unwrap_err();
+    assert!(unknown.to_string().contains("does not sync that"));
+
+    let mut events = mac.core.events.subscribe();
+    let on = status::set_collection_with(&mac.core, Some(&cloud.config), true, &switch(ITEMS, true)).unwrap();
+    assert!(on.collections[0].enabled);
+    assert!(matches!(events.blocking_recv(), Ok(crate::events::CoreEvent::SyncChanged)));
+    assert_eq!(cloud.request_count(), 0, "turning it on answers at once; the worker does the work");
+}
+
+#[test]
+fn turning_a_collection_off_through_the_switch_clears_nothing() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac = Install::new(Some("ana"), "tok_mac1");
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    mac.put("theme", json!({ "value": "dark" }));
+    cloud.with(|state| state.lose_push_acks = true);
+    assert!(mac.sync(&cloud).is_err());
+    let off = status::set_collection_with(&mac.core, Some(&cloud.config), true, &switch(ITEMS, false)).unwrap();
+    assert!(!off.collections[0].enabled);
+    assert_eq!(off.collections[0].pending, 1, "the queued change is still there");
+    assert_eq!(mac.outbox().len(), 1);
+}
+
+#[test]
+fn a_slow_server_never_blocks_status_or_run_now() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.with(|state| state.delay = std::time::Duration::from_secs(3));
+    let mac = Install::new(Some("ana"), "tok_mac1");
+    mac.put("theme", json!({ "value": "dark" }));
+    mac.start_worker(&cloud);
+    wake(&mac.core);
+    wait_until("a request is in flight", || cloud.request_count() > 0);
+    let asking = std::time::Instant::now();
+    let during = status::status_with(&mac.core, Some(&cloud.config), true).unwrap();
+    assert!(during.syncing);
+    let now = run_now(&mac.core).unwrap();
+    assert!(asking.elapsed() < std::time::Duration::from_millis(300), "{:?}", asking.elapsed());
+    assert!(!now.collections.is_empty());
+}
+
+#[test]
+fn status_counts_pending_and_explains_a_refused_change() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.with(|state| {
+        state.refuse_ids.insert("huge".into());
+    });
+    let mac = Install::new(Some("ana"), "tok_mac1");
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    mac.put("huge", json!({ "value": 1 }));
+    synced(mac.sync(&cloud));
+    let status = status::status_with(&mac.core, Some(&cloud.config), true).unwrap();
+    let items = &status.collections[0];
+    assert_eq!(items.pending, 0, "a parked change is not pending");
+    assert!(items.last_error.as_deref().unwrap().contains("not synced"), "{:?}", items.last_error);
+    assert!(items.last_synced_at.is_some());
+}
+
+/// Against the real staging API, so it is not part of the normal run:
+/// `cargo test -p bridge-core --lib cloud_sync::tests::live -- --ignored`
+#[test]
+#[ignore = "talks to Bridge Cloud staging"]
+fn live_staging_refuses_a_forged_token_after_one_refresh() {
+    let config = Config::parse("https://bridge-cloud-staging.agentclash.dev").unwrap();
+    let mac = Install::new(Some("ana"), "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln");
+    *mac.auth.refreshed.lock().unwrap() = Some("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ5In0.c2ln".into());
+    mac.put("theme", json!({ "value": "dark" }));
+    let outcome = engine::run(&mac.core, Some(&config), &mac.auth, &mac.collections(), chrono::Utc::now());
+    assert_eq!(outcome, Err(PassError::SignInAgain));
+    assert_eq!(mac.auth.refreshes.load(Ordering::SeqCst), 1, "one refresh, then it gives up");
+    assert!(mac.outbox().is_empty(), "nothing was queued before the cloud said who this is");
+}

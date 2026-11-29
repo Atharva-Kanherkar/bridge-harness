@@ -270,9 +270,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `account/sign_out_account` and the `account/changed` hint. No method in it
 /// accepts or returns a token. A 1.63 client still pairs: it never calls
 /// `account/*` and ignores the hint.
+///
+/// **1.65 adds the sync domain**: `sync/sync_status`,
+/// `sync/set_sync_collection`, `sync/run_sync_now` and the `sync/changed`
+/// hint. No method carries a token or a record payload. A 1.64 client still
+/// pairs: it never calls `sync/*` and ignores the hint.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 64,
+    minor: 65,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -742,10 +747,19 @@ mod tests {
     }
 
     #[test]
+    fn a_1_64_client_pairs_with_a_daemon_that_syncs() {
+        let before = ProtocolVersion { major: 1, minor: 64 };
+        let sync = ProtocolVersion { major: 1, minor: 65 };
+        assert_eq!(PROTOCOL_VERSION, sync);
+        assert!(sync.accepts(before), "a 1.64 client never calls sync/* and ignores the hint");
+        assert!(!before.accepts(sync), "a 1.65 client needs the sync domain");
+        assert!(MethodName::domains().contains(&"sync"));
+    }
+
+    #[test]
     fn a_1_63_client_pairs_with_a_daemon_that_has_accounts() {
         let before = ProtocolVersion { major: 1, minor: 63 };
         let accounts = ProtocolVersion { major: 1, minor: 64 };
-        assert_eq!(PROTOCOL_VERSION, accounts);
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));

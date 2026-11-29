@@ -115,6 +115,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "sync/changed"
+    },
+    {
+      "delivery": "transient",
       "notification": "workflows/changed"
     },
     {

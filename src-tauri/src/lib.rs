@@ -1472,6 +1472,12 @@ async fn cancel_account_sign_in(state: State<'_, Arc<BridgeCore>>) -> Result<bri
 #[tauri::command]
 async fn sign_out_account(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AccountStatus, BridgeError> { api::sign_out_account(state.inner()) }
 #[tauri::command]
+async fn sync_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::sync_status(state.inner()) }
+#[tauri::command]
+async fn set_sync_collection(collection: String, enabled: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::set_sync_collection(state.inner(), &bridge_protocol::messages::SetSyncCollectionParams { collection, enabled }) }
+#[tauri::command]
+async fn run_sync_now(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::run_sync_now(state.inner()) }
+#[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
@@ -4072,6 +4078,7 @@ fn setup_embedded(
     bridge_core::reviews::start_review_maintenance(core.clone());
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
+    bridge_core::cloud_sync::start_cloud_sync(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
@@ -4275,6 +4282,9 @@ pub fn run() -> i32 {
             begin_account_sign_in,
             cancel_account_sign_in,
             sign_out_account,
+            sync_status,
+            set_sync_collection,
+            run_sync_now,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,
