@@ -1,0 +1,253 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "./env";
+import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
+
+/**
+ * One owner's records: one SQLite-backed Durable Object per owner, addressed
+ * by the owner id. It stores whatever collection it is handed and knows
+ * nothing about what a collection means.
+ *
+ * It trusts its caller. The Worker checks membership in the directory before
+ * it ever reaches a stub, so nothing here decides who may read or write.
+ */
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS records (
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    payload TEXT,
+    rev INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    locked INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    updated_by_person TEXT NOT NULL,
+    updated_by_device TEXT NOT NULL,
+    deleted_at TEXT,
+    PRIMARY KEY (collection, id)
+  )`,
+  "CREATE UNIQUE INDEX IF NOT EXISTS records_seq ON records (seq)",
+  `CREATE TABLE IF NOT EXISTS blobs (
+    key TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    content_type TEXT NOT NULL,
+    record_collection TEXT NOT NULL,
+    record_id TEXT NOT NULL
+  )`,
+];
+
+/** The last `seq` handed out. Kept apart from the rows so it only goes up. */
+const SEQ_KEY = "seq";
+/** Set once the owner's storage is wiped; the store then refuses everything. */
+const WIPED_KEY = "wiped_at";
+
+export interface Writer {
+  personId: string;
+  deviceId: string;
+  /** Owners inside an organization need an audit trail C1 does not have yet. */
+  orgOwned: boolean;
+}
+
+export type ChangeResult =
+  | { status: "applied"; collection: string; id: string; rev: number; seq: number }
+  | { status: "stale"; collection: string; id: string; rev: number }
+  | { status: "refused"; collection: string; id: string; reason: Refusal };
+
+export interface StoredRecord {
+  collection: string;
+  id: string;
+  scope_key: string;
+  schema_version: number;
+  /**
+   * The payload as the JSON text it was stored as; null on a tombstone. The
+   * Worker splices it into the response instead of parsing it again.
+   */
+  payload_json: string | null;
+  rev: number;
+  seq: number;
+  locked: boolean;
+  deleted: boolean;
+  deleted_at: string | null;
+  updated_at: string;
+  updated_by_person: string;
+  updated_by_device: string;
+}
+
+export interface Page {
+  records: StoredRecord[];
+  next_after: number;
+  has_more: boolean;
+}
+
+/** Answers from a store whose owner was deleted. The Worker maps it to 404. */
+export interface Gone {
+  gone: true;
+}
+
+type RecordRow = {
+  collection: string;
+  id: string;
+  scope_key: string;
+  schema_version: number;
+  payload: string | null;
+  rev: number;
+  seq: number;
+  locked: number;
+  updated_at: string;
+  updated_by_person: string;
+  updated_by_device: string;
+  deleted_at: string | null;
+};
+
+export class OwnerStore extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (!this.wiped()) this.migrate();
+  }
+
+  private migrate(): void {
+    for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
+  }
+
+  private wiped(): boolean {
+    return this.ctx.storage.kv.get(WIPED_KEY) !== undefined;
+  }
+
+  private nextSeq(): number {
+    const next = (this.ctx.storage.kv.get<number>(SEQ_KEY) ?? 0) + 1;
+    this.ctx.storage.kv.put(SEQ_KEY, next);
+    return next;
+  }
+
+  /** Apply changes in order. Each answers on its own; one bad change blocks none. */
+  push(writer: Writer, changes: Change[], now = new Date().toISOString()): ChangeResult[] | Gone {
+    if (this.wiped()) return { gone: true };
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() =>
+      changes.map((change): ChangeResult => {
+        const { collection, id } = change;
+        const reason = writer.orgOwned ? "audit_required" : refusalFor(change);
+        if (reason) return { status: "refused", collection, id, reason };
+
+        const current = sql
+          .exec<{ rev: number; locked: number }>(
+            "SELECT rev, locked FROM records WHERE collection = ? AND id = ?",
+            collection,
+            id,
+          )
+          .toArray()[0];
+        if (current?.locked) return { status: "refused", collection, id, reason: "locked" };
+        const currentRev = current?.rev ?? 0;
+        if (change.base_rev !== currentRev) {
+          return { status: "stale", collection, id, rev: currentRev };
+        }
+
+        const rev = currentRev + 1;
+        const seq = this.nextSeq();
+        sql.exec(
+          `INSERT INTO records (collection, id, scope_key, schema_version, payload, rev, seq,
+             updated_at, updated_by_person, updated_by_device, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (collection, id) DO UPDATE SET
+             scope_key = excluded.scope_key,
+             schema_version = excluded.schema_version,
+             payload = excluded.payload,
+             rev = excluded.rev,
+             seq = excluded.seq,
+             updated_at = excluded.updated_at,
+             updated_by_person = excluded.updated_by_person,
+             updated_by_device = excluded.updated_by_device,
+             deleted_at = excluded.deleted_at`,
+          collection,
+          id,
+          change.scope_key,
+          change.schema_version,
+          // A tombstone keeps no payload.
+          change.deleted ? null : JSON.stringify(change.payload),
+          rev,
+          seq,
+          now,
+          writer.personId,
+          writer.deviceId,
+          change.deleted ? now : null,
+        );
+        return { status: "applied", collection, id, rev, seq };
+      }),
+    );
+  }
+
+  /**
+   * Records with `seq` greater than `after`, ascending, tombstones included.
+   * A page ends at `limit` records or once its payloads pass
+   * `LIMITS.maxPullBytes`, whichever comes first, and always holds at least
+   * one record when there is one. Sizes are read first, without payloads, so
+   * nothing past the page is loaded.
+   */
+  pull(after: number, limit: number): Page | Gone {
+    if (this.wiped()) return { gone: true };
+    const sql = this.ctx.storage.sql;
+    const sizes = sql
+      .exec<{ seq: number; bytes: number | null }>(
+        "SELECT seq, length(CAST(payload AS BLOB)) AS bytes FROM records WHERE seq > ? ORDER BY seq LIMIT ?",
+        after,
+        limit + 1,
+      )
+      .toArray();
+    let take = 0;
+    let bytes = 0;
+    for (const row of sizes) {
+      const size = row.bytes ?? 0;
+      if (take === limit || (take > 0 && bytes + size > LIMITS.maxPullBytes)) break;
+      bytes += size;
+      take += 1;
+    }
+    const last = sizes[take - 1]?.seq;
+    if (last === undefined) return { records: [], next_after: after, has_more: false };
+    const rows = sql
+      .exec<RecordRow>(
+        `SELECT collection, id, scope_key, schema_version, payload, rev, seq, locked,
+                updated_at, updated_by_person, updated_by_device, deleted_at
+         FROM records WHERE seq > ? AND seq <= ? ORDER BY seq`,
+        after,
+        last,
+      )
+      .toArray();
+    const hasMore = sizes.length > take;
+    const records = rows.map(
+      (row): StoredRecord => ({
+        collection: row.collection,
+        id: row.id,
+        scope_key: row.scope_key,
+        schema_version: row.schema_version,
+        payload_json: row.payload,
+        rev: row.rev,
+        seq: row.seq,
+        locked: row.locked !== 0,
+        deleted: row.deleted_at !== null,
+        deleted_at: row.deleted_at,
+        updated_at: row.updated_at,
+        updated_by_person: row.updated_by_person,
+        updated_by_device: row.updated_by_device,
+      }),
+    );
+    return { records, next_after: records.at(-1)?.seq ?? after, has_more: hasMore };
+  }
+
+  /**
+   * Delete the owner as a whole: every record and blob, then the storage
+   * itself. A marker stays behind so a push racing the directory update
+   * cannot land in a fresh, empty store. Safe to call twice.
+   */
+  async wipe(now = new Date().toISOString()): Promise<void> {
+    if (!this.wiped()) {
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("DELETE FROM records");
+        this.ctx.storage.sql.exec("DELETE FROM blobs");
+      });
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.ctx.storage.kv.put(WIPED_KEY, now);
+  }
+}
