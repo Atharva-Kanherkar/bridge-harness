@@ -4,24 +4,39 @@ import type { CallToolResult } from "@modelcontextprotocol/client";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
 import type { PersonalAppOpen } from "../protocol/generated/protocol";
-import { McpAppFrame, useNearViewport } from "../mcp-apps/McpAppFrame";
+import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
 import { useDarkTheme } from "./Markdown";
-import { connectionLabel, connectionNote, LIVE_READS_UNAVAILABLE } from "./personalAppShared";
+import { accountName, connectionExtras, connectionLabel, connectionNote, connectionPhrase, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { VisualActionsContext } from "./VisualCall";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
-/** A write waiting in the sheet, and the view's call that waits on it. */
-type Pending = {
+/** What core offered for a write: the exact call the sheet shows. */
+type Offer = {
   token: string;
   tool: string;
   server: string;
   harness: string;
+  account?: string | null;
+  cwd?: string | null;
   argumentsJson: string;
   arguments: Record<string, unknown>;
+};
+
+/**
+ * The card's one write, from the moment the view asks for it until the
+ * view's call has settled. It is taken before the offer is awaited, so a
+ * second write can never slip in while the first is still being offered.
+ */
+type Slot = {
+  /** Settle the view's call. Only the first settlement counts. */
   resolve: (result: CallToolResult) => void;
   reject: (error: Error) => void;
+  /** Set once core has offered the write. */
+  offer?: Offer;
+  /** The approved call is on its way: it may run even if the card closes. */
+  sending: boolean;
 };
 
 const asToolResult = (value: unknown): CallToolResult => {
@@ -30,6 +45,23 @@ const asToolResult = (value: unknown): CallToolResult => {
   }
   return value as CallToolResult;
 };
+
+/** The view's call rejects with the host's error, not a display string. */
+const asError = (reason: unknown): Error => reason instanceof Error ? reason : new Error(errorMessage(reason)); // raw-error: goes back to the app's own view as its call's error, never shown by Bridge
+
+/** A promise's settle pair that ignores everything after the first call. */
+function settleOnce(resolve: (result: CallToolResult) => void, reject: (error: Error) => void): Pick<Slot, "resolve" | "reject"> {
+  let settled = false;
+  return {
+    resolve: result => { if (!settled) { settled = true; resolve(result); } },
+    reject: error => { if (!settled) { settled = true; reject(error); } },
+  };
+}
+
+export const WRITE_WAITING = "Another action is waiting for approval";
+export const WRITE_DECLINED = "The person declined this action";
+export const CLOSED_BEFORE_SENT = "The app was closed before the action was sent";
+export const CLOSED_WHILE_SENDING = "The app was closed while the action was being sent, so it may have gone through";
 
 /**
  * A locked personal app, opened in a chat or (with no `sessionId`) by the
@@ -40,12 +72,14 @@ const asToolResult = (value: unknown): CallToolResult => {
 export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }: { sessionId?: string; openId: string; contentHash: string; readOnly: boolean }) {
   const [app, setApp] = useState<PersonalAppOpen>();
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<Pending>();
+  const [pending, setPending] = useState<Offer>();
   const [busy, setBusy] = useState(false);
-  const pendingRef = useRef<Pending>();
+  const slot = useRef<Slot | null>(null);
   const actions = useContext(VisualActionsContext);
   const dark = useDarkTheme();
-  const [ref, near] = useNearViewport<HTMLDivElement>();
+  // Every call the view waits on, a write in the sheet included, holds the
+  // frame: it stays mounted wherever the card scrolls until the call settles.
+  const [ref, live, hold] = useRetainedFrame<HTMLDivElement>();
   const [height, setHeight] = useState(320);
   const [isolated, setIsolated] = useState<boolean>();
   useEffect(() => {
@@ -59,49 +93,84 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
     return () => { current = false; };
   }, [sessionId, openId, contentHash]);
   // A card that goes away settles the view's waiting call instead of leaving it hanging.
-  useEffect(() => () => { pendingRef.current?.reject(new Error("The app was closed before the action was sent")); }, []);
+  useEffect(() => () => {
+    const held = slot.current;
+    slot.current = null;
+    held?.reject(new Error(held.sending ? CLOSED_WHILE_SENDING : CLOSED_BEFORE_SENT));
+  }, []);
 
-  const settle = (next: Pending | undefined) => { pendingRef.current = next; setPending(next); };
+  /** Free the slot if `held` still has it. False when it was already settled. */
+  const release = (held: Slot) => {
+    if (slot.current !== held) return false;
+    slot.current = null;
+    if (held.offer) setPending(undefined);
+    return true;
+  };
 
   if (!app) return error
     ? <div ref={ref} role="alert" className="rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
     : <div ref={ref}><SkeletonRegion label="Loading app"><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion></div>;
 
-  const callTool = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
-    if (readOnly) throw new Error("Live tools are unavailable in history");
-    if (app.reads.includes(tool) && isolated !== true) throw new Error(LIVE_READS_UNAVAILABLE);
-    if (app.writes.includes(tool) && pendingRef.current) throw new Error("Another action is waiting for approval");
-    const answer = await bridgeApi.callPersonalAppTool({ sessionId, openId, contentHash, tool, arguments: args });
-    if (answer.kind === "result") return asToolResult(answer.result);
-    return new Promise<CallToolResult>((resolve, reject) => settle({ ...answer, arguments: args, resolve, reject }));
+  // A write never runs on its first call: core offers it, the sheet shows the
+  // offer, and only Send runs it. Core keeps one offer per open, so the card
+  // keeps one write at a time and refuses the rest before they reach core.
+  const write = (tool: string, args: Record<string, unknown>) => {
+    if (slot.current) return Promise.reject(new Error(WRITE_WAITING));
+    return new Promise<CallToolResult>((resolve, reject) => {
+      const held: Slot = { ...settleOnce(resolve, reject), sending: false };
+      slot.current = held;
+      bridgeApi.callPersonalAppTool({ sessionId, openId, contentHash, tool, arguments: args }).then(answer => {
+        // The card closed, and the call was settled then.
+        if (slot.current !== held) return;
+        if (answer.kind === "approvalRequired") {
+          held.offer = { ...answer, arguments: args };
+          setPending(held.offer);
+          return;
+        }
+        release(held);
+        try { held.resolve(asToolResult(answer.result)); } catch (reason) { held.reject(asError(reason)); }
+      }, reason => { if (release(held)) held.reject(asError(reason)); });
+    });
   };
 
+  const run = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+    if (readOnly) throw new Error("Live tools are unavailable in history");
+    if (app.writes.includes(tool)) return write(tool, args);
+    if (app.reads.includes(tool) && isolated !== true) throw new Error(LIVE_READS_UNAVAILABLE);
+    const answer = await bridgeApi.callPersonalAppTool({ sessionId, openId, contentHash, tool, arguments: args });
+    if (answer.kind === "result") return asToolResult(answer.result);
+    throw new Error("Bridge asked to approve a tool this app does not list as a write");
+  };
+  const callTool = (tool: string, args: Record<string, unknown>) => hold(run(tool, args));
+
   const approve = async () => {
-    const waiting = pendingRef.current;
-    if (!waiting || busy) return;
+    const held = slot.current;
+    const offer = held?.offer;
+    if (!held || !offer || held.sending) return;
+    held.sending = true;
     setBusy(true);
     try {
-      const answer = await bridgeApi.callPersonalAppTool({ sessionId, openId, contentHash, tool: waiting.tool, arguments: waiting.arguments, approvalToken: waiting.token });
+      const answer = await bridgeApi.callPersonalAppTool({ sessionId, openId, contentHash, tool: offer.tool, arguments: offer.arguments, approvalToken: offer.token });
       if (answer.kind !== "result") throw new Error("The action needs approving again");
-      waiting.resolve(asToolResult(answer.result));
+      held.resolve(asToolResult(answer.result));
     } catch (reason) {
-      // The view's own call rejects with the host's error, not a display string.
-      if (reason instanceof Error) waiting.reject(reason);
-      else waiting.reject(new Error(errorMessage(reason)));
+      held.reject(asError(reason));
     } finally {
       setBusy(false);
-      settle(undefined);
+      release(held);
     }
   };
   const deny = () => {
-    pendingRef.current?.reject(new Error("The person declined this action"));
-    settle(undefined);
+    const held = slot.current;
+    if (!held?.offer || held.sending) return;
+    release(held);
+    held.reject(new Error(WRITE_DECLINED));
   };
 
   return <div ref={ref} data-personal-app-state="open" className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{app.name}</div><div className="truncate text-xs text-muted-foreground">{app.server} · via {connectionLabel(app.harness)}</div></div>
+      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{app.name}</div><div className="truncate text-xs text-muted-foreground">{[app.server, `via ${connectionLabel(app.harness)}`, ...connectionExtras(app)].join(" · ")}</div></div>
       <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">v{app.version}</span>
     </div>
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
@@ -111,14 +180,14 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
       {readOnly && <p>History. Live tools are disabled.</p>}
       {!readOnly && isolated === false && <p>{LIVE_READS_UNAVAILABLE}</p>}
       <details><summary className="cursor-pointer">Access · {app.reads.length} {app.reads.length === 1 ? "read" : "reads"} · {app.writes.length} {app.writes.length === 1 ? "write" : "writes"}</summary>
-        <div className="mt-2 space-y-1 break-words"><p>Reads: {app.reads.join(", ") || "None"}</p><p>Writes: {app.writes.join(", ") || "None"}</p><p className="break-all font-mono text-micro">{app.contentHash}</p></div>
+        <div className="mt-2 space-y-1 break-words"><p>Reads: {app.reads.join(", ") || "None"}</p><p>Writes: {app.writes.join(", ") || "None"}</p><p>Account: {accountName(app.account)}</p><p>Project: {projectName(app.cwd)}</p><p className="break-all font-mono text-micro">{app.contentHash}</p></div>
       </details>
     </div>
-    {near && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
+    {live && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
       personalView={{ html: app.viewHtml, resourceUri: `ui://bridge/personal/${app.appId}@${app.contentHash}` }}
       onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
     {pending && <ConnectorApprovalSheet inFlow busy={busy} onApprove={() => void approve()} onDeny={deny}
-      effect={`${pending.tool} on ${pending.server} via ${connectionLabel(pending.harness)}. Nothing is sent until you send it.`}
+      effect={`${pending.tool} on ${connectionPhrase(pending)}. Nothing is sent until you send it.`}
       detail={pending.argumentsJson} />}
     {sessionId && <div className="flex items-center gap-2 border-t border-border px-4 py-3">
       <Button size="sm" variant="ghost" disabled={readOnly || !actions?.ask} onClick={() => actions?.ask?.(`Revise the personal app “${app.name}” (app_id: ${app.appId}), starting from version ${app.version}. Keep its current server and tool access unless I ask to change them. `)}><Pencil aria-hidden="true" />Revise</Button>

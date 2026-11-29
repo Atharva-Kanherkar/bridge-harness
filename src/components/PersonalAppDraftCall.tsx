@@ -6,9 +6,9 @@ import { friendlyError } from "../errors";
 import type { ConversationItem } from "../conversation";
 import type { LockPersonalAppResult, PersonalAppDraft } from "../protocol/generated/protocol";
 import { personalAppReference, personalAppTool } from "../transcript/personalApp";
-import { connectionLabel, connectionNote, LIVE_READS_UNAVAILABLE } from "./personalAppShared";
+import { accountName, connectionChanges, connectionExtras, connectionLabel, connectionNote, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
-import { McpAppFrame, useNearViewport } from "../mcp-apps/McpAppFrame";
+import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { useDarkTheme } from "./Markdown";
 import { VisualActionsContext } from "./VisualCall";
 import { Button } from "./ui/button";
@@ -22,7 +22,9 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   const [wider, setWider] = useState<Extract<LockPersonalAppResult, { kind: "widens" }>>();
   const actions = useContext(VisualActionsContext);
   const dark = useDarkTheme();
-  const [ref, near] = useNearViewport<HTMLDivElement>();
+  // Every preview call the view waits on holds the frame: it stays mounted
+  // wherever the card scrolls until the call answers.
+  const [ref, live, hold] = useRetainedFrame<HTMLDivElement>();
   const [height, setHeight] = useState(320);
   // Settled before the frame mounts: WebRTC must already be off when the view's
   // document is created, or it keeps the constructor it started with.
@@ -51,7 +53,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   if (!draft) return error
     ? <div ref={ref} role="alert" className="rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
     : <div ref={ref}><SkeletonRegion label="Loading app preview"><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion></div>;
-  const callTool = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+  const run = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     if (readOnly) throw new Error("Live tools are unavailable in history");
     // A write is a dry-run stub that echoes the view's own arguments. A read
     // returns real data, so it needs a view that cannot reach the network.
@@ -60,10 +62,15 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) throw new Error("Invalid MCP preview result");
     return result as CallToolResult;
   };
+  const callTool = (tool: string, args: Record<string, unknown>) => hold(run(tool, args));
+  // Each part of the connection that changes, so an account or a project
+  // change reads differently even when the agent and server stay the same.
+  // An older daemon sends no connections and keeps its one sentence.
+  const targetChanges = wider?.before && wider.after ? connectionChanges(wider.before, wider.after) : [];
   return <div ref={ref} data-personal-app-state={draft.locked ? "locked" : "preview"} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{draft.name}</div><div className="truncate text-xs text-muted-foreground">{draft.server} · via {connectionLabel(draft.harness)}</div></div>
+      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{draft.name}</div><div className="truncate text-xs text-muted-foreground">{[draft.server, `via ${connectionLabel(draft.harness)}`, ...connectionExtras(draft)].join(" · ")}</div></div>
       <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{draft.locked ? "Locked" : "Preview"}</span>
     </div>
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
@@ -73,17 +80,19 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
       {readOnly && <p>History preview. Live tools and changes are disabled.</p>}
       {!readOnly && isolated === false && <p>{LIVE_READS_UNAVAILABLE}</p>}
       <details><summary className="cursor-pointer">Access · {draft.reads.length} {draft.reads.length === 1 ? "read" : "reads"} · {draft.writes.length} {draft.writes.length === 1 ? "write" : "writes"}</summary>
-        <div className="mt-2 space-y-1 break-words"><p>Reads: {draft.reads.join(", ") || "None"}</p><p>Writes: {draft.writes.join(", ") || "None"}</p><p className="break-all font-mono text-micro">{contentHash}</p></div>
+        <div className="mt-2 space-y-1 break-words"><p>Reads: {draft.reads.join(", ") || "None"}</p><p>Writes: {draft.writes.join(", ") || "None"}</p><p>Account: {accountName(draft.account)}</p><p>Project: {projectName(draft.cwd)}</p><p className="break-all font-mono text-micro">{contentHash}</p></div>
       </details>
     </div>
-    {near && isolated !== undefined ? <McpAppFrame title={`${draft.name} preview`} input={(draft.sampleArgs ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
+    {live && isolated !== undefined ? <McpAppFrame title={`${draft.name} preview`} input={(draft.sampleArgs ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
       personalView={{ html: draft.viewHtml, resourceUri: `ui://bridge/personal/${draft.appId}@${contentHash}` }}
       onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
     <div className="space-y-3 border-t border-border px-4 py-3">
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {wider && <div role="group" aria-label="Confirm wider access" className="space-y-2 rounded-xl border border-border bg-muted/40 p-3 text-xs">
         <p className="font-medium">This version adds access</p>
-        {wider.targetChanged && <p>Target changes to {draft.server} via {connectionLabel(draft.harness)}.</p>}
+        {wider.targetChanged && (targetChanges.length > 0
+          ? targetChanges.map(change => <p key={change} className="break-words">{change}</p>)
+          : <p>Target changes to {draft.server} via {connectionLabel(draft.harness)}.</p>)}
         {wider.addedReads.length > 0 && <p className="break-words">New reads: {wider.addedReads.join(", ")}</p>}
         {wider.addedWrites.length > 0 && <p className="break-words">New writes: {wider.addedWrites.join(", ")}</p>}
         <div className="flex gap-2"><Button size="xs" disabled={busy || readOnly} onClick={() => void lock(true)}>Allow access and lock</Button><Button size="xs" variant="ghost" disabled={busy} onClick={() => setWider(undefined)}>Cancel</Button></div>

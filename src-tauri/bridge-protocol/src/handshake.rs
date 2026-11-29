@@ -270,8 +270,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `account/sign_out_account` and the `account/changed` hint. No method in it
 /// accepts or returns a token. A 1.63 client still pairs: it never calls
 /// `account/*` and ignores the hint.
-/// **1.65 adds multi-step workflows.** Older clients would drop per-step
-/// servers and files on save, so both clients and daemons must upgrade.
+///
+/// **1.65 names a personal app's connection**: optional `account` and `cwd`
+/// on personal app summaries, drafts, opens and write approvals, and
+/// `before`/`after` connections on a widening lock. `apps/list_apps` also
+/// reports `unreadablePersonal`, the locked apps whose stored version cannot
+/// be read, instead of failing the whole list. Every field is optional and
+/// only in results: a 1.64 client ignores them, and a 1.65 client reads
+/// their absence as an older daemon.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: 65,
@@ -767,6 +773,14 @@ mod tests {
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));
+    }
+
+    #[test]
+    fn a_1_64_client_pairs_with_a_daemon_that_names_app_connections() {
+        let before = ProtocolVersion { major: 1, minor: 64 };
+        let identity = ProtocolVersion { major: 1, minor: 65 };
+        assert_eq!(PROTOCOL_VERSION, identity);
+        assert!(identity.accepts(before), "a 1.64 client ignores the optional connection fields");
     }
 
     #[test]

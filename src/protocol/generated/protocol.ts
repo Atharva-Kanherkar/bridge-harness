@@ -3146,6 +3146,13 @@ export interface PermissionSuggestion {
   verdict: string;
 }
 
+export interface PersonalAppConnection {
+  account?: string | null;
+  cwd?: string | null;
+  harness: string;
+  server: string;
+}
+
 export interface PersonalAppEntry {
   app: PersonalAppSummary;
   enabled: boolean;
@@ -3153,7 +3160,9 @@ export interface PersonalAppEntry {
 }
 
 export interface PersonalAppSummary {
+  account?: string | null;
   contentHash: string;
+  cwd?: string | null;
   harness: string;
   id: string;
   intent: string;
@@ -4069,6 +4078,11 @@ export type TranscriptExportScope = "active_branch" | "forest";
 export interface TurnImage {
   base64Data: string;
   mediaType: string;
+}
+
+export interface UnreadablePersonalApp {
+  id: string;
+  version: number;
 }
 
 export interface UsageAccountMetric {
@@ -6238,6 +6252,7 @@ export interface EmptyTrashResult {
 export interface ListAppsResult {
   apps: AppSummary[];
   personal?: PersonalAppEntry[];
+  unreadablePersonal?: UnreadablePersonalApp[];
 }
 
 export interface SetAppPinnedParams {
@@ -6270,8 +6285,10 @@ export interface GetPersonalAppDraftParams {
 }
 
 export interface PersonalAppDraft {
+  account?: string | null;
   appId: string;
   contentHash: string;
+  cwd?: string | null;
   draftId: string;
   harness: string;
   intent: string;
@@ -6301,8 +6318,10 @@ export interface GetPersonalAppOpenParams {
 }
 
 export interface PersonalAppOpen {
+  account?: string | null;
   appId: string;
   contentHash: string;
+  cwd?: string | null;
   harness: string;
   intent: string;
   name: string;
@@ -6324,7 +6343,7 @@ export interface CallPersonalAppToolParams {
   tool: string;
 }
 
-export type PersonalAppCallResult = { kind: "result"; result: unknown } | { argumentsJson: string; harness: string; kind: "approvalRequired"; server: string; token: string; tool: string };
+export type PersonalAppCallResult = { kind: "result"; result: unknown } | { account?: string | null; argumentsJson: string; cwd?: string | null; harness: string; kind: "approvalRequired"; server: string; token: string; tool: string };
 
 export interface LockPersonalAppParams {
   allowWider?: boolean;
@@ -6332,7 +6351,7 @@ export interface LockPersonalAppParams {
   draftId: string;
 }
 
-export type LockPersonalAppResult = { app: PersonalAppSummary; kind: "locked" } | { app: PersonalAppSummary; kind: "unchanged" } | { addedReads: string[]; addedWrites: string[]; kind: "widens"; targetChanged: boolean };
+export type LockPersonalAppResult = { app: PersonalAppSummary; kind: "locked" } | { app: PersonalAppSummary; kind: "unchanged" } | { addedReads: string[]; addedWrites: string[]; after?: PersonalAppConnection | null; before?: PersonalAppConnection | null; kind: "widens"; targetChanged: boolean };
 
 export interface DeletePersonalAppParams {
   id: string;

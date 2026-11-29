@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { McpAppFrame, VIEW_CSP, viewDocument } from "./McpAppFrame";
+import { frameRuntime, McpAppFrame, STARTUP_TIMEOUT_MS, VIEW_CSP, viewDocument } from "./McpAppFrame";
 import { personalViewDocument } from "./viewDocument";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -169,6 +169,116 @@ describe("McpAppFrame", () => {
     expect(open).toHaveBeenCalledWith("https://www.iea.org/reports/renewables-2024");
     await request("ui/open-link", { url: "javascript:alert(1)" });
     expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a frame that fails to start", () => {
+  type Modules = Awaited<ReturnType<typeof frameRuntime.bridge>>;
+  const alert = () => container.querySelector('[role="alert"]');
+  const tryAgain = () => [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Try again"));
+  /** A bridge whose connection the test decides, and whose close it counts. */
+  function fakeModules(connect: () => Promise<void>) {
+    const close = vi.fn(async () => undefined);
+    class FakeBridge {
+      connect = connect;
+      close = close;
+      setHostContext() {}
+      async sendToolInput() {}
+    }
+    class FakeTransport {}
+    return { modules: { AppBridge: FakeBridge, PostMessageTransport: FakeTransport } as unknown as Modules, close };
+  }
+  const flush = () => act(async () => { for (let tick = 0; tick < 5; tick += 1) await Promise.resolve(); });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("host modules that fail to load show the error and Try again, which starts only that frame", async () => {
+    const load = vi.spyOn(frameRuntime, "bridge").mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:1420/app-bridge.js"));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    await until(() => !!alert());
+    expect(alert()!.textContent).toContain("Spend didn't start.");
+    expect(alert()!.textContent).toContain("Bridge couldn't load what this view needs.");
+    expect(container.querySelector("iframe"), "no blank frame left behind").toBeNull();
+    // A healthy frame beside it is not touched by the retry.
+    const beside = document.createElement("div");
+    document.body.append(beside);
+    const besideRoot = createRoot(beside);
+    act(() => besideRoot.render(<McpAppFrame input={input} theme="dark" title="Beside" />));
+    await until(() => !!beside.querySelector("iframe")?.getAttribute("srcdoc"));
+    const besideFrame = beside.querySelector("iframe");
+    act(() => tryAgain()!.click());
+    await until(() => !!container.querySelector("iframe")?.getAttribute("srcdoc"));
+    expect(alert()).toBeNull();
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(beside.querySelector("iframe"), "the other frame stays the same frame").toBe(besideFrame);
+    act(() => besideRoot.unmount());
+    beside.remove();
+  });
+
+  it("a second load failure also offers to reload Bridge, which clears a module the browser keeps failed", async () => {
+    vi.spyOn(frameRuntime, "bridge").mockRejectedValueOnce(new Error("Importing a module script failed.")).mockRejectedValueOnce(new Error("Importing a module script failed."));
+    const reload = vi.spyOn(frameRuntime, "reload").mockImplementation(() => undefined);
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    await until(() => !!tryAgain());
+    expect([...container.querySelectorAll("button")].map(button => button.textContent), "Try again first").toEqual(["Try again"]);
+    act(() => tryAgain()!.click());
+    await until(() => !!alert() && alert()!.textContent!.includes("Reloading Bridge usually fixes this."));
+    const reloadButton = [...container.querySelectorAll("button")].find(button => button.textContent === "Reload Bridge")!;
+    act(() => reloadButton.click());
+    expect(reload).toHaveBeenCalledTimes(1);
+    act(() => tryAgain()!.click());
+    await until(() => !!container.querySelector("iframe")?.getAttribute("srcdoc"));
+  });
+
+  it("a retried frame keeps the sandbox and the CSP", async () => {
+    vi.spyOn(frameRuntime, "bridge").mockRejectedValueOnce(new Error("Importing a module script failed."));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    await until(() => !!tryAgain());
+    act(() => tryAgain()!.click());
+    await until(() => !!container.querySelector("iframe")?.getAttribute("srcdoc"));
+    const frame = container.querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("srcdoc")!.indexOf("Content-Security-Policy")).toBeGreaterThan(0);
+  });
+
+  it("a bridge whose connection fails is closed and reported", async () => {
+    const { modules, close } = fakeModules(() => Promise.reject(new Error("transport refused")));
+    vi.spyOn(frameRuntime, "bridge").mockResolvedValueOnce(modules);
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    await until(() => !!alert());
+    expect(alert()!.textContent).toContain("Bridge couldn't connect to this view.");
+    expect(alert()!.textContent, "no raw transport text").not.toContain("transport refused");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it(`startup that does not finish within ${STARTUP_TIMEOUT_MS} ms is reported and its partial bridge closed`, async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { modules, close } = fakeModules(() => new Promise<void>(() => undefined));
+    vi.spyOn(frameRuntime, "bridge").mockResolvedValueOnce(modules);
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    await flush();
+    expect(alert()).toBeNull();
+    act(() => { vi.advanceTimersByTime(STARTUP_TIMEOUT_MS - 1); });
+    expect(alert(), "still within the bound").toBeNull();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(alert()!.textContent).toContain("It took too long to start.");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("unmounting during startup closes the partial bridge and reports nothing", async () => {
+    let connected!: () => void;
+    const { modules, close } = fakeModules(() => new Promise<void>(resolve => { connected = resolve; }));
+    vi.spyOn(frameRuntime, "bridge").mockResolvedValueOnce(modules);
+    const errors = vi.spyOn(console, "error");
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    await flush();
+    act(() => root.render(<div />));
+    expect(close).toHaveBeenCalledTimes(1);
+    connected();
+    await flush();
+    expect(close, "closed once").toHaveBeenCalledTimes(1);
+    expect(alert()).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
   });
 });
 

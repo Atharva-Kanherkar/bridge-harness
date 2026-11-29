@@ -7,4 +7,48 @@ export const connectionNote = (harness: string): string | undefined => harness =
   ? "Less safe: this app runs through OpenCode, whose code mode can also make network requests Bridge cannot approve. Bridge still allows only the exact MCP call shown; use it at your own discretion. Each call uses a model turn, so it is slower, and its tools are not verified."
   : undefined;
 
+/** Whether the app's connection runs only once the person has turned on
+ *  personal apps through OpenCode (Settings, Permissions). */
+export const needsOpencodeOptIn = (harness: string) => harness === "opencode";
+
 export const LIVE_READS_UNAVAILABLE = "Live reads run only in the Bridge Mac app, where a preview cannot reach the network. Writes still show what would be sent.";
+
+/**
+ * A personal app's connection as the wire names it: the agent, its account
+ * (absent for the person's own login), the project folder the server is
+ * configured in (absent for a user-wide server) and the server. Ids and a
+ * path only; nothing here is a credential.
+ */
+export type ConnectionIdentity = { harness: string; account?: string | null; cwd?: string | null; server: string };
+
+/** The account in a sentence: "work", or "your own login". */
+export const accountName = (account?: string | null) => account || "your own login";
+/** The project in a sentence: its folder, or "user-wide". */
+export const projectName = (cwd?: string | null) => cwd || "user-wide";
+
+/** The whole connection in one phrase, for a write's review:
+ *  "claude.ai Slack via Codex, work account, project /repo". */
+export function connectionPhrase(connection: ConnectionIdentity): string {
+  const account = connection.account ? `${connection.account} account` : "your own login";
+  const project = connection.cwd ? `project ${connection.cwd}` : "user-wide";
+  return `${connection.server} via ${connectionLabel(connection.harness)}, ${account}, ${project}`;
+}
+
+/** The parts of a connection that are not the defaults, short enough for a
+ *  header or a row: "work account", "project repo". */
+export function connectionExtras(connection: ConnectionIdentity): string[] {
+  const extras: string[] = [];
+  if (connection.account) extras.push(`${connection.account} account`);
+  if (connection.cwd) extras.push(`project ${connection.cwd.split("/").filter(Boolean).pop() ?? connection.cwd}`);
+  return extras;
+}
+
+/** One sentence for each part of the connection that changes. */
+export function connectionChanges(before: ConnectionIdentity, after: ConnectionIdentity): string[] {
+  const changes: string[] = [];
+  if (before.harness !== after.harness) changes.push(`Agent changes from ${connectionLabel(before.harness)} to ${connectionLabel(after.harness)}.`);
+  if (accountName(before.account) !== accountName(after.account)) changes.push(`Account changes from ${accountName(before.account)} to ${accountName(after.account)}.`);
+  if (projectName(before.cwd) !== projectName(after.cwd)) changes.push(`Project changes from ${projectName(before.cwd)} to ${projectName(after.cwd)}.`);
+  if (before.server !== after.server) changes.push(`Server changes from ${before.server} to ${after.server}.`);
+  return changes;
+}

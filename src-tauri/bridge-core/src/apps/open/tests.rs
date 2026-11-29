@@ -129,8 +129,9 @@ fn a_write_waits_for_approval_and_sends_exactly_the_shown_bytes_once() {
     let (open_id, hash) = open(&f);
     let arguments = json!({"to": "Ada", "text": "hi", "meta": {"z": 1, "a": [2, 1]}});
     let offered = call(&f.core, &params(&open_id, &hash, "send_note", arguments.clone(), None)).unwrap();
-    let PersonalAppCallResult::ApprovalRequired { token, tool, server, harness, arguments_json } = offered else { panic!("a write must ask first") };
+    let PersonalAppCallResult::ApprovalRequired { token, tool, server, harness, arguments_json, account, cwd } = offered else { panic!("a write must ask first") };
     assert_eq!((tool.as_str(), server.as_str(), harness.as_str()), ("send_note", "fake", "codex"));
+    assert_eq!((account, cwd), (None, None), "the person's own login, user-wide");
     assert_eq!(arguments_json, crate::mcp_apps::canonical_json(&arguments));
     assert!(!kinds(&f).contains(&"write".into()), "nothing is sent before approval");
     // The view may send anything with the token; what was shown is what goes.
@@ -142,6 +143,28 @@ fn a_write_waits_for_approval_and_sends_exactly_the_shown_bytes_once() {
     assert!(call(&f.core, &params(&open_id, &hash, "send_note", arguments, Some(&token))).is_err(), "a token is used once");
     assert_eq!(f.sent.lock().unwrap().iter().filter(|r| r["kind"] == "write").count(), 1);
     assert!(ledger(&f).contains(&"personal_app.call.write".into()));
+}
+
+#[test]
+fn an_open_and_its_write_approval_name_the_account_and_project() {
+    let f = fixture();
+    // The chat runs on its work account in a project, so its own runtime is
+    // exactly the app's connection.
+    f.core.db.lock().unwrap().execute("UPDATE sessions SET account='work', cwd='/repo' WHERE id='chat'", []).unwrap();
+    let app_id = {
+        let db = f.core.db.lock().unwrap();
+        let work = personal::Manifest { name: "Work notes".into(), account: Some("work".into()), cwd: Some("/repo".into()), ..manifest() };
+        let draft = personal::create_draft(&db, None, &work, Utc::now()).unwrap();
+        personal::lock(&db, &draft.id, &draft.content_hash, false, Utc::now()).unwrap();
+        draft.app_id
+    };
+    let opened = create(&f.core, "chat", json!({"app_id": app_id})).unwrap();
+    let (open_id, hash) = (opened["openId"].as_str().unwrap().to_owned(), opened["contentHash"].as_str().unwrap().to_owned());
+    let card = get(&f.core.db.lock().unwrap(), &GetPersonalAppOpenParams { session_id: Some("chat".into()), open_id: open_id.clone(), content_hash: hash.clone() }).unwrap();
+    assert_eq!((card.account.as_deref(), card.cwd.as_deref()), (Some("work"), Some("/repo")));
+    let offered = call(&f.core, &params(&open_id, &hash, "send_note", json!({"text": "hi"}), None)).unwrap();
+    let PersonalAppCallResult::ApprovalRequired { account, cwd, server, harness, .. } = offered else { panic!("a write must ask first") };
+    assert_eq!((harness.as_str(), account.as_deref(), cwd.as_deref(), server.as_str()), ("codex", Some("work"), Some("/repo"), "fake"));
 }
 
 #[test]
