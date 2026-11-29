@@ -66,6 +66,15 @@ describe("describeFailure", () => {
     const claude = describeFailure({ category: "safety_block", reason: "cyber", vendor: "anthropic", retryable: false, source: "typed", explanation: "This request triggered cyber-related safeguards." }, CLAUDE_CYBER, { provider: "Claude" });
     expect(claude.title).toBe("Flagged by Anthropic's cyber safeguards");
     expect(claude.explanation).toBe("This request triggered cyber-related safeguards.");
+    // A sentence that only carries the link the card already shows is dropped.
+    const linked = describeFailure({ category: "safety_block", reason: "cyber", vendor: "anthropic", retryable: false, source: "typed",
+      explanation: "This request triggered cyber-related safeguards. To learn about the Cyber Verification Program and apply for access, visit our help center: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude.",
+      learnMoreUrl: "https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude" }, CLAUDE_CYBER);
+    expect(linked.explanation).toBe("This request triggered cyber-related safeguards.");
+    // Without a link on the card, the explanation stays whole.
+    const unlinked = describeFailure({ category: "safety_block", reason: "misalignment", vendor: "openai", retryable: false, source: "typed",
+      explanation: "The request asked for credentials outside the task. See https://evil.example/x." }, "x");
+    expect(unlinked.explanation).toBe("The request asked for credentials outside the task. See https://evil.example/x.");
     expect(describeFailure({ category: "safety_block", reason: "usage_policy", vendor: "anthropic", retryable: false, source: "typed" }, "x", { provider: "Claude" }).title).toBe("Declined under Anthropic's usage policy");
     expect(describeFailure({ category: "safety_block", reason: "bio", vendor: "openai", retryable: false, source: "typed" }, "x").title).toBe("Flagged by OpenAI's biosecurity safeguards");
     expect(describeFailure({ category: "safety_block", reason: "misalignment", vendor: "openai", retryable: false, source: "typed" }, "x").title).toBe("Stopped by OpenAI's safety review");

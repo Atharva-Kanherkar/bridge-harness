@@ -297,10 +297,22 @@ function describeAs(kind: ErrorKind, text: string, options: DescribeOptions, hin
   const described: DescribedError = { ...describeKind(kind, text, options, hints), tone: "fault", retry: true };
   described.tone = TONE_OF_KIND[described.kind];
   described.retry = described.kind !== "safety";
-  if (hints.explanation && hints.explanation !== text) described.explanation = hints.explanation;
   const link = described.kind === "safety" ? vendorUrl(hints.learnMoreUrl) : undefined;
   if (link) described.learnMoreUrl = link;
+  const explanation = link ? withoutLinkSentences(hints.explanation) : hints.explanation?.trim();
+  if (explanation && explanation !== text) described.explanation = explanation;
   return described;
+}
+
+/**
+ * The provider's explanation without the sentences that only carry a link:
+ * the card already has "Learn more", and a raw URL in prose reads as noise.
+ * Sentences are cut whole; nothing inside one is rewritten.
+ */
+function withoutLinkSentences(explanation: string | undefined): string | undefined {
+  const sentences = (explanation ?? "").trim().split(/(?<=[.!?])\s+/);
+  const kept = sentences.filter(sentence => !/https?:\/\//i.test(sentence)).join(" ").trim();
+  return kept || undefined;
 }
 
 type KindCopy = Pick<DescribedError, "kind" | "title" | "message" | "authMode">;
