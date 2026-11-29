@@ -4,7 +4,7 @@ import type { CallToolResult } from "@modelcontextprotocol/client";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
 import type { PersonalAppOpen } from "../protocol/generated/protocol";
-import { McpAppFrame, useNearViewport } from "../mcp-apps/McpAppFrame";
+import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
 import { useDarkTheme } from "./Markdown";
 import { connectionLabel, connectionNote, LIVE_READS_UNAVAILABLE } from "./personalAppShared";
@@ -75,7 +75,9 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   const slot = useRef<Slot | null>(null);
   const actions = useContext(VisualActionsContext);
   const dark = useDarkTheme();
-  const [ref, near] = useNearViewport<HTMLDivElement>();
+  // Every call the view waits on, a write in the sheet included, holds the
+  // frame: it stays mounted wherever the card scrolls until the call settles.
+  const [ref, live, hold] = useRetainedFrame<HTMLDivElement>();
   const [height, setHeight] = useState(320);
   const [isolated, setIsolated] = useState<boolean>();
   useEffect(() => {
@@ -99,7 +101,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   const release = (held: Slot) => {
     if (slot.current !== held) return false;
     slot.current = null;
-    setPending(undefined);
+    if (held.offer) setPending(undefined);
     return true;
   };
 
@@ -129,7 +131,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
     });
   };
 
-  const callTool = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+  const run = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     if (readOnly) throw new Error("Live tools are unavailable in history");
     if (app.writes.includes(tool)) return write(tool, args);
     if (app.reads.includes(tool) && isolated !== true) throw new Error(LIVE_READS_UNAVAILABLE);
@@ -137,6 +139,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
     if (answer.kind === "result") return asToolResult(answer.result);
     throw new Error("Bridge asked to approve a tool this app does not list as a write");
   };
+  const callTool = (tool: string, args: Record<string, unknown>) => hold(run(tool, args));
 
   const approve = async () => {
     const held = slot.current;
@@ -178,7 +181,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
         <div className="mt-2 space-y-1 break-words"><p>Reads: {app.reads.join(", ") || "None"}</p><p>Writes: {app.writes.join(", ") || "None"}</p><p className="break-all font-mono text-micro">{app.contentHash}</p></div>
       </details>
     </div>
-    {near && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
+    {live && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
       personalView={{ html: app.viewHtml, resourceUri: `ui://bridge/personal/${app.appId}@${app.contentHash}` }}
       onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
     {pending && <ConnectorApprovalSheet inFlow busy={busy} onApprove={() => void approve()} onDeny={deny}

@@ -18,6 +18,7 @@ import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-bridge
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { cn } from "@/lib/utils";
 import { personalViewDocument, viewDocument } from "./viewDocument";
+import { useRetainedView } from "./retention";
 import { useLatest } from "../useLatest";
 export { VIEW_CSP, viewDocument } from "./viewDocument";
 
@@ -178,7 +179,8 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
 /**
  * Mount the frame only while the card is near the viewport. A long chat with
  * many visuals keeps a handful of live frames, and an unmounted card holds
- * the height its view last reported so nothing jumps.
+ * the height its view last reported so nothing jumps. Personal app cards use
+ * `useRetainedFrame`, because their views hold state a redraw cannot restore.
  */
 export function useNearViewport<T extends Element>(margin = "800px"): [React.RefObject<T>, boolean] {
   const ref = useRef<T>(null);
@@ -193,4 +195,17 @@ export function useNearViewport<T extends Element>(margin = "800px"): [React.Ref
     return () => observer.disconnect();
   }, [margin]);
   return [ref, near];
+}
+
+/**
+ * For a personal app card: mount the view near the viewport, and keep it
+ * mounted after it scrolls away while it is one of the few most recently
+ * seen (see `retention.ts`). Wrap each call the view waits on in `hold`, so
+ * the view is never released while a call or an approval is pending. A
+ * visual redraws from its input and keeps the plain `useNearViewport`.
+ */
+export function useRetainedFrame<T extends Element>(): [React.RefObject<T>, boolean, <R>(call: Promise<R>) => Promise<R>] {
+  const [ref, near] = useNearViewport<T>();
+  const [live, hold] = useRetainedView(near);
+  return [ref, live, hold];
 }

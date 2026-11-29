@@ -8,7 +8,7 @@ import type { LockPersonalAppResult, PersonalAppDraft } from "../protocol/genera
 import { personalAppReference, personalAppTool } from "../transcript/personalApp";
 import { connectionLabel, connectionNote, LIVE_READS_UNAVAILABLE } from "./personalAppShared";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
-import { McpAppFrame, useNearViewport } from "../mcp-apps/McpAppFrame";
+import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { useDarkTheme } from "./Markdown";
 import { VisualActionsContext } from "./VisualCall";
 import { Button } from "./ui/button";
@@ -22,7 +22,9 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   const [wider, setWider] = useState<Extract<LockPersonalAppResult, { kind: "widens" }>>();
   const actions = useContext(VisualActionsContext);
   const dark = useDarkTheme();
-  const [ref, near] = useNearViewport<HTMLDivElement>();
+  // Every preview call the view waits on holds the frame: it stays mounted
+  // wherever the card scrolls until the call answers.
+  const [ref, live, hold] = useRetainedFrame<HTMLDivElement>();
   const [height, setHeight] = useState(320);
   // Settled before the frame mounts: WebRTC must already be off when the view's
   // document is created, or it keeps the constructor it started with.
@@ -51,7 +53,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   if (!draft) return error
     ? <div ref={ref} role="alert" className="rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
     : <div ref={ref}><SkeletonRegion label="Loading app preview"><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion></div>;
-  const callTool = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+  const run = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     if (readOnly) throw new Error("Live tools are unavailable in history");
     // A write is a dry-run stub that echoes the view's own arguments. A read
     // returns real data, so it needs a view that cannot reach the network.
@@ -60,6 +62,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) throw new Error("Invalid MCP preview result");
     return result as CallToolResult;
   };
+  const callTool = (tool: string, args: Record<string, unknown>) => hold(run(tool, args));
   return <div ref={ref} data-personal-app-state={draft.locked ? "locked" : "preview"} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -76,7 +79,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
         <div className="mt-2 space-y-1 break-words"><p>Reads: {draft.reads.join(", ") || "None"}</p><p>Writes: {draft.writes.join(", ") || "None"}</p><p className="break-all font-mono text-micro">{contentHash}</p></div>
       </details>
     </div>
-    {near && isolated !== undefined ? <McpAppFrame title={`${draft.name} preview`} input={(draft.sampleArgs ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
+    {live && isolated !== undefined ? <McpAppFrame title={`${draft.name} preview`} input={(draft.sampleArgs ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
       personalView={{ html: draft.viewHtml, resourceUri: `ui://bridge/personal/${draft.appId}@${contentHash}` }}
       onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
     <div className="space-y-3 border-t border-border px-4 py-3">

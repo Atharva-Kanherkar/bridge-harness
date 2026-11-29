@@ -10,9 +10,15 @@ import { PersonalAppSurface } from "./PersonalAppSurface";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall } = {};
+/** A call from the view, made the way the frame makes it: inside React's act. */
+function callView(tool: string, args: Record<string, unknown>): Promise<unknown> {
+  let call!: Promise<unknown>;
+  act(() => { call = frame.onToolCall!(tool, args); });
+  return call;
+}
 vi.mock("../mcp-apps/McpAppFrame", () => ({
   McpAppFrame: ({ onToolCall }: { onToolCall: ToolCall }) => { frame.onToolCall = onToolCall; return <div data-testid="view" />; },
-  useNearViewport: () => [{ current: null }, true],
+  useRetainedFrame: () => [{ current: null }, true, <T,>(call: Promise<T>) => call],
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,7 +43,7 @@ it("opens a surface on mount, calls with no chat, and closes it on unmount", asy
   expect(get).toHaveBeenCalledWith({ sessionId: undefined, openId: MOCK_APP_SURFACE_ID, contentHash: MOCK_APP_HASH });
   expect(container.textContent).toContain("Writes ask first");
   expect(container.textContent, "revising needs a chat").not.toContain("Revise");
-  await act(async () => { await frame.onToolCall!("slack_search_users", { query: "Ada" }); });
+  await act(async () => { await callView("slack_search_users", { query: "Ada" }); });
   expect(call.mock.calls[0][0].sessionId).toBeUndefined();
   act(() => root.render(<div />));
   await settle();
