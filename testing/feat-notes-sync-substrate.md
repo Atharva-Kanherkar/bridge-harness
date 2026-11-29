@@ -55,6 +55,12 @@ The parts of multiplayer and cloud Notes that need no server: a page's change lo
 - `a_space_binds_to_one_owner`, `dropping_a_space_removes_it_whole`, `the_personal_space_cannot_be_dropped`.
 - `sync_cursors_are_kept_per_space_and_peer`.
 
+Added in review:
+- `a_remote_rename_reaches_the_rows_files`: a property renamed on one install rewrites the rows' files on the other, and an outside body edit afterwards keeps the cell.
+- `a_relation_between_pages_that_arrived_can_be_set`: cells are checked in the page's own space, through `set_values` and through an update that also changes a property.
+- `a_page_that_arrives_backwards_keeps_its_creator`: an edit delivered before the page's first change ends with the same creator, creation time and last editor on both installs.
+- `v5_migrates_to_v6_and_moves_local_links` also covers a page whose file was behind: it stays behind by the same changes.
+
 `notes/store.rs`:
 - `v5_migrates_to_v6_and_moves_local_links`: a v5 store with a page that has a project, two chat links and a mirrored file: after opening, the note reads the same project and links, its shared document has neither key, `updated_at` and `last_actor` are unchanged, `projected_seq` equals `seq`, every row has `update_id`, `space_id` and an increasing `n`, and a second open changes nothing.
 

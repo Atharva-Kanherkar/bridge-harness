@@ -975,7 +975,8 @@ impl NotesService {
             if props.kind.as_deref() == Some("database") {
                 return Err(invalid("a database has properties, not values"));
             }
-            let space = props.space_id.clone().unwrap_or_else(|| self.space.clone());
+            // The page's own space, not the one its creator's install named.
+            let space = doc::page_space(db, &update.id)?.unwrap_or_else(|| self.space.clone());
             let records = cells_records(db, &space, &database, &live.values(), &values, (&update.id, parent.as_deref()))?;
             notices::clear(db, &space, &update.id, &values.iter().map(|(prop, _)| prop.clone()).collect::<Vec<_>>())?;
             live.edit_page(None, &patch, &records)
@@ -1113,7 +1114,8 @@ impl NotesService {
             }
             let parent = props.parent_id.clone().ok_or_else(|| invalid("only a row of a database has values"))?;
             let database = database::read(db, &parent)?.ok_or_else(|| invalid("only a row of a database has values"))?;
-            let space = props.space_id.clone().unwrap_or_else(|| self.space.clone());
+            // The page's own space, not the one its creator's install named.
+            let space = doc::page_space(db, id)?.unwrap_or_else(|| self.space.clone());
             let records = cells_records(db, &space, &database, &live.values(), patch, (id, Some(parent.as_str())))?;
             // A cell set here settles whatever the file said about it.
             notices::clear(db, &space, id, &patch.iter().map(|(prop, _)| prop.clone()).collect::<Vec<_>>())?;
@@ -2003,6 +2005,10 @@ pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: 
     let space = space.to_owned();
     let system = props.created_by.as_deref() == Some(SYSTEM) && props.kind.as_deref() == Some("database");
     let created_at = props.created_at.clone().unwrap_or_else(|| updated_at.to_owned());
+    // Who made the page and when, once the document says. A change can reach
+    // another install before the page's first one, and the row made then
+    // holds a stand-in until the first one lands.
+    let (stated_by, stated_at) = (props.created_by.clone(), props.created_at.clone());
     db.execute(
         "INSERT INTO pages(id, space_id, parent_id, source_id, title, kind, tags, workspace_id, state, session_ids, source_excerpt,
                            body, body_hash, seq, created_by, last_actor, created_at, updated_at, deleted_at)
@@ -2012,7 +2018,8 @@ pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: 
             kind=excluded.kind, tags=excluded.tags, workspace_id=excluded.workspace_id, state=excluded.state,
             session_ids=excluded.session_ids, source_excerpt=excluded.source_excerpt, body=excluded.body,
             body_hash=excluded.body_hash, seq=excluded.seq, last_actor=excluded.last_actor,
-            updated_at=excluded.updated_at, deleted_at=excluded.deleted_at",
+            updated_at=excluded.updated_at, deleted_at=excluded.deleted_at,
+            created_by=COALESCE(?20, pages.created_by), created_at=COALESCE(?21, pages.created_at)",
         params![
             page_id,
             space,
@@ -2033,6 +2040,8 @@ pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: 
             created_at,
             updated_at,
             props.deleted_at,
+            stated_by,
+            stated_at,
         ],
     )?;
     links::sync_fts(db, page_id)?;

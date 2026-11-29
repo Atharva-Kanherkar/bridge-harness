@@ -334,11 +334,11 @@ const SYSTEM: &str = "system";
 fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
     use super::doc::{self, NewUpdate, Scope};
 
-    let pages: Vec<(String, String, i64, Option<i64>)> = {
+    let pages: Vec<(String, String, i64)> = {
         let mut statement = transaction.prepare(
-            "SELECT id, space_id, seq, projected_seq FROM pages WHERE workspace_id IS NOT NULL OR session_ids != '[]' ORDER BY id",
+            "SELECT id, space_id, seq FROM pages WHERE workspace_id IS NOT NULL OR session_ids != '[]' ORDER BY id",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect::<Result<_, _>>()?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
         rows
     };
     if pages.is_empty() {
@@ -346,7 +346,7 @@ fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
     }
     let device = device_id(transaction)?;
     let mut clock = super::ids::Hlc::resume(device.clone(), newest_stamp(transaction, &device)?.as_deref());
-    for (page_id, space, indexed_seq, projected) in pages {
+    for (page_id, space, indexed_seq) in pages {
         let (live, _) = doc::load_page(transaction, &page_id, None)?;
         let shared = live.move_legacy_local()?;
         let mut seq = indexed_seq;
@@ -362,10 +362,12 @@ fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
         if seq == indexed_seq {
             continue;
         }
-        // The file was written from the same project, so it is still current.
+        // A file written from the page as it stood is still current: the
+        // project it names did not change. A file that was already behind
+        // stays behind, so the changes it lacks are still written.
         transaction.execute(
             "UPDATE pages SET seq=?2, projected_seq=CASE WHEN projected_seq=?3 THEN ?2 ELSE projected_seq END WHERE id=?1",
-            params![page_id, seq, projected.unwrap_or(-1)],
+            params![page_id, seq, indexed_seq],
         )?;
     }
     Ok(())
@@ -608,6 +610,21 @@ mod tests {
             params![space],
         )
         .unwrap();
+        // The same page again, with a file two changes behind: something
+        // failed before Bridge could write it.
+        for (index, bytes) in updates.iter().enumerate() {
+            db.execute(
+                "INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('lagging', ?1, ?2, 'person', 'olddev', ?3)",
+                params![index as i64 + 1, format!("000000000{}500-000000-olddev", index + 1), bytes],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO pages(id, space_id, title, kind, workspace_id, state, session_ids, path, content_hash, projected_seq, body, body_hash, seq, created_by, last_actor, created_at, updated_at)
+             VALUES('lagging', ?1, 'Launch', 'note', 'ws-1', 'open', '[\"chat-1\",\"chat-2\"]', '/notes/lagging.md', 'oldhash', 1, 'ship it', 'h', 2, 'person', 'person', 'then', 'then')",
+            params![space],
+        )
+        .unwrap();
         // A page with neither link is left exactly as it was.
         db.execute("INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('plain', 1, '0000000003000-000000-olddev', 'person', 'olddev', x'0000')", []).unwrap();
         db.execute(
@@ -654,7 +671,7 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(all.iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        assert_eq!(all.iter().map(|row| row.0).collect::<Vec<_>>(), (1..=9).collect::<Vec<i64>>());
         assert!(all.iter().all(|row| row.1 == space && row.2 == doc::update_id(&row.3)));
         // Nothing a person sees moved: same project, links, author and time,
         // and the file is still current.
@@ -665,6 +682,10 @@ mod tests {
             .unwrap();
         assert_eq!(index, (4, Some(4), "ws-1".into(), r#"["chat-1","chat-2"]"#.into(), "person".into(), "2026-10-02T09:00:00.000Z".into(), "filehash".into()));
         assert_eq!(db.query_row("SELECT seq FROM pages WHERE id='plain'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        // A file that was behind is still behind, by the same changes: the
+        // next start writes them instead of taking the file for current.
+        let lagging: (i64, Option<i64>) = db.query_row("SELECT seq, projected_seq FROM pages WHERE id='lagging'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(lagging, (4, Some(1)));
         // A version from before the move reads as an older build left it.
         assert_eq!(doc::load_page(&db, "launch", Some(2)).unwrap().0.legacy_local().len(), 2);
         // The new columns and tables are there, and a second open is a no-op.
@@ -675,7 +696,7 @@ mod tests {
         assert!(tables(&db).contains(&"space_sync".to_owned()));
         drop(db);
         let again = open(&path).unwrap();
-        assert_eq!(again.query_row("SELECT count(*) FROM page_updates", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(again.query_row("SELECT count(*) FROM page_updates", [], |r| r.get::<_, i64>(0)).unwrap(), 9);
     }
 
     /// Run by hand on a copy of a real store (never the live file):

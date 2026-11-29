@@ -10,7 +10,8 @@ use serde_json::json;
 use super::*;
 use crate::notes::database::tests::{database, property};
 use crate::notes::doc::{key, PropertyType};
-use crate::notes::service::{agent_actor, CreatePage, EditPage, ListFilter, UpdateNote, PERSON};
+use crate::notes::projector;
+use crate::notes::service::{agent_actor, CreatePage, EditPage, ListFilter, NewProperty, SchemaOp, UpdateNote, PERSON};
 
 fn install() -> (tempfile::TempDir, NotesService) {
     let dir = tempfile::tempdir().unwrap();
@@ -455,4 +456,70 @@ fn sync_cursors_are_kept_per_space_and_peer() {
     assert_eq!(notes.sync_cursor(&personal, "cloud").unwrap(), SyncCursor { pushed: 15, pulled: 41 });
     assert_eq!(notes.sync_cursor(&personal, "laptop").unwrap(), SyncCursor { pushed: 3, pulled: 0 });
     assert!(notes.set_sync_cursor("no-such-space", "cloud", SyncCursor::default()).is_err());
+}
+
+#[test]
+fn a_remote_rename_reaches_the_rows_files() {
+    let (_a, first) = install();
+    let (_b, second) = install();
+    let books = database(&first, "Reading list");
+    let rating = property(&first, &books, "Rating", PropertyType::Number);
+    let row = first.create(CreatePage { title: Some("DDIA".into()), content: Some("a book".into()), parent_id: Some(books.clone()), ..Default::default() }, PERSON).unwrap().id;
+    first.set_values(&row, &[(rating.clone(), Some(json!(5)))], PERSON).unwrap();
+    deliver(&first, &second);
+    let file = second.read(&row).unwrap().note.path.unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Rating"));
+    // The column is renamed on the first install. The row itself did not
+    // change, yet its file on the second must say the new name.
+    first.update_schema(&books, &[SchemaOp::Rename { prop: rating.clone(), name: "Score".into() }], PERSON).unwrap();
+    deliver(&first, &second);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("Score") && !text.contains("Rating"), "{text}");
+    // Someone edits the words outside Bridge: the cell is still there after.
+    std::fs::write(&file, format!("{text}\nan outside edit\n")).unwrap();
+    projector::import_changes(&second).unwrap();
+    let page = second.read(&row).unwrap();
+    assert!(page.markdown.contains("an outside edit"), "{}", page.markdown);
+    assert_eq!(page.values.and_then(|values| values.get(&rating).cloned()), Some(json!(5)));
+}
+
+#[test]
+fn a_relation_between_pages_that_arrived_can_be_set() {
+    let (_a, first) = install();
+    let (_b, second) = install();
+    let list = database(&first, "Reading list");
+    let related = first
+        .update_schema(&list, &[SchemaOp::Add(NewProperty { name: "Related".into(), kind: "relation".into(), relation: Some(list.clone()), ..Default::default() })], PERSON)
+        .unwrap()
+        .added[0]
+        .0
+        .clone();
+    let row = |title: &str| first.create(CreatePage { title: Some(title.into()), parent_id: Some(list.clone()), ..Default::default() }, PERSON).unwrap().id;
+    let (one, two) = (row("DDIA"), row("SICP"));
+    deliver(&first, &second);
+    // The rows name the first install's space; the second looks the target
+    // up in its own.
+    second.set_values(&one, &[(related.clone(), Some(json!([two.clone()])))], PERSON).unwrap();
+    assert_eq!(second.read(&one).unwrap().values.and_then(|values| values.get(&related).cloned()), Some(json!([two.clone()])));
+    // The same through an update that also changes a property.
+    second.update(UpdateNote { id: two.clone(), title: Some("SICP, 2nd".into()), values: vec![(related.clone(), Some(json!([one.clone()])))], ..Default::default() }, PERSON).unwrap();
+    deliver(&second, &first);
+    assert_eq!(first.read(&two).unwrap().values.and_then(|values| values.get(&related).cloned()), Some(json!([one])));
+}
+
+#[test]
+fn a_page_that_arrives_backwards_keeps_its_creator() {
+    let (_a, first) = install();
+    let (_b, second) = install();
+    let id = page(&first, "Launch", "ship it");
+    let agent = agent_actor("claude", "chat-1");
+    first.edit(EditPage { id: id.clone(), append: Some(bridge_protocol::messages::NoteAppend { content: "by an agent".into(), position: "end".into() }), ..Default::default() }, &agent).unwrap();
+    let updates = everything(&first);
+    assert_eq!(updates.len(), 2);
+    // The agent's edit lands before the page it edits.
+    second.apply_remote(second.space(), &updates[1..]).unwrap();
+    second.apply_remote(second.space(), &updates[..1]).unwrap();
+    let (here, there) = (first.read(&id).unwrap().note, second.read(&id).unwrap().note);
+    assert_eq!((there.created_by.as_str(), &there.created_at), (PERSON, &here.created_at));
+    assert_eq!((there.last_actor, shape(&second, &id)), (agent, shape(&first, &id)));
 }

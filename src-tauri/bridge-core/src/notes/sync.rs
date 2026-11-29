@@ -178,6 +178,7 @@ impl NotesService {
         }
         let mut result = RemoteApplied::default();
         let mut databases = Vec::new();
+        let mut stale_rows: Vec<String> = Vec::new();
         let mut announce = Vec::new();
         for page_id in order {
             match self.apply_remote_page(space, page_id, &by_page[page_id]) {
@@ -203,9 +204,21 @@ impl NotesService {
                 let transaction = db.unchecked_transaction()?;
                 for id in &databases {
                     database::reindex_database(&transaction, id)?;
+                    // A renamed or removed property changes what every row's
+                    // file says without changing the row, so no sequence
+                    // marks those files as behind. Mark them here.
+                    let mut statement = transaction.prepare("SELECT id FROM pages WHERE parent_id=?1 AND deleted_at IS NULL")?;
+                    let rows: Vec<String> = statement.query_map(params![id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+                    transaction.execute("UPDATE pages SET projected_seq=NULL WHERE parent_id=?1 AND deleted_at IS NULL", params![id])?;
+                    stale_rows.extend(rows);
                 }
                 Ok(transaction.commit()?)
             })?;
+        }
+        for row in &stale_rows {
+            if let Err(error) = self.project(row) {
+                eprintln!("[notes] could not mirror {row} after a remote schema change: {error}");
+            }
         }
         let listener = self.listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         for (page_id, actor, seq) in announce {
@@ -229,7 +242,6 @@ impl NotesService {
         }
         let (live, current_seq) = doc::load_page(&transaction, page_id, None)?;
         let mut page = AppliedPage { seq: current_seq, ..Default::default() };
-        let mut newest: Option<&SyncUpdate> = None;
         for update in updates {
             if doc::update_id(&update.bytes) != update.update_id {
                 return Err(invalid("a change's id does not match its bytes"));
@@ -259,22 +271,28 @@ impl NotesService {
             )?;
             doc::maybe_snapshot(&transaction, page_id, page.seq, &live)?;
             page.applied += 1;
-            if newest.is_none_or(|seen| seen.hlc < update.hlc) {
-                newest = Some(update);
-            }
         }
-        let Some(newest) = newest else { return Ok(page) };
+        if page.applied == 0 {
+            return Ok(page);
+        }
         let props = live.props();
         if props.created_by.as_deref() == Some(SYSTEM) && props.kind.as_deref() == Some("database") {
             return Err(invalid("a system database is not shared"));
         }
-        // The page was last changed when its newest change was made, not when
-        // it reached this install, and never earlier than this install knows.
+        // The page was last changed by whoever made its newest change, when
+        // they made it: not by the last batch to arrive, nor when it arrived.
+        // Bridge's own bookkeeping rows are nobody's edit.
+        let (actor, hlc): (String, String) = transaction.query_row(
+            "SELECT actor, hlc FROM page_updates WHERE page_id=?1 ORDER BY actor=?2, hlc DESC, seq DESC LIMIT 1",
+            params![page_id, SYSTEM],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        // Never earlier than this install already shows.
         let known_at: Option<String> = transaction.query_row("SELECT updated_at FROM pages WHERE id=?1", params![page_id], |row| row.get(0)).optional()?;
-        let updated_at = known_at.into_iter().chain([stamp_time(&newest.hlc)]).max().unwrap_or_else(now);
-        upsert_index(&transaction, page_id, &live, page.seq, &newest.actor, &updated_at, space, true)?;
+        let updated_at = known_at.into_iter().chain([stamp_time(&hlc)]).max().unwrap_or_else(now);
+        upsert_index(&transaction, page_id, &live, page.seq, &actor, &updated_at, space, true)?;
         transaction.commit()?;
-        page.actor = newest.actor.clone();
+        page.actor = actor;
         page.database = props.kind.as_deref() == Some("database") && props.deleted_at.is_none();
         let wall = Utc::now().timestamp_millis();
         let mut clock = self.clock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
