@@ -91,6 +91,67 @@ describe("AgentConversation", () => {
       host.remove();
     }
   });
+  it("draws a provider safety block once, as the provider's decision, with Edit and Learn more and no Retry", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const chat: Session = { ...session, kind: "chat", status: "idle" };
+    const cyber = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber";
+    const failure = { category: "safety_block", reason: "cyber", code: "cyberPolicy", vendor: "openai", retryable: false, learnMoreUrl: "https://chatgpt.com/cyber", source: "typed" };
+    const ask = event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "audit the auth flow" });
+    // Codex reports the failure twice: the error notification, then the failed turn.
+    const notified = event(2, "error", { status: "failed", text: cyber, data: { error: { message: cyber, codexErrorInfo: "cyberPolicy" }, failure } });
+    const turnFailed = event(3, "error", { status: "failed", title: "Codex turn failed", text: cyber, data: { turn: { status: "failed" }, failure } });
+    try {
+      await act(async () => root.render(<AgentConversation session={chat} events={[ask, notified, turnFailed]} onResolve={() => undefined} onRetryTurn={vi.fn()} onEditTurn={vi.fn()} />));
+      const cards = host.querySelectorAll("[role=alert]");
+      expect(cards).toHaveLength(1);
+      const card = cards[0] as HTMLElement;
+      expect(card.dataset.failureKind).toBe("safety");
+      expect(card.className).not.toContain("destructive");
+      expect(card.textContent).toContain("Flagged by OpenAI's cyber safeguards");
+      expect(card.textContent).toContain("Bridge did not send it again.");
+      const labels = [...card.querySelectorAll("button")].map(button => button.getAttribute("aria-label"));
+      expect(labels).toContain("Edit in composer");
+      expect(labels).not.toContain("Retry the same message");
+      const link = card.querySelector("a");
+      expect(link?.textContent).toBe("Learn more");
+      expect(link?.getAttribute("href")).toBe("https://chatgpt.com/cyber");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+  it("does not draw Claude's synthesized API error as a reply above its card", () => {
+    const refusal = "API Error: Sonnet 5's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work.";
+    const claude: Session = { ...session, harness: "claude", kind: "chat", status: "idle", model: "claude-sonnet-5" };
+    const html = renderToStaticMarkup(<AgentConversation session={claude} events={[
+      event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "look at this exploit" }),
+      event(2, "message.completed", { itemId: "a1", role: "assistant", status: "completed", text: refusal, data: { model: "<synthetic>", stop_reason: "refusal" } }),
+      event(3, "error", { status: "failed", text: refusal, data: { stop_reason: "refusal" } }),
+    ]} onResolve={() => undefined} />);
+    expect(html).not.toContain("intentionally broad safeguards");
+    expect(html).toContain("Flagged by Anthropic&#x27;s cyber safeguards");
+    expect(html.match(/role="alert"/g)).toHaveLength(1);
+  });
+  it("calls a Claude session limit a usage limit, in the warning card", () => {
+    const claude: Session = { ...session, harness: "claude", kind: "chat", status: "idle", model: "claude-sonnet-5" };
+    const html = renderToStaticMarkup(<AgentConversation session={claude} events={[
+      event(1, "error", { status: "failed", text: "You've hit your session limit · resets 6:20pm (Asia/Calcutta)" }),
+    ]} onResolve={() => undefined} />);
+    expect(html).toContain("Claude usage limit reached");
+    expect(html).toContain('data-failure-kind="usage-limit"');
+    expect(html).not.toContain("Something went wrong");
+  });
+  it("draws a provider's own reconnect as a status line, not an error card", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat" }} events={[
+      event(1, "error", { status: "retrying", text: "Reconnecting... 2/5", data: { willRetry: true } }),
+    ]} onResolve={() => undefined} />);
+    expect(html).not.toContain('role="alert"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain("Reconnecting... 2/5");
+  });
   it("does not reproject an unchanged durable branch on live-only updates", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const project = vi.spyOn(conversation, "projectSessionConversation");
