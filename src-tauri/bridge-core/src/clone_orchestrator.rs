@@ -468,9 +468,14 @@ impl CloneOrchestrator {
                 )?;
             }
             CloneInput::Type { text } => {
-                // A burst long enough to be a credential is kept from the
-                // agent; single keystrokes would scrub ordinary letters.
-                if let Some(guard) = self.supervisor.clone_guard(&clone_id).filter(|_| text.chars().count() >= 4) {
+                // A burst substantial enough to be a credential is kept from
+                // the agent; short bursts, common literals, and plain numbers
+                // would scrub ordinary text.
+                if let Some(guard) = self
+                    .supervisor
+                    .clone_guard(&clone_id)
+                    .filter(|_| crate::browser_clone_guard::is_trackable_secret(&text))
+                {
                     let history = self.supervisor.page_call(&clone_id, "Page.getNavigationHistory", json!({}))?;
                     let current = history.get("currentIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let domain = history.get("entries").and_then(Value::as_array).and_then(|entries| entries.get(current))
