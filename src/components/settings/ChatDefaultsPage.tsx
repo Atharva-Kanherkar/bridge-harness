@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../api";
+import { friendlyError } from "../../errors";
 import { layerChatDefaults, WORKER_EFFORTS } from "../../chatDefaults";
 import type { AdapterDescriptor, AgentDefinition, Project } from "../../types";
 import type { ChatDefaults, ChatDefaultsView, ChatLaunchTarget } from "../../protocol/generated/protocol";
@@ -8,6 +9,7 @@ import { Segmented, SettingsGroup, SettingsPage, SettingsRow, TextButton, Select
 import { acceptApplicationChatDefaults } from "../../activeTurnSettings";
 import { LimitRecoverySection } from "./LimitRecoverySection";
 import { PAGES } from "./sections";
+import { useResetOnChange } from "../../useResetOnChange";
 
 const INHERIT = "inherit";
 function targetValue(target: ChatLaunchTarget | null | undefined) {
@@ -40,14 +42,19 @@ export function ChatDefaultsPage({ adapters, agents }: { adapters: AdapterDescri
   const [isFlashed, flash] = useSavedFlash();
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
+  // Another scope (or a reload) starts from nothing before it paints; the
+  // generation moves in that commit, so an older answer never lands.
+  useResetOnChange([scope, reload], () => { setBusy(true); setView(undefined); setError(undefined); });
+  useLayoutEffect(() => { generation.current += 1; }, [scope, reload]);
   useEffect(() => {
-    const request = ++generation.current; setBusy(true); setView(undefined); setError(undefined);
+    const request = generation.current;
     void Promise.all([bridgeApi.state(), bridgeApi.getChatDefaults(scope || null)]).then(([state, next]) => {
       if (generation.current !== request) return;
       setProjects(state.projects); setView(next); setDraft(structuredClone((scope ? next.project : next.application)?.defaults ?? {}));
       if (!scope) acceptApplicationChatDefaults(next);
-    }).catch(error => { if (generation.current === request) setError(String(error)); })
+    }).catch(error => { if (generation.current === request) setError(friendlyError(error, "Couldn't load the chat defaults.")); })
       .finally(() => { if (generation.current === request) setBusy(false); });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- a request generation counter, not a DOM ref: cleanup must bump its latest value
     return () => { generation.current++; };
   }, [scope, reload]);
   // Every control saves on change, against the revision it was loaded at, so
@@ -87,7 +94,7 @@ export function ChatDefaultsPage({ adapters, agents }: { adapters: AdapterDescri
       flash(key ?? "reset");
     } catch (error) {
       if (generation.current !== request) return;
-      setError(error instanceof Error ? error.message : String(error));
+      setError(friendlyError(error, "Couldn't save the chat defaults."));
       setDraft(structuredClone((scope ? view.project : view.application)?.defaults ?? {}));
     }
     finally { if (generation.current === request) setBusy(false); }

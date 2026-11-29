@@ -122,6 +122,31 @@ describe("GitHubPane", () => {
     expect(host!.textContent).not.toContain("REVIEW THREADS");
   });
 
+  it("renders a page too narrow for the table as the stacked dock layout", async () => {
+    mockReads();
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    const sized = (width: number) => measure.mockImplementation(function (this: HTMLElement) {
+      return { width: this.hasAttribute("data-gh-pane-root") ? width : 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    const tabs = () => host!.querySelector('[aria-label="GitHub repository actions"]')!;
+
+    sized(1200);
+    await mount({ layout: "page" });
+    // Roomy: labelled tabs and the four-column table with its header row.
+    expect(tabs().textContent).toContain("Pull requests");
+    expect(host!.textContent).toContain("Checks");
+
+    await act(async () => { root?.unmount(); });
+    host?.remove();
+    sized(560);
+    await mount({ layout: "page" });
+    // Narrow: icon tabs, no table header, and the pull request is still listed.
+    expect(tabs().textContent).not.toContain("Pull requests");
+    expect(tabs().querySelector('[aria-label="Pull requests"]')).not.toBeNull();
+    expect(host!.textContent).not.toContain("Checks");
+    expect(host!.textContent).toContain("Safe GitHub surface");
+  });
+
   it("switches between pull requests, issues, and the repository overview", async () => {
     mockReads();
     vi.spyOn(bridgeApi, "githubIssues").mockResolvedValue({ issues: [{
@@ -164,9 +189,10 @@ describe("GitHubPane", () => {
     ]);
     expect([...toolbar.children].every(node => node.className.includes("size-7"))).toBe(true);
     const copy = host!.querySelector('button[aria-label="Copy bridge/harness"]')!;
-    expect(copy.className).toMatch(/\bmin-w-0\b/);
-    expect(copy.className).toMatch(/\bshrink\b/);
-    expect(copy.className).not.toMatch(/\bshrink-0\b/);
+    const copyClasses = copy.className.split(/\s+/);
+    expect(copyClasses).toContain("min-w-0");
+    expect(copyClasses).toContain("shrink");
+    expect(copyClasses).not.toContain("shrink-0");
     expect(host!.querySelector("header")!.className).toContain("p-1.5");
     expect(host!.querySelector("header")!.className).not.toContain("u-glass");
   });
@@ -295,7 +321,7 @@ describe("GitHubPane", () => {
     list.mockRejectedValueOnce(new Error("temporary GitHub outage"));
     await click(host!.querySelector('button[aria-label="Refresh GitHub"]') as HTMLButtonElement);
     expect(host!.textContent).toContain("Safe GitHub surface");
-    expect(host!.textContent).toContain("Refresh failed: temporary GitHub outage");
+    expect(host!.textContent).toContain("Refresh failed. Temporary GitHub outage.");
     expect(statusRead).toHaveBeenLastCalledWith("w", true);
     expect(surfaceSnapshot("w")?.prs).toEqual([summary]);
   });
@@ -442,7 +468,7 @@ describe("GitHubPane", () => {
     statusSpy.mockRejectedValue(new Error("gh exploded"));
     await mount();
     expect(host!.textContent).toContain("GitHub is unreachable");
-    expect(host!.textContent).toContain("gh exploded");
+    expect(host!.textContent).toContain("gh exploded.");
   });
 
   it("jumps to the commented file and line through the callback", async () => {
@@ -537,6 +563,17 @@ describe("GitHubPane", () => {
     expect(host!.querySelector('section[aria-label="Reviews"]')!.textContent).toContain("Queued");
   });
 
+  it("shows the model and effort each harness reviews with, from the Reviews settings", async () => {
+    mockReads();
+    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false });
+    vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: { harnesses: { claude: { model: "claude-opus-5-5", effort: "high" } }, systemPrompt: "" }, defaultSystemPrompt: "" });
+    await mount({ sessionId: "sess-1" });
+    await click(buttonByText("Safe GitHub surface"));
+    await click(buttonByText("Review"));
+    expect(host!.querySelector('[data-reviewer-model="claude"]')!.textContent).toBe("claude-opus-5-5 · high");
+    expect(host!.querySelector('[data-reviewer-model="codex"]')!.textContent).toBe("default model · default effort");
+  });
+
   it("marks a harness already reviewing the PR, so starting it twice is not silent", async () => {
     mockReads();
     vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false });
@@ -574,9 +611,9 @@ describe("GitHubPane", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("with Second opinion on, starts one job with the two picked harnesses", async () => {
+  it("starts a second opinion from the Review menu, with the setting off", async () => {
     mockReads();
-    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: true });
+    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false, defaultHarnesses: [] });
     const start = vi.spyOn(bridgeApi, "startReview").mockResolvedValue({ job: {
       id: "job-2", workspaceId: "w", number: 1, headSha: "abc", status: "queued", trigger: "manual", postMode: "draft",
       harnesses: ["claude", "codex"], findingCounts: { total: 0, critical: 0, major: 0, minor: 0, nit: 0 }, createdAt: new Date().toISOString(),
@@ -584,30 +621,62 @@ describe("GitHubPane", () => {
     await mount();
     await click(buttonByText("Safe GitHub surface"));
     await click(buttonByText("Review"));
-    expect(host!.textContent).toContain("Pick two for a second opinion.");
-    const option = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Review harness"] [role="checkbox"]')].find(item => item.textContent?.includes(label))!;
-    await click(option("Claude"));
-    await click(option("Codex"));
+    // Beside the one-click harnesses, not instead of them.
+    const picker = host!.querySelector<HTMLElement>('[role="group"][aria-label="Review harness"]')!;
+    expect(picker.querySelector('[role="checkbox"]'), "no pair picker until Second opinion is opened").toBeNull();
+    const row = buttonByText("Second opinion");
+    expect(row.textContent).toContain("Claude + Codex");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+
+    await click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    const option = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Second opinion harnesses"] [role="checkbox"]')].find(item => item.textContent?.includes(label))!;
     expect(option("Claude").getAttribute("aria-checked")).toBe("true");
-    expect(option("OpenCode").disabled).toBe(true);
+    expect(option("Codex").getAttribute("aria-checked")).toBe("true");
+    expect(option("OpenCode").disabled, "a pair, not three").toBe(true);
     expect(start).not.toHaveBeenCalled();
     await click(buttonByText("Review with Claude and Codex"));
     expect(start).toHaveBeenCalledWith({ workspaceId: "w", number: 1, harnesses: ["claude", "codex"] });
+    expect(host!.textContent).not.toContain("RUN REVIEW WITH");
   });
 
-  it("clears Second opinion picks when the picker closes", async () => {
+  it("starts the pair from the default reviewer and lets either be swapped", async () => {
     mockReads();
-    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: true });
+    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false, defaultHarnesses: ["codex"] });
+    const start = vi.spyOn(bridgeApi, "startReview").mockResolvedValue({ job: {
+      id: "job-3", workspaceId: "w", number: 1, headSha: "abc", status: "queued", trigger: "manual", postMode: "draft",
+      harnesses: ["codex", "opencode"], findingCounts: { total: 0, critical: 0, major: 0, minor: 0, nit: 0 }, createdAt: new Date().toISOString(),
+    } });
+    await mount();
+    await click(buttonByText("Safe GitHub surface"));
+    await click(buttonByText("Review"));
+    expect(buttonByText("Second opinion").textContent).toContain("Codex + Claude");
+    await click(buttonByText("Second opinion"));
+    const option = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Second opinion harnesses"] [role="checkbox"]')].find(item => item.textContent?.includes(label))!;
+    await click(option("Claude"));
+    const one = buttonByText("Pick two harnesses");
+    expect(one.disabled, "one harness is not a second opinion").toBe(true);
+    await click(option("OpenCode"));
+    await click(buttonByText("Review with Codex and OpenCode"));
+    expect(start).toHaveBeenCalledWith({ workspaceId: "w", number: 1, harnesses: ["codex", "opencode"] });
+  });
+
+  it("resets the Second opinion picks when the picker closes", async () => {
+    mockReads();
+    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false });
     await mount();
     await click(buttonByText("Safe GitHub surface"));
     await click(buttonByText("Review"));
     expect(host!.querySelector('[role="menu"][aria-label="Review harness"]'), "a group of buttons, not a menu").toBeNull();
-    const option = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Review harness"] [role="checkbox"]')].find(item => item.textContent?.includes(label))!;
-    await click(option("Claude"));
-    expect(option("Claude").getAttribute("aria-checked")).toBe("true");
+    await click(buttonByText("Second opinion"));
+    const option = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Second opinion harnesses"] [role="checkbox"]')].find(item => item.textContent?.includes(label));
+    await click(option("Claude")!);
+    expect(option("Claude")!.getAttribute("aria-checked")).toBe("false");
     await click(buttonByText("Review"));
     await click(buttonByText("Review"));
-    expect(option("Claude").getAttribute("aria-checked")).toBe("false");
+    expect(option("Claude"), "closed again on reopen").toBeUndefined();
+    await click(buttonByText("Second opinion"));
+    expect(option("Claude")!.getAttribute("aria-checked")).toBe("true");
   });
 
   it("asks Cursor Bugbot by posting the GitHub trigger comment", async () => {
@@ -881,7 +950,7 @@ describe("GitHubPane", () => {
       defaultStrategy: "squash" as const,
       strategies: { merge: true, squash: true, rebase: false },
     });
-    const action = vi.spyOn(bridgeApi, "githubAct").mockResolvedValue({ executed: false, message: 'Required status check "build" is expected.' });
+    vi.spyOn(bridgeApi, "githubAct").mockResolvedValue({ executed: false, message: 'Required status check "build" is expected.' });
     await mount();
     await click(buttonByText("Safe GitHub surface"));
     await click(buttonByText("Squash and merge"));
@@ -1044,11 +1113,11 @@ describe("GitHubPane", () => {
     ]));
     await mount();
     await click(buttonByText("Safe GitHub surface"));
-    const radio = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(button => button.textContent?.startsWith(name))!;
+    const radio = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="Filter conversations"] button')].find(button => button.textContent?.startsWith(name))!;
     expect(radio("Open").textContent).toContain("1");
     await click(radio("Resolved"));
     expect(host!.querySelector('[data-thread="done-one"]')).not.toBeNull();
-    expect(radio("Resolved").getAttribute("aria-checked")).toBe("true");
+    expect(radio("Resolved").getAttribute("aria-pressed")).toBe("true");
     await click(radio("Open"));
     expect(host!.querySelector('[data-thread="open-one"]')).not.toBeNull();
   });
@@ -1291,7 +1360,7 @@ describe("GitHubPane", () => {
     await act(async () => { vi.advanceTimersByTime(300); await flush(); });
 
     expect(search).toHaveBeenCalledWith("harness");
-    expect(document.body.textContent).toContain("GitHub CLI unavailable: gh is not installed");
+    expect(document.body.textContent).toContain("Couldn't search your repositories. GitHub CLI unavailable.");
     // "No repository matches that" would send the user hunting for a repo that exists.
     expect(document.body.textContent).not.toContain("No repository matches that");
   });

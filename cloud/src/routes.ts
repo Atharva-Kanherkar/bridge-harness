@@ -1,0 +1,221 @@
+import type { Caller } from "./auth";
+import {
+  countMembers,
+  deviceView,
+  ensurePerson,
+  ensurePersonAndOwner,
+  getPerson,
+  listDevices,
+  listOwners,
+  markOwnerDeleted,
+  ownerForMember,
+  registerDevice,
+  revokeDevice,
+  type Device,
+  type OwnerView,
+} from "./directory";
+import type { Env } from "./env";
+import type { Page } from "./owner-store";
+import { badRequest, HttpError, json, notFound } from "./http";
+import {
+  DEVICE_ID,
+  LIMITS,
+  OWNER_ID,
+  parseDeviceInput,
+  parseProfileHeader,
+  parsePushInput,
+  queryInt,
+  readJson,
+  strictQuery,
+} from "./validate";
+
+export interface Context {
+  request: Request;
+  env: Env;
+  url: URL;
+  /** Path segments captured by the route pattern. */
+  params: string[];
+  caller: Caller;
+  deviceId: string;
+  /** The calling device's row; null when it has not registered yet. */
+  device: Device | null;
+  now: number;
+}
+
+export interface Route {
+  method: "GET" | "POST" | "DELETE";
+  pattern: RegExp;
+  /** The template logged in place of the path, which carries ids. */
+  name: string;
+  /** `registered`: the device header must name one of the caller's devices. */
+  device: "any" | "registered";
+  handle: (ctx: Context) => Promise<Response>;
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function storeFor(env: Env, ownerId: string) {
+  return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));
+}
+
+/**
+ * The owner if the caller is a member, else the same 404 a nonexistent id
+ * gets, so a non-member cannot tell the owner exists. Checked before any
+ * storage is touched.
+ */
+async function memberOwner(ctx: Context): Promise<OwnerView> {
+  const ownerId = ctx.params[0] ?? "";
+  if (!OWNER_ID.test(ownerId)) throw notFound();
+  const owner = await ownerForMember(ctx.env.DB, ctx.caller.personId, ownerId);
+  if (!owner) throw notFound();
+  return owner;
+}
+
+async function getMe(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const hints = parseProfileHeader(ctx.request.headers.get("x-bridge-profile"));
+  const { DB } = ctx.env;
+  const personId = ctx.caller.personId;
+  await ensurePersonAndOwner(DB, personId, hints, iso(ctx.now));
+  const [person, owners, devices] = await Promise.all([
+    getPerson(DB, personId),
+    listOwners(DB, personId),
+    listDevices(DB, personId),
+  ]);
+  return json(200, { person, owners, devices });
+}
+
+async function postDevice(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const input = parseDeviceInput(await readJson(ctx.request));
+  // A device registers itself. The header check already refused an id that is
+  // revoked or someone else's, so this closes the way around it.
+  if (input.id !== ctx.deviceId) throw badRequest("body.id: must match X-Bridge-Device");
+  const { DB } = ctx.env;
+  await ensurePerson(DB, ctx.caller.personId, iso(ctx.now));
+  const outcome = await registerDevice(
+    DB,
+    ctx.caller.personId,
+    ctx.caller.sessionId,
+    input,
+    iso(ctx.now),
+  );
+  switch (outcome.kind) {
+    case "created":
+      return json(201, { device: deviceView(outcome.device) });
+    case "updated":
+      return json(200, { device: deviceView(outcome.device) });
+    case "taken":
+      throw new HttpError(409, "device_taken");
+    case "revoked":
+      throw new HttpError(409, "device_revoked");
+  }
+}
+
+async function getDevices(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  return json(200, { devices: await listDevices(ctx.env.DB, ctx.caller.personId) });
+}
+
+async function deleteDevice(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const deviceId = ctx.params[0] ?? "";
+  if (!DEVICE_ID.test(deviceId)) throw notFound();
+  const device = await revokeDevice(ctx.env.DB, ctx.caller.personId, deviceId, iso(ctx.now));
+  if (!device) throw notFound();
+  return json(200, { device: deviceView(device) });
+}
+
+async function pushRecords(ctx: Context): Promise<Response> {
+  const owner = await memberOwner(ctx);
+  strictQuery(ctx.url, []);
+  const input = parsePushInput(await readJson(ctx.request));
+  if (input.device_id !== ctx.deviceId) {
+    throw badRequest("body.device_id: must match X-Bridge-Device");
+  }
+  const result = await storeFor(ctx.env, owner.id).push(
+    { personId: ctx.caller.personId, deviceId: ctx.deviceId, orgOwned: owner.org_id !== null },
+    input.changes,
+    iso(ctx.now),
+  );
+  if (!Array.isArray(result)) throw notFound();
+  return json(200, { results: result });
+}
+
+async function pullRecords(ctx: Context): Promise<Response> {
+  const owner = await memberOwner(ctx);
+  const query = strictQuery(ctx.url, ["after", "limit"]);
+  const after = queryInt(query.get("after"), 0, "after");
+  const limit = queryInt(query.get("limit"), LIMITS.maxPullLimit, "limit");
+  if (limit < 1 || limit > LIMITS.maxPullLimit) {
+    throw badRequest(`limit: 1 to ${LIMITS.maxPullLimit}`);
+  }
+  const page = await storeFor(ctx.env, owner.id).pull(after, limit);
+  if ("gone" in page) throw notFound();
+  return json(200, null, pageJson(page));
+}
+
+/**
+ * The page as JSON, each stored payload spliced in as the text it was stored
+ * as. It was written by JSON.stringify, so it is valid JSON already, and a
+ * full page (500 records of 64 KB) is not parsed and serialized a second time.
+ */
+function pageJson(page: Page): string {
+  const records = page.records.map(({ payload_json, ...meta }) => {
+    const head = JSON.stringify(meta);
+    return `${head.slice(0, -1)},"payload":${payload_json ?? "null"}}`;
+  });
+  return `{"records":[${records.join(",")}],"next_after":${page.next_after},"has_more":${page.has_more}}`;
+}
+
+/**
+ * Delete my cloud data. Personal owner, by its sole member, only. Records go
+ * first, then the directory entry, so a failure part way leaves an owner
+ * whose delete can simply be retried rather than records no one can reach.
+ */
+async function deleteOwner(ctx: Context): Promise<Response> {
+  const owner = await memberOwner(ctx);
+  strictQuery(ctx.url, []);
+  if (owner.kind !== "person") throw new HttpError(403, "not_personal");
+  // A personal owner inside an organization follows its rules: deleting it is
+  // a write rule 12 must audit, and C1 has no audit trail yet.
+  if (owner.org_id !== null) throw new HttpError(403, "audit_required");
+  if ((await countMembers(ctx.env.DB, owner.id)) !== 1) throw new HttpError(403, "not_sole_member");
+  await storeFor(ctx.env, owner.id).wipe(iso(ctx.now));
+  await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));
+  return json(200, { deleted: true, owner_id: owner.id });
+}
+
+export const ROUTES: Route[] = [
+  { method: "GET", pattern: /^\/v1\/me$/, name: "/v1/me", device: "any", handle: getMe },
+  { method: "POST", pattern: /^\/v1\/devices$/, name: "/v1/devices", device: "any", handle: postDevice },
+  { method: "GET", pattern: /^\/v1\/devices$/, name: "/v1/devices", device: "any", handle: getDevices },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/devices\/([^/]+)$/,
+    name: "/v1/devices/:id",
+    device: "any",
+    handle: deleteDevice,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/records:push$/,
+    name: "/v1/owners/:owner_id/records:push",
+    device: "registered",
+    handle: pushRecords,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/records$/,
+    name: "/v1/owners/:owner_id/records",
+    device: "registered",
+    handle: pullRecords,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/owners\/([^/]+)$/,
+    name: "/v1/owners/:owner_id",
+    device: "registered",
+    handle: deleteOwner,
+  },
+];

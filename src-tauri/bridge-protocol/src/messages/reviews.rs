@@ -197,6 +197,16 @@ pub struct ReviewJob {
     pub pr_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_author: Option<String>,
+    /// The chat the review was sent to (see `ReviewJobSettings::handoff`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_chat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_at: Option<String>,
+    /// Why the review was not sent, when handoff is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -260,6 +270,9 @@ pub struct ReviewPass {
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
+    /// The person's taste rules this pass was given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taste_rule_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -387,6 +400,20 @@ pub struct ReviewFinding {
     /// The head of a later re-review that found this fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_in_sha: Option<String>,
+    /// What the finding is about, as the reviewer tagged it: `security`,
+    /// `correctness`, `error-handling`, `tests`, `performance`, `naming`,
+    /// `docs`, `style` or `other`. Absent when it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Set when the taste layer hid the finding because the person kept
+    /// dropping ones like it, in their words ("You dropped 4 like this, last
+    /// on #212."). A hidden finding is still pending: it can be shown and
+    /// decided like any other, and it is never posted without a decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_reason: Option<String>,
+    /// The person's taste rules the reviewer says shaped this finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_ids: Vec<String>,
 }
 
 /// How review jobs run. One record for the account, separate from
@@ -412,8 +439,9 @@ pub struct ReviewJobSettings {
     /// Review checkouts that may exist at once, 1 to 32. A job waits in the
     /// queue while they are all in use.
     pub max_review_worktrees: u8,
-    /// Whether a review may run on two harnesses at once. Off (the default),
-    /// a review runs on one.
+    /// Whether the default reviewers (and so auto-review) may be a pair. Off
+    /// (the default), they are one harness. A review asked for with two
+    /// harnesses (the Review menu's Second opinion) runs on both either way.
     pub second_opinion: bool,
     /// Review pull requests on their own when they open or get new commits.
     /// Off by default.
@@ -423,6 +451,30 @@ pub struct ReviewJobSettings {
     /// A later review of a PR looks at the commits since its last posted
     /// review and remembers what was said and decided. Off by default.
     pub incremental: bool,
+    /// Send finished reviews to the chat that wrote the pull request, which
+    /// then works on them. Off by default.
+    pub handoff: ReviewHandoff,
+    /// Hide a new finding that closely resembles ones the person dropped at
+    /// least three times across two pull requests. Hidden findings stay one
+    /// click away and are never posted without a decision; critical and
+    /// security findings are never hidden. On by default.
+    pub hide_repeat_drops: bool,
+    /// Give the reviewer the person's active taste rules for the repository,
+    /// and let it say which shaped a finding. On by default.
+    pub follow_taste_rules: bool,
+}
+
+/// When a finished review goes to the chat that wrote the pull request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewHandoff {
+    /// Never: the person reads reviews in the Reviews app or on GitHub.
+    #[default]
+    Off,
+    /// As soon as a review drafts, before anyone has triaged it.
+    Drafted,
+    /// When a review posts: only what was posted, with the person's edits.
+    Posted,
 }
 
 /// The default and the bounds of `ReviewJobSettings::max_concurrent_reviews`.
@@ -444,6 +496,9 @@ impl Default for ReviewJobSettings {
             auto_review: ReviewAutoMode::Off,
             skip_draft_prs: true,
             incremental: false,
+            handoff: ReviewHandoff::Off,
+            hide_repeat_drops: true,
+            follow_taste_rules: true,
         }
     }
 }
@@ -473,6 +528,80 @@ pub struct ListReviewsParams {
     pub workspace_id: String,
     #[serde(default)]
     pub number: Option<u64>,
+}
+
+/// What a reviewer did, one entry at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewActivityKind {
+    /// What Bridge asked the reviewer.
+    Prompt,
+    /// Something the reviewer said.
+    Message,
+    /// A tool the reviewer used (a read, a search).
+    Tool,
+    /// A command the reviewer ran in its sandbox.
+    Command,
+    /// A permission request or question Bridge refused.
+    Denied,
+    /// A provider error that ended the turn.
+    Error,
+}
+
+impl ReviewActivityKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReviewActivityKind::Prompt => "prompt",
+            ReviewActivityKind::Message => "message",
+            ReviewActivityKind::Tool => "tool",
+            ReviewActivityKind::Command => "command",
+            ReviewActivityKind::Denied => "denied",
+            ReviewActivityKind::Error => "error",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ReviewActivityKind> {
+        match text {
+            "prompt" => Some(ReviewActivityKind::Prompt),
+            "message" => Some(ReviewActivityKind::Message),
+            "tool" => Some(ReviewActivityKind::Tool),
+            "command" => Some(ReviewActivityKind::Command),
+            "denied" => Some(ReviewActivityKind::Denied),
+            "error" => Some(ReviewActivityKind::Error),
+            _ => None,
+        }
+    }
+}
+
+/// One thing a reviewer pass did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewActivityEntry {
+    pub job_id: String,
+    pub pass_id: String,
+    /// From 1, per pass.
+    pub seq: u32,
+    pub kind: ReviewActivityKind,
+    /// A tool's or command's name, or a short heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The message, the prompt, or a tool's detail (a path, a pattern).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewActivityParams {
+    pub job_id: String,
+}
+
+/// Every entry of a job's passes: pass by pass, each in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewActivityList {
+    pub entries: Vec<ReviewActivityEntry>,
 }
 
 /// Everything the Reviews dashboard shows, for a period and optionally one
@@ -673,6 +802,10 @@ mod tests {
             repo_name: None,
             pr_title: None,
             pr_author: None,
+            handoff_session_id: None,
+            handoff_chat: None,
+            handoff_at: None,
+            handoff_note: None,
         };
         let value = serde_json::to_value(&job).unwrap();
         assert_eq!(value["workspaceId"], "w1");

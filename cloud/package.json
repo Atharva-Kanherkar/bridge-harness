@@ -1,0 +1,23 @@
+{
+  "name": "bridge-cloud",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "lint": "oxlint --deny-warnings src test scripts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "jose": "^6.2.18"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.0",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "oxlint": "^1.95.0",
+    "typescript": "~5.9.3",
+    "vitest": "~4.1.12",
+    "wrangler": "^4.169.0"
+  }
+}

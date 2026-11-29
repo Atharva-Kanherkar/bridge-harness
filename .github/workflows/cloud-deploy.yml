@@ -1,0 +1,118 @@
+name: Cloud deploy
+
+# Deploys the Cloud API in cloud/ to one of its two Workers, which share
+# nothing (cloud/wrangler.jsonc):
+#   staging     bridge-cloud-staging.agentclash.dev   every merge to main touching cloud/
+#   production  bridge-cloud.agentclash.dev           a manual run from main, approved
+# The GitHub environment "cloud-production" requires the maintainer's approval
+# and accepts main only; the target job refuses production from any other ref
+# too. The "cloud-" prefix keeps these apart from the Production and Preview
+# environments the Vercel integration uses: GitHub matches names
+# case-insensitively.
+# Every run tests first, then migrates, deploys and smoke-checks. Migrations are
+# additive only: they land before the new code and the old code keeps serving.
+
+on:
+  push:
+    branches: [main]
+    paths: ['cloud/**']
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment to update
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions:
+  contents: read
+
+jobs:
+  target:
+    name: Pick the deployment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+      github_environment: ${{ steps.pick.outputs.github_environment }}
+      url: ${{ steps.pick.outputs.url }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          CHOSEN: ${{ inputs.environment }}
+          REF: ${{ github.ref }}
+        run: |
+          target=staging
+          if [ "$EVENT" = "workflow_dispatch" ]; then target="$CHOSEN"; fi
+          case "$target" in
+            staging)
+              url=https://bridge-cloud-staging.agentclash.dev ;;
+            production)
+              if [ "$REF" != "refs/heads/main" ]; then
+                echo "::error::Production deploys only from main, not $REF"
+                exit 1
+              fi
+              url=https://bridge-cloud.agentclash.dev ;;
+            *)
+              echo "::error::Unknown deployment: $target"
+              exit 1 ;;
+          esac
+          echo "environment=$target" >> "$GITHUB_OUTPUT"
+          echo "github_environment=cloud-$target" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy ${{ needs.target.outputs.environment }}
+    needs: target
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ needs.target.outputs.github_environment }}
+      url: ${{ needs.target.outputs.url }}
+    # One deploy per environment at a time, and never cut off midway.
+    concurrency:
+      group: cloud-deploy-${{ needs.target.outputs.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cloud
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci
+
+      - name: Lint (oxlint)
+        run: npm run lint
+
+      - name: Typecheck (tsc)
+        run: npm run typecheck
+
+      - name: Tests (Vitest in the local Workers runtime)
+        run: npm test
+
+      - name: Apply D1 migrations
+        run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote
+        env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy the Worker
+        run: npx wrangler deploy --env "$TARGET"
+        env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke check the live hostname
+        run: node scripts/smoke.mjs "$URL"
+        env:
+          URL: ${{ needs.target.outputs.url }}

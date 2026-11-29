@@ -69,6 +69,20 @@ pub enum StepError {
 }
 
 impl StepError {
+    /// A failure to fix by hand, in `plain` words; `detail` goes to the log.
+    pub fn fatal_logged(plain: impl Into<String>, detail: impl std::fmt::Display) -> StepError {
+        let plain = plain.into();
+        eprintln!("[reviews] {plain} ({detail})");
+        StepError::Fatal(plain)
+    }
+
+    /// A failure worth retrying, in `plain` words; `detail` goes to the log.
+    pub fn transient_logged(plain: impl Into<String>, detail: impl std::fmt::Display) -> StepError {
+        let plain = plain.into();
+        eprintln!("[reviews] {plain} ({detail})");
+        StepError::Transient(plain)
+    }
+
     pub fn message(&self) -> String {
         match self {
             StepError::Transient(message)
@@ -216,6 +230,12 @@ pub struct DraftFinding {
     pub confidence: f64,
     pub fingerprint: String,
     pub outside_diff: bool,
+    /// What the finding is about, as the reviewer tagged it (one of
+    /// [`crate::taste::signals::CATEGORIES`]); absent when it did not say.
+    pub category: Option<String>,
+    /// The person's taste rules the reviewer says shaped this finding, only
+    /// ids it was given.
+    pub rule_ids: Vec<String>,
 }
 
 /// What a finished pass produced.
@@ -232,6 +252,9 @@ pub struct PassOutcome {
     pub tokens_out: u64,
     pub cost_microusd: u64,
     pub denied_requests: u32,
+    /// The taste rules the pass was given, so a rule given and never cited
+    /// still counts as used.
+    pub taste_rule_ids: Vec<String>,
 }
 
 /// A review on GitHub, posted now or found by its marker.
@@ -279,6 +302,11 @@ pub trait ReviewSteps: Send + Sync {
     }
     /// Remove what no live job owns. Run at startup and periodically.
     fn reap(&self) {}
+    /// Give a chat a message as if its person wrote it: it starts a turn, or
+    /// queues behind the one running. See `reviews::handoff`.
+    fn hand_off(&self, _session_id: &str, _text: &str) -> Result<(), String> {
+        Err("This build cannot send reviews to a chat".into())
+    }
 }
 
 /// The steps a build without a reviewer pipeline runs: every job fails at

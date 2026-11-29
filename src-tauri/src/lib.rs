@@ -491,7 +491,10 @@ async fn github_attach_pr(session_id: String, reference: String, state: State<'_
 async fn browser_bridge_state(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<browser_bridge::BrowserBridgeSnapshot, BridgeError> {
-    api::browser_bridge_state(state.inner())
+    // Off the async runtime like every other core call: these take the
+    // browser supervisor's lock and copy screenshot data while holding it.
+    let core = state.inner().clone();
+    blocking("Browser state", move || api::browser_bridge_state(&core)).await
 }
 
 #[tauri::command]
@@ -499,7 +502,8 @@ async fn browser_frame(
     state: State<'_, Arc<BridgeCore>>,
     after_revision: u64,
 ) -> Result<Option<browser_bridge::BrowserFrame>, BridgeError> {
-    api::browser_frame(state.inner(), after_revision)
+    let core = state.inner().clone();
+    blocking("Browser frame", move || api::browser_frame(&core, after_revision)).await
 }
 
 #[tauri::command]
@@ -513,7 +517,8 @@ async fn browser_action(
     request: browser_bridge::BrowserActionRequest,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<String, BridgeError> {
-    api::browser_action(state.inner(), request)
+    let core = state.inner().clone();
+    blocking("Browser action", move || api::browser_action(&core, request)).await
 }
 
 #[tauri::command]
@@ -521,7 +526,8 @@ async fn set_browser_permission(
     permission: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<(), BridgeError> {
-    api::set_browser_permission(state.inner(), &permission)
+    let core = state.inner().clone();
+    blocking("Browser permission", move || api::set_browser_permission(&core, &permission)).await
 }
 
 #[tauri::command]
@@ -530,12 +536,14 @@ async fn resolve_browser_approval(
     allow: bool,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<(), BridgeError> {
-    api::resolve_browser_approval(state.inner(), &approval_id, allow)
+    let core = state.inner().clone();
+    blocking("Browser approval", move || api::resolve_browser_approval(&core, &approval_id, allow)).await
 }
 
 #[tauri::command]
 async fn takeover_browser(state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
-    api::takeover_browser(state.inner())
+    let core = state.inner().clone();
+    blocking("Browser takeover", move || api::takeover_browser(&core)).await
 }
 
 #[tauri::command]
@@ -657,7 +665,8 @@ async fn clone_requests(state: State<'_, Arc<BridgeCore>>) -> Result<Vec<bridge_
 
 #[tauri::command]
 async fn detach_browser(state: State<'_, Arc<BridgeCore>>) -> Result<String, BridgeError> {
-    api::detach_browser(state.inner())
+    let core = state.inner().clone();
+    blocking("Browser detach", move || api::detach_browser(&core)).await
 }
 
 #[tauri::command]
@@ -1085,6 +1094,12 @@ async fn start_review(
 }
 
 #[tauri::command]
+async fn review_activity(job_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ReviewActivityList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reviews", move || api::review_activity(&core, &bridge_protocol::messages::ReviewActivityParams { job_id })).await
+}
+
+#[tauri::command]
 async fn review_overview(
     days: Option<u32>,
     repository: Option<String>,
@@ -1448,6 +1463,14 @@ async fn save_worker_settings(workspace_id: String, settings: bridge_protocol::m
 async fn get_chat_defaults(project_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatDefaultsView, BridgeError> { api::get_chat_defaults(state.inner(),project_id.as_deref()) }
 #[tauri::command]
 async fn save_chat_defaults(project_id: Option<String>, expected_revision:u32, defaults:bridge_protocol::messages::ChatDefaults, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatDefaultsView, BridgeError> { api::save_chat_defaults(state.inner(),&bridge_protocol::messages::SaveChatDefaultsParams {project_id,expected_revision,defaults}) }
+#[tauri::command]
+async fn account_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AccountStatus, BridgeError> { api::account_status(state.inner()) }
+#[tauri::command]
+async fn begin_account_sign_in(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::BeginAccountSignIn, BridgeError> { api::begin_account_sign_in(state.inner()) }
+#[tauri::command]
+async fn cancel_account_sign_in(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AccountStatus, BridgeError> { api::cancel_account_sign_in(state.inner()) }
+#[tauri::command]
+async fn sign_out_account(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AccountStatus, BridgeError> { api::sign_out_account(state.inner()) }
 #[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
@@ -1844,10 +1867,11 @@ async fn insights(
 #[tauri::command]
 async fn record_presence(
     minutes: Vec<i64>,
+    chats: Option<Vec<bridge_protocol::messages::PresenceChat>>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::UsageRecordPresenceResult, BridgeError> {
     let core = state.inner().clone();
-    let params = bridge_protocol::messages::RecordPresenceParams { minutes };
+    let params = bridge_protocol::messages::RecordPresenceParams { minutes, chats };
     tauri::async_runtime::spawn_blocking(move || api::usage_record_presence(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
@@ -3039,6 +3063,7 @@ async fn save_memory_record(
 #[tauri::command]
 async fn list_memory_records(
     scope_key: String,
+    layer: Option<String>,
     status: Option<String>,
     cursor: Option<String>,
     limit: Option<u32>,
@@ -3046,7 +3071,14 @@ async fn list_memory_records(
 ) -> Result<bridge_protocol::messages::ListMemoryRecordsResult, BridgeError> {
     let core = state.inner().clone();
     blocking("List memory records", move || {
-        api::list_memory_records(&core, &scope_key, status.as_deref(), cursor.as_deref(), limit)
+        api::list_memory_records(
+            &core,
+            &scope_key,
+            layer.as_deref(),
+            status.as_deref(),
+            cursor.as_deref(),
+            limit,
+        )
     })
     .await
 }
@@ -3181,9 +3213,185 @@ async fn update_extraction_settings(
     model: Option<String>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryExtractionSettings, BridgeError> {
+    // Deprecated and ignored: extraction runs on the memory model. Kept so the
+    // command matches its wire contract for one release.
+    drop((harness, model));
     let core = state.inner().clone();
     blocking("Update extraction settings", move || {
-        api::update_extraction_settings(&core, &mode, harness.as_deref(), model.as_deref())
+        api::update_extraction_settings(&core, &mode)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_retention_settings(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRetentionSettings, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory retention", move || api::get_retention_settings(&core)).await
+}
+
+#[tauri::command]
+async fn set_retention_settings(
+    proposal_ttl_days: i64,
+    retire_unused_after_days: Option<i64>,
+    max_proposals: Option<i64>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRetentionSettings, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set memory retention", move || {
+        api::set_retention_settings(&core, proposal_ttl_days, retire_unused_after_days, max_proposals)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_memory_record(
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Restore memory record", move || api::restore_memory_record(&core, &record_id)).await
+}
+
+#[tauri::command]
+async fn list_taste_rules(
+    status: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ListTasteRulesResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List taste rules", move || api::list_taste_rules(&core, status.as_deref())).await
+}
+
+#[tauri::command]
+async fn get_taste_evidence(
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::TasteEvidence, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read taste evidence", move || api::get_taste_evidence(&core, &record_id)).await
+}
+
+#[tauri::command]
+async fn add_taste_rule(
+    scope_key: String,
+    kind: String,
+    body: String,
+    path_globs: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::AddTasteRuleParams { scope_key, kind, body, path_globs };
+    blocking("Add a taste rule", move || api::add_taste_rule(&core, &params)).await
+}
+
+#[tauri::command]
+async fn set_taste_rule_state(
+    record_id: String,
+    state: Option<String>,
+    pinned: Option<bool>,
+    state_handle: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let core = state_handle.inner().clone();
+    let params = bridge_protocol::messages::SetTasteRuleStateParams { record_id, state, pinned };
+    blocking("Change a taste rule", move || api::set_taste_rule_state(&core, &params)).await
+}
+
+#[tauri::command]
+async fn export_taste_rules(
+    scope_key: String,
+    workspace_id: Option<String>,
+    targets: Option<Vec<String>>,
+    write: bool,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ExportTasteRulesResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ExportTasteRulesParams { scope_key, workspace_id, targets, write };
+    blocking("Export taste rules", move || api::export_taste_rules(&core, &params)).await
+}
+
+#[tauri::command]
+async fn import_taste_rules(
+    scope_key: String,
+    workspace_id: Option<String>,
+    apply: bool,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ImportTasteRulesResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ImportTasteRulesParams { scope_key, workspace_id, apply };
+    blocking("Import taste rules", move || api::import_taste_rules(&core, &params)).await
+}
+
+#[tauri::command]
+async fn list_permission_suggestions(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::PermissionSuggestionList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List permission suggestions", move || api::list_permission_suggestions(&core)).await
+}
+
+#[tauri::command]
+async fn dismiss_permission_suggestion(
+    key: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::PermissionSuggestionList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Dismiss a permission suggestion", move || api::dismiss_permission_suggestion(&core, &key)).await
+}
+
+#[tauri::command]
+async fn start_dream(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryDreamStarted, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Start dream", move || api::start_dream(&core)).await
+}
+
+#[tauri::command]
+async fn get_dream_report(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryDreamReport, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get dream report", move || api::get_dream_report(&core, &run_id)).await
+}
+
+#[tauri::command]
+async fn undo_dream_operation(
+    run_id: String,
+    op_index: i64,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryDreamUndoResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Undo dream change", move || api::undo_dream_operation(&core, &run_id, op_index)).await
+}
+
+#[tauri::command]
+async fn undo_dream(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryDreamUndoResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Undo dream", move || api::undo_dream(&core, &run_id)).await
+}
+
+#[tauri::command]
+async fn get_memory_model(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryModelSettings, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory model", move || api::get_memory_model(&core)).await
+}
+
+#[tauri::command]
+async fn set_memory_model(
+    harness: Option<String>,
+    model: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryModelSettings, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set memory model", move || {
+        api::set_memory_model(&core, harness.as_deref(), model.as_deref())
     })
     .await
 }
@@ -3235,18 +3443,21 @@ async fn update_consolidation_settings(
     max_records: Option<i64>,
     allow_removal: Option<bool>,
     debounce_seconds: Option<i64>,
+    dream_hour: Option<i64>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryConsolidationSettings, BridgeError> {
+    // Deprecated and ignored: consolidation runs on the memory model. Kept so
+    // the command matches its wire contract for one release.
+    drop((harness, model));
     let core = state.inner().clone();
     blocking("Update consolidation settings", move || {
         api::update_consolidation_settings(
             &core,
             &mode,
-            harness.as_deref(),
-            model.as_deref(),
             max_records,
             allow_removal,
             debounce_seconds,
+            dream_hour,
         )
     })
     .await
@@ -3860,6 +4071,7 @@ fn setup_embedded(
     bridge_core::title_jobs_live::start_title_maintenance(core.clone());
     bridge_core::reviews::start_review_maintenance(core.clone());
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
+    bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
@@ -4028,6 +4240,7 @@ pub fn run() -> i32 {
             start_review,
             list_reviews,
             review_overview,
+            review_activity,
             get_review,
             cancel_review,
             retry_review,
@@ -4058,6 +4271,10 @@ pub fn run() -> i32 {
             save_worker_settings,
             get_chat_defaults,
             save_chat_defaults,
+            account_status,
+            begin_account_sign_in,
+            cancel_account_sign_in,
+            sign_out_account,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,
@@ -4253,6 +4470,23 @@ pub fn run() -> i32 {
             get_insights,
             get_consolidation_settings,
             update_consolidation_settings,
+            get_memory_model,
+            set_memory_model,
+            get_retention_settings,
+            set_retention_settings,
+            restore_memory_record,
+            start_dream,
+            list_taste_rules,
+            get_taste_evidence,
+            add_taste_rule,
+            set_taste_rule_state,
+            export_taste_rules,
+            import_taste_rules,
+            list_permission_suggestions,
+            dismiss_permission_suggestion,
+            get_dream_report,
+            undo_dream_operation,
+            undo_dream,
             interrupt_turn,
             retry_worker_task,
             refresh_account_usage,
@@ -5785,7 +6019,8 @@ mod tests {
         .unwrap();
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('s','w','codex','Codex','working','reported')", []).unwrap();
 
-        let clean = session_forest::SessionForest::new(&db)
+        let clean_sample = store::repository_state_for_path(repository);
+        let clean = session_forest::SessionForest::with_repository_state(&db, &clean_sample)
             .append(
                 "s",
                 session_forest::EntryKind::UserMessage,
@@ -5801,18 +6036,10 @@ mod tests {
             "aligned"
         );
 
-        // A tool changes the folder and reports it. Entry stamps come from a
-        // cache that a tool completion invalidates (see `repo_stamp`), so the
-        // reply after it is measured again.
+        // An external edit has no tool event to invalidate a cached sample.
         std::fs::write(repository.join("tracked.txt"), "changed\n").unwrap();
-        session_forest::SessionForest::new(&db)
-            .append(
-                "s",
-                session_forest::EntryKind::ToolCompleted,
-                serde_json::json!({"toolId":"edit-1","title":"Edit","status":"completed"}),
-            )
-            .unwrap();
-        let dirty = session_forest::SessionForest::new(&db)
+        let dirty_sample = store::repository_state_for_path(repository);
+        let dirty = session_forest::SessionForest::with_repository_state(&db, &dirty_sample)
             .append(
                 "s",
                 session_forest::EntryKind::AssistantMessage,

@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 97;
+const LATEST_SCHEMA_VERSION: i64 = 113;
 const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +57,13 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
     }
+    // `synchronous=NORMAL` is SQLite's recommended setting under WAL: a commit
+    // no longer waits on fsync, only checkpoints do. Every streamed frame and
+    // session entry commits while holding the one `core.db` mutex, so the
+    // fsync was paid by every other session queued behind it. A crash of the
+    // app still loses nothing; only a power cut can drop the last commits.
     connection.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )?;
     // Per-frame lookups ask "does this session have any compaction marker?"
     // and "which entries of this kind exist?"; without this index each one
@@ -68,6 +73,14 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_session_entries_session_kind ON session_entries(session_id, kind);
          CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_subagent_provider ON sessions(parent_session_id,provider_session_id) WHERE kind='harness_subagent';",
+    )?;
+    // The worker maintenance tick asks every second which chats are
+    // checkpointing. Without an index that walked every session row (90k on a
+    // long-lived install, ~150 ms) while holding the core.db mutex, stalling
+    // every live stream once a second. Partial, so it holds only the handful
+    // of rows actually checkpointing.
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_checkpointing ON sessions(id) WHERE status='checkpointing';",
     )?;
     // The audit of early compaction attempts, added the same version-less way.
     crate::early_compaction::install_store(&connection)?;
@@ -141,6 +154,7 @@ pub fn open_telemetry(path: &Path) -> Result<Connection, BridgeError> {
     let connection = Connection::open(path)?;
     connection.execute_batch(
         "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=50;
          CREATE TABLE IF NOT EXISTS telemetry_spans (
             span_id TEXT PRIMARY KEY,
@@ -187,9 +201,10 @@ pub fn append_telemetry_batch(
     }
     let transaction = db.unchecked_transaction()?;
     for span in spans {
-        transaction.execute(
+        transaction.prepare_cached(
             "INSERT OR IGNORE INTO telemetry_spans(span_id,trace_id,name,attributes,started_at,ended_at)
              VALUES(?1,?2,?3,?4,?5,?6)",
+        )?.execute(
             params![
                 span.span_id,
                 span.trace_id,
@@ -202,6 +217,37 @@ pub fn append_telemetry_batch(
     }
     transaction.commit()?;
     Ok(spans.len())
+}
+
+/// How long telemetry spans are kept. Nothing in Bridge reads them back, and
+/// one is written per persisted frame, so without a horizon the file only
+/// grows (1.9 GB after four months on one install).
+pub const TELEMETRY_RETENTION: chrono::Duration = chrono::Duration::days(14);
+
+/// Delete up to `batch` of the oldest spans that started before `cutoff`.
+///
+/// Spans are appended in time order, so the oldest rowids are the oldest
+/// spans: this reads at most `batch` rows from the front and deletes the run
+/// that is old enough, never scanning the rest of the table. A span written
+/// out of order stays until the run in front of it has aged out.
+pub fn prune_telemetry(db: &Connection, cutoff: &str, batch: usize) -> Result<usize, BridgeError> {
+    let last_expired = {
+        let mut statement =
+            db.prepare_cached("SELECT rowid,started_at FROM telemetry_spans ORDER BY rowid LIMIT ?1")?;
+        let mut rows = statement.query(params![batch as i64])?;
+        let mut last = None;
+        while let Some(row) = rows.next()? {
+            if row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)? >= cutoff {
+                break;
+            }
+            last = Some(row.get::<_, i64>(0)?);
+        }
+        last
+    };
+    match last_expired {
+        Some(rowid) => Ok(db.execute("DELETE FROM telemetry_spans WHERE rowid<=?1", params![rowid])?),
+        None => Ok(0),
+    }
 }
 
 pub fn export_history_snapshot(
@@ -846,9 +892,52 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 add_column_if_missing(&transaction, "review_jobs", "pr_title", "TEXT")?;
                 add_column_if_missing(&transaction, "review_jobs", "pr_author", "TEXT")?;
             }
-            // Multi-step workflows: each started step of a run, with its own
-            // session. See `workflow_steps`.
-            97 => crate::workflow_steps::install_store(&transaction)?,
+            // What each reviewer pass did, for the Reviews dashboard's
+            // activity view. See `reviews::store::record_activity`.
+            97 => crate::reviews::store::install_activity(&transaction)?,
+            // One memory model for every memory job, seeded from the legacy
+            // extraction pin, else the consolidation pin.
+            98 => crate::memory_model::install(&transaction)?,
+            // Memory retention: proposal TTL and cap, retiring unused
+            // memories, `last_used_at`, and the sweep log.
+            99 => crate::memory_retention::install(&transaction)?,
+            // Screen Time: which chat was open during each minute of your
+            // time, so the Time tab can split it by project. See `screen_time`.
+            100 => crate::screen_time::install_chat_store(&transaction)?,
+            101 => add_column_if_missing(
+                &transaction, "worker_completion_inputs", "verification_attempt_id", "TEXT",
+            )?,
+            // Extraction once a chat goes quiet: a due time, a watermark, and
+            // how many candidates a run found already known.
+            102 => crate::memory_extraction::install_idle_schedule(&transaction)?,
+            // Nightly dreaming: a run's trigger and report, the dream hour,
+            // and the records an undo restored.
+            103 => crate::memory_consolidation::install_dream(&transaction)?,
+            // Memory search stems words, so a question finds a memory phrased
+            // in another form of the same word.
+            104 => crate::memory_ledger::install_stemmed_search(&transaction)?,
+            // The taste layer's fields on the memory ledger: a layer, path
+            // globs, an outcome score, visibility, and evidence links.
+            105 => crate::memory_ledger::install_taste_fields(&transaction)?,
+            // The taste layer's decision log, with every review decision and
+            // fix already stored copied in.
+            106 => crate::taste::signals::install(&transaction)?,
+            // A review finding's own category, and why the taste layer hid it.
+            107 => crate::taste::suppress::install(&transaction)?,
+            // The taste learner's runs, so a group is offered again only once
+            // it has grown.
+            108 => crate::taste::learn::install(&transaction)?,
+            // Who is signed in to Bridge itself. One row, no tokens: the
+            // refresh token lives in the keychain. See `bridge_account`.
+            109 => crate::bridge_account::install_store(&transaction)?,
+            // Which taste rules shaped a finding, and which a pass was given.
+            110 => crate::taste::review_rules::install(&transaction)?,
+            // A taste rule's pin and why it paused.
+            111 => crate::taste::score::install(&transaction)?,
+            // Permission suggestions the person dismissed.
+            112 => crate::taste::permissions::install(&transaction)?,
+            // Each workflow step has its own session and outcome.
+            113 => crate::workflow_steps::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -3236,7 +3325,20 @@ pub fn state_with_background_runs(db: &Connection) -> Result<BridgeState, Bridge
     state_including(db, true)
 }
 
+#[cfg(test)]
+thread_local! {
+    static STATE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn state_builds_on_this_thread() -> u64 {
+    STATE_BUILDS.get()
+}
+
 fn state_including(db: &Connection, background_runs: bool) -> Result<BridgeState, BridgeError> {
+    #[cfg(test)]
+    STATE_BUILDS.set(STATE_BUILDS.get() + 1);
+
     let projects = query(
         db,
         "SELECT id,name,path,created_at FROM projects ORDER BY created_at",
@@ -3413,6 +3515,24 @@ pub(crate) fn append_session_entry_tx(
     context_visibility: &str,
     token_estimate: Option<i64>,
 ) -> Result<SessionEntry, BridgeError> {
+    append_session_entry_tx_with_repository_state(
+        transaction, session_id, parent_entry_id, kind, payload,
+        provider_event_id, context_visibility, token_estimate, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_session_entry_tx_with_repository_state(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    parent_entry_id: Option<&str>,
+    kind: &str,
+    payload: &serde_json::Value,
+    provider_event_id: Option<&str>,
+    context_visibility: &str,
+    token_estimate: Option<i64>,
+    repository_state: Option<&serde_json::Value>,
+) -> Result<SessionEntry, BridgeError> {
     let sequence = transaction.query_row(
         "SELECT COALESCE(MAX(sequence),0)+1 FROM session_entries WHERE session_id=?1",
         params![session_id],
@@ -3431,7 +3551,7 @@ pub(crate) fn append_session_entry_tx(
     // the core's one database lock while it scans. See `repo_stamp`.
     object.insert(
         "_bridgeRepoState".into(),
-        crate::repo_stamp::for_entry(transaction, session_id, kind)?,
+        crate::repo_stamp::for_entry(transaction, session_id, kind, repository_state)?,
     );
     let entry = SessionEntry {
         id: Uuid::new_v4().to_string(),
@@ -3500,33 +3620,57 @@ pub fn repository_path_for_session(
     db: &Connection,
     session_id: &str,
 ) -> Result<Option<PathBuf>, BridgeError> {
+    Ok(repository_location_for_session(db, session_id)?.and_then(|location| location.resolve()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SessionRepositoryLocation {
+    path: PathBuf,
+    database_path: Option<PathBuf>,
+}
+
+/// Read the location without filesystem work, so a caller can release the
+/// database guard before applying the scratch-directory guard.
+pub(crate) fn repository_location_for_session(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<SessionRepositoryLocation>, BridgeError> {
     let path: Option<String> = db.query_row(
         "SELECT COALESCE(s.cwd,w.path) FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1",
         params![session_id],
         |row| row.get(0),
     ).optional()?.flatten();
-    let path = path.map(PathBuf::from);
-    // A private chat has no connected repository. Git's normal ancestor
-    // discovery can otherwise reach a home-directory repository and scan it
-    // while a durable event holds the shared database lock. Only an explicit
-    // repository initialized in this scratch directory belongs to the chat.
-    if let (Some(path), Some(database_path)) = (&path, db.path()) {
-        let chats = Path::new(database_path)
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("chats");
-        // Asides share their source chat's scratch directory, so ownership
-        // follows the directory's parent rather than this session's ID.
-        // SQLite resolves aliases such as macOS /var -> /private/var. The
-        // stored cwd may retain the spelling supplied by the caller.
-        let is_scratch = path.parent() == Some(chats.as_path()) || std::fs::canonicalize(path)
-            .and_then(|actual| std::fs::canonicalize(&chats).map(|owned| actual.parent() == Some(owned.as_path())))
-            .unwrap_or(false);
-        if is_scratch && !path.join(".git").exists() {
-            return Ok(None);
+    Ok(path.map(|path| SessionRepositoryLocation {
+        path: PathBuf::from(path),
+        database_path: db.path().map(PathBuf::from),
+    }))
+}
+
+impl SessionRepositoryLocation {
+    pub(crate) fn resolve(&self) -> Option<PathBuf> {
+        let path = &self.path;
+        // A private chat has no connected repository. Git's normal ancestor
+        // discovery can otherwise reach a home-directory repository and scan it
+        // while a durable event holds the shared database lock. Only an explicit
+        // repository initialized in this scratch directory belongs to the chat.
+        if let Some(database_path) = &self.database_path {
+            let chats = database_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("chats");
+            // Asides share their source chat's scratch directory, so ownership
+            // follows the directory's parent rather than this session's ID.
+            // SQLite resolves aliases such as macOS /var -> /private/var. The
+            // stored cwd may retain the spelling supplied by the caller.
+            let is_scratch = path.parent() == Some(chats.as_path()) || std::fs::canonicalize(path)
+                .and_then(|actual| std::fs::canonicalize(&chats).map(|owned| actual.parent() == Some(owned.as_path())))
+                .unwrap_or(false);
+            if is_scratch && !path.join(".git").exists() {
+                return None;
+            }
         }
+        Some(path.clone())
     }
-    Ok(path)
 }
 
 /// The directory a session's base-branch facts describe: the workspace root
@@ -3554,10 +3698,9 @@ pub fn base_branch_path_for_session(
     }
 }
 
-/// Measure a repository's state now. Also refreshes the stamp cache that
-/// stored entries read, since the measurement is as fresh as it gets.
+/// Measure a repository's state now, outside the database guard.
 pub fn repository_state_for_path(path: &Path) -> serde_json::Value {
-    crate::repo_stamp::measure(path)
+    measure_repository_state(path)
 }
 
 pub(crate) fn measure_repository_state(path: &Path) -> serde_json::Value {
@@ -4698,10 +4841,25 @@ pub fn session_event(
     event: &crate::agent::NormalizedEvent,
     provider_meta: &serde_json::Value,
 ) -> Result<AgentEvent, BridgeError> {
+    session_event_with_repository_state(db, session_id, event, provider_meta, None)
+}
+
+pub(crate) fn session_event_with_repository_state(
+    db: &Connection,
+    session_id: &str,
+    event: &crate::agent::NormalizedEvent,
+    provider_meta: &serde_json::Value,
+    repository_state: Option<&serde_json::Value>,
+) -> Result<AgentEvent, BridgeError> {
     event.validate().map_err(BridgeError::Invalid)?;
     let transaction = db.unchecked_transaction()?;
-    let stored = session_event_in_transaction(&transaction, session_id, event, provider_meta)?;
+    let stored = session_event_in_transaction_with_repository_state(
+        &transaction, session_id, event, provider_meta, repository_state,
+    )?;
     transaction.commit()?;
+    if stored.sequence > 0 && crate::repo_stamp::changes_folder(&stored.kind) {
+        crate::repo_stamp::invalidate_session(db, session_id);
+    }
     Ok(stored)
 }
 
@@ -4721,6 +4879,26 @@ pub(crate) fn session_event_in_transaction(
     session_id: &str,
     event: &crate::agent::NormalizedEvent,
     provider_meta: &serde_json::Value,
+) -> Result<AgentEvent, BridgeError> {
+    session_event_in_transaction_with_repository_state(
+        transaction, session_id, event, provider_meta, None,
+    )
+}
+
+pub(crate) fn session_event_entry_kind(event: &crate::agent::NormalizedEvent) -> &str {
+    match (event.kind.as_str(), event.role.as_deref()) {
+        ("message.completed", Some("user")) => "user.message",
+        ("message.completed", _) => "assistant.message",
+        (kind, _) => kind,
+    }
+}
+
+pub(crate) fn session_event_in_transaction_with_repository_state(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    event: &crate::agent::NormalizedEvent,
+    provider_meta: &serde_json::Value,
+    repository_state: Option<&serde_json::Value>,
 ) -> Result<AgentEvent, BridgeError> {
     event.validate().map_err(BridgeError::Invalid)?;
     // An agent that printed its environment must not leave the key proxy's
@@ -4780,24 +4958,8 @@ pub(crate) fn session_event_in_transaction(
         payload["data"]["turnIndex"] = serde_json::json!(ordinal + 1);
     }
     let payload = payload;
-    let mut final_kind = event.kind.as_str();
-    if final_kind == "message.completed" {
-        final_kind = if event.role.as_deref() == Some("user") {
-            "user.message"
-        } else {
-            "assistant.message"
-        };
-    } else if final_kind == "tool.started"
-        || final_kind == "tool.completed"
-        || final_kind == "approval.requested"
-        || final_kind == "approval.resolved"
-        || final_kind == "delegation.requested"
-        || final_kind == "delegation.approved"
-        || final_kind == "delegation.rejected"
-        || final_kind == "worker.result"
-    {
-        // Keep as is, it maps directly.
-    } else if final_kind.ends_with(".delta")
+    let final_kind = session_event_entry_kind(event);
+    if final_kind.ends_with(".delta")
         || final_kind.ends_with(".progress")
         || final_kind == "question.settled"
         || final_kind == crate::agent::NATIVE_COMPACTING_KIND
@@ -4828,7 +4990,7 @@ pub(crate) fn session_event_in_transaction(
         });
     }
 
-    let entry = append_session_entry_tx(
+    let entry = append_session_entry_tx_with_repository_state(
         transaction,
         session_id,
         parent_entry_id.as_deref(),
@@ -4841,6 +5003,7 @@ pub(crate) fn session_event_in_transaction(
             "eligible"
         },
         None,
+        repository_state,
     )?;
     Ok(AgentEvent {
         id: entry.sequence,
@@ -4875,6 +5038,71 @@ mod tests {
         let events = state(&db).unwrap().events;
         assert!(events.iter().all(|event| event.source != "latency"));
         assert!(events.iter().any(|event| event.kind == "session.input.steered"), "a real event outlives any number of latency rows");
+    }
+
+    #[test]
+    fn the_checkpointing_sweep_reads_an_index_not_every_session() {
+        let db = open(Path::new(":memory:")).unwrap();
+        let plan: Vec<String> = db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE status='checkpointing' AND parent_session_id IS NULL ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("idx_sessions_checkpointing")),
+            "the 1 s maintenance query must not scan the sessions table: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn telemetry_retention_deletes_only_expired_spans_from_the_front() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        let span = |id: &str, at: &str| TelemetrySpan {
+            span_id: id.into(),
+            trace_id: "trace".into(),
+            name: "frame".into(),
+            attributes: "{}".into(),
+            started_at: at.into(),
+            ended_at: at.into(),
+        };
+        let spans: Vec<_> = (0..5)
+            .map(|index| span(&format!("old-{index}"), &format!("2026-01-0{}T00:00:00+00:00", index + 1)))
+            .chain([span("new", "2026-11-01T00:00:00+00:00")])
+            .collect();
+        append_telemetry_batch(&telemetry, &spans).unwrap();
+        let remaining = |db: &Connection| -> Vec<String> {
+            db.prepare("SELECT span_id FROM telemetry_spans ORDER BY rowid")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let cutoff = "2026-06-01T00:00:00+00:00";
+
+        assert_eq!(prune_telemetry(&telemetry, cutoff, 2).unwrap(), 2, "one batch at a time");
+        assert_eq!(remaining(&telemetry), ["old-2", "old-3", "old-4", "new"]);
+        assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 3, "stops at the first span still kept");
+        assert_eq!(remaining(&telemetry), ["new"]);
+        assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 0);
+    }
+
+    #[test]
+    fn stores_commit_without_waiting_on_fsync() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = open(&dir.path().join("bridge.db")).unwrap();
+        let telemetry = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        for db in [&core, &telemetry] {
+            let mode: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+            let synchronous: i64 = db.query_row("PRAGMA synchronous", [], |row| row.get(0)).unwrap();
+            assert_eq!(mode, "wal");
+            assert_eq!(synchronous, 1, "WAL with synchronous=NORMAL skips the per-commit fsync");
+        }
     }
 
     #[test]
@@ -7397,6 +7625,26 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))
             .unwrap();
         assert_eq!(entries, 2, "backfilled entries survive the Work migration");
+    }
+
+    #[test]
+    fn migration_109_adds_the_bridge_account_to_an_existing_database_with_no_token_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        create_legacy_fixture(&path);
+        let db = open(&path).unwrap();
+        let columns: Vec<String> = db
+            .prepare("SELECT name FROM pragma_table_info('bridge_account')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(columns, ["id", "user_id", "email", "name", "avatar_url", "organization_id", "signed_in_at"]);
+        assert!(columns.iter().all(|column| !column.contains("token") && !column.contains("secret")));
+        assert!(crate::bridge_account::stored_user(&db).unwrap().is_none(), "an upgraded install starts signed out");
+        let sessions: i64 = db.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap();
+        assert_eq!(sessions, 1, "the fixture's own rows are untouched");
     }
 
     /// The inventory has to arrive already knowing what the machine holds,

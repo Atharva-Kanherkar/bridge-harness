@@ -57,24 +57,68 @@ fn the_json_block_is_found_inside_prose() {
 }
 
 #[test]
-fn a_missing_or_doubled_block_is_an_error_a_repair_turn_can_quote() {
+fn a_message_with_no_review_is_an_error_a_repair_turn_can_quote() {
     assert!(parse("No JSON at all.").unwrap_err().contains("no fenced ```json block"));
-    let two = format!("{}{}", fenced(json!({"summary": "a", "findings": []})), fenced(json!({"summary": "b", "findings": []})));
-    assert!(parse(&two).unwrap_err().contains("2 fenced"));
-    assert!(parse("```json\n{\"summary\": \"unclosed\"").unwrap_err().contains("no fenced"));
+    // An object that is not a review is not one.
+    assert!(parse("Ran `{\"path\": \"src/a.rs\"}` first.").unwrap_err().contains("no fenced ```json block"));
+    assert!(parse("```rust\nfn main() {}\n```").unwrap_err().contains("no fenced ```json block"));
 }
 
 #[test]
-fn fields_are_strict() {
+fn the_review_is_found_however_the_model_wrapped_it() {
+    let review = json!({"summary": "Fine.", "findings": [finding("src/a.rs", 3, "major", "Bug")]});
+    let messages = [
+        // A bare object, no fence at all.
+        format!("Here is the review:\n{review}\nThanks."),
+        // A fence labelled otherwise, or not at all.
+        format!("```JSON\n{review}\n```"),
+        format!("```\n{review}\n```"),
+        format!("~~~json\n{review}\n~~~"),
+        // The fence opened at the end of a line of prose.
+        format!("Final answer: ```json\n{review}\n```"),
+        // The fence never closed.
+        format!("```json\n{review}\n"),
+        // A code block before it, whose closing fence must not open one.
+        format!("Look at this:\n```rust\nlet x = 1;\n```\n\n```json\n{review}\n```"),
+    ];
+    for message in messages {
+        let parsed = parse(&message).unwrap_or_else(|error| panic!("{message}: {error}"));
+        assert_eq!(parsed.summary, "Fine.", "{message}");
+        assert_eq!(parsed.findings.len(), 1, "{message}");
+    }
+}
+
+#[test]
+fn of_several_blocks_the_last_review_wins() {
+    let example = fenced(json!({"summary": "<example>", "findings": "not a list"}));
+    let real = fenced(json!({"summary": "real", "findings": []}));
+    assert_eq!(parse(&format!("{example}{real}")).unwrap().summary, "real");
+    let first = fenced(json!({"summary": "a", "findings": []}));
+    assert_eq!(parse(&format!("{first}{real}")).unwrap().summary, "real");
+}
+
+#[test]
+fn fields_are_read_as_meant() {
+    let one = |finding: serde_json::Value| parse(&fenced(json!({"summary": "s", "findings": [finding]}))).map(|review| review.findings[0].clone());
+    let read = one(json!({"path": "a", "line": "3", "startLine": "2", "side": "left", "severity": "High", "title": "t"})).unwrap();
+    assert_eq!((read.line, read.start_line, read.side, read.severity), (3, Some(2), ReviewSide::Left, ReviewSeverity::Major));
+    assert_eq!((read.body.as_str(), read.confidence), ("", 0.5));
+    assert_eq!(one(json!({"path": "a", "line": 3, "severity": "blocker", "title": "t", "body": "b"})).unwrap().severity, ReviewSeverity::Critical);
+    // A field the contract does not name is ignored, not fatal.
+    assert_eq!(parse(&fenced(json!({"summary": "s", "findings": [], "verdict": "approve"}))).unwrap().summary, "s");
+    // Either half alone is still a review.
+    assert!(parse(&fenced(json!({"summary": "Nothing to raise."}))).unwrap().findings.is_empty());
+    assert_eq!(parse(&fenced(json!({"findings": []}))).unwrap().summary, "");
+}
+
+#[test]
+fn what_cannot_be_read_as_meant_is_still_an_error() {
     let cases = [
-        (json!({"findings": []}), "summary"),
-        (json!({"summary": "s"}), "findings"),
-        (json!({"summary": "s", "findings": [{"path": "a", "line": "3", "severity": "major", "title": "t", "body": "b", "confidence": 1}]}), "invalid type"),
-        (json!({"summary": "s", "findings": [{"path": "a", "line": 3, "severity": "blocker", "title": "t", "body": "b", "confidence": 1}]}), "unknown variant"),
+        (json!({"summary": "s", "findings": [{"path": "a", "line": 3, "severity": "spicy", "title": "t", "body": "b", "confidence": 1}]}), "unknown variant"),
         (json!({"summary": "s", "findings": [{"path": "a", "line": 3, "side": "MIDDLE", "severity": "nit", "title": "t", "body": "b", "confidence": 1}]}), "unknown variant"),
         (json!({"summary": "s", "findings": [{"path": "a", "line": -1, "severity": "nit", "title": "t", "body": "b", "confidence": 1}]}), "invalid value"),
         (json!({"summary": "s", "findings": [{"path": "a", "severity": "nit", "title": "t", "body": "b", "confidence": 1}]}), "line"),
-        (json!({"summary": "s", "findings": [], "verdict": "approve"}), "unknown field"),
+        (json!({"summary": "s", "findings": "none"}), "invalid type"),
     ];
     for (value, expected) in cases {
         let error = parse(&fenced(value.clone())).unwrap_err();
@@ -258,4 +302,87 @@ fn fixed_is_optional_and_read_on_a_re_review() {
     assert_eq!(again.fixed, ["f-1", "f-2"]);
     let validated = validate(again, &HashSet::new(), &BTreeMap::new());
     assert_eq!(validated.fixed, ["f-1", "f-2"], "validation passes them on; the pass checks them against prior findings");
+}
+
+/// The live second-opinion fixture's `get`: lines 7 to 13, the faulty bound
+/// check on line 8, its `if` closing on line 12. Lines 3 and 4 close `first`,
+/// which opens on line 2, outside the hunk.
+const BLOCK_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,2 +3,11 @@ pub fn first(items: &[i32]) -> Option<i32> {
+     items.first().copied()
+ }
++
++/// The item at `index`, or `None` when it is out of range.
++pub fn get(items: &[i32], index: usize) -> Option<i32> {
++    if index <= items.len() {
++        Some(items[index])
++    } else {
++        None
++    }
++}
+@@ -20,5 +29,2 @@ fn gone() {
+-    run(|| {
+-        step();
+-    });
+     keep();
+ }
+";
+
+fn anchored(findings: serde_json::Value) -> Vec<(u32, Option<u32>)> {
+    let changed = ["src/lib.rs".to_owned()].into_iter().collect();
+    let review = parse(&fenced(json!({"summary": "s", "findings": findings}))).unwrap();
+    let validated = validate(review, &changed, &hunks(BLOCK_PATCH));
+    assert!(validated.findings.iter().all(|finding| !finding.outside_diff), "every finding stays inline");
+    validated.findings.iter().map(|finding| (finding.line, finding.start_line)).collect()
+}
+
+#[test]
+fn a_finding_on_a_closing_brace_covers_the_block_from_its_opening_line() {
+    let mut on_left = finding("src/lib.rs", 22, "minor", "Closure no longer runs");
+    on_left["side"] = json!("LEFT");
+    let placed = anchored(json!([
+        finding("src/lib.rs", 12, "major", "Off by one bound check"),
+        finding("src/lib.rs", 13, "minor", "get duplicates slice::get"),
+        on_left,
+    ]));
+    assert_eq!(placed[0], (12, Some(8)), "the `if`'s brace, past `}} else {{`, opens on the faulty line");
+    assert_eq!(placed[1], (13, Some(7)), "a function's closing brace covers the function");
+    assert_eq!(placed[2], (22, Some(20)), "`}});` on the old side closes the call it opens");
+}
+
+#[test]
+fn findings_the_reviewer_placed_or_ranged_are_left_alone() {
+    let mut ranged = finding("src/lib.rs", 12, "major", "Ranged already");
+    ranged["startLine"] = json!(9);
+    let placed = anchored(json!([
+        finding("src/lib.rs", 8, "major", "On the faulty line"),
+        finding("src/lib.rs", 9, "major", "On a code line"),
+        ranged,
+        finding("src/lib.rs", 4, "nit", "Opens outside the hunk"),
+    ]));
+    assert_eq!(placed, [(8, None), (9, None), (12, Some(9)), (4, None)]);
+}
+
+#[test]
+fn the_contract_asks_for_the_faulty_line_not_the_end_of_its_block() {
+    assert!(OUTPUT_CONTRACT.contains("`line` is the line the problem is on"));
+    assert!(OUTPUT_CONTRACT.contains("never the closing brace"));
+}
+
+#[test]
+fn a_finding_may_say_what_it_is_about_and_anything_else_is_dropped() {
+    let tagged = |category: serde_json::Value| {
+        let mut finding = finding("src/a.rs", 3, "major", "Unwrap on input");
+        finding["category"] = category;
+        let review = parse(&fenced(json!({"summary": "s", "findings": [finding]}))).unwrap();
+        validate(review, &changed(), &hunks(PATCH)).findings[0].category.clone()
+    };
+    assert_eq!(tagged(json!("error-handling")), Some("error-handling".to_string()));
+    assert_eq!(tagged(json!(" Security ")), Some("security".to_string()), "trimmed and lowercased");
+    assert_eq!(tagged(json!("vibes")), None, "not a category: dropped, the pass still reads");
+    assert_eq!(tagged(json!(7)), None);
+    assert_eq!(tagged(serde_json::Value::Null), None);
+    assert!(OUTPUT_CONTRACT.contains("\"category\":\"security|correctness|error-handling|tests|performance|naming|docs|style|other\""));
 }

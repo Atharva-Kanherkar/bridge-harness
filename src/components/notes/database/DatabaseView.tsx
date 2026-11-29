@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../../api";
+import { friendlyError } from "../../../errors";
 import type { DatabaseGroup, DatabaseRow, NoteDatabase, NoteDatabaseView, NoteProperty, NoteSchemaChange, NoteViewInput, QueryDatabaseParams, Workspace } from "../../../types";
 import { DatabaseBoard, GROUP_LIMIT } from "./DatabaseBoard";
 import { DatabaseCalendar } from "./DatabaseCalendar";
@@ -24,6 +25,7 @@ import type { ViewBodyProps } from "./viewBody";
 import { groupableColumns, filterColumns, type FieldColumn } from "./viewModel";
 import { ViewTabs, type ViewActions } from "./ViewTabs";
 import { ViewToolbar } from "./ViewToolbar";
+import { useLatest } from "../../../useLatest";
 
 export const FIRST_PAGE = 100;
 export const LATER_PAGE = 500;
@@ -50,7 +52,6 @@ export interface DatabaseViewProps {
 
 interface Pending { row: string; key: string; value: unknown; after: number }
 
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const withView = (database: NoteDatabase, view: NoteDatabaseView): NoteDatabase => ({ ...database, views: database.views.map(candidate => candidate.id === view.id ? view : candidate) });
 
 export function DatabaseView({ databaseId, database: given, viewId, bounded = false, hostPageId, workspaces, chatTitle, onOpenChat, onOpenPage, onError }: DatabaseViewProps) {
@@ -67,15 +68,18 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
   const painted = useRef(false);
   /** Rows of the current view have landed once. */
   const loaded = useRef(false);
-  const latest = useRef({ onError });
-  latest.current = { onError };
-  const fail = useCallback((error: unknown) => latest.current.onError(message(error)), []);
+  const latest = useLatest({ onError });
+  /** Report a refused read or write as one plain sentence; `fallback` names what failed. */
+  const fail = useCallback((error: unknown, fallback = "Couldn't update the database.") => latest.current.onError(friendlyError(error, fallback)), [latest]);
 
   /** The newest view edit not yet saved, kept over any read that lands first. */
   // Per view, so queued edits to different views (a reorder moves two) each
   // build on their own last edit.
   const viewDrafts = useRef(new Map<string, NoteDatabaseView>());
   const withDrafts = (database: NoteDatabase) => [...viewDrafts.current.values()].reduce(withView, database);
+  // Unsaved view edits live in a ref, so a database handed in is merged with
+  // them after commit rather than during render.
+  // oxlint-disable-next-line react/set-state-in-effect -- withDrafts reads the pending view edits from a ref
   useEffect(() => { if (given) setDatabase(withDrafts(given)); }, [given]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Schema reads and writes land newest first, whatever order they answer in.
@@ -85,8 +89,9 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     try {
       const page = await bridgeApi.readNotePage(databaseId);
       if (page.database && schemaOrder.accept(ticket)) setDatabase(withDrafts(page.database));
-    } catch (error) { fail(error); }
+    } catch (error) { fail(error, "Couldn't load the database."); }
   }, [databaseId, fail, schemaOrder]);
+  // oxlint-disable-next-line react/set-state-in-effect -- readDatabase sets state only from its answer, after an await
   useEffect(() => { if (!given) void readDatabase(); }, [given, readDatabase]);
 
   const views = useMemo(() => [...(database?.views ?? [])].sort((a, b) => a.order - b.order), [database]);
@@ -132,10 +137,11 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       }
       if (refresh) land();
     } catch (error) {
-      if (mine === ticket.current) fail(error);
+      if (mine === ticket.current) fail(error, "Couldn't load the database's rows.");
     }
   }, [databaseId, viewParams, fail]);
 
+  // oxlint-disable-next-line react/set-state-in-effect -- query sets state only from its answers, after an await
   useEffect(() => { loaded.current = false; if (database) void query(); }, [database ? database.id : null, queryKey, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The first painted row closes the first-paint measure.
@@ -206,7 +212,7 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       return true;
     } catch (error) {
       setPending(current => current.filter(item => item !== entry));
-      fail(error);
+      fail(error, "Couldn't save that change.");
       return false;
     }
   }, [query, fail]);
@@ -218,15 +224,13 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       if (schemaOrder.accept(ticket)) setDatabase(next);
       void query();
       return next;
-    } catch (error) { fail(error); return null; }
+    } catch (error) { fail(error, "Couldn't change the database's properties."); return null; }
   }, [databaseId, query, fail, schemaOrder]);
 
   // View edits apply at once, each built on the one before it (still unsaved
   // or not), and save in order; only the newest answer replaces the view.
-  const latestDatabase = useRef(database);
-  latestDatabase.current = database;
-  const latestView = useRef(view);
-  latestView.current = view;
+  const latestDatabase = useLatest(database);
+  const latestView = useLatest(view);
   const saves = useRef<Promise<unknown>>(Promise.resolve());
   const saveSeq = useRef(0);
   /** Queue a view edit; resolves to whether it was stored. */
@@ -252,10 +256,10 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       void query();
     }, error => {
       if (mine === saveSeq.current) { viewDrafts.current.clear(); void readDatabase(); }
-      fail(error);
+      fail(error, "Couldn't save the view.");
     });
     return write.then(() => true, () => false);
-  }, [databaseId, query, readDatabase, fail]);
+  }, [databaseId, query, readDatabase, fail, latestDatabase, latestView]);
 
   const host: CellHost = useMemo(() => ({
     addOption: async (property: NoteProperty, option) => {
@@ -265,7 +269,7 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
         if (schemaOrder.accept(ticket)) setDatabase(next);
         void query();
         return next.properties.find(candidate => candidate.id === property.id) ?? null;
-      } catch (error) { fail(error); return null; }
+      } catch (error) { fail(error, "Couldn't add the option."); return null; }
     },
     searchRows: async (target, text) => (await bridgeApi.queryDatabase({ databaseId: target, query: text.trim() || null, limit: 20 })).rows.map(row => ({ id: row.note.id, title: row.note.title ?? "" })),
     rowTitle: id => related.get(id) ?? rows?.find(row => row.note.id === id)?.note.title ?? undefined,
@@ -279,7 +283,7 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     retype: (property, type) => void change([{ op: "retype", propertyId: property.id, type }]),
     setOptions: (property, options, seen) => {
       const ticket = schemaOrder.take();
-      void saveOptions(databaseId, property.id, options, seen).then(next => { if (schemaOrder.accept(ticket)) setDatabase(next); void query(); }, fail);
+      void saveOptions(databaseId, property.id, options, seen).then(next => { if (schemaOrder.accept(ticket)) setDatabase(next); void query(); }, error => fail(error, "Couldn't save the options."));
     },
     remove: property => void change([{ op: "delete", propertyId: property.id }]),
     addProperty: (name, type) => void change([{ op: "add", property: { name, type, ...(type === "status" ? { options: [{ name: "To do", group: "todo" }, { name: "In progress", group: "inProgress" }, { name: "Done", group: "done" }] } : {}) } }]),
@@ -295,12 +299,11 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       if (initial && initial.value !== null && initial.value !== undefined && initial.column.id !== "kind") await commit({ note, values: {} }, initial.column, initial.value);
       void query();
       return note.id;
-    } catch (error) { fail(error); return null; }
+    } catch (error) { fail(error, "Couldn't add a row."); return null; }
   }, [databaseId, query, fail, commit]);
 
   // Views: made, renamed, retyped, duplicated, moved and deleted.
-  const views_ = useRef(views);
-  views_.current = views;
+  const views_ = useLatest(views);
   // Orders go through the same queue as every other view edit, each built on
   // that view's latest, so a slow reorder never writes an older field back.
   const saveOrder = useCallback(async (ordered: NoteDatabaseView[]) => {
@@ -320,7 +323,7 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
         const saved = await bridgeApi.saveDatabaseView({ databaseId, view: { name, type, order, ...typeDefaults(type) } });
         setDatabase(current => current && { ...current, views: [...current.views, saved] });
         setActiveId(saved.id);
-      } catch (error) { fail(error); }
+      } catch (error) { fail(error, "Couldn't create the view."); }
     })(),
     rename: (target, name) => saveView(() => ({ name }), target),
     changeType: (target, type) => saveView(() => ({ type, ...typeDefaults(type, target) }), target),
@@ -332,7 +335,7 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
         setDatabase(current => current && { ...current, views: [...current.views, copy] });
         await saveOrder(ordered);
         setActiveId(copy.id);
-      } catch (error) { fail(error); }
+      } catch (error) { fail(error, "Couldn't duplicate the view."); }
     })(),
     remove: target => void (async () => {
       if (views_.current.length <= 1) return;
@@ -340,14 +343,14 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
         await bridgeApi.deleteDatabaseView({ databaseId, viewId: target.id });
         setDatabase(current => current && { ...current, views: current.views.filter(candidate => candidate.id !== target.id) });
         setActiveId(current => current === target.id ? null : current);
-      } catch (error) { fail(error); }
+      } catch (error) { fail(error, "Couldn't delete the view."); }
     })(),
     move: (target, index) => {
       const ordered = views_.current.filter(candidate => candidate.id !== target.id);
       ordered.splice(Math.max(0, Math.min(index, ordered.length)), 0, target);
-      void saveOrder(ordered).catch(fail);
+      void saveOrder(ordered).catch(error => fail(error, "Couldn't move the view."));
     },
-  }), [databaseId, typeDefaults, saveView, saveOrder, fail]);
+  }), [databaseId, typeDefaults, saveView, saveOrder, fail, views_]);
 
   const run = useCallback((params: Omit<QueryDatabaseParams, "databaseId">) => bridgeApi.queryDatabase({ databaseId, ...params }), [databaseId]);
 
@@ -369,8 +372,10 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       onReset={() => override.reset(view)}
       onSave={() => void override.save(view, query => saveView(() => ({ filter: query.filter, sorts: query.sorts, groupBy: query.groupBy }), view))}
     />}
+    {/* `body` carries callbacks that read refs only when called. */}
+    {/* oxlint-disable-next-line react/refs -- nothing here reads a ref during render */}
     {rows === null || !body
-      ? <SkeletonRows label="Loading rows" rows={4} meta={false} framed={false} className="py-1" />
+      ? <SkeletonRows label="Loading rows" rows={4} meta={false} framed={false} className="my-1" />
       : view?.type === "board" ? <DatabaseBoard {...body} />
         : view?.type === "calendar" ? <DatabaseCalendar {...body} />
           : view?.type === "list" ? <DatabaseList {...body} />

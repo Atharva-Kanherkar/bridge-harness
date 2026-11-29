@@ -182,12 +182,19 @@ pub struct JobRow {
     pub named_summary: Option<String>,
     pub pr_title: Option<String>,
     pub pr_author: Option<String>,
+    /// The PR's head branch, once prepared.
+    pub pr_branch: Option<String>,
+    pub handoff_session_id: Option<String>,
+    pub handoff_chat: Option<String>,
+    pub handoff_at: Option<String>,
+    pub handoff_note: Option<String>,
 }
 
 pub(crate) const SELECT_JOB: &str = "SELECT id, workspace_id, repo_owner, repo_name, pr_number, head_sha, base_sha,
     incremental_from_sha, trigger_kind, post_mode, harnesses, status, error, summary, posted_review_id,
     posted_review_url, retry_of, attempts, lease_owner, lease_expires_at, created_at, started_at, finished_at,
-    publication_key, worktree_path, repo_host, named_summary, pr_title, pr_author
+    publication_key, worktree_path, repo_host, named_summary, pr_title, pr_author, pr_branch,
+    handoff_session_id, handoff_chat, handoff_at, handoff_note
     FROM review_jobs";
 
 fn invalid_column(index: usize, text: &str) -> rusqlite::Error {
@@ -233,6 +240,11 @@ pub(crate) fn read_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         named_summary: row.get(26)?,
         pr_title: row.get(27)?,
         pr_author: row.get(28)?,
+        pr_branch: row.get(29)?,
+        handoff_session_id: row.get(30)?,
+        handoff_chat: row.get(31)?,
+        handoff_at: row.get(32)?,
+        handoff_note: row.get(33)?,
     })
 }
 
@@ -774,6 +786,13 @@ pub fn decide(
         if changed != 1 {
             return Err(BridgeError::Invalid(format!("This review has no finding {}", decision.finding_id)));
         }
+        crate::taste::signals::record_decision(
+            &transaction,
+            &decision.finding_id,
+            decision.decision.as_str(),
+            edited_body.as_deref(),
+            &stamp(now),
+        )?;
     }
     transaction.commit()?;
     Ok(())
@@ -875,7 +894,11 @@ pub fn complete_pass(
     }
     finish_pass(&transaction, pass_id, ReviewPassStatus::Done, None, Some(outcome), now)?;
     insert_findings(&transaction, job_id, pass_id, &outcome.findings, now)?;
-    mark_fixed(&transaction, job_id, &outcome.fixed)?;
+    // Best effort: a review never fails because its taste could not be read.
+    if let Err(error) = crate::taste::suppress::apply(&transaction, job_id) {
+        eprintln!("[reviews] could not apply taste to job {job_id}: {error}");
+    }
+    mark_fixed(&transaction, job_id, &outcome.fixed, now)?;
     transaction.commit()?;
     Ok(true)
 }
@@ -960,7 +983,8 @@ pub fn finish_pass(
     db.execute(
         "UPDATE review_passes SET status=?2, error=?3, session_id=COALESCE(?4, session_id),
             model=COALESCE(?5, model), effort=COALESCE(?6, effort), tokens_in=?7, tokens_out=?8,
-            cost_microusd=?9, denied_requests=?10, finished_at=?11
+            cost_microusd=?9, denied_requests=?10, finished_at=?11,
+            taste_rule_ids=COALESCE(?12, taste_rule_ids)
          WHERE id=?1",
         params![
             pass_id,
@@ -974,6 +998,7 @@ pub fn finish_pass(
             outcome.cost_microusd as i64,
             outcome.denied_requests,
             stamp(now),
+            (!outcome.taste_rule_ids.is_empty()).then(|| serde_json::to_string(&outcome.taste_rule_ids).unwrap_or_else(|_| "[]".into())),
         ],
     )?;
     Ok(())
@@ -982,7 +1007,7 @@ pub fn finish_pass(
 pub fn passes(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewPass>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id, job_id, slot, harness, model, effort, status, session_id, error, denied_requests,
-            tokens_in, tokens_out, cost_microusd, started_at, finished_at, attempt
+            tokens_in, tokens_out, cost_microusd, started_at, finished_at, attempt, taste_rule_ids
          FROM review_passes WHERE job_id=?1 ORDER BY attempt, slot, created_at, rowid",
     )?;
     let rows = statement
@@ -1005,6 +1030,10 @@ pub fn passes(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewPass>, Br
                 cost_microusd: row.get::<_, i64>(12)?.max(0) as u64,
                 started_at: row.get(13)?,
                 finished_at: row.get(14)?,
+                taste_rule_ids: row
+                    .get::<_, Option<String>>(16)?
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1023,8 +1052,8 @@ pub fn insert_findings(
 ) -> Result<usize, BridgeError> {
     let mut statement = db.prepare(
         "INSERT INTO review_findings(id, job_id, pass_id, path, line, start_line, side, severity, title, body,
-            confidence, fingerprint, outside_diff, created_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            confidence, fingerprint, outside_diff, created_at, category, rule_ids)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
     )?;
     for finding in findings {
         statement.execute(params![
@@ -1042,6 +1071,8 @@ pub fn insert_findings(
             finding.fingerprint,
             finding.outside_diff,
             stamp(now),
+            finding.category,
+            (!finding.rule_ids.is_empty()).then(|| serde_json::to_string(&finding.rule_ids).unwrap_or_else(|_| "[]".into())),
         ])?;
     }
     Ok(findings.len())
@@ -1053,7 +1084,8 @@ const SEVERITY_RANK: &str =
 pub fn findings(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewFinding>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT id, job_id, pass_id, path, line, start_line, side, severity, title, body, confidence, fingerprint,
-            agreed_by, outside_diff, decision, edited_body, github_comment_id, posted_at, decided_at, fixed_in_sha, pass_ids
+            agreed_by, outside_diff, decision, edited_body, github_comment_id, posted_at, decided_at, fixed_in_sha, pass_ids,
+            category, hidden_reason, rule_ids
          FROM review_findings WHERE job_id=?1
          ORDER BY agreed_by DESC, {SEVERITY_RANK}, confidence DESC, rowid"
     ))?;
@@ -1087,6 +1119,12 @@ pub fn findings(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewFinding
                 github_comment_id: row.get(16)?,
                 posted_at: row.get(17)?,
                 fixed_in_sha: row.get(19)?,
+                category: row.get(21)?,
+                hidden_reason: row.get(22)?,
+                rule_ids: row
+                    .get::<_, Option<String>>(23)?
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1141,6 +1179,8 @@ pub fn merge_entries(db: &Connection, job_id: &str) -> Result<Vec<super::merge::
                     confidence: row.get(9)?,
                     fingerprint: row.get(10)?,
                     outside_diff: row.get(11)?,
+                    category: None,
+                    rule_ids: Vec::new(),
                 },
             })
         })?
@@ -1438,10 +1478,11 @@ pub fn prior_findings(db: &Connection, pr: PrKey<'_>, job_id: &str) -> Result<Ve
 /// cannot have been fixed by it. Order is git's: the runner passes only
 /// findings `prepare` placed at an ancestor of this head
 /// (`Prepared::fixable`), whatever order the reviews were queued in.
-fn mark_fixed(db: &Connection, job_id: &str, finding_ids: &[String]) -> Result<usize, BridgeError> {
+fn mark_fixed(db: &Connection, job_id: &str, finding_ids: &[String], now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let mut marked = 0;
+    let at = stamp(now);
     for id in finding_ids {
-        marked += db.execute(
+        let changed = db.execute(
             "UPDATE review_findings SET fixed_in_sha=(SELECT head_sha FROM review_jobs WHERE id=?2)
              WHERE id=?1 AND job_id<>?2 AND fixed_in_sha IS NULL
                AND (decision IN ('kept','edited') OR posted_at IS NOT NULL)
@@ -1452,6 +1493,11 @@ fn mark_fixed(db: &Connection, job_id: &str, finding_ids: &[String]) -> Result<u
                      AND other.head_sha<>this.head_sha)",
             params![id, job_id],
         )?;
+        if changed > 0 {
+            let head: String = db.query_row("SELECT head_sha FROM review_jobs WHERE id=?1", params![job_id], |row| row.get(0))?;
+            crate::taste::signals::record_fixed(db, id, &head, &at)?;
+        }
+        marked += changed;
     }
     Ok(marked)
 }
@@ -1478,15 +1524,152 @@ pub fn to_wire(db: &Connection, job: &JobRow) -> Result<wire::ReviewJob, BridgeE
         repo_name: Some(job.repo_name.clone()),
         pr_title: job.pr_title.clone(),
         pr_author: job.pr_author.clone(),
+        handoff_session_id: job.handoff_session_id.clone(),
+        handoff_chat: job.handoff_chat.clone(),
+        handoff_at: job.handoff_at.clone(),
+        handoff_note: job.handoff_note.clone(),
     })
 }
 
-/// The PR's title and author, as `prepare` read them.
-pub fn set_pr_meta(db: &Connection, job_id: &str, title: &str, author: Option<&str>) -> Result<(), BridgeError> {
-    db.execute("UPDATE review_jobs SET pr_title=?2, pr_author=?3 WHERE id=?1", params![job_id, title, author])?;
+/// The model and effort a pass runs with, known when its session starts, so a
+/// running or failed pass says what it ran on.
+pub fn set_pass_model(db: &Connection, pass_id: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE review_passes SET model=COALESCE(?2, model), effort=COALESCE(?3, effort) WHERE id=?1",
+        params![pass_id, model, effort],
+    )?;
     Ok(())
+}
+
+/// The PR's title, author and head branch, as `prepare` read them.
+pub fn set_pr_meta(db: &Connection, job_id: &str, title: &str, author: Option<&str>, branch: Option<&str>) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE review_jobs SET pr_title=?2, pr_author=?3, pr_branch=COALESCE(?4, pr_branch) WHERE id=?1",
+        params![job_id, title, author, branch],
+    )?;
+    Ok(())
+}
+
+/// Record where a review was sent. False when it was already sent: a job
+/// hands off once.
+pub fn record_handoff(db: &Connection, job_id: &str, session_id: &str, chat: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let changed = db.execute(
+        "UPDATE review_jobs SET handoff_session_id=?2, handoff_chat=?3, handoff_at=?4, handoff_note=NULL
+         WHERE id=?1 AND handoff_at IS NULL",
+        params![job_id, session_id, chat, stamp(now)],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Record why a review was not sent.
+pub fn note_handoff(db: &Connection, job_id: &str, note: &str) -> Result<(), BridgeError> {
+    db.execute("UPDATE review_jobs SET handoff_note=?2 WHERE id=?1 AND handoff_at IS NULL", params![job_id, note])?;
+    Ok(())
+}
+
+/// Reviews of the job's PR handed off at or after `since`.
+pub fn handoffs_since(db: &Connection, job: &JobRow, since: DateTime<Utc>) -> Result<u32, BridgeError> {
+    let pr = PrKey::of(job);
+    Ok(db.query_row(
+        &format!("SELECT COUNT(*) FROM review_jobs j WHERE {} AND j.handoff_at>=?5", same_pr("j")),
+        params![pr.host, pr.owner, pr.name, pr.number as i64, stamp(since)],
+        |row| row.get(0),
+    )?)
 }
 
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+// --- reviewer activity ------------------------------------------------------
+
+/// Most entries one pass keeps; the last says the log was cut.
+pub const MAX_ACTIVITY_PER_PASS: u32 = 500;
+/// Longest text an entry keeps, in characters.
+pub const MAX_ACTIVITY_TEXT: usize = 4_000;
+
+pub fn install_activity(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS review_activity(
+            pass_id TEXT NOT NULL REFERENCES review_passes(id) ON DELETE CASCADE,
+            job_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT,
+            text TEXT,
+            at TEXT NOT NULL,
+            PRIMARY KEY(pass_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_review_activity_job ON review_activity(job_id);",
+    )?;
+    // Handing a review to the chat that wrote the PR: its branch, and where
+    // the review went or why it did not.
+    for column in ["pr_branch", "handoff_session_id", "handoff_chat", "handoff_at", "handoff_note"] {
+        crate::store::add_column_if_missing(transaction, "review_jobs", column, "TEXT")?;
+    }
+    Ok(())
+}
+
+fn cut_text(text: Option<&str>) -> Option<String> {
+    text.map(|text| match text.char_indices().nth(MAX_ACTIVITY_TEXT) {
+        Some((index, _)) => format!("{}…", &text[..index]),
+        None => text.to_owned(),
+    })
+}
+
+/// Store one thing a pass did. `None` once the pass's log is full: the entry
+/// that filled it says it was cut, and later ones are dropped.
+pub fn record_activity(
+    db: &Connection,
+    job_id: &str,
+    pass_id: &str,
+    kind: wire::ReviewActivityKind,
+    title: Option<&str>,
+    text: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Option<wire::ReviewActivityEntry>, BridgeError> {
+    let count: u32 = db.query_row("SELECT COUNT(*) FROM review_activity WHERE pass_id=?1", params![pass_id], |row| row.get(0))?;
+    if count >= MAX_ACTIVITY_PER_PASS {
+        return Ok(None);
+    }
+    let seq = count + 1;
+    let (kind, title, text) = if seq == MAX_ACTIVITY_PER_PASS {
+        (
+            wire::ReviewActivityKind::Message,
+            Some("Activity cut".to_owned()),
+            Some(format!("The reviewer kept going; only its first {MAX_ACTIVITY_PER_PASS} steps are kept.")),
+        )
+    } else {
+        (kind, title.map(str::to_owned), cut_text(text))
+    };
+    let at = stamp(now);
+    db.execute(
+        "INSERT INTO review_activity(pass_id, job_id, seq, kind, title, text, at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![pass_id, job_id, seq, kind.as_str(), title, text, at],
+    )?;
+    Ok(Some(wire::ReviewActivityEntry { job_id: job_id.to_owned(), pass_id: pass_id.to_owned(), seq, kind, title, text, at }))
+}
+
+/// Every entry of a job: pass by pass (slot, then attempt), each in order.
+pub fn activity(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewActivityEntry>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT a.job_id, a.pass_id, a.seq, a.kind, a.title, a.text, a.at
+         FROM review_activity a JOIN review_passes p ON p.id=a.pass_id
+         WHERE a.job_id=?1 ORDER BY p.slot, p.attempt, p.created_at, p.rowid, a.seq",
+    )?;
+    let rows = statement
+        .query_map(params![job_id], |row| {
+            let kind: String = row.get(3)?;
+            Ok(wire::ReviewActivityEntry {
+                job_id: row.get(0)?,
+                pass_id: row.get(1)?,
+                seq: row.get(2)?,
+                kind: wire::ReviewActivityKind::parse(&kind).ok_or_else(|| invalid_column(3, &kind))?,
+                title: row.get(4)?,
+                text: row.get(5)?,
+                at: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}

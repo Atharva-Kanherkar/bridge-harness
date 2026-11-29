@@ -28,6 +28,32 @@
         }
       ]
     },
+    "ReviewHandoff": {
+      "description": "When a finished review goes to the chat that wrote the pull request.",
+      "oneOf": [
+        {
+          "description": "Never: the person reads reviews in the Reviews app or on GitHub.",
+          "enum": [
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "As soon as a review drafts, before anyone has triaged it.",
+          "enum": [
+            "drafted"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "When a review posts: only what was posted, with the person's edits.",
+          "enum": [
+            "posted"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "ReviewPostMode": {
       "description": "Whether findings wait for triage or post as soon as they are drafted.",
       "oneOf": [
@@ -75,6 +101,25 @@
       },
       "type": "array"
     },
+    "followTasteRules": {
+      "default": true,
+      "description": "Give the reviewer the person's active taste rules for the repository, and let it say which shaped a finding. On by default.",
+      "type": "boolean"
+    },
+    "handoff": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReviewHandoff"
+        }
+      ],
+      "default": "off",
+      "description": "Send finished reviews to the chat that wrote the pull request, which then works on them. Off by default."
+    },
+    "hideRepeatDrops": {
+      "default": true,
+      "description": "Hide a new finding that closely resembles ones the person dropped at least three times across two pull requests. Hidden findings stay one click away and are never posted without a decision; critical and security findings are never hidden. On by default.",
+      "type": "boolean"
+    },
     "incremental": {
       "default": false,
       "description": "A later review of a PR looks at the commits since its last posted review and remembers what was said and decided. Off by default.",
@@ -105,7 +150,7 @@
     },
     "secondOpinion": {
       "default": false,
-      "description": "Whether a review may run on two harnesses at once. Off (the default), a review runs on one.",
+      "description": "Whether the default reviewers (and so auto-review) may be a pair. Off (the default), they are one harness. A review asked for with two harnesses (the Review menu's Second opinion) runs on both either way.",
       "type": "boolean"
     },
     "skipDraftPrs": {

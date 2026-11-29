@@ -111,6 +111,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "account/changed"
+    },
+    {
+      "delivery": "transient",
       "notification": "workflows/changed"
     },
     {
@@ -120,6 +124,10 @@
     {
       "delivery": "transient",
       "notification": "reviews/job_updated"
+    },
+    {
+      "delivery": "transient",
+      "notification": "reviews/activity"
     },
     {
       "delivery": "transient",

@@ -1,5 +1,5 @@
-//! The production extraction run: a hidden bounded session on the resolved
-//! profile — the pinned helper, else the conversation's own harness and model.
+//! The production extraction run: a hidden bounded session on the memory model
+//! ([`crate::memory_model`]), whatever harness the conversation itself used.
 //!
 //! Same shape as the live briefing run, smaller in every dimension: the
 //! session is `kind = 'extraction'` so no surface lists it; the briefing
@@ -37,7 +37,8 @@ pub fn start_extraction_maintenance(core: Arc<BridgeCore>) {
         std::thread::sleep(StdDuration::from_secs(POLL_SECONDS));
         let claimed = {
             let db = core.db.lock().unwrap();
-            memory_extraction::claim_due(&db, Utc::now())
+            crate::memory_model::resolve(&db, &core.adapter_registry)
+                .and_then(|memory| memory_extraction::claim_due(&db, Utc::now(), &memory))
         };
         if let Ok(Some(run)) = claimed {
             execute(&core, run);
@@ -58,24 +59,12 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let digest = {
         let db = core.db.lock().unwrap();
-        memory_extraction::build_digest(&db, &scope_key, &session_id)
+        memory_extraction::digest_for_run(&db, &scope_key, &session_id, &run_id, &lease_owner)
     };
     let digest = match digest {
         Ok(Some(digest)) => digest,
-        Ok(None) => {
-            settle(
-                core,
-                &run_id,
-                &lease_owner,
-                "completed",
-                Some("empty_digest"),
-                &harness,
-                &model,
-                None,
-                None,
-            );
-            return;
-        }
+        // Settled `nothing_new` without a model call.
+        Ok(None) => return,
         Err(error) => {
             settle(
                 core,
@@ -112,7 +101,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let report = {
         let db = core.db.lock().unwrap();
-        memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text)
+        memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known)
     };
     match report {
         Ok(report) => {
@@ -122,14 +111,24 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 });
             }
             let detail = format!(
-                "written {} activated {} review {} invalid {} duplicates {} refused {}",
+                "written {} activated {} review {} updates {} known {} invalid {} duplicates {} refused {}",
                 report.written,
                 report.activated,
                 report.queued_for_review,
+                report.updates,
+                report.known,
                 report.invalid,
                 report.duplicates,
                 report.refused
             );
+            {
+                // The watermark lands with the completion, under one lock, so
+                // a failed run is read again and a completed one never is.
+                let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(error) = memory_extraction::record_coverage(&db, &run_id, &lease_owner, &digest.through_entry_id, report.known as i64) {
+                    eprintln!("[memory] extraction run {run_id} could not record its watermark: {error}");
+                }
+            }
             settle(
                 core,
                 &run_id,
@@ -141,6 +140,12 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 Some(&digest.sha256),
                 Some((&output, report.written as i64)),
             );
+            if digest.more {
+                let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(error) = memory_extraction::enqueue_follow_up(&db, &session_id, Utc::now()) {
+                    eprintln!("[memory] extraction for {session_id} could not queue the rest of its backlog: {error}");
+                }
+            }
         }
         Err(error) => {
             settle(

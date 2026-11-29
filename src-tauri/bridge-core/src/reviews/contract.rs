@@ -31,21 +31,26 @@ pub const OUTPUT_CONTRACT: &str = r#"End your final message with exactly one fen
 
 ```json
 {"summary":"<what the change does and your overall verdict, in a few sentences>",
- "findings":[{"path":"<a changed file, exactly as in files.json>","line":<line number>,
+ "findings":[{"path":"<a changed file, exactly as in files.json>","line":<the line the problem is on>,
    "startLine":<first line, for a range; omit for one line>,"side":"RIGHT",
-   "severity":"critical|major|minor|nit","title":"<one line, at most 120 characters>",
+   "severity":"critical|major|minor|nit","category":"security|correctness|error-handling|tests|performance|naming|docs|style|other",
+   "title":"<one line, at most 120 characters>",
    "body":"<markdown: what is wrong, why it matters, how to fix it>","confidence":<0.0 to 1.0>}]}
 ```
 
 - `side` is "RIGHT" for a line in the new version of the file and "LEFT" for a line only in the old version (a deleted line). Line numbers are those of that side.
+- `line` is the line the problem is on: the faulty condition, call or statement itself, never the closing brace or last line of the block, function or hunk around it. A problem spanning several lines gives its first line as `startLine` and its last as `line`.
+- `category` is what the finding is about; use `other` when none fits.
 - Comment only on lines inside the diff's hunks; anything else goes in the summary.
 - Use `"findings":[]` when you found nothing worth raising. Never invent a problem to fill the list.
 - On a re-review only, add `"fixed":["<id>"]` with the `id` of each earlier finding in prior_findings.json that the new commits fixed. Leave it out otherwise."#;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RawReview {
+    #[serde(default)]
     pub summary: String,
+    #[serde(default)]
     pub findings: Vec<RawFinding>,
     /// On a re-review, the earlier findings the new commits fixed.
     #[serde(default)]
@@ -53,65 +58,213 @@ pub struct RawReview {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RawFinding {
     pub path: String,
+    #[serde(deserialize_with = "line_number")]
     pub line: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_line_number")]
     pub start_line: Option<u32>,
-    #[serde(default = "right")]
+    #[serde(default = "right", deserialize_with = "side")]
     pub side: ReviewSide,
+    #[serde(deserialize_with = "severity")]
     pub severity: ReviewSeverity,
     pub title: String,
+    #[serde(default)]
     pub body: String,
+    #[serde(default = "middling", deserialize_with = "confidence")]
     pub confidence: f64,
+    /// Read leniently: anything not one of the known categories is dropped
+    /// in validation, so a model's own word never fails a pass.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub category: Option<String>,
+    /// The taste rules that shaped the finding. Read leniently; only ids the
+    /// pass was given survive.
+    #[serde(default, deserialize_with = "loose_ids")]
+    pub rule_ids: Vec<String>,
+}
+
+fn loose_ids<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|value| value.as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned))
+        .collect())
+}
+
+fn loose_text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?.and_then(|value| value.as_str().map(str::to_owned)))
 }
 
 fn right() -> ReviewSide {
     ReviewSide::Right
 }
 
-/// Read the one fenced `json` block out of a final message.
-pub fn parse(message: &str) -> Result<RawReview, String> {
-    let blocks = json_blocks(message);
-    match blocks.len() {
-        0 => Err("The final message has no fenced ```json block.".into()),
-        1 => serde_json::from_str::<RawReview>(blocks[0]).map_err(|error| format!("The ```json block does not match the contract: {error}.")),
-        count => Err(format!("The final message has {count} fenced ```json blocks; it must have exactly one.")),
+/// A finding that gave no confidence is neither sure nor a guess.
+fn middling() -> f64 {
+    0.5
+}
+
+/// A number, or a number written as text (`"42"`): models write both.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Numeric {
+    Number(serde_json::Number),
+    Text(String),
+}
+
+impl Numeric {
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Numeric::Number(number) => number.as_f64(),
+            Numeric::Text(text) => text.trim().parse().ok(),
+        }
     }
 }
 
-/// The bodies of every ```json fence, in order.
-fn json_blocks(message: &str) -> Vec<&str> {
-    let mut blocks = Vec::new();
-    let mut rest = message;
-    while let Some(open) = rest.find("```json") {
-        let after = &rest[open + "```json".len()..];
-        // The info string ends the line; the body starts on the next.
-        let Some(newline) = after.find('\n') else { break };
-        if !after[..newline].trim().is_empty() {
-            rest = &after[newline..];
+fn line_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = Numeric::deserialize(deserializer)?;
+    value
+        .as_f64()
+        .filter(|line| line.fract() == 0.0 && *line >= 1.0 && *line <= f64::from(u32::MAX))
+        .map(|line| line as u32)
+        .ok_or_else(|| serde::de::Error::custom("invalid value: a line number must be a whole number from 1"))
+}
+
+fn optional_line_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    let value = Option::<Numeric>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| value.as_f64()).filter(|line| line.fract() == 0.0 && *line >= 1.0).map(|line| line as u32))
+}
+
+fn confidence<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<Numeric>::deserialize(deserializer)?.and_then(|value| value.as_f64()).unwrap_or_else(middling))
+}
+
+fn side<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReviewSide, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?.unwrap_or_default();
+    match text.trim().to_ascii_lowercase().as_str() {
+        "" | "right" | "new" => Ok(ReviewSide::Right),
+        "left" | "old" => Ok(ReviewSide::Left),
+        other => Err(serde::de::Error::custom(format!("unknown variant `{other}`, expected `RIGHT` or `LEFT`"))),
+    }
+}
+
+/// The contract's four severities, and the words models use for them.
+fn severity<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReviewSeverity, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    match text.trim().to_ascii_lowercase().as_str() {
+        "critical" | "blocker" | "severe" => Ok(ReviewSeverity::Critical),
+        "major" | "high" | "error" | "important" => Ok(ReviewSeverity::Major),
+        "minor" | "medium" | "moderate" | "warning" => Ok(ReviewSeverity::Minor),
+        "nit" | "low" | "info" | "trivial" | "style" | "suggestion" => Ok(ReviewSeverity::Nit),
+        other => Err(serde::de::Error::custom(format!("unknown variant `{other}`, expected one of critical, major, minor, nit"))),
+    }
+}
+
+/// Read the review out of a final message.
+///
+/// The contract asks for one fenced `json` block, and that is what is read
+/// first. Models drift from it in harmless ways — a bare JSON object, a fence
+/// labelled `JSON` or nothing, an example block before the real one, a
+/// field the contract does not name — and a review lost to any of those is
+/// a review the person waited for and did not get. So every JSON object the
+/// message holds is a candidate, the last first, and the first that reads as
+/// a review wins. An error means no candidate did, worded so a repair turn
+/// can quote it back.
+pub fn parse(message: &str) -> Result<RawReview, String> {
+    let mut candidates = fenced_blocks(message);
+    if candidates.is_empty() {
+        candidates = bare_objects(message);
+    }
+    let mut mismatch = None;
+    for candidate in candidates.iter().rev() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(candidate) else {
+            mismatch.get_or_insert_with(|| {
+                let error = serde_json::from_str::<serde_json::Value>(candidate).err().map(|error| error.to_string()).unwrap_or_default();
+                format!("The ```json block does not match the contract: {error}.")
+            });
+            continue;
+        };
+        let Some(object) = value.as_object() else { continue };
+        if !object.contains_key("findings") && !object.contains_key("summary") {
             continue;
         }
-        let body = &after[newline + 1..];
-        let Some(close) = find_closing_fence(body) else { break };
-        blocks.push(body[..close].trim());
-        rest = &body[close + 3..];
+        match serde_json::from_value::<RawReview>(value) {
+            Ok(review) => return Ok(review),
+            Err(error) => {
+                mismatch.get_or_insert_with(|| format!("The ```json block does not match the contract: {error}."));
+            }
+        }
+    }
+    Err(mismatch.unwrap_or_else(|| "The final message has no fenced ```json block.".into()))
+}
+
+/// The bodies of every fence that could hold JSON (labelled `json`, or not
+/// labelled at all), in order. A fence still open when the message ends runs
+/// to its end.
+fn fenced_blocks(message: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    // The open fence's marker, its length, where its body starts, and
+    // whether it can hold JSON. Every fence is tracked, so the end of a
+    // ```rust block is never read as the start of another.
+    let mut open: Option<(char, usize, usize, bool)> = None;
+    let mut offset = 0;
+    for line in message.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let trimmed = line.trim();
+        match open {
+            Some((marker, length, body, json)) => {
+                let run = trimmed.chars().take_while(|character| *character == marker).count();
+                if run >= length && trimmed.len() == run {
+                    if json {
+                        blocks.push(message[body..start].trim());
+                    }
+                    open = None;
+                }
+            }
+            None => {
+                let at_start = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+                // "Here it is: ```json" opens a block too.
+                let lower = trimmed.to_ascii_lowercase();
+                let trailing = ["```json", "~~~json"].iter().find_map(|fence| lower.ends_with(fence).then(|| trimmed.len() - fence.len()));
+                let Some(at) = (if at_start { Some(0) } else { trailing }) else { continue };
+                let marker = trimmed[at..].chars().next().unwrap_or('`');
+                let length = trimmed[at..].chars().take_while(|character| *character == marker).count();
+                let info = trimmed[at + length..].trim().to_ascii_lowercase();
+                if at_start && info.contains(marker) {
+                    // A one-line span, ```like this```: not a block.
+                    continue;
+                }
+                let json = info.is_empty() || matches!(info.as_str(), "json" | "jsonc" | "json5");
+                open = Some((marker, length, offset, json));
+            }
+        }
+    }
+    if let Some((_, _, body, true)) = open {
+        blocks.push(message[body..].trim());
     }
     blocks
 }
 
-/// Where the fence closing a block starts: three backticks at the start of a
-/// line.
-fn find_closing_fence(body: &str) -> Option<usize> {
-    let mut offset = 0;
-    for line in body.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            return Some(offset + (line.len() - line.trim_start().len()));
+/// Every top-level JSON object written straight into the message, in order.
+fn bare_objects(message: &str) -> Vec<&str> {
+    let mut objects = Vec::new();
+    let mut from = 0;
+    while let Some(found) = message[from..].find('{') {
+        let start = from + found;
+        let mut stream = serde_json::Deserializer::from_str(&message[start..]).into_iter::<serde_json::Value>();
+        match stream.next() {
+            Some(Ok(serde_json::Value::Object(_))) => {
+                let end = start + stream.byte_offset();
+                objects.push(&message[start..end]);
+                from = end;
+            }
+            _ => from = start + 1,
         }
-        offset += line.len();
     }
-    None
+    objects
 }
 
 /// One hunk of one file, with the line numbers each side covers.
@@ -130,6 +283,49 @@ impl Hunk {
             ReviewSide::Right => self.new.contains(&line),
         }
     }
+
+    /// One side's lines with their numbers, as the diff shows them.
+    fn side_lines(&self, side: ReviewSide) -> Vec<(u32, &str)> {
+        let numbers = match side {
+            ReviewSide::Left => &self.old,
+            ReviewSide::Right => &self.new,
+        };
+        let body = self.text.lines().skip(1).filter_map(|line| match (line.as_bytes().first(), side) {
+            (Some(b'\\'), _) | (Some(b'+'), ReviewSide::Left) | (Some(b'-'), ReviewSide::Right) => None,
+            (Some(b'+' | b'-' | b' '), _) => Some(&line[1..]),
+            _ => Some(line),
+        });
+        numbers.iter().copied().zip(body).collect()
+    }
+}
+
+/// Where the block closed on `line` opens, when `line` holds nothing but
+/// closing brackets (`}`, `});`) and the opening sits earlier in the same
+/// hunk. A reviewer that names a block's closing line means the block: Claude
+/// reports a bug in an `if` condition on the `if`'s closing brace (#1151).
+/// A continuation such as `} else {` belongs to the block it continues, so the
+/// start is the `if`, not the `else`.
+fn block_start(hunk: &Hunk, side: ReviewSide, line: u32) -> Option<u32> {
+    let lines = hunk.side_lines(side);
+    let at = lines.iter().position(|(number, _)| *number == line)?;
+    let closing = lines[at].1.trim();
+    if !closing.contains(['}', ')', ']']) || !closing.chars().all(|ch| matches!(ch, '}' | ')' | ']' | ';' | ',') || ch.is_whitespace()) {
+        return None;
+    }
+    let mut depth = 0i64;
+    for (number, text) in lines[..=at].iter().rev() {
+        for ch in text.chars() {
+            match ch {
+                '}' | ')' | ']' => depth += 1,
+                '{' | '(' | '[' => depth -= 1,
+                _ => {}
+            }
+        }
+        if *number != line && depth <= 0 {
+            return Some(*number);
+        }
+    }
+    None
 }
 
 /// An open hunk: what it holds so far, the next line on each side, and how
@@ -324,6 +520,12 @@ fn cut(title: &str) -> String {
     }
 }
 
+/// `raw` as one of [`crate::taste::signals::CATEGORIES`], if it is one.
+fn known_category(raw: &str) -> Option<&'static str> {
+    let raw = raw.trim();
+    crate::taste::signals::CATEGORIES.iter().copied().find(|known| known.eq_ignore_ascii_case(raw))
+}
+
 /// What a pass produced, checked against the diff.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Validated {
@@ -340,7 +542,8 @@ pub struct Validated {
 
 /// Check a parsed review against the files that changed and the diff's
 /// hunks. A finding on a changed file whose lines all sit in one hunk on its
-/// side is inline; anything else is kept, marked `outside_diff`.
+/// side is inline; anything else is kept, marked `outside_diff`. A one-line
+/// finding on a block's closing line becomes a range over the block.
 pub fn validate(review: RawReview, changed: &HashSet<String>, hunks: &BTreeMap<String, Vec<Hunk>>) -> Validated {
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
@@ -365,6 +568,7 @@ pub fn validate(review: RawReview, changed: &HashSet<String>, hunks: &BTreeMap<S
                     hunk.covers(raw.side, raw.line) && start_line.is_none_or(|start| hunk.covers(raw.side, start))
                 })
             });
+        let start_line = start_line.or_else(|| hunk.and_then(|hunk| block_start(hunk, raw.side, raw.line)));
         let confidence = if raw.confidence.is_finite() { raw.confidence.clamp(0.0, 1.0) } else { 0.0 };
         kept.push(DraftFinding {
             fingerprint: fingerprint(&raw.path, &title, hunk.map_or("", |hunk| hunk.text.as_str())),
@@ -377,6 +581,8 @@ pub fn validate(review: RawReview, changed: &HashSet<String>, hunks: &BTreeMap<S
             body: raw.body.trim().to_owned(),
             confidence,
             outside_diff: hunk.is_none(),
+            category: raw.category.as_deref().and_then(known_category).map(str::to_owned),
+            rule_ids: raw.rule_ids,
         });
     }
     kept.sort_by(|left, right| {

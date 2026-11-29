@@ -119,7 +119,7 @@ fn script(turns: Vec<Vec<Step>>) -> Arc<Script> {
 }
 
 fn start(cwd: &Path) -> SessionStart<'_> {
-    SessionStart { cwd, model: Some("m"), effort: Some("high"), instructions: "stable" }
+    SessionStart { cwd, model: Some("m"), effort: Some("high"), instructions: "stable", activity: None }
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn permission_requests_and_questions_are_declined_at_once_and_counted() {
 }
 
 #[test]
-fn a_broken_answer_gets_one_repair_turn() {
+fn a_broken_answer_gets_a_repair_turn() {
     let script = script(vec![
         vec![Step::Events(vec![event("turn.started"), said("m", "I think it is fine, no JSON."), event("turn.completed")])],
         vec![Step::Events(vec![event("turn.started"), said("r", &answer(json!([]))), event("turn.completed")])],
@@ -169,14 +169,42 @@ fn a_broken_answer_gets_one_repair_turn() {
 }
 
 #[test]
-fn an_answer_still_broken_after_the_repair_fails_the_pass() {
+fn a_second_repair_turn_rescues_an_answer_the_first_did_not() {
+    let prose = |id: &str| vec![Step::Events(vec![event("turn.started"), said(id, "Sorry, here is my review in words."), event("turn.completed")])];
+    let script = script(vec![prose("m"), prose("r1"), vec![Step::Events(vec![event("turn.started"), said("r2", &answer(json!([]))), event("turn.completed")])]]);
+    let (result, _) = run(&ScriptedTransport(script.clone()), "codex", &start(Path::new("/tmp")), "go", &CancelToken::new(), Limits::default());
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(script.sent.lock().unwrap().len(), 1 + MAX_REPAIRS);
+}
+
+#[test]
+fn the_review_is_read_from_any_message_of_the_turn() {
+    // The review, then a closing line after it: the closing line is not the
+    // answer.
+    let script = script(vec![vec![Step::Events(vec![
+        event("turn.started"),
+        said("m1", &answer(json!([]))),
+        said("m2", "Let me know if you want more detail."),
+        event("turn.completed"),
+    ])]]);
+    let (result, _) = run(&ScriptedTransport(script.clone()), "codex", &start(Path::new("/tmp")), "go", &CancelToken::new(), Limits::default());
+    assert_eq!(result.unwrap().summary, "Looks good overall.");
+    assert_eq!(script.sent.lock().unwrap().len(), 1, "no repair needed");
+}
+
+#[test]
+fn an_answer_still_broken_after_the_repairs_falls_back_in_plain_words() {
     let broken = || vec![Step::Events(vec![event("turn.started"), said("m", "```json\n{\"summary\": 1}\n```"), event("turn.completed")])];
-    let script = script(vec![broken(), broken(), good_turn()]);
+    let script = script(vec![broken(), broken(), broken(), good_turn()]);
     let (result, _) = run(&ScriptedTransport(script.clone()), "codex", &start(Path::new("/tmp")), "go", &CancelToken::new(), Limits::default());
     let error = result.unwrap_err();
     assert!(matches!(&error, SessionError::Contract(message) if message.contains("does not match the contract")), "{error:?}");
-    assert!(matches!(error.into_step(), StepError::Fatal(message) if message.contains("findings contract")));
-    assert_eq!(script.sent.lock().unwrap().len(), 2, "one repair turn, not more");
+    // Another harness may answer in shape, and the person reads no parser
+    // output.
+    let step = error.into_step();
+    assert_eq!(step, StepError::Harness(UNREADABLE_ANSWER.into()));
+    assert!(!step.message().contains("```") && !step.message().contains("contract"));
+    assert_eq!(script.sent.lock().unwrap().len(), 1 + MAX_REPAIRS, "the repairs are bounded");
     assert_eq!(script.stopped.lock().unwrap().as_slice(), [false]);
 }
 
@@ -223,6 +251,11 @@ fn errors_tell_the_runner_whether_to_retry_or_fall_back() {
     assert!(matches!(SessionError::Provider("Not logged in".into()).into_step(), StepError::Harness(_)));
     assert!(matches!(SessionError::Start("opencode is unavailable".into()).into_step(), StepError::Harness(message) if message.contains("could not start")));
     assert!(matches!(SessionError::Ended.into_step(), StepError::Harness(_)));
+    // The provider's own words stay in the log.
+    let raw = SessionError::Provider("HTTP 500: {\"error\":{\"type\":\"api_error\"}}".into()).into_step();
+    assert_eq!(raw, StepError::Harness("The reviewer stopped because its provider reported an error.".into()));
+    let signed_out = SessionError::Start("claude: Not logged in · Please run /login".into()).into_step();
+    assert_eq!(signed_out, StepError::Harness("The reviewer could not start because it needs you to sign in again.".into()));
     assert!(matches!(SessionError::Deadline(Duration::from_secs(900)).into_step(), StepError::Harness(message) if message.contains("15-minute")));
     assert!(matches!(SessionError::ToolLimit(300).into_step(), StepError::Fatal(_)));
     assert_eq!(SessionError::Cancelled.into_step(), StepError::Cancelled);
@@ -349,6 +382,39 @@ fn a_pass_reads_the_context_and_keeps_inline_and_outside_findings_apart() {
     assert!(script.sent.lock().unwrap()[0].starts_with("Review pull request #42: Parse input"));
 }
 
+#[test]
+fn a_pass_with_taste_rules_names_them_and_keeps_only_the_ids_it_was_given() {
+    let scratch = tempfile::tempdir().unwrap();
+    let core = BridgeCore::for_tests(scratch.path());
+    let checkout = scratch.path().join("checkout");
+    let context = scratch.path().join("context");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&context).unwrap();
+    std::fs::write(context.join("pr.json"), json!({"number": 42, "title": "Parse input", "changedFiles": 1, "tasteRules": 1}).to_string()).unwrap();
+    std::fs::write(context.join("files.json"), json!([{"path": "src/a.rs", "status": "modified"}]).to_string()).unwrap();
+    std::fs::write(context.join("diff.patch"), PATCH).unwrap();
+    std::fs::write(context.join("threads.json"), "[]").unwrap();
+    std::fs::write(
+        context.join(crate::taste::review_rules::TASTE_FILE),
+        json!([{"id": "rule-1", "kind": "review_prefer", "rule": "Flag unwrap on user input", "pathGlobs": null}]).to_string(),
+    )
+    .unwrap();
+    let job = job(&core);
+    let prepared = Prepared { worktree: Some(checkout), context: Some(context), head_sha: "h".into(), ..Prepared::default() };
+    let findings = json!([
+        {"path": "src/a.rs", "line": 2, "side": "RIGHT", "severity": "major", "title": "Unwrap on user input", "body": "b", "confidence": 0.9, "ruleIds": ["rule-1", "made-up", "rule-1"]},
+        {"path": "src/a.rs", "line": 3, "side": "RIGHT", "severity": "minor", "title": "Name is unclear", "body": "b", "confidence": 0.5, "ruleIds": "rule-1"},
+    ]);
+    let script = script(vec![vec![Step::Events(vec![event("turn.started"), said("m", &answer(findings)), event("turn.completed")])]]);
+    let meter = crate::reviews::steps::UsageMeter::default();
+    let request = PassRequest { job: &job, prepared: &prepared, pass_id: "p", harness: "claude", usage: &meter };
+    let outcome = review_pass_with(&core, &ScriptedTransport(script.clone()), request, &CancelToken::new(), Limits::default()).unwrap();
+    let shaped: Vec<(&str, Vec<String>)> = outcome.findings.iter().map(|finding| (finding.title.as_str(), finding.rule_ids.clone())).collect();
+    assert_eq!(shaped, [("Unwrap on user input", vec!["rule-1".to_string()]), ("Name is unclear", Vec::new())]);
+    assert_eq!(outcome.taste_rule_ids, ["rule-1"], "the rules it was given, cited or not");
+    assert!(script.sent.lock().unwrap()[0].contains("/taste.json`: rules the person set"), "the prompt names the file");
+}
+
 /// A real harness reviews a fixture PR with one planted bug. Run by hand:
 ///
 /// ```text
@@ -418,7 +484,7 @@ fn live_review_on_a_fixture_pr() {
     }
     let transport = RegistryTransport { registry };
     let instructions = instructions(&conventions_in(&placed), REVIEW_INSTRUCTIONS, false);
-    let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions };
+    let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None };
     let pr = read_json(&placed.join("pr.json")).unwrap();
     let started = Instant::now();
     let (result, usage) = run_answered(&transport, &harness, &start, &prompt(&pr, &context_name), &CancelToken::new(), Limits::default());
@@ -479,7 +545,7 @@ fn live_incremental_review_on_a_fixture_pr() {
     std::thread::sleep(Duration::from_secs(wait));
     let transport = RegistryTransport { registry };
     let instructions = instructions(&conventions_in(&placed), REVIEW_INSTRUCTIONS, false);
-    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions };
+    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None };
     let pr = read_json(&placed.join("pr.json")).unwrap();
     let started = Instant::now();
     let (result, usage) = run_answered(&transport, &harness, &start, &prompt(&pr, &context_name), &CancelToken::new(), Limits::default());
@@ -699,15 +765,15 @@ fn a_failed_pass_still_records_what_it_spent() {
             event("turn.completed"),
         ])]
     };
-    let script = script(vec![broken(), broken()]);
+    let script = script(vec![broken(), broken(), broken()]);
     let meter = crate::reviews::steps::UsageMeter::default();
     let request = PassRequest { job: &job, prepared: &prepared, pass_id: "p", harness: "claude", usage: &meter };
     let failed = review_pass_with(&core, &ScriptedTransport(script), request, &CancelToken::new(), Limits::default());
-    assert!(matches!(failed, Err(StepError::Fatal(_))));
+    assert!(matches!(failed, Err(StepError::Harness(_))));
     assert_eq!(
         meter.total(),
-        PassUsage { tokens_in: 200, tokens_out: 20, cost_microusd: 4_000, denied_requests: 0 },
-        "both turns of a failed pass are on its meter"
+        PassUsage { tokens_in: 300, tokens_out: 30, cost_microusd: 6_000, denied_requests: 0 },
+        "every turn of a failed pass is on its meter"
     );
 }
 
@@ -734,6 +800,8 @@ fn draft(path: &str, title: &str, fingerprint: &str, severity: ReviewSeverity) -
         confidence: 0.8,
         fingerprint: fingerprint.into(),
         outside_diff: false,
+        category: None,
+        rule_ids: Vec::new(),
     }
 }
 
@@ -899,7 +967,7 @@ fn live_second_opinion_on_a_fixture_pr() {
                     let registry = Arc::new(AdapterRegistry::built_in().unwrap());
                     std::thread::sleep(Duration::from_secs(wait));
                     let transport = RegistryTransport { registry };
-                    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions };
+                    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions, activity: None };
                     let begun = Instant::now();
                     let (result, usage) = run_answered(&transport, harness, &start, &prompt(pr, context_name), &CancelToken::new(), Limits::default());
                     (harness.clone(), model, result, usage, begun.elapsed())
@@ -945,6 +1013,53 @@ fn live_second_opinion_on_a_fixture_pr() {
         }),
     );
     assert!(pass, "the bug once, agreed by both, ranked first: {checks}");
+}
+
+/// A real harness reviews the second-opinion fixture twice: once as is, once
+/// with an approved `review_avoid` rule against naming nits (#1202). Claude
+/// flags `Sum_All`'s name on every plain run; with the rule it should not,
+/// and the off-by-one bug must be found both times. Run by hand:
+///
+/// ```text
+/// BRIDGE_REVIEW_LIVE_HARNESS=claude \
+///   cargo test -p bridge-core --lib reviews::session::tests::live_review_follows_taste_rules -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "live: runs a real harness; set BRIDGE_REVIEW_LIVE_HARNESS"]
+fn live_review_follows_taste_rules() {
+    let harness = std::env::var("BRIDGE_REVIEW_LIVE_HARNESS").expect("set BRIDGE_REVIEW_LIVE_HARNESS to claude, codex or opencode");
+    let model = std::env::var("BRIDGE_REVIEW_LIVE_MODEL").ok();
+    let registry = Arc::new(AdapterRegistry::built_in().unwrap());
+    std::thread::sleep(Duration::from_secs(8));
+    let transport = RegistryTransport { registry };
+    let about = |finding: &DraftFinding, words: &[&str]| {
+        let text = format!("{} {}", finding.title, finding.body).to_lowercase();
+        words.iter().any(|word| text.contains(word))
+    };
+    let mut runs = Vec::new();
+    for with_rule in [false, true] {
+        let (_scratch, repo, patch, mut pr, context_name) = second_opinion_fixture(false);
+        if with_rule {
+            let rule = json!([{"id": "rule-naming", "kind": "review_avoid", "rule": "Don't flag function naming or casing conventions, such as snake_case names.", "pathGlobs": null}]);
+            std::fs::write(repo.join(&context_name).join(crate::taste::review_rules::TASTE_FILE), rule.to_string()).unwrap();
+            pr["tasteRules"] = json!(1);
+        }
+        let instructions = instructions(&conventions_in(&repo.join(&context_name)), REVIEW_INSTRUCTIONS, false);
+        let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None };
+        let (result, _) = run_answered(&transport, &harness, &start, &prompt(&pr, &context_name), &CancelToken::new(), Limits::default());
+        let (review, _) = result.expect("a valid findings set");
+        let changed = ["src/lib.rs".to_owned()].into_iter().collect();
+        let findings = contract::validate(review, &changed, &contract::hunks(&patch)).findings;
+        for finding in &findings {
+            eprintln!("{} [{}] {:?} {}", if with_rule { "rule " } else { "plain" }, finding.severity.as_str(), finding.rule_ids, finding.title);
+        }
+        let bug = findings.iter().any(|finding| about(finding, &["bound", "off-by-one", "off by one", "<=", "panic"]));
+        let naming = findings.iter().any(|finding| about(finding, &["naming", "snake_case", "snake case", "sum_all` violates", "non_snake"]) && finding.title.to_lowercase().contains("sum_all"));
+        runs.push((with_rule, bug, naming));
+    }
+    eprintln!("{harness}: (with rule, bug found, naming raised) {runs:?}");
+    assert!(runs.iter().all(|(_, bug, _)| *bug), "the bug is found with and without the rule");
+    assert!(!runs[1].2, "with the rule, the naming nit is not raised");
 }
 
 /// The second-opinion fixture: a repository whose PR adds `get` (lines 6-13,
@@ -1052,4 +1167,115 @@ fn a_merged_findings_other_title_is_a_repeat() {
     posted.also_known_as.clear();
     let unmerged = without_repeats(vec![draft("src/a.rs", "Reject indices equal to the slice length", "fp-moved", ReviewSeverity::Major)], &[posted]);
     assert_eq!(unmerged.len(), 1, "without the absorbed identity the wording comes back");
+}
+
+/// Keeps what a session recorded, for the activity tests.
+#[derive(Default)]
+struct Recorded(Mutex<Vec<(ReviewActivityKind, Option<String>, Option<String>)>>);
+
+impl ActivitySink for Recorded {
+    fn record(&self, kind: ReviewActivityKind, title: Option<&str>, text: Option<&str>) {
+        self.0.lock().unwrap().push((kind, title.map(str::to_owned), text.map(str::to_owned)));
+    }
+}
+
+#[test]
+fn activity_records_prompt_messages_tools_and_refusals() {
+    use ReviewActivityKind::{Command, Denied, Message, Prompt, Tool};
+    let read = NormalizedEvent { item_id: Some("t1".into()), data: json!({"input": {"file_path": "src/lib.rs"}}), ..tool("Read") };
+    let script = script(vec![
+        vec![
+            Step::Events(vec![event("turn.started"), read.clone(), read]),
+            Step::Events(vec![
+                NormalizedEvent { item_id: Some("c1".into()), title: Some("rg -n unwrap".into()), data: json!({"command": "rg -n unwrap"}), ..event("command.started") },
+                NormalizedEvent { title: Some("Run cargo test".into()), ..event("permission.requested") },
+                // An item that only ever streams: flushed when the turn ends.
+                NormalizedEvent { role: Some("assistant".into()), item_id: Some("m0".into()), text: Some("Looking at ".into()), ..event("message.delta") },
+                NormalizedEvent { role: Some("assistant".into()), item_id: Some("m0".into()), text: Some("the parser.".into()), ..event("message.delta") },
+                said("m1", "Not JSON yet."),
+                said("m1", "Not JSON yet."),
+            ]),
+            Step::Events(vec![event("turn.completed")]),
+        ],
+        vec![Step::Events(vec![event("turn.started"), said("m2", &answer(json!([]))), event("turn.completed")])],
+    ]);
+    let sink = Recorded::default();
+    let start = SessionStart { activity: Some(&sink), ..start(Path::new("/tmp")) };
+    let (result, _) = run(&ScriptedTransport(script), "claude", &start, "review it", &CancelToken::new(), Limits::default());
+    assert!(result.is_ok());
+    let recorded = sink.0.lock().unwrap().clone();
+    let kinds: Vec<ReviewActivityKind> = recorded.iter().map(|(kind, _, _)| *kind).collect();
+    assert_eq!(kinds, [Prompt, Tool, Command, Denied, Message, Message, Prompt, Message], "{recorded:#?}");
+    assert_eq!(recorded[0], (Prompt, Some("Bridge asked for a review".into()), Some("review it".into())));
+    assert_eq!(recorded[1], (Tool, Some("Read".into()), Some("src/lib.rs".into())), "one entry per invocation, with its path");
+    assert_eq!(recorded[2], (Command, Some("rg -n unwrap".into()), None), "the command line is the title, not repeated");
+    assert_eq!(recorded[3].1.as_deref(), Some("Refused a permission request"));
+    assert_eq!(recorded[3].2.as_deref(), Some("Run cargo test"));
+    assert_eq!(recorded[4].2.as_deref(), Some("Not JSON yet."), "a completed message once");
+    assert_eq!(recorded[5].2.as_deref(), Some("Looking at the parser."), "a message that only streamed, at turn end");
+    assert_eq!(recorded[6].1.as_deref(), Some("Bridge asked for the findings again"));
+    assert!(recorded[7].2.as_deref().unwrap().contains("```json"));
+}
+
+#[test]
+fn no_sink_records_nothing_and_changes_nothing() {
+    let script = script(vec![good_turn()]);
+    let (result, usage) = run(&ScriptedTransport(script), "claude", &start(Path::new("/tmp")), "review it", &CancelToken::new(), Limits::default());
+    assert!(result.is_ok());
+    assert_eq!(usage.tools, ["Read", "Grep"]);
+}
+
+#[test]
+fn a_provider_error_is_recorded() {
+    let script = script(vec![vec![Step::Events(vec![event("turn.started"), NormalizedEvent { text: Some("Overloaded".into()), ..event("error") }])]]);
+    let sink = Recorded::default();
+    let start = SessionStart { activity: Some(&sink), ..start(Path::new("/tmp")) };
+    let (result, _) = run(&ScriptedTransport(script), "claude", &start, "review it", &CancelToken::new(), Limits::default());
+    assert!(result.is_err());
+    assert_eq!(sink.0.lock().unwrap().last().unwrap(), &(ReviewActivityKind::Error, None, Some("Overloaded".into())));
+}
+
+#[test]
+fn a_claude_tool_is_shown_once_it_runs_with_its_input_relative_to_the_checkout() {
+    let preparing = NormalizedEvent { item_id: Some("t1".into()), data: json!({"phase": "preparing"}), ..tool("Read") };
+    let running = NormalizedEvent { item_id: Some("t1".into()), data: json!({"phase": "running", "input": {"file_path": "/tmp/checkout/src/cache.rs"}}), ..tool("Read") };
+    let script = script(vec![vec![
+        Step::Events(vec![event("turn.started"), preparing, running]),
+        Step::Events(vec![said("m1", &answer(json!([]))), event("turn.completed")]),
+    ]]);
+    let sink = Recorded::default();
+    let start = SessionStart { activity: Some(&sink), ..start(Path::new("/tmp/checkout")) };
+    let (result, usage) = run(&ScriptedTransport(script), "claude", &start, "go", &CancelToken::new(), Limits::default());
+    assert!(result.is_ok());
+    assert_eq!(usage.tool_calls, 1, "one invocation");
+    let tools: Vec<_> = sink.0.lock().unwrap().iter().filter(|(kind, _, _)| *kind == ReviewActivityKind::Tool).cloned().collect();
+    assert_eq!(tools, [(ReviewActivityKind::Tool, Some("Read".into()), Some("src/cache.rs".into()))]);
+}
+
+#[test]
+fn tool_paths_are_shown_short() {
+    let roots = vec!["/private/var/folders/x/checkout/".to_owned(), "/var/folders/x/checkout/".to_owned()];
+    assert_eq!(display_paths("/private/var/folders/x/checkout/src/a.rs", &roots), "src/a.rs", "the /private form");
+    assert_eq!(display_paths("/var/folders/x/checkout/src/a.rs", &roots), "src/a.rs");
+    assert_eq!(display_paths("/var/folders/x/T/sandbox/output/conventions/CLAUDE.md", &roots), "…/conventions/CLAUDE.md");
+    assert_eq!(display_paths("unwrap · src/lib.rs", &roots), "unwrap · src/lib.rs", "patterns and relative paths are kept");
+}
+
+#[test]
+fn a_codex_tool_shows_its_arguments() {
+    let call = |id: &str, arguments: Value| NormalizedEvent { item_id: Some(id.into()), data: json!({"tool": "js", "arguments": arguments}), ..tool("js") };
+    let script = script(vec![vec![
+        Step::Events(vec![
+            event("turn.started"),
+            call("c1", json!("{\"code\": \"\\nawait tools.exec_command({cmd: 'rg -n page_cursor'})\"}")),
+            call("c2", json!({"cmd": "sed -n 1,80p src/memory.rs"})),
+        ]),
+        Step::Events(vec![said("m1", &answer(json!([]))), event("turn.completed")]),
+    ]]);
+    let sink = Recorded::default();
+    let start = SessionStart { activity: Some(&sink), ..start(Path::new("/tmp/checkout")) };
+    let (result, _) = run(&ScriptedTransport(script), "codex", &start, "go", &CancelToken::new(), Limits::default());
+    assert!(result.is_ok());
+    let details: Vec<Option<String>> = sink.0.lock().unwrap().iter().filter(|(kind, _, _)| *kind == ReviewActivityKind::Tool).map(|(_, _, text)| text.clone()).collect();
+    assert_eq!(details, [Some("await tools.exec_command({cmd: 'rg -n page_cursor'})".into()), Some("sed -n 1,80p src/memory.rs".into())]);
 }

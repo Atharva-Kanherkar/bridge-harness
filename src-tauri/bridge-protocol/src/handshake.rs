@@ -233,12 +233,48 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.57 daemon serves older clients, which read the first page as before; a
 /// 1.57 client cannot pair with a 1.56 daemon, which lacks the batch method.
 ///
-/// **1.58 adds multi-step workflows**: `servers` and `files` on a
-/// `WorkflowStep`, and `steps` on a `WorkflowRun`. Older clients are refused:
-/// they would drop a step's own servers and files on save.
+/// **1.58 adds reviewer activity**: `reviews/review_activity` and the
+/// `reviews/activity` notification. A 1.57 client still pairs: it never calls
+/// the method and ignores the notification.
+///
+/// **1.59 adds one memory model**: `memory/get_memory_model` and
+/// `memory/set_memory_model`. The `harness` and `model` fields on the
+/// extraction and consolidation settings become read-only mirrors of it.
+/// Additive: a 1.59 daemon serves older clients; a 1.59 client cannot pair
+/// with a 1.58 daemon, which lacks the new methods.
+///
+/// **1.60 adds memory retention**: `memory/get_retention_settings`,
+/// `memory/set_retention_settings`, `memory/restore_memory_record`, and
+/// `expired` as a listable status. Additive: a 1.60 daemon serves older
+/// clients; a 1.60 client cannot pair with a 1.59 daemon.
+///
+/// **1.61 breaks Screen Time down**: `usage/record_presence` takes optional
+/// `chats` (which chat was open each minute) and `usage/screen_time` answers
+/// `projects`, `pullRequests`, `hours` and `harnesses`. Additive: a 1.61
+/// daemon serves older clients; a 1.61 client cannot pair with a 1.60
+/// daemon, which refuses the `chats` field.
+///
+/// **1.62 reconciles extraction against known memories**: `knownCount` on
+/// `MemoryExtractionRun` and `known` on `MemoryActivityEntry`. Additive: both
+/// default to 0, so a 1.62 daemon serves older clients unchanged.
+///
+/// **1.63 dreams nightly**: `memory/start_dream`, `memory/get_dream_report`,
+/// `memory/undo_dream_operation` and `memory/undo_dream`; `dreamHour` on the
+/// consolidation settings; `id` and `trigger` on `MemoryConsolidationRun`;
+/// `runId`, `spendMicrousd` and `dream` on `MemoryActivityEntry`. Additive: an
+/// older client never calls the new methods and reads the new fields as
+/// absent.
+///
+/// **1.64 adds the account domain**: `account/account_status`,
+/// `account/begin_account_sign_in`, `account/cancel_account_sign_in`,
+/// `account/sign_out_account` and the `account/changed` hint. No method in it
+/// accepts or returns a token. A 1.63 client still pairs: it never calls
+/// `account/*` and ignores the hint.
+/// **1.65 adds multi-step workflows.** Older clients would drop per-step
+/// servers and files on save, so both clients and daemons must upgrade.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 58,
+    minor: 65,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -259,7 +295,7 @@ impl ProtocolVersion {
         const TRAIL_ISSUES_MINOR: u32 = 35;
         const WORKFLOW_EVENTS_MINOR: u32 = 54;
         const MORE_TRIGGERS_MINOR: u32 = 55;
-        const MULTI_STEP_MINOR: u32 = 58;
+        const MULTI_STEP_MINOR: u32 = 65;
         self.major == client.major
             && client.minor <= self.minor
             && !(self.major == 1
@@ -652,13 +688,21 @@ mod tests {
 
     #[test]
     fn multi_step_workflows_pair_only_with_a_matching_daemon_and_client() {
-        let before = ProtocolVersion { major: 1, minor: 57 };
-        let steps = ProtocolVersion { major: 1, minor: 58 };
+        let before = ProtocolVersion { major: 1, minor: 64 };
+        let steps = ProtocolVersion { major: 1, minor: 65 };
         assert_eq!(PROTOCOL_VERSION, steps);
         assert!(!steps.accepts(before), "a 1.57 client would save every step's servers and files away");
         assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 56 }));
-        assert!(!before.accepts(steps), "a 1.58 client's steps would be refused by a 1.57 daemon");
+        assert!(!before.accepts(steps), "a 1.65 client's steps would be refused by a 1.64 daemon");
         assert!(steps.accepts(steps));
+    }
+
+    #[test]
+    fn a_1_57_client_pairs_with_a_reviewer_activity_daemon() {
+        let before = ProtocolVersion { major: 1, minor: 57 };
+        let activity = ProtocolVersion { major: 1, minor: 58 };
+        assert!(activity.accepts(before), "a 1.57 client never asks for activity");
+        assert!(!before.accepts(activity), "a 1.58 client needs reviews/review_activity");
     }
 
     #[test]
@@ -676,6 +720,54 @@ mod tests {
         assert!(paging.accepts(before), "a 1.56 client reads the first page as before");
         assert!(!before.accepts(paging), "a 1.57 client needs memory/review_memory_records");
         assert!(paging.accepts(paging));
+    }
+
+    #[test]
+    fn one_memory_model_is_additive_for_older_clients() {
+        let before = ProtocolVersion { major: 1, minor: 58 };
+        let memory_model = ProtocolVersion { major: 1, minor: 59 };
+        assert!(memory_model.accepts(before), "a 1.58 client never asks for the memory model");
+        assert!(!before.accepts(memory_model), "a 1.59 client needs memory/get_memory_model");
+    }
+
+    #[test]
+    fn memory_retention_is_additive_for_older_clients() {
+        let before = ProtocolVersion { major: 1, minor: 59 };
+        let retention = ProtocolVersion { major: 1, minor: 60 };
+        assert!(retention.accepts(before), "a 1.59 client never asks for retention settings");
+        assert!(!before.accepts(retention), "a 1.60 client needs memory/get_retention_settings");
+    }
+
+    #[test]
+    fn a_1_60_client_pairs_with_a_screen_time_breakdown_daemon() {
+        let before = ProtocolVersion { major: 1, minor: 60 };
+        let breakdown = ProtocolVersion { major: 1, minor: 61 };
+        assert!(breakdown.accepts(before), "a 1.60 client never sends chats and ignores the new result fields");
+        assert!(!before.accepts(breakdown), "a 1.61 client sends chats, which a 1.60 daemon refuses");
+    }
+
+    #[test]
+    fn a_1_61_client_pairs_with_a_reconciling_daemon() {
+        let before = ProtocolVersion { major: 1, minor: 61 };
+        let reconcile = ProtocolVersion { major: 1, minor: 62 };
+        assert!(reconcile.accepts(before), "a 1.61 client reads the new counts as absent");
+    }
+
+    #[test]
+    fn a_1_62_client_pairs_with_a_dreaming_daemon() {
+        let before = ProtocolVersion { major: 1, minor: 62 };
+        let dreaming = ProtocolVersion { major: 1, minor: 63 };
+        assert!(dreaming.accepts(before), "a 1.62 client never asks for a dream and reads its fields as absent");
+    }
+
+    #[test]
+    fn a_1_63_client_pairs_with_a_daemon_that_has_accounts() {
+        let before = ProtocolVersion { major: 1, minor: 63 };
+        let accounts = ProtocolVersion { major: 1, minor: 64 };
+        assert_eq!(PROTOCOL_VERSION, accounts);
+        assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
+        assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
+        assert!(MethodName::domains().contains(&"account"));
     }
 
     #[test]

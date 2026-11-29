@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Mic, RotateCcw, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
+import { friendlyError } from "../../errors";
 import type { VoiceLocalSetupState, VoiceLocalStatusResult } from "../../protocol/generated/protocol";
 import { VoiceMicrophoneTest } from "./VoiceMicrophoneTest";
 import { GhostButton, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, StatusPill, TextButton, type PillTone } from "./kit";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
+import { useLatest } from "../../useLatest";
 
 const ACTIVE = new Set<VoiceLocalSetupState>(["downloadingRuntime", "downloadingModel", "installing"]);
 const STATE_LABEL: Record<VoiceLocalSetupState, string> = {
@@ -32,8 +34,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
   const [testing, setTesting] = useState(false);
   const [details, setDetails] = useState(false);
   const previousState = useRef<VoiceLocalSetupState>();
-  const latest = useRef({ onChanged, onError });
-  latest.current = { onChanged, onError };
+  const latest = useLatest({ onChanged, onError });
   const generation = useRef(0);
   const mounted = useRef(false);
   const mutation = useRef(false);
@@ -43,7 +44,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
     setLoadError(undefined);
     if (previousState.current !== next.state && (next.state === "ready" || (previousState.current && next.state === "notInstalled"))) latest.current.onChanged?.();
     previousState.current = next.state;
-  }, []);
+  }, [latest]);
 
   const refresh = useCallback(async () => {
     if (mutation.current) return;
@@ -58,6 +59,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
 
   useEffect(() => {
     mounted.current = true;
+    // oxlint-disable-next-line react/set-state-in-effect -- refresh sets state only from its answer, after an await
     void refresh();
     return () => { mounted.current = false; generation.current += 1; };
   }, [refresh]);
@@ -86,7 +88,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
       const next = await (operation === "setup" ? bridgeApi.voiceLocalSetup() : bridgeApi.voiceLocalRemove());
       if (mounted.current && request === generation.current) acceptStatus(next);
     } catch (error) {
-      if (mounted.current) latest.current.onError(String(error));
+      if (mounted.current) latest.current.onError(friendlyError(error, operation === "setup" ? "Couldn't set up local dictation." : "Couldn't remove local dictation."));
     } finally {
       mutation.current = false;
       if (mounted.current) setBusy(false);
@@ -107,7 +109,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
         </div>
       </SettingsBlockRow>}
       {status?.reason && <SettingsBlockRow label={status.state === "failed" ? "Setup failed" : "Availability"}>
-        <p role={status.state === "failed" ? "alert" : undefined} className={status.state === "failed" ? "text-meta leading-relaxed text-destructive" : "text-meta leading-relaxed text-muted-foreground"}>{status.reason}</p>
+        <p role={status.state === "failed" ? "alert" : undefined} className={status.state === "failed" ? "text-meta leading-relaxed text-destructive" : "text-meta leading-relaxed text-muted-foreground"}>{status.state === "failed" ? friendlyError(status.reason, "Couldn't set up local dictation. Try again.") : status.reason}</p>
       </SettingsBlockRow>}
       {status && status.state !== "ready" && status.state !== "unsupported" && <SettingsBlockRow>
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -185,12 +185,32 @@ methods![
     (GetRecallStats, "memory", "get_recall_stats"),
     (GetActivityLog, "memory", "get_activity_log"),
     (GetInsights, "memory", "get_insights"),
-    // consolidation. Settings and reads only: a run is enqueued by a finished
-    // turn and executed by the host that owns the data directory, never by a
-    // client asking for one.
+    // consolidation and nightly dreams. A dream is queued by the nightly
+    // cadence, a full scope or "Dream now", and always executed by the host
+    // that owns the data directory; a client can only ask for one, read its
+    // report, and undo its changes.
     (ListMemoryRecordsAsOf, "memory", "list_memory_records_as_of"),
     (GetConsolidationSettings, "memory", "get_consolidation_settings"),
     (UpdateConsolidationSettings, "memory", "update_consolidation_settings"),
+    (GetMemoryModel, "memory", "get_memory_model"),
+    (SetMemoryModel, "memory", "set_memory_model"),
+    (GetRetentionSettings, "memory", "get_retention_settings"),
+    (SetRetentionSettings, "memory", "set_retention_settings"),
+    (RestoreMemoryRecord, "memory", "restore_memory_record"),
+    (StartDream, "memory", "start_dream"),
+    (GetDreamReport, "memory", "get_dream_report"),
+    (UndoDreamOperation, "memory", "undo_dream_operation"),
+    (UndoDream, "memory", "undo_dream"),
+    // taste — rules learned from what a person keeps, edits and drops; they
+    // are memory records, approved and edited through the memory methods
+    (ListTasteRules, "taste", "list_taste_rules"),
+    (GetTasteEvidence, "taste", "get_taste_evidence"),
+    (AddTasteRule, "taste", "add_taste_rule"),
+    (SetTasteRuleState, "taste", "set_taste_rule_state"),
+    (ExportTasteRules, "taste", "export_taste_rules"),
+    (ImportTasteRules, "taste", "import_taste_rules"),
+    (ListPermissionSuggestions, "taste", "list_permission_suggestions"),
+    (DismissPermissionSuggestion, "taste", "dismiss_permission_suggestion"),
     // approvals
     (ResolveApproval, "approvals", "resolve_approval"),
     (ResolveQuestion, "approvals", "resolve_question"),
@@ -342,6 +362,11 @@ methods![
     (GetSuggestionSettings, "models", "get_suggestion_settings"),
     (SaveSuggestionSettings, "models", "save_suggestion_settings"),
     (SuggestCompletion, "models", "suggest_completion"),
+    // account — who is signed in to Bridge itself; no method carries a token
+    (AccountStatus, "account", "account_status"),
+    (BeginAccountSignIn, "account", "begin_account_sign_in"),
+    (CancelAccountSignIn, "account", "cancel_account_sign_in"),
+    (SignOutAccount, "account", "sign_out_account"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),
@@ -460,6 +485,7 @@ methods![
     (StartReview, "reviews", "start_review"),
     (ListReviews, "reviews", "list_reviews"),
     (ReviewOverview, "reviews", "review_overview"),
+    (ReviewActivity, "reviews", "review_activity"),
     (GetReview, "reviews", "get_review"),
     (CancelReview, "reviews", "cancel_review"),
     (RetryReview, "reviews", "retry_review"),

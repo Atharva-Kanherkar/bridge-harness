@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { chooseOption, openSelect, selectValue } from "@/testing/select";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
+import { asWireKind } from "../../transcript/wire";
+import type { AgentEvent } from "../../types";
 import type { Workflow, WorkflowDefinition, WorkflowRun } from "../../protocol/generated/protocol";
 import { WorkflowEditor, stepFiles, stepRefusal, stepServers, stepsProblem, type EditorSubmit } from "./WorkflowEditor";
 import { WorkflowRunView, runStepRows } from "./WorkflowRunView";
@@ -83,19 +86,21 @@ describe("a workflow's steps", () => {
     expect(field("Step 2 agent")).toBeNull();
 
     await click(button("Add a step"));
-    expect(field<HTMLSelectElement>("Step 2 agent")!.value).toBe("claude");
+    expect(selectValue(field("Step 2 agent")!)).toBe("claude");
     expect(button("Approve and save")!.disabled).toBe(true);
     change(field<HTMLTextAreaElement>("Step 2 instructions")!, "Summarise them.");
-    change(field<HTMLSelectElement>("Step 2 model")!, "sonnet");
+    await chooseOption(field("Step 2 model")!, "sonnet");
     await settle();
     expect(button("Approve and save")!.disabled).toBe(false);
     // Step 1 keeps Slack; step 2 has nothing until it is given something.
-    expect(field<HTMLInputElement>("Step 1 uses claude.ai Slack")!.checked).toBe(true);
-    expect(field<HTMLInputElement>("Step 2 uses claude.ai Slack")!.checked).toBe(false);
+    expect(field<HTMLInputElement>("Step 1 uses claude.ai Slack")!.getAttribute("aria-checked")).toBe("true");
+    expect(field<HTMLInputElement>("Step 2 uses claude.ai Slack")!.getAttribute("aria-checked")).toBe("false");
     // Codex cannot run a step with no files: it is offered with the reason.
-    const codex = [...field<HTMLSelectElement>("Step 2 agent")!.options].find(option => option.value === "codex")!;
-    expect(codex.disabled).toBe(true);
+    const choices = await openSelect(field("Step 2 agent")!);
+    const codex = choices!.querySelector<HTMLElement>('[role="option"][data-value="codex"]')!;
+    expect(codex.getAttribute("aria-disabled")).toBe("true");
     expect(codex.textContent).toMatch(/per-tool authority/);
+    await chooseOption(field("Step 2 agent")!, "claude");
 
     for (let added = 2; added < 5; added += 1) await click(button("Add a step"));
     expect(field("Step 5 agent")).not.toBeNull();
@@ -118,9 +123,9 @@ describe("a workflow's steps", () => {
     const workflow = { id: "wf-1", enabled: true, disabledReason: null, revisionId: "r1", revision: 1, approved: true, approvedAt: null, definition: threeSteps(), createdAt: "now", updatedAt: "now" } as Workflow;
     const submitted: EditorSubmit[] = [];
     await act(async () => root.render(<WorkflowEditor open workflow={workflow} options={options} projects={projects} busy={false} error={null} onCancel={() => {}} onSubmit={submit => submitted.push(submit)}/>));
-    expect(field<HTMLSelectElement>("Step 2 agent")!.value).toBe("codex");
-    expect(field<HTMLInputElement>("Step 2 works in the worktree")!.checked).toBe(true);
-    expect(field<HTMLInputElement>("Step 2 uses claude.ai Slack")!.disabled).toBe(true);
+    expect(selectValue(field("Step 2 agent")!)).toBe("codex");
+    expect(field<HTMLInputElement>("Step 2 works in the worktree")!.getAttribute("aria-checked")).toBe("true");
+    expect(field("Step 2 uses claude.ai Slack")!.getAttribute("aria-disabled")).toBe("true");
     expect(document.body.textContent).not.toMatch(/cannot run this step/);
     expect(button("Approve and save")!.disabled).toBe(false);
 
@@ -164,7 +169,7 @@ describe("a workflow's steps", () => {
     expect(field("Step 1 uses claude.ai Slack")).toBeNull();
     // Linear was only step 2's: it goes with it. Granting a connector again
     // gives it to the one step, as with any single-step workflow.
-    expect(field<HTMLInputElement>("Read claude.ai Linear")!.checked).toBe(false);
+    expect(field<HTMLInputElement>("Read claude.ai Linear")!.getAttribute("aria-checked")).toBe("false");
     await click(field<HTMLInputElement>("Read claude.ai Gmail"));
     await settle();
     expect(document.body.textContent).not.toContain("No step uses");
@@ -209,7 +214,7 @@ describe("a workflow's steps", () => {
     const workflow = { id: "wf-1", enabled: true, disabledReason: null, revisionId: "r1", revision: 1, approved: true, approvedAt: null, definition, createdAt: "now", updatedAt: "now" } as Workflow;
     const submitted: EditorSubmit[] = [];
     await act(async () => root.render(<WorkflowEditor open workflow={workflow} options={options} projects={projects} busy={false} error={null} onCancel={() => {}} onSubmit={submit => submitted.push(submit)}/>));
-    change(field<HTMLSelectElement>("Workflow project")!, "");
+    await chooseOption(field("Workflow project")!, "");
     await settle();
     expect(document.body.textContent).not.toMatch(/turn file access on|No step works/);
     await click(button("Approve and save"));
@@ -250,6 +255,31 @@ describe("a workflow's steps", () => {
     await settle();
     expect(replay).toHaveBeenLastCalledWith("s-0", 0, 1000);
     expect(rows[0].getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("hides the previous transcript and ignores a late response when switching steps", async () => {
+    const workflow = { id: "wf", definition: threeSteps() } as Workflow;
+    const run = { id: "run", status: "succeeded", sessionId: "s-1", createdAt: new Date().toISOString(), triggerKind: "manual", steps: [
+      { index: 0, harness: "claude", sessionId: "s-0", status: "succeeded" },
+      { index: 1, harness: "codex", sessionId: "s-1", status: "succeeded" },
+    ] } as WorkflowRun;
+    const message = (sessionId: string, text: string) => ({ sessionId, sequence: 1, id: 1, protocolVersion: 1, createdAt: new Date().toISOString(), kind: asWireKind("assistant.message"), role: "assistant", text, data: {}, providerMeta: {} } as AgentEvent);
+    let late!: (events: AgentEvent[]) => void;
+    let current!: (events: AgentEvent[]) => void;
+    vi.spyOn(bridgeApi, "replaySessionEvents")
+      .mockResolvedValueOnce([message("s-1", "Current transcript")])
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { current = resolve; }));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={() => {}}/>));
+    expect(container.textContent).toContain("Current transcript");
+    const rows = container.querySelectorAll<HTMLButtonElement>('[aria-label="Steps"] button');
+    await click(rows[0]);
+    expect(container.textContent).not.toContain("Current transcript");
+    await click(rows[1]);
+    await act(async () => current([message("s-1", "Fresh transcript")]));
+    await act(async () => late([message("s-0", "Late old transcript")]));
+    expect(container.textContent).toContain("Fresh transcript");
+    expect(container.textContent).not.toContain("Late old transcript");
   });
 
   it("show a single-step run as it always was", async () => {

@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bell, Check, Circle, ExternalLink, MessageSquare, ShieldCheck, Square, X } from "lucide-react";
 import { bridgeApi } from "../../api";
+import { friendlyError } from "../../errors";
 import { openExternalUrl } from "../../externalLinks";
 import type { AgentEvent } from "../../types";
 import { readWireKind } from "../../transcript/wire";
 import type { ForkSessionResult, Workflow, WorkflowRun } from "../../protocol/generated/protocol";
+import { RowButton } from "@/components/ui/row";
 import { Button } from "@/components/ui/button";
 import { ScreenHeading } from "../ui/screen";
 import { Markdown } from "../Markdown";
 import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, formatCost, harnessName, ordinal, relativeTime, runTone } from "./format";
 import { Card, ErrorNote, StatusChip, errorText } from "./parts";
 import { SkeletonDot, SkeletonRows } from "@/components/ui/skeleton";
+import { useNow } from "../../useNow";
 
 const TRIGGER_LABEL: Record<WorkflowRun["triggerKind"], string> = { manual: "Run now", schedule: "schedule", catch_up: "catch-up", event: "event" };
 
@@ -97,7 +100,7 @@ export function runSteps(events: AgentEvent[], active = true): Step[] {
     if (step.icon === "say") return step;
     if (step.pending) return { ...step, icon: "ask", detail: "write: asking you" };
     if (outcome === "ran") return { ...step, icon: "ok", detail: decided ? `${decided}, then ran` : "ran" };
-    if (outcome === "failed" || decided) return { ...step, icon: "denied", detail: decided ?? failure ?? "failed" };
+    if (outcome === "failed" || decided) return { ...step, icon: "denied", detail: decided ?? (failure ? friendlyError(failure, "failed") : "failed") };
     return { ...step, detail: active ? "running" : "did not finish" };
   });
 }
@@ -149,7 +152,8 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
   /** Its place in line, when it waits for a free slot. */
   queuePosition?: number | null;
 }) {
-  const [events, setEvents] = useState<AgentEvent[]>([]);
+  const [loaded, setLoaded] = useState<{ sessionId: string; events: AgentEvent[] } | null>(null);
+  const request = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The step a person chose to read; otherwise the current or last one.
@@ -157,31 +161,41 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
   const active = ACTIVE_RUN_STATUSES.includes(run.status);
   const sessionId = chosen ?? run.sessionId;
   const stepRows = runStepRows(workflow, run);
+  const events = loaded && loaded.sessionId === sessionId ? loaded.events : [];
+  const now = useNow(60_000);
 
   const load = useCallback(async () => {
+    const version = ++request.current;
     if (!sessionId) return;
     try {
-      setEvents(await allSessionEvents(sessionId));
+      const events = await allSessionEvents(sessionId);
+      if (version !== request.current) return;
+      setLoaded({ sessionId, events });
+      setError(null);
     } catch (reason) {
-      setError(errorText(reason));
+      if (version === request.current) setError(errorText(reason, "Couldn't load this run's steps."));
     }
   }, [sessionId]);
 
-  useEffect(() => { void load(); }, [load, run.status]);
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- load sets state only after an await
+    void load();
+    return () => { request.current += 1; };
+  }, [load, run.status]);
   useEffect(() => {
     if (!active) return;
     const timer = window.setInterval(() => void load(), 2000);
     return () => window.clearInterval(timer);
   }, [active, load]);
 
-  const act = async (work: () => Promise<unknown>) => {
+  const act = async (work: () => Promise<unknown>, fallback?: string) => {
     setBusy(true);
     setError(null);
     try {
       await work();
       await load();
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, fallback));
     } finally {
       setBusy(false);
     }
@@ -193,7 +207,7 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
     const last = [...forest.entries].sort((a, b) => b.sequence - a.sequence)[0];
     if (!last) throw new Error("This run has no conversation to continue.");
     onContinue(await bridgeApi.forkSession(sessionId, last.id, `${workflow.definition.name} (continued)`, null, null, "shared"));
-  });
+  }, "Couldn't continue this run in a chat.");
 
   const steps = runSteps(events, active && sessionId === run.sessionId);
   const when = run.startedAt ?? run.createdAt;
@@ -201,41 +215,41 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
   const cost = formatCost(run.costMicrousd);
   const eventCount = run.eventCount ?? 0;
   const meta = [workflow.definition.projectId ? null : "No project", eventCount > 1 ? `${eventCount} events` : TRIGGER_LABEL[run.triggerKind], run.dryRun ? "dry run" : null,
-    run.missedSlots > 0 ? `${run.missedSlots} missed slot${run.missedSlots === 1 ? "" : "s"}` : null, relativeTime(when, Date.now()), tokens,
+    run.missedSlots > 0 ? `${run.missedSlots} missed slot${run.missedSlots === 1 ? "" : "s"}` : null, relativeTime(when, now), tokens,
     cost ? `≈ ${cost}` : null, run.quotaUnknown ? "quota unknown" : null].filter(Boolean).join(" · ");
 
   return <div>
-    <button type="button" onClick={onBack} className="mb-3 inline-flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground"><ArrowLeft size={12}/>{workflow.definition.name}</button>
+    <Button variant="text" size="xs" className="mb-3" onClick={onBack}><ArrowLeft size={12}/>{workflow.definition.name}</Button>
     <ScreenHeading title={`Run · ${new Date(when).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`}
       description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={RUN_STATUS_LABEL[run.status]} tone={runTone(run.status)}/><span>{meta}</span></span>}
       action={<>
-        {active && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.cancelWorkflowRun(run.id))}><Square size={11}/>Stop</Button>}
+        {active && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.cancelWorkflowRun(run.id), "Couldn't stop the run.")}><Square size={11}/>Stop</Button>}
         <Button size="xs" variant="secondary" disabled={busy || !sessionId} onClick={() => void continueInChat()}><MessageSquare size={11}/>Continue in chat</Button>
       </>}/>
     {run.event && <Card className="mb-3"><p className="text-caption font-medium text-muted-foreground">{eventCount > 1 ? `Started by ${eventCount} events, first:` : "Started by"}</p>
       <p className="mt-0.5 text-ui text-foreground">{run.event.url
-        ? <button type="button" className="inline-flex items-center gap-1 text-left hover:underline" onClick={() => void openExternalUrl(run.event!.url!)}>{run.event.title}<ExternalLink size={11}/></button>
+        ? <Button variant="link" size="inline" onClick={() => void openExternalUrl(run.event!.url!)}>{run.event.title}<ExternalLink size={11}/></Button>
         : run.event.title}</p></Card>}
     {run.status === "queued" && !run.sessionId && <Card className="mb-3"><p className="text-ui text-foreground">{queuedLine(queuePosition)}</p><p className="mt-0.5 text-caption text-muted-foreground">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Card>}
     {run.summary && <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{run.summary}</p>{run.failureCode && <p className="mt-1 font-mono text-caption text-muted-foreground">{run.failureCode}</p>}
       {run.failureCode === "connector_unavailable" && <Button size="xs" variant="secondary" className="mt-2" onClick={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}><ExternalLink size={11}/>Reconnect in Claude</Button>}</Card>}
     {stepRows.length > 1 && <ol aria-label="Steps" className="mb-3 divide-y divide-border overflow-hidden rounded-xl border border-border">
       {stepRows.map(row => <li key={row.index}>
-        <button type="button" disabled={!row.sessionId} aria-pressed={row.sessionId !== null && row.sessionId === sessionId}
+        <RowButton size="lg" shape="flush" disabled={!row.sessionId} aria-pressed={row.sessionId !== null && row.sessionId === sessionId}
           onClick={() => { if (row.sessionId) setChosen(row.sessionId === run.sessionId ? null : row.sessionId); }}
-          className={`flex w-full min-w-0 items-baseline gap-3 px-3 py-2 text-left ${row.sessionId && row.sessionId === sessionId ? "bg-accent" : row.sessionId ? "hover:bg-muted" : "opacity-70"}`}>
+          active={Boolean(row.sessionId && row.sessionId === sessionId)} className="w-full min-w-0 items-baseline">
           <span className="shrink-0 text-caption font-medium text-muted-foreground">Step {row.index + 1}</span>
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-2 text-ui text-foreground">{harnessName(row.agent)}<span className="text-caption text-muted-foreground">{row.status}</span></span>
             {row.summary && <span className="mt-0.5 block break-words text-caption text-muted-foreground">{row.summary}</span>}
           </span>
-        </button>
+        </RowButton>
       </li>)}
     </ol>}
     <div className="rounded-xl border border-border bg-card px-4 py-2">
       {!run.sessionId && <p className="py-3 text-caption text-muted-foreground">{run.status === "skipped" ? "Skipped: another run of this workflow was still going." : run.status === "queued" ? "It starts when a slot frees." : "This run has not started a conversation."}</p>}
       {sessionId && steps.length === 0 && (active
-        ? <SkeletonRows label="Working" rows={3} lead="dot" framed={false} className="divide-y-0" rowClassName="px-0" />
+        ? <SkeletonRows label="Working" rows={3} lead="dot" framed={false} density="menu" />
         : <p className="py-3 text-caption text-muted-foreground">Nothing was recorded for this run.</p>)}
       <div className="divide-y divide-border">{steps.map(step => <div key={step.key} className="flex items-start gap-3 py-2.5">
         <div className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${step.icon === "ask" ? "border-foreground text-foreground" : "border-border text-muted-foreground"}`}>
@@ -249,9 +263,9 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
             ? <div className="mt-0.5 break-words text-caption text-muted-foreground [&_.md]:text-caption!"><Markdown text={step.detail} richFences={false}/></div>
             : <p className="mt-0.5 whitespace-pre-wrap break-words text-caption text-muted-foreground">{step.detail}</p>}
           {step.pending && <div className="mt-2.5 flex flex-wrap gap-1.5">
-            <Button size="xs" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "accept"))}><Check size={10}/>Allow once</Button>
-            <Button size="xs" variant="secondary" disabled={busy} onClick={() => void act(() => bridgeApi.alwaysAllowWorkflowTool(workflow.id, sessionId!, step.pending!.sequence, step.identity ?? step.title))}><ShieldCheck size={10}/>Always allow for this workflow</Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "decline"))}><X size={10}/>Decline</Button>
+            <Button size="xs" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "accept"), "Couldn't allow that step.")}><Check size={10}/>Allow once</Button>
+            <Button size="xs" variant="secondary" disabled={busy} onClick={() => void act(() => bridgeApi.alwaysAllowWorkflowTool(workflow.id, sessionId!, step.pending!.sequence, step.identity ?? step.title), "Couldn't allow that tool for this workflow.")}><ShieldCheck size={10}/>Always allow for this workflow</Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "decline"), "Couldn't decline that step.")}><X size={10}/>Decline</Button>
           </div>}
         </div>
       </div>)}</div>

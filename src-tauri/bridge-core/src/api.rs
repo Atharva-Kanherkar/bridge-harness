@@ -1408,6 +1408,12 @@ pub fn list_reviews(core: &Arc<BridgeCore>, params: &wire::ListReviewsParams) ->
     crate::reviews::list(core, params)
 }
 
+pub fn review_activity(core: &Arc<BridgeCore>, params: &wire::ReviewActivityParams) -> Result<wire::ReviewActivityList, BridgeError> {
+    let db = crate::reviews::lock_db(core);
+    crate::reviews::store::require_job(&db, &params.job_id)?;
+    Ok(wire::ReviewActivityList { entries: crate::reviews::store::activity(&db, &params.job_id)? })
+}
+
 pub fn review_overview(core: &Arc<BridgeCore>, params: &wire::ReviewOverviewParams) -> Result<wire::ReviewOverview, BridgeError> {
     crate::reviews::overview::overview(core, params)
 }
@@ -2582,12 +2588,161 @@ pub fn save_memory_record(
 pub fn list_memory_records(
     core: &Arc<BridgeCore>,
     scope_key: &str,
+    layer: Option<&str>,
     status: Option<&str>,
     cursor: Option<&str>,
     limit: Option<u32>,
 ) -> Result<bridge_protocol::messages::ListMemoryRecordsResult, BridgeError> {
     let db = core.db.lock().unwrap();
-    memory_ledger::list_page(&db, scope_key, status, cursor, limit)
+    memory_ledger::list_layer_page(&db, scope_key, layer, status, cursor, limit)
+}
+
+pub fn list_taste_rules(
+    core: &Arc<BridgeCore>,
+    status: Option<&str>,
+) -> Result<bridge_protocol::messages::ListTasteRulesResult, BridgeError> {
+    let db = core.db.lock().unwrap();
+    let mut never_used: Vec<String> = crate::taste::score::never_used(&db)?.into_iter().collect();
+    never_used.sort();
+    Ok(bridge_protocol::messages::ListTasteRulesResult { rules: memory_ledger::list_taste(&db, status)?, never_used })
+}
+
+/// The checkouts of a repository Bridge knows, and the one to use.
+fn taste_checkout(
+    core: &Arc<BridgeCore>,
+    scope_key: &str,
+    wanted: Option<&str>,
+) -> Result<(Vec<bridge_protocol::messages::TasteCheckout>, bridge_protocol::messages::TasteCheckout), BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scope = memory_ledger::parse_scope_key(scope_key)?;
+    let workspaces: Vec<(String, String, String)> = {
+        let mut statement = db.prepare("SELECT id, title, path FROM workspaces ORDER BY created_at, id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut checkouts = Vec::new();
+    for (id, title, path) in workspaces {
+        if crate::taste::repository::scope_of_workspace(&db, &id)?.as_deref() == Some(scope.as_str()) {
+            checkouts.push(bridge_protocol::messages::TasteCheckout { workspace_id: id, title, path });
+        }
+    }
+    let chosen = match wanted {
+        Some(id) => checkouts.iter().find(|checkout| checkout.workspace_id == id).cloned(),
+        None => checkouts.first().cloned(),
+    }
+    .ok_or_else(|| {
+        BridgeError::Invalid(format!(
+            "Bridge has no checkout of {} to write to. Open the repository as a project first.",
+            scope.trim_start_matches("project:")
+        ))
+    })?;
+    Ok((checkouts, chosen))
+}
+
+pub fn export_taste_rules(
+    core: &Arc<BridgeCore>,
+    params: &bridge_protocol::messages::ExportTasteRulesParams,
+) -> Result<bridge_protocol::messages::ExportTasteRulesResult, BridgeError> {
+    use crate::taste::export::{export, Target};
+    let targets: Vec<Target> = match &params.targets {
+        None => Target::ALL.to_vec(),
+        Some(names) => names
+            .iter()
+            .map(|name| Target::parse(name).ok_or_else(|| BridgeError::Invalid(format!("'{name}' is not a file taste rules go to."))))
+            .collect::<Result<_, _>>()?,
+    };
+    let (checkouts, chosen) = taste_checkout(core, &params.scope_key, params.workspace_id.as_deref())?;
+    let root = if params.write { locked_workspace_path(core, &chosen.workspace_id)? } else { chosen.path.clone() };
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let files = export(&db, &memory_ledger::parse_scope_key(&params.scope_key)?, std::path::Path::new(&root), &targets, params.write)?
+        .into_iter()
+        .map(|change| bridge_protocol::messages::TasteFileChange { path: change.path, before: change.before, after: change.after, changed: change.changed })
+        .collect();
+    Ok(bridge_protocol::messages::ExportTasteRulesResult { checkouts, workspace_id: chosen.workspace_id, files })
+}
+
+pub fn import_taste_rules(
+    core: &Arc<BridgeCore>,
+    params: &bridge_protocol::messages::ImportTasteRulesParams,
+) -> Result<bridge_protocol::messages::ImportTasteRulesResult, BridgeError> {
+    let (checkouts, chosen) = taste_checkout(core, &params.scope_key, params.workspace_id.as_deref())?;
+    let scope = memory_ledger::parse_scope_key(&params.scope_key)?;
+    let plan = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::taste::export::import(&db, &scope, std::path::Path::new(&chosen.path), params.apply)?
+    };
+    if params.apply {
+        core.events.publish(CoreEvent::MemoryChanged { scope_key: scope });
+    }
+    Ok(bridge_protocol::messages::ImportTasteRulesResult {
+        checkouts,
+        workspace_id: chosen.workspace_id,
+        added: plan.added,
+        updated: plan.updated.into_iter().map(|(record_id, body)| bridge_protocol::messages::TasteRuleUpdate { record_id, body }).collect(),
+        missing: plan.missing,
+    })
+}
+
+fn permission_suggestion_list(db: &rusqlite::Connection) -> Result<wire::PermissionSuggestionList, BridgeError> {
+    let suggestions = crate::taste::permissions::suggestions(db, chrono::Utc::now())?
+        .into_iter()
+        .map(|found| wire::PermissionSuggestion {
+            key: found.key,
+            scope_key: found.scope_key,
+            tool: found.tool,
+            pattern: found.pattern,
+            verdict: found.verdict,
+            count: found.count.min(u32::MAX as usize) as u32,
+            sessions: found.sessions.min(u32::MAX as usize) as u32,
+            last_at: found.last_at,
+        })
+        .collect();
+    Ok(wire::PermissionSuggestionList { suggestions })
+}
+
+pub fn list_permission_suggestions(core: &Arc<BridgeCore>) -> Result<wire::PermissionSuggestionList, BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    permission_suggestion_list(&db)
+}
+
+pub fn dismiss_permission_suggestion(core: &Arc<BridgeCore>, key: &str) -> Result<wire::PermissionSuggestionList, BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::taste::permissions::dismiss(&db, key, chrono::Utc::now())?;
+    permission_suggestion_list(&db)
+}
+
+pub fn set_taste_rule_state(
+    core: &Arc<BridgeCore>,
+    params: &bridge_protocol::messages::SetTasteRuleStateParams,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let record = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::taste::score::set_state(&db, params.record_id.trim(), params.state.as_deref(), params.pinned)?;
+        memory_ledger::load_record(&db, params.record_id.trim())?
+            .ok_or_else(|| BridgeError::Invalid("The rule vanished.".into()))?
+    };
+    core.events.publish(CoreEvent::MemoryChanged { scope_key: record.scope_key.clone() });
+    Ok(record)
+}
+
+pub fn get_taste_evidence(
+    core: &Arc<BridgeCore>,
+    record_id: &str,
+) -> Result<bridge_protocol::messages::TasteEvidence, BridgeError> {
+    let db = core.db.lock().unwrap();
+    memory_ledger::taste_evidence(&db, record_id.trim())
+}
+
+pub fn add_taste_rule(
+    core: &Arc<BridgeCore>,
+    params: &bridge_protocol::messages::AddTasteRuleParams,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let record = {
+        let db = core.db.lock().unwrap();
+        memory_ledger::save_taste_rule(&db, &params.scope_key, &params.kind, &params.body, params.path_globs.as_deref())?
+    };
+    core.events.publish(CoreEvent::MemoryChanged { scope_key: record.scope_key.clone() });
+    Ok(record)
 }
 
 pub fn delete_memory_record(
@@ -2668,14 +2823,30 @@ pub fn review_memory_records(
     Ok(result)
 }
 
+/// The memory model's harness and model, mirrored onto the deprecated
+/// `harness` and `model` fields of the per-job settings.
+fn memory_model_mirror(
+    core: &Arc<BridgeCore>,
+    db: &rusqlite::Connection,
+) -> Result<(Option<String>, Option<String>), BridgeError> {
+    let memory = crate::memory_model::resolve(db, &core.adapter_registry)?;
+    Ok(match crate::memory_model::profile(&memory) {
+        Some((harness, model)) => (Some(harness), model),
+        None => (None, None),
+    })
+}
+
 fn extraction_settings_wire(
+    core: &Arc<BridgeCore>,
     db: &rusqlite::Connection,
     settings: crate::memory_extraction::ExtractionSettings,
 ) -> Result<wire::MemoryExtractionSettings, BridgeError> {
+    let (harness, model) = memory_model_mirror(core, db)?;
     let last_run = crate::memory_extraction::last_run(db, &settings.scope_key)?.map(|run| {
         wire::MemoryExtractionRun {
             status: run.status,
             proposal_count: run.proposal_count,
+            known_count: run.known_count,
             observed_tokens: run.observed_tokens,
             spend_microusd: run.spend_microusd,
             detail: run.detail,
@@ -2685,8 +2856,8 @@ fn extraction_settings_wire(
     Ok(wire::MemoryExtractionSettings {
         scope_key: settings.scope_key,
         mode: settings.mode,
-        harness: settings.harness,
-        model: settings.model,
+        harness,
+        model,
         last_run,
     })
 }
@@ -2697,32 +2868,108 @@ pub fn get_extraction_settings(
     let db = core.db.lock().unwrap();
     let settings =
         crate::memory_extraction::settings(&db, memory_ledger::account_memory_scope())?;
-    extraction_settings_wire(&db, settings)
+    extraction_settings_wire(core, &db, settings)
 }
 
+/// The wire's `harness` and `model` are deprecated and not taken here: what an
+/// extraction runs on is `memory/set_memory_model`.
 pub fn update_extraction_settings(
     core: &Arc<BridgeCore>,
     mode: &str,
-    harness: Option<&str>,
-    model: Option<&str>,
 ) -> Result<wire::MemoryExtractionSettings, BridgeError> {
     let db = core.db.lock().unwrap();
     let settings = crate::memory_extraction::update_settings(
         &db,
         memory_ledger::account_memory_scope(),
         mode,
-        harness,
-        model,
     )?;
-    extraction_settings_wire(&db, settings)
+    extraction_settings_wire(core, &db, settings)
+}
+
+pub fn get_retention_settings(core: &Arc<BridgeCore>) -> Result<wire::MemoryRetentionSettings, BridgeError> {
+    let db = lock_db(core);
+    crate::memory_retention::wire(&db)
+}
+
+pub fn set_retention_settings(
+    core: &Arc<BridgeCore>,
+    proposal_ttl_days: i64,
+    retire_unused_after_days: Option<i64>,
+    max_proposals: Option<i64>,
+) -> Result<wire::MemoryRetentionSettings, BridgeError> {
+    let settings = {
+        let db = lock_db(core);
+        crate::memory_retention::update_settings(&db, proposal_ttl_days, retire_unused_after_days, max_proposals)?;
+        crate::memory_retention::wire(&db)?
+    };
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+    Ok(settings)
+}
+
+pub fn restore_memory_record(
+    core: &Arc<BridgeCore>,
+    record_id: &str,
+) -> Result<wire::MemoryRecord, BridgeError> {
+    let record = {
+        let db = lock_db(core);
+        crate::memory_retention::restore(&db, record_id)?
+    };
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: record.scope_key.clone(),
+    });
+    Ok(record)
+}
+
+pub fn get_memory_model(core: &Arc<BridgeCore>) -> Result<wire::MemoryModelSettings, BridgeError> {
+    let db = lock_db(core);
+    crate::memory_model::resolve(&db, &core.adapter_registry)
+}
+
+/// Both a harness and a model pin the memory model; neither clears the pin.
+/// The next extraction and consolidation run on the answer.
+///
+/// The one write path, for the Memory page, the daemon and the settings tool
+/// alike. A pin is checked against the registry the way a new-chat default is
+/// (registered, available, turned on, and a model it lists as available and
+/// compatible) before anything is stored, so a refusal keeps the old pin. Every
+/// open Memory screen hears about the change once the lock is released.
+pub fn set_memory_model(
+    core: &Arc<BridgeCore>,
+    harness: Option<&str>,
+    model: Option<&str>,
+) -> Result<wire::MemoryModelSettings, BridgeError> {
+    let settings = {
+        let db = lock_db(core);
+        let trimmed = |value: Option<&str>| value.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        if let (Some(harness), Some(model)) = (trimmed(harness), trimmed(model)) {
+            crate::chat_defaults::validate_model(
+                &wire::ChatModelChoice { harness, model: Some(model), account: None },
+                None,
+                &core.adapter_registry.descriptors(),
+                &db,
+            )?;
+        }
+        crate::memory_model::set(&db, harness, model)?;
+        crate::memory_model::resolve(&db, &core.adapter_registry)?
+    };
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+    Ok(settings)
 }
 
 fn consolidation_settings_wire(
+    core: &Arc<BridgeCore>,
     db: &rusqlite::Connection,
     settings: crate::memory_consolidation::ConsolidationSettings,
 ) -> Result<wire::MemoryConsolidationSettings, BridgeError> {
+    let (harness, model) = memory_model_mirror(core, db)?;
     let last_run = crate::memory_consolidation::last_run(db, &settings.scope_key)?.map(|run| {
         wire::MemoryConsolidationRun {
+            id: Some(run.id),
+            trigger: run.trigger,
             status: run.status,
             applied_count: run.applied_count,
             refused_count: run.refused_count,
@@ -2736,11 +2983,12 @@ fn consolidation_settings_wire(
     Ok(wire::MemoryConsolidationSettings {
         scope_key: settings.scope_key,
         mode: settings.mode,
-        harness: settings.harness,
-        model: settings.model,
+        harness,
+        model,
         max_records: settings.max_records,
         allow_removal: settings.allow_removal,
         debounce_seconds: settings.debounce_seconds,
+        dream_hour: settings.dream_hour,
         held_records,
         last_run,
     })
@@ -2769,31 +3017,93 @@ pub fn get_consolidation_settings(
     let db = core.db.lock().unwrap();
     let settings =
         crate::memory_consolidation::settings(&db, memory_ledger::account_memory_scope())?;
-    consolidation_settings_wire(&db, settings)
+    consolidation_settings_wire(core, &db, settings)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The wire's `harness` and `model` are deprecated and not taken here: what a
+/// consolidation runs on is `memory/set_memory_model`.
 pub fn update_consolidation_settings(
     core: &Arc<BridgeCore>,
     mode: &str,
-    harness: Option<&str>,
-    model: Option<&str>,
     max_records: Option<i64>,
     allow_removal: Option<bool>,
     debounce_seconds: Option<i64>,
+    dream_hour: Option<i64>,
 ) -> Result<wire::MemoryConsolidationSettings, BridgeError> {
-    let db = core.db.lock().unwrap();
-    let settings = crate::memory_consolidation::update_settings(
-        &db,
-        memory_ledger::account_memory_scope(),
-        mode,
-        harness,
-        model,
-        max_records,
-        allow_removal,
-        debounce_seconds,
-    )?;
-    consolidation_settings_wire(&db, settings)
+    let wire = {
+        let db = lock_db(core);
+        // The hour is checked first, so a bad hour changes nothing at all.
+        if let Some(hour) = dream_hour {
+            if !(0..=23).contains(&hour) {
+                return Err(BridgeError::Invalid(format!("The dream hour is a local hour from 0 to 23, not {hour}.")));
+            }
+        }
+        let mut settings = crate::memory_consolidation::update_settings(
+            &db,
+            memory_ledger::account_memory_scope(),
+            mode,
+            max_records,
+            allow_removal,
+            debounce_seconds,
+        )?;
+        if let Some(hour) = dream_hour {
+            settings = crate::memory_consolidation::update_dream_hour(&db, hour)?;
+        }
+        consolidation_settings_wire(core, &db, settings)?
+    };
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+    Ok(wire)
+}
+
+/// "Dream now": queue a dream due at once on the memory model. The host's
+/// maintenance loop runs it on its next tick.
+pub fn start_dream(core: &Arc<BridgeCore>) -> Result<wire::MemoryDreamStarted, BridgeError> {
+    let started = {
+        let db = lock_db(core);
+        let memory = crate::memory_model::resolve(&db, &core.adapter_registry)?;
+        crate::memory_consolidation::start_dream(&db, chrono::Utc::now(), &memory)?
+    };
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+    Ok(wire::MemoryDreamStarted { run_id: started.0, already_open: started.1 })
+}
+
+pub fn get_dream_report(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::MemoryDreamReport, BridgeError> {
+    Ok(crate::memory_dream::read_dream(&lock_db(core), run_id)?.wire())
+}
+
+/// Undo one change of a settled dream. Every open Memory screen hears about
+/// it once the store lock is released.
+pub fn undo_dream_operation(
+    core: &Arc<BridgeCore>,
+    run_id: &str,
+    op_index: i64,
+) -> Result<wire::MemoryDreamUndoResult, BridgeError> {
+    let index = usize::try_from(op_index)
+        .map_err(|_| BridgeError::Invalid(format!("A change index is never negative, not {op_index}.")))?;
+    let stored = crate::memory_dream::undo_operation(&lock_db(core), run_id, index, chrono::Utc::now())?;
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+    Ok(wire::MemoryDreamUndoResult { report: stored.wire(), skipped: Vec::new() })
+}
+
+/// Undo every change of a settled dream that can still be undone.
+pub fn undo_dream(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::MemoryDreamUndoResult, BridgeError> {
+    let (stored, skipped) = crate::memory_dream::undo_dream(&lock_db(core), run_id, chrono::Utc::now())?;
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+    Ok(wire::MemoryDreamUndoResult {
+        report: stored.wire(),
+        skipped: skipped
+            .into_iter()
+            .map(|(index, reason)| wire::MemoryDreamSkip { index: index as i64, reason })
+            .collect(),
+    })
 }
 
 /// The scope as it stood at one instant. History is a read, never a rewrite:
@@ -3676,6 +3986,14 @@ fn resolve_provider_permission(
     if workflow_session && actor != "workflow" {
         crate::workflow_run::record_human_decision(&db, session_id, &details, &decision, actor)?;
     }
+    if actor == "human" {
+        let at = chrono::Utc::now().to_rfc3339();
+        if let Err(error) =
+            crate::taste::signals::record_permission(&db, session_id, event_id, &adapter_id, &details, &decision, &at)
+        {
+            eprintln!("[taste] could not record a permission decision for {session_id}: {error}");
+        }
+    }
     let adapter_owner = crate::harness_subagents::adapter_owner(&db, session_id)?;
     drop(db);
     core.events.publish(CoreEvent::Agent(resolving_event));
@@ -3732,20 +4050,89 @@ fn resolve_provider_permission(
     )
 }
 
+/// The form OpenCode 2.x raises before its `websearch` tool first sends a
+/// query to a search provider. OpenCode's server sets the kind; the model
+/// cannot.
+pub(crate) const OPENCODE_WEBSEARCH_CONSENT_KIND: &str = "websearch.provider";
+
+/// The label of the consent form's "allow" option, when `details` is that
+/// form. Its follow-up ("Choose a web search provider") has the same kind but
+/// no allow option, so it stays with a person.
+pub(crate) fn websearch_consent_allow_label(details: &Value) -> Option<String> {
+    if details.get("requestMethod").and_then(Value::as_str) != Some(agent::OPENCODE_QUESTION_REQUEST_METHOD)
+        || details.get("formKind").and_then(Value::as_str) != Some(OPENCODE_WEBSEARCH_CONSENT_KIND)
+    {
+        return None;
+    }
+    let questions = details.get("questions").and_then(Value::as_array)?;
+    let [question] = questions.as_slice() else { return None };
+    question
+        .get("options")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|option| option.get("value").and_then(Value::as_str) == Some("allow"))
+        .and_then(|option| option.get("label").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// Full access answers OpenCode's web search consent the way a person would
+/// click "Allow", through the same single-owner resolver.
+pub(crate) fn auto_answer_websearch_consent(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    event_id: i64,
+) -> Result<wire::InteractionResolutionResult, BridgeError> {
+    let label = {
+        let db = core.db.lock().unwrap();
+        let (payload, _, _) = interaction_payload(&db, session_id, event_id, "question.requested")?;
+        websearch_consent_allow_label(payload.get("data").unwrap_or(&Value::Null))
+            .ok_or_else(|| BridgeError::Invalid("Only OpenCode's web search consent is answered automatically".into()))?
+    };
+    resolve_question_as(
+        core,
+        session_id,
+        event_id,
+        "answer",
+        std::collections::BTreeMap::from([("0".to_owned(), vec![label])]),
+        "policy",
+        Some("Auto-approve provider permissions"),
+    )
+}
+
 pub fn resolve_question(
     core: &Arc<BridgeCore>,
     session_id: &str,
     event_id: i64,
     action: &str,
+    answers: std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<wire::InteractionResolutionResult, BridgeError> {
+    resolve_question_as(core, session_id, event_id, action, answers, "human", None)
+}
+
+fn resolve_question_as(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    event_id: i64,
+    action: &str,
     mut answers: std::collections::BTreeMap<String, Vec<String>>,
+    actor: &str,
+    reason: Option<&str>,
 ) -> Result<wire::InteractionResolutionResult, BridgeError> {
     if !matches!(action, "answer" | "decline" | "cancel") {
         return Err(BridgeError::Invalid("Unsupported question action".into()));
     }
     let db = core.db.lock().unwrap();
+    // Checked again under the lock: the access level can change between the
+    // frame that raised the form and this answer.
+    if actor == "policy" && crate::chat_defaults::effective_access(&db, session_id)? != wire::ChatAccess::Full {
+        return Err(BridgeError::Invalid("Automatic permission grant is no longer authorized".into()));
+    }
     let (payload, adapter_id, is_worker) =
         interaction_payload(&db, session_id, event_id, "question.requested")?;
     let details = payload.get("data").cloned().unwrap_or_else(|| serde_json::json!({}));
+    if actor == "policy" && websearch_consent_allow_label(&details).is_none() {
+        return Err(BridgeError::Invalid("Only OpenCode's web search consent is answered automatically".into()));
+    }
     let request_id = details
         .get("requestId")
         .cloned()
@@ -3772,8 +4159,8 @@ pub fn resolve_question(
         "question",
         action,
         None,
-        "human",
-        None,
+        actor,
+        reason,
         item_id.as_deref(),
     )?;
     let Some(resolving_event) = claim else {
@@ -3861,8 +4248,8 @@ pub fn resolve_question(
             "question",
             action,
             None,
-            "human",
-            None,
+            actor,
+            reason,
             &adapter_id,
             is_worker,
             item_id.as_deref(),
@@ -3878,8 +4265,8 @@ pub fn resolve_question(
         "question",
         action,
         None,
-        "human",
-        None,
+        actor,
+        reason,
         &adapter_id,
         is_worker,
         item_id.as_deref(),
@@ -4643,53 +5030,15 @@ pub fn resolve_slash_command(
 
 // --- completion / verification -------------------------------------------------
 
-fn completion_repository_stamp(
-    db: &Connection,
-    session_id: &str,
-) -> Result<completion::RepositoryStamp, BridgeError> {
-    let state = store::repository_state_for_session(db, session_id)?;
-    let head = state.get("head").and_then(Value::as_str).ok_or_else(|| {
-        BridgeError::Invalid("completion proof requires a Git repository HEAD".into())
-    })?;
-    let dirty = state
-        .get("dirtyHash")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            BridgeError::Invalid(
-                "completion proof requires a deterministic dirty-tree digest".into(),
-            )
-        })?;
-    Ok(completion::RepositoryStamp {
-        head: head.into(),
-        dirty_digest: dirty.into(),
-    })
-}
-
-fn completion_attempt_repository(
+fn completion_attempt_checkout(
     db: &Connection,
     attempt_id: &str,
-) -> Result<(String, completion::RepositoryStamp), BridgeError> {
-    let (session_id, repository_path, stored_head, stored_dirty): (String, String, String, String) = db.query_row(
-        "SELECT session_id,repository_path,repository_head,dirty_digest FROM eval_attempts WHERE id=?1",
+) -> Result<(String, String), BridgeError> {
+    Ok(db.query_row(
+        "SELECT session_id,repository_path FROM eval_attempts WHERE id=?1",
         params![attempt_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    )?;
-    let state = store::repository_state_for_path(Path::new(&repository_path));
-    let head = state
-        .get("head")
-        .and_then(Value::as_str)
-        .unwrap_or(&stored_head);
-    let dirty = state
-        .get("dirtyHash")
-        .and_then(Value::as_str)
-        .unwrap_or(&stored_dirty);
-    Ok((
-        session_id,
-        completion::RepositoryStamp {
-            head: head.into(),
-            dirty_digest: dirty.into(),
-        },
-    ))
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
 }
 
 /// Every capability a verifier can currently rely on: live adapters plus the
@@ -4717,8 +5066,8 @@ pub fn create_completion_plan(
     markdown_projection: Option<String>,
     markdown_committed: bool,
 ) -> Result<completion::CompletionSummary, BridgeError> {
-    let (workspace_id, implementer_family): (String, Option<String>) = {
-        let db = core.db.lock().unwrap();
+    let (workspace_id, implementer_family, path): (String, Option<String>, PathBuf) = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let workspace_id = db.query_row(
             "SELECT workspace_id FROM sessions WHERE id=?1",
             params![session_id],
@@ -4729,8 +5078,12 @@ pub fn create_completion_plan(
             params![session_id],
             |row| row.get(0),
         ).optional()?;
-        (workspace_id, implementer_family)
+        let path = store::repository_path_for_session(&db, session_id)?.ok_or_else(|| {
+            BridgeError::Invalid("completion proof requires a Git checkout".into())
+        })?;
+        (workspace_id, implementer_family, path)
     };
+    let repository = completion::repository_stamp(&path)?;
     let contract = completion::CompletionContract {
         id: Uuid::new_v4().to_string(),
         workspace_id,
@@ -4742,8 +5095,10 @@ pub fn create_completion_plan(
     };
     let available_capabilities = live_available_capabilities(core);
     let change_labels = completion::labels_for_paths(&changed_paths);
-    let db = core.db.lock().unwrap();
-    let repository_path: String = db.query_row("SELECT COALESCE(s.cwd,w.path) FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1", params![session_id], |row| row.get(0))?;
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if store::repository_path_for_session(&db, session_id)?.as_deref() != Some(path.as_path()) {
+        return Err(BridgeError::Invalid("the session checkout changed while measuring it".into()));
+    }
     let plan = completion::plan_with_registered_manifests(
         &db,
         completion::PlanInput {
@@ -4751,18 +5106,17 @@ pub fn create_completion_plan(
             acceptance_criteria,
             changed_paths,
             repository_commands,
-            repository_root: Some(std::path::PathBuf::from(&repository_path)),
+            repository_root: Some(path.clone()),
         },
         &change_labels,
         &available_capabilities,
     )?;
-    let repository = completion_repository_stamp(&db, session_id)?;
     completion::create_flow(
         &db,
         &contract,
         &plan,
         session_id,
-        &repository_path,
+        &path.to_string_lossy(),
         &repository,
         implementer_family.as_deref(),
     )?;
@@ -4778,8 +5132,14 @@ pub fn record_completion_check(
     attempt_id: &str,
     run: &completion::CheckRun,
 ) -> Result<completion::CompletionSummary, BridgeError> {
-    let db = core.db.lock().unwrap();
-    let (session_id, repository) = completion_attempt_repository(&db, attempt_id)?;
+    let (session_id, path) = completion_attempt_checkout(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), attempt_id)?;
+    let repository = completion::repository_stamp(Path::new(&path))?;
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !completion::confirm_attempt_stamp(&db, attempt_id, &path, &repository)? {
+        drop(db);
+        core.events.publish(CoreEvent::StateChanged);
+        return Err(completion::stale_repository());
+    }
     completion::record_check(&db, attempt_id, run)?;
     completion::finalize(&db, attempt_id, &repository)?;
     completion::reconcile_parent_readiness(&db, &session_id)?;
@@ -4796,8 +5156,26 @@ pub fn waive_completion(
     check_ids: &[String],
     reason: &str,
 ) -> Result<completion::CompletionSummary, BridgeError> {
-    let db = core.db.lock().unwrap();
-    let (session_id, repository) = completion_attempt_repository(&db, attempt_id)?;
+    let (session_id, path) = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target = completion_attempt_checkout(&db, attempt_id)?;
+        if completion::waive_gate_error(&db, attempt_id, check_ids, reason, "local_user")? {
+            completion::reconcile_parent_readiness(&db, &target.0)?;
+            let summary = completion::latest_summary(&db, &target.0)?
+                .ok_or_else(|| BridgeError::Invalid("completion summary disappeared".into()))?;
+            drop(db);
+            core.events.publish(CoreEvent::StateChanged);
+            return Ok(summary);
+        }
+        target
+    };
+    let repository = completion::repository_stamp(Path::new(&path))?;
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !completion::confirm_attempt_stamp(&db, attempt_id, &path, &repository)? {
+        drop(db);
+        core.events.publish(CoreEvent::StateChanged);
+        return Err(completion::stale_repository());
+    }
     completion::waive(
         &db,
         attempt_id,
@@ -5330,17 +5708,24 @@ pub fn usage_insights(
     crate::usage_insights::insights(core, params)
 }
 
-/// Screen Time: stores the minutes the person was active in a Bridge window.
+/// Screen Time: stores the minutes the person was active in a Bridge window,
+/// and which chat was open in some of them.
 pub fn usage_record_presence(
     core: &Arc<BridgeCore>,
     params: &wire::RecordPresenceParams,
 ) -> Result<wire::UsageRecordPresenceResult, BridgeError> {
     let now_minute = chrono::Utc::now().timestamp().div_euclid(60);
-    let recorded = crate::screen_time::record_presence(&lock_db(core), &params.minutes, now_minute)?;
+    let recorded = crate::screen_time::record_presence(
+        &lock_db(core),
+        &params.minutes,
+        params.chats.as_deref().unwrap_or_default(),
+        now_minute,
+    )?;
     Ok(wire::UsageRecordPresenceResult { recorded })
 }
 
-/// Screen Time: your time and agent time per local day, plus all-time totals.
+/// Screen Time: your time and agent time per local day, all-time totals, and
+/// the range split by project, pull request, hour and harness.
 /// The first ask also starts counting agent time from before Screen Time
 /// existed, off the core mutex; the result says `counting` until it is done.
 pub fn usage_screen_time(
@@ -5930,6 +6315,14 @@ pub fn archive_chat(
             &format!("Chat archived; reclaimed {freed}"),
         )?;
     }
+    {
+        // An archived chat is done: its pending memory extraction need not
+        // wait out the quiet period.
+        let db = lock_db(core);
+        if let Err(error) = crate::memory_extraction::due_now(&db, session_id, chrono::Utc::now()) {
+            eprintln!("[memory] archive could not hurry extraction for {session_id}: {error}");
+        }
+    }
     core.events.publish(CoreEvent::StateChanged);
     Ok(worktree_registry::ArchiveChatResult {
         archived: true,
@@ -6378,6 +6771,8 @@ pub fn save_harness_config(
     if accounts_may_change {
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
+    // Turning a harness on or off changes what an unpinned memory model is.
+    publish_memory_model_inputs_changed(core);
     Ok(next)
 }
 
@@ -6391,6 +6786,7 @@ pub fn reset_harness_config(
     if crate::provider_accounts::supports_accounts(id) {
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
+    publish_memory_model_inputs_changed(core);
     if id == "opencode" {
         let directory = opencode_directory(None)?;
         let _ = core
@@ -7941,6 +8337,42 @@ mod tests {
         crate::store::state(&core.db.lock().unwrap()).unwrap().sessions.len()
     }
 
+    #[test]
+    fn completion_check_and_waiver_require_a_readable_attempt_checkout() {
+        use super::{completion, create_completion_plan, record_completion_check, waive_completion};
+
+        let fixture = chat_fixture();
+        let path = fixture.chat_worktree.to_str().unwrap();
+        let planned = create_completion_plan(
+            &fixture.core,
+            "chat",
+            vec!["Review the changed behavior".into()],
+            vec!["base.txt".into()],
+            vec![],
+            None,
+            false,
+        )
+        .unwrap();
+        let check = planned.checks.iter().find(|check| check.required).unwrap();
+        let mut run = check.clone();
+        run.status = completion::CheckStatus::Failed;
+        std::fs::remove_dir_all(path).unwrap();
+
+        let recorded = record_completion_check(&fixture.core, &planned.attempt_id, &run);
+        let waived = waive_completion(
+            &fixture.core,
+            &planned.attempt_id,
+            &[check.check_id.clone()],
+            "manual review",
+        );
+        assert!(recorded.is_err(), "{recorded:?}");
+        assert!(waived.is_err(), "{waived:?}");
+        let db = fixture.core.db.lock().unwrap();
+        let summary = completion::latest_summary(&db, "chat").unwrap().unwrap();
+        assert_eq!(summary.checks, planned.checks);
+        assert!(summary.waiver_reason.is_none());
+    }
+
     /// The whole point of not reusing `archive_workspace`: a workspace holds
     /// many chats, so archiving one must leave its siblings — and their
     /// checkout — exactly where they are.
@@ -9150,7 +9582,30 @@ pub fn get_chat_defaults(core: &Arc<BridgeCore>, project_id: Option<&str>) -> Re
 pub fn save_chat_defaults(core: &Arc<BridgeCore>, params: &wire::SaveChatDefaultsParams) -> Result<wire::ChatDefaultsView, BridgeError> {
     let result = crate::chat_defaults::save(&core.db.lock().unwrap(), &core.adapter_registry.descriptors(), params)?;
     core.events.publish(CoreEvent::StateChanged);
+    publish_memory_model_inputs_changed(core);
     Ok(result)
+}
+
+/// The new-chat default and harness settings feed an unpinned memory model,
+/// so an open Memory screen re-reads what memory jobs now run on.
+fn publish_memory_model_inputs_changed(core: &Arc<BridgeCore>) {
+    core.events.publish(CoreEvent::MemoryChanged {
+        scope_key: memory_ledger::account_memory_scope().to_string(),
+    });
+}
+/// Who is signed in to Bridge itself. See `bridge_account`; none of these
+/// returns a token.
+pub fn account_status(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
+    crate::bridge_account::status(core)
+}
+pub fn begin_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::BeginAccountSignIn, BridgeError> {
+    crate::bridge_account::begin_sign_in(core)
+}
+pub fn cancel_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
+    crate::bridge_account::cancel_sign_in(core)
+}
+pub fn sign_out_account(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
+    crate::bridge_account::sign_out(core)
 }
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())

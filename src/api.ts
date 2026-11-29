@@ -3,7 +3,10 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ChatSessionSettings, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
-import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn } from "./protocol/generated/protocol";
+import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
+import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
+import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
 import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
@@ -21,7 +24,7 @@ import { normalizeAgentToken } from "./agentMention";
 import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryExtractionSettings, MemoryInjectionSettings, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
@@ -151,7 +154,7 @@ export const emptyReviewOverview = (): ReviewOverview => ({
   findings: [],
   repositories: [],
 });
-let mockReviewJobSettings: ReviewJobSettings = { defaultHarnesses: [], fallbackHarnesses: [], maxConcurrentReviews: 2, postMode: "draft", maxReviewWorktrees: 8 };
+let mockReviewJobSettings: ReviewJobSettings = { defaultHarnesses: [], fallbackHarnesses: [], maxConcurrentReviews: 2, postMode: "draft", maxReviewWorktrees: 8, handoff: "off" };
 export type BackendMode = "tauri" | "web" | "mock";
 /** Which transport this window is on, for the few surfaces outside api.ts
  *  that behave differently per host (folder pickers, polls, the demo shell). */
@@ -812,10 +815,14 @@ const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_b1e2", "Accent color for the app is orange.", "decision", "superseded", "user_explicit", { confidenceBps: 4200, conflictGroup: "design-direction", createdAt: "2026-08-10T09:00:00Z", validTo: "2026-08-21T09:00:00Z" }),
   memRecord("mem_a5aa", "No loud accents in chrome — orange and purple were rejected for the resting surface.", "constraint", "active", "user_explicit", { confidenceBps: 9000, conflictGroup: "design-direction", supersedes: "mem_b1e2", createdAt: "2026-08-21T09:00:00Z" }),
   memRecord("mem_c1f3", "Uses bun (not npm) for this repo's install, dev, test, and build scripts.", "fact", "active", "model_proposal", { confidenceBps: 7400, rationale: "observed across 6 sessions" }),
+  // An update from reconcile: approving it supersedes mem_c1f3.
+  memRecord("mem_u1c3", "Uses bun for this repo's scripts and pnpm only for the docs site.", "fact", "proposed", "model_proposal", { confidenceBps: 8200, rationale: "[e41] Changed tooling", supersedes: "mem_c1f3" }),
   memRecord("mem_p1a8", "Read-only workers need an injected GH_TOKEN — the sandbox blocks the keychain.", "fact", "proposed", "model_proposal", { confidenceBps: 7100, rationale: "run 8821 · seen in 3 sessions" }),
   memRecord("mem_p2b5", "Prefers vitest -t filters over whole-file runs while triaging.", "preference", "proposed", "model_proposal", { confidenceBps: 6200, rationale: "run 8813" }),
   memRecord("mem_p3c7", "Check the upstream tracker before deep-diving a security-hunt candidate.", "constraint", "proposed", "agent_proposal", { rationale: "The person said to keep this for every future hunt." }),
   memRecord("mem_d1c9", "Sprint-scoped: land the onboarding picker before Friday.", "constraint", "deleted", "model_proposal", { confidenceBps: 3000, createdAt: "2026-08-05T09:00:00Z", validTo: "2026-08-18T09:00:00Z" }),
+  memRecord("mem_r1e4", "Keeps the staging database on Postgres 15 until the upgrade lands.", "fact", "expired", "model_proposal", { confidenceBps: 7800, rationale: "retired after 90 days unused", createdAt: "2026-05-02T09:00:00Z", validTo: "2026-08-20T09:00:00Z" }),
+  memRecord("mem_r2b8", "Reviews land on Tuesdays and Thursdays.", "decision", "expired", "model_proposal", { confidenceBps: 8100, createdAt: "2026-04-14T09:00:00Z", validTo: "2026-08-12T09:00:00Z" }),
   // A long review queue, so mock mode shows the paged Review tab the way a
   // real account with months of extraction does.
   ...Array.from({ length: 135 }, (_, index) => memRecord(
@@ -844,14 +851,91 @@ function buildMockAudit(ids: string[]): PacketInjection[] {
 const mockPacketAudit = buildMockAudit(RECALL_ELIGIBLE);
 const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const mockActivityLog: MemoryActivityEntry[] = [
-  { source: "extraction", status: "completed", applied: 2, refused: 0, at: daysAgo(0.1) },
-  { source: "consolidation", status: "completed", applied: 3, refused: 1, detail: "merged two worktree notes", at: daysAgo(1) },
+  { source: "extraction", status: "completed", applied: 2, refused: 0, known: 3, at: daysAgo(0.1) },
+  { source: "extraction", status: "cancelled", applied: 0, refused: 0, detail: "nothing_new", at: daysAgo(0.5) },
+  { source: "consolidation", status: "completed", applied: 4, refused: 1, detail: "applied 4 refused 1 invalid 0 kept 9 deferred 0", at: daysAgo(0.3), runId: "dream-mock", spendMicrousd: 41_000, dream: { merged: 1, corrected: 0, expired: 1, grouped: 0, retired: 0, approved: 1, rejected: 1, kept: 9, undone: 0 } },
   { source: "extraction", status: "failed", applied: 0, refused: 0, detail: "the harness ended before answering", at: daysAgo(3) },
   { source: "extraction", status: "completed", applied: 1, refused: 0, at: daysAgo(6) },
 ];
 let mockMemoryInsights: MemoryInsightsResult = { status: "empty" };
-let mockExtractionSettings: MemoryExtractionSettings = { scopeKey: "account:local", mode: "propose" };
+/** A night's report for mock mode: a merge, an expiry, an approval and a rejection. */
+const mockDreamRecord = (id: string, body: string, status: string, extra: { kind?: string; pin?: boolean; expiresAt?: string } = {}) =>
+  ({ id, body, status, kind: extra.kind ?? "preference", pin: extra.pin ?? false, ...(extra.expiresAt ? { expiresAt: extra.expiresAt } : {}) });
+const mockDreams: Record<string, MemoryDreamReport> = {
+  "dream-mock": {
+    runId: "dream-mock",
+    trigger: "nightly",
+    status: "completed",
+    at: daysAgo(0.3),
+    spendMicrousd: 41_000,
+    kept: 9,
+    refused: 1,
+    deferred: 0,
+    operations: [
+      { index: 0, operation: "merge", before: [mockDreamRecord("d1", "Works as an independent researcher", "active", { kind: "fact" }), mockDreamRecord("d2", "Is an independent researcher who sets their own hours", "active", { kind: "fact" })], after: [mockDreamRecord("d1", "Works as an independent researcher", "superseded", { kind: "fact" }), mockDreamRecord("d2", "Is an independent researcher who sets their own hours", "superseded", { kind: "fact" }), mockDreamRecord("d3", "Works as an independent researcher who sets their own hours", "active", { kind: "fact" })] },
+      { index: 1, operation: "expire", before: [mockDreamRecord("d4", "Demo for the Acme team on Friday", "active", { kind: "fact" })], after: [mockDreamRecord("d4", "Demo for the Acme team on Friday", "active", { kind: "fact", expiresAt: daysAgo(-1) })] },
+      { index: 2, operation: "approve", before: [mockDreamRecord("d5", "Writes commit messages in English", "proposed")], after: [mockDreamRecord("d5", "Writes commit messages in English", "active")] },
+      { index: 3, operation: "reject", reason: "A status update, not a lasting fact", before: [mockDreamRecord("d6", "Is rebasing branches all afternoon", "proposed", { kind: "fact" })], after: [mockDreamRecord("d6", "Is rebasing branches all afternoon", "rejected", { kind: "fact" })] },
+    ],
+  },
+};
+let mockConsolidationMode = "propose";
+let mockDreamHour = 3;
+/** Mark changes undone in mock mode and keep the Activity tally in step. */
+function mockUndo(runId: string, indexes: number[]): MemoryDreamUndoResult {
+  const report = mockDreams[runId];
+  if (!report) throw new Error(`No dream has the id '${runId}'.`);
+  const at = new Date().toISOString();
+  for (const index of indexes) {
+    const operation = report.operations[index];
+    if (!operation) throw new Error(`This dream has no change ${index}.`);
+    if (operation.undoneAt) throw new Error("This change is already undone.");
+    operation.undoneAt = at;
+  }
+  const entry = mockActivityLog.find(item => item.runId === runId);
+  if (entry?.dream) entry.dream = { ...entry.dream, undone: report.operations.filter(operation => operation.undoneAt).length };
+  emitMemoryChanged("account:local");
+  return { report: structuredClone(report), skipped: [] };
+}
+let mockExtractionSettings: MemoryExtractionSettings = {
+  scopeKey: "account:local",
+  mode: "propose",
+  lastRun: { status: "completed", proposalCount: 2, knownCount: 3, observedTokens: 4180, spendMicrousd: 2100, updatedAt: daysAgo(0.1) },
+};
+/** Like the ledger: approving an update supersedes the memory it replaces. */
+function mockSupersedeTarget(record: MemoryRecord) {
+  const target = record.supersedes ? mockMemoryRecords.find(item => item.id === record.supersedes && item.status === "active") : undefined;
+  if (target) target.status = "superseded";
+}
+let mockMemoryModelPin: MemoryModelChoice | undefined;
+/** Like the host: the pin, then the new-chat default, then the standard
+ * choice, skipping any harness that cannot run a tool-free turn. */
+function mockMemoryModel(): MemoryModelSettings {
+  const skipped: SkippedMemoryModel[] = [];
+  const consider = (harness: string, model: string | null | undefined, source: MemoryModelSource) => {
+    if (harness === "claude") return { harness, ...(model ? { model } : {}), source };
+    skipped.push({ harness, ...(model ? { model } : {}), source, reason: `\`${harness}\` cannot enforce a tool-free turn` });
+    return undefined;
+  };
+  const chat = mockDefaultsView(mockState).application.defaults.model;
+  const resolved = (mockMemoryModelPin && consider(mockMemoryModelPin.harness, mockMemoryModelPin.model, "user"))
+    ?? (chat ? consider(chat.harness, chat.model, "chat_default") : undefined)
+    ?? consider("claude", "sonnet", "standard");
+  return { ...(mockMemoryModelPin ? { pinned: { ...mockMemoryModelPin } } : {}), ...(resolved ? { resolved } : {}), skipped };
+}
 const mockMemoryMaxRecords = 200;
+let mockRetention: { proposalTtlDays: number; retireUnusedAfterDays: number | null } = { proposalTtlDays: 7, retireUnusedAfterDays: 90 };
+function mockRetentionSettings(): MemoryRetentionSettings {
+  return {
+    scopeKey: "account:local",
+    proposalTtlDays: mockRetention.proposalTtlDays,
+    ...(mockRetention.retireUnusedAfterDays ? { retireUnusedAfterDays: mockRetention.retireUnusedAfterDays } : {}),
+    maxProposals: 200,
+    maxActive: mockMemoryMaxRecords,
+    heldActive: mockMemoryRecords.filter(item => item.status === "active").length,
+    heldProposals: mockMemoryRecords.filter(item => item.status === "proposed").length,
+  };
+}
 let mockMemoryInjection = true;
 const mockForests: Record<string, SessionForestSnapshot> = {
   "session-2": mockDeckForest(now),
@@ -1035,6 +1119,39 @@ function mockScreenTime(params: ScreenTimeParams): UsageScreenTimeResult {
   if (today) today.humanSeconds += mockPresenceMinutes.size * 60;
   const humanSeconds = days.reduce((sum, day) => sum + day.humanSeconds, 0);
   const agentSeconds = days.reduce((sum, day) => sum + day.agentSeconds, 0);
+  // Split the range across projects and harnesses by fixed shares, rounded
+  // to whole minutes, the remainder on the first.
+  const split = (total: number, shares: number[]) => {
+    const parts = shares.map(share => Math.floor((total / 60) * share) * 60);
+    parts[0] += total - parts.reduce((sum, part) => sum + part, 0);
+    return parts;
+  };
+  const scale = days.length / 7;
+  const projectNames: [string | null, string][] = [["demo-project", "Bridge"], ["mock-atlas", "atlas-api"], ["mock-site", "marketing-site"], ["mock-cli", "deploy-cli"], ["mock-notes", "field-notes"], ["mock-infra", "infra"], ["mock-docs", "docs"], [null, "No project"]];
+  const yours = split(Math.round(humanSeconds * 0.86), [0.52, 0.2, 0.1, 0.07, 0.05, 0.03, 0.02, 0.01]);
+  const theirs = split(agentSeconds, [0.48, 0.24, 0.1, 0.07, 0.04, 0.03, 0.02, 0.02]);
+  const pullCounts = [9, 5, 3, 2, 1, 0, 1, 0].map(count => Math.round(count * scale));
+  const projects = projectNames.map(([projectId, name], index) => ({
+    projectId, name, humanSeconds: yours[index], agentSeconds: theirs[index],
+    chats: Math.max(1, Math.round([14, 8, 5, 4, 3, 2, 2, 3][index] * scale)), pullRequests: pullCounts[index],
+  }));
+  const harnessSeconds = split(agentSeconds, [0.58, 0.3, 0.1, 0.02]);
+  const harnesses = ["claude", "codex", "opencode", "cursor"].map((harness, index) => ({ harness, agentSeconds: harnessSeconds[index], chats: Math.max(1, Math.round([22, 12, 5, 1][index] * scale)) }));
+  const hourWeights = Array.from({ length: 24 }, (_, hour) => hour < 8 ? 0.02 : Math.exp(-((hour - 14.5) ** 2) / 14));
+  const weightTotal = hourWeights.reduce((sum, weight) => sum + weight, 0);
+  const agentWeights = hourWeights.map((weight, hour) => weight + (hour < 8 ? 0.15 : 0.1));
+  const agentWeightTotal = agentWeights.reduce((sum, weight) => sum + weight, 0);
+  const hours = hourWeights.map((weight, hour) => ({
+    hour,
+    humanSeconds: Math.round((humanSeconds * weight) / weightTotal / 60) * 60,
+    agentSeconds: Math.round((agentSeconds * agentWeights[hour]) / agentWeightTotal / 60) * 60,
+  }));
+  const repos = [["you/bridge", 0], ["you/atlas-api", 1], ["you/marketing-site", 2], ["you/deploy-cli", 3], ["you/field-notes", 4], ["you/docs", 6]] as const;
+  const opened = pullCounts.reduce((sum, count) => sum + count, 0);
+  const merged = Math.round(opened * 0.75);
+  const open = Math.max(0, opened - merged - 1);
+  const titles = ["fix(usage): count chats once per range", "feat(api): page the audit log", "docs: explain local-only Screen Time", "fix(cli): keep the deploy lock on retry", "feat(site): pricing table for teams", "chore: bump the pinned toolchain"];
+  const states = ["open", "merged", "merged", "closed", "merged", "merged"] as const;
   return {
     sinceDay: params.sinceDay,
     untilDay: params.untilDay,
@@ -1042,6 +1159,18 @@ function mockScreenTime(params: ScreenTimeParams): UsageScreenTimeResult {
     days,
     allTime: { humanSeconds: humanSeconds + 212 * 3_600, agentSeconds: agentSeconds + 731 * 3_600, humanSinceDay: shift(params.untilDay, -79), agentSinceDay: shift(params.untilDay, -140) },
     agentHistory: "complete",
+    projects,
+    pullRequests: {
+      opened, merged, open, closed: opened - merged - open,
+      repos: repos.map(([repo, index]) => ({ repo, opened: pullCounts[index], merged: Math.round(pullCounts[index] * 0.75) })).filter(repo => repo.opened > 0),
+      recent: titles.map((title, index) => {
+        const repo = repos[Math.min(index, repos.length - 1)][0];
+        const number = 1_204 - index * 7;
+        return { repo, number, title, url: `https://github.com/${repo}/pull/${number}`, state: states[index], openedDay: shift(params.untilDay, -Math.floor(index / 2)) };
+      }),
+    },
+    hours,
+    harnesses,
   };
 }
 
@@ -2030,6 +2159,18 @@ function mockImportSources(): ImportSourcesDetection {
 }
 
 export const bridgeApi = {
+  /** Who is signed in to Bridge itself. No method here carries a token: the
+   *  host keeps the session, and the webview only learns who it belongs to. */
+  accountStatus: async (): Promise<AccountStatus> => hasBackend() ? call("account/account_status") : mockAccountStatus(),
+  /** Starts a sign-in and answers the page to open in the system browser. */
+  beginAccountSignIn: async (): Promise<BeginAccountSignIn> => hasBackend() ? call("account/begin_account_sign_in") : mockBeginAccountSignIn(),
+  cancelAccountSignIn: async (): Promise<AccountStatus> => hasBackend() ? call("account/cancel_account_sign_in") : mockCancelAccountSignIn(),
+  signOutAccount: async (): Promise<AccountStatus> => hasBackend() ? call("account/sign_out_account") : mockSignOutAccount(),
+  /** Refetch hint: read `accountStatus` again. Carries nothing. */
+  onAccountChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("account/changed", () => handler());
+    return onMockAccountChanged(handler);
+  },
   /** The app preferences record (theme, skin, transcript display). The core
    *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
@@ -2051,7 +2192,8 @@ export const bridgeApi = {
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),
   saveChatDefaults: async (params: SaveChatDefaultsParams): Promise<ChatDefaultsView> => {
     if (hasBackend()) return call("config/save_chat_defaults", params);
-    const result = mockSaveDefaults(mockState,params); emitState(); return result;
+    // Like the host: an unpinned memory model follows the new-chat model.
+    const result = mockSaveDefaults(mockState,params); emitState(); emitMemoryChanged("account:local"); return result;
   },
   resolveChatSettings: async (params: ResolveChatSettingsParams): Promise<ResolvedChatSettings> => hasBackend() ? call("sessions/resolve_chat_settings", params) : Promise.resolve(mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params)),
   createConfiguredChat: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatResult> => {
@@ -2251,6 +2393,12 @@ export const bridgeApi = {
     hasBackend()
       ? call("reviews/review_overview", { days: days ?? null, repository: repository ?? null })
       : Promise.resolve(emptyReviewOverview()),
+  /** What a review's passes did: Bridge's request, the reviewer's messages,
+   *  each tool and command. The preview has no reviewer, so it has none. */
+  reviewActivity: (jobId: string): Promise<ReviewActivityList> =>
+    hasBackend() ? call("reviews/review_activity", { jobId }) : Promise.resolve({ entries: [] }),
+  onReviewActivity: (handler: (payload: { jobId: string; entry: ReviewActivityEntry }) => void): Promise<UnlistenFn> =>
+    hasBackend() ? subscribe<{ jobId: string; entry: ReviewActivityEntry }>("reviews/activity", handler) : Promise.resolve(() => {}),
   getReview: (jobId: string): Promise<ReviewJobDetail> =>
     hasBackend() ? call("reviews/get_review", { jobId }) : Promise.reject(new Error(`No review job ${jobId}`)),
   cancelReview: (jobId: string): Promise<ReviewJobResult> =>
@@ -2727,14 +2875,14 @@ export const bridgeApi = {
   // comes back at once when `refresh` is false.
   usageInsights: (params: InsightsParams): Promise<UsageInsightsResult> =>
     hasBackend() ? call("usage/insights", params) : new Promise(resolve => setTimeout(() => resolve(mockUsageInsights(params)), params.refresh ? 900 : 0)),
-  /** Screen Time: the minutes you were active in this window. Recording one twice stores it once. */
+  /** Screen Time: the minutes you were active in this window, and which chat was open in them. Recording one twice stores it once. */
   recordPresence: (params: RecordPresenceParams): Promise<UsageRecordPresenceResult> => {
     if (hasBackend()) return call("usage/record_presence", params);
     const before = mockPresenceMinutes.size;
     for (const minute of params.minutes) mockPresenceMinutes.add(minute);
     return Promise.resolve({ recorded: mockPresenceMinutes.size - before });
   },
-  /** Screen Time: your time and agent time per local day, and the all-time totals. */
+  /** Screen Time: your time and agent time per local day, the all-time totals, and the range by project, pull request, hour and harness. */
   screenTime: (params: ScreenTimeParams): Promise<UsageScreenTimeResult> =>
     hasBackend() ? call("usage/screen_time", params) : Promise.resolve(mockScreenTime(params)),
   listUsagePriceOverrides: (): Promise<UsagePriceOverride[]> =>
@@ -3728,7 +3876,7 @@ export const bridgeApi = {
     const trimmed = scopeKey.trim();
     if (!trimmed) throw new Error("Memory scope is required; it cannot be empty or NULL");
     const wanted = status ?? "active";
-    if (wanted !== "active" && wanted !== "proposed") throw new Error(`Memory list can show active or proposed records, not '${wanted}'.`);
+    if (wanted !== "active" && wanted !== "proposed" && wanted !== "expired") throw new Error(`Memory list can show active, proposed or expired records, not '${wanted}'.`);
     const limit = page.limit ?? MEMORY_PAGE_SIZE;
     if (limit < 1 || limit > MEMORY_PAGE_SIZE) throw new Error(`A memory page holds 1 to ${MEMORY_PAGE_SIZE} records.`);
     // Core's order and keyset: newest change first, ties by id, and a cursor
@@ -3766,6 +3914,7 @@ export const bridgeApi = {
       if (!record) { result.refused.push({ id, reason: "This memory record does not exist." }); continue; }
       if (record.status !== "proposed") { result.refused.push({ id, reason: `This record is already ${record.status}, not waiting for review.` }); continue; }
       record.status = approving ? "active" : "rejected";
+      if (approving) mockSupersedeTarget(record);
       record.updatedAt = now;
       if (approving) result.approved.push(id); else result.rejected.push(id);
     }
@@ -3805,6 +3954,7 @@ export const bridgeApi = {
     if (!record) throw new Error("Only a proposed memory record can be approved.");
     record.status = "active";
     record.updatedAt = new Date().toISOString();
+    mockSupersedeTarget(record);
     emitMemoryChanged(record.scopeKey);
     return structuredClone(record);
   },
@@ -3819,27 +3969,90 @@ export const bridgeApi = {
   },
   getConsolidationSettings: async (): Promise<MemoryConsolidationSettings> => {
     if (hasBackend()) return call("memory/get_consolidation_settings");
-    const heldRecords = mockMemoryRecords.filter(item => item.status === "active" || item.status === "proposed").length;
-    return { scopeKey: "account:local", mode: "off", maxRecords: mockMemoryMaxRecords, heldRecords, allowRemoval: false, debounceSeconds: 600 };
+    const heldRecords = mockMemoryRecords.filter(item => item.status === "active").length;
+    return { scopeKey: "account:local", mode: mockConsolidationMode, maxRecords: mockMemoryMaxRecords, heldRecords, allowRemoval: false, debounceSeconds: 600, dreamHour: mockDreamHour };
+  },
+  /** Nightly cleanup on (`propose`) or `off`, and the local hour it dreams at. */
+  updateConsolidationSettings: async (mode: string, dreamHour?: number): Promise<MemoryConsolidationSettings> => {
+    if (hasBackend()) return call("memory/update_consolidation_settings", { mode, ...(dreamHour === undefined ? {} : { dreamHour }) });
+    if (mode !== "off" && mode !== "propose") throw new Error(`Unknown consolidation mode '${mode}'. Use off or propose.`);
+    if (dreamHour !== undefined && (dreamHour < 0 || dreamHour > 23)) throw new Error(`The dream hour is a local hour from 0 to 23, not ${dreamHour}.`);
+    mockConsolidationMode = mode;
+    if (dreamHour !== undefined) mockDreamHour = dreamHour;
+    emitMemoryChanged("account:local");
+    return bridgeApi.getConsolidationSettings();
+  },
+  /** "Dream now": the host runs it on its next maintenance tick. */
+  startDream: async (): Promise<MemoryDreamStarted> => {
+    if (hasBackend()) return call("memory/start_dream");
+    return { runId: "dream-mock", alreadyOpen: false };
+  },
+  getDreamReport: async (runId: string): Promise<MemoryDreamReport> => {
+    if (hasBackend()) return call("memory/get_dream_report", { runId });
+    const report = mockDreams[runId];
+    if (!report) throw new Error(`No dream has the id '${runId}'.`);
+    return structuredClone(report);
+  },
+  undoDreamOperation: async (runId: string, opIndex: number): Promise<MemoryDreamUndoResult> => {
+    if (hasBackend()) return call("memory/undo_dream_operation", { runId, opIndex });
+    return mockUndo(runId, [opIndex]);
+  },
+  undoDream: async (runId: string): Promise<MemoryDreamUndoResult> => {
+    if (hasBackend()) return call("memory/undo_dream", { runId });
+    const open = (mockDreams[runId]?.operations ?? []).filter(operation => !operation.undoneAt).map(operation => operation.index);
+    return mockUndo(runId, open);
+  },
+  /** How memory cleans itself up: proposal expiry, retiring unused memories, the queue's own cap. */
+  getRetentionSettings: async (): Promise<MemoryRetentionSettings> => {
+    if (hasBackend()) return call("memory/get_retention_settings");
+    return mockRetentionSettings();
+  },
+  setRetentionSettings: async (proposalTtlDays: number, retireUnusedAfterDays: number | null): Promise<MemoryRetentionSettings> => {
+    if (hasBackend()) return call("memory/set_retention_settings", { proposalTtlDays, ...(retireUnusedAfterDays ? { retireUnusedAfterDays } : {}) });
+    if (![3, 7, 14, 30].includes(proposalTtlDays)) throw new Error(`Proposals can wait 3, 7, 14 or 30 days for review, not ${proposalTtlDays}.`);
+    if (retireUnusedAfterDays !== null && ![30, 90, 180].includes(retireUnusedAfterDays)) throw new Error(`Unused memories can retire after 30, 90 or 180 days, or never; not ${retireUnusedAfterDays}.`);
+    mockRetention = { proposalTtlDays, retireUnusedAfterDays };
+    emitMemoryChanged("account:local");
+    return mockRetentionSettings();
+  },
+  /** A retired or expired memory comes back as a new active record that supersedes it. */
+  restoreMemoryRecord: async (recordId: string): Promise<MemoryRecord> => {
+    if (hasBackend()) return call("memory/restore_memory_record", { recordId });
+    const old = mockMemoryRecords.find(item => item.id === recordId && item.status === "expired");
+    if (!old) throw new Error("Only a retired or expired memory can be restored.");
+    const now = new Date().toISOString();
+    const record: MemoryRecord = { ...structuredClone(old), id: crypto.randomUUID(), status: "active", supersedes: old.id, validFrom: now, validTo: undefined, createdAt: now, updatedAt: now };
+    old.status = "superseded";
+    mockMemoryRecords.unshift(record);
+    emitMemoryChanged(record.scopeKey);
+    return structuredClone(record);
   },
   getExtractionSettings: async (): Promise<MemoryExtractionSettings> => {
     if (hasBackend()) return call("memory/get_extraction_settings");
     return structuredClone(mockExtractionSettings);
   },
-  updateExtractionSettings: async (mode: string, harness?: string | null, model?: string | null): Promise<MemoryExtractionSettings> => {
-    if (hasBackend()) {
-      return call("memory/update_extraction_settings", {
-        mode,
-        ...(harness ? { harness } : {}),
-        ...(model ? { model } : {}),
-      });
-    }
+  /** What an extraction runs on is the memory model (`setMemoryModel`). */
+  updateExtractionSettings: async (mode: string): Promise<MemoryExtractionSettings> => {
+    if (hasBackend()) return call("memory/update_extraction_settings", { mode });
     if (mode !== "remember" && mode !== "propose" && mode !== "auto_apply") {
       throw new Error(`Unknown extraction mode '${mode}'. Use remember, propose, or auto_apply.`);
     }
-    if (Boolean(harness) !== Boolean(model)) throw new Error("Pin both a helper and a model, or neither to run on each chat's own model.");
-    mockExtractionSettings = { ...mockExtractionSettings, mode, harness: harness ?? undefined, model: model ?? undefined };
+    mockExtractionSettings = { ...mockExtractionSettings, mode };
     return structuredClone(mockExtractionSettings);
+  },
+  /** The one harness and model extraction, nightly cleanup and automatic approval run on. */
+  getMemoryModel: async (): Promise<MemoryModelSettings> => {
+    if (hasBackend()) return call("memory/get_memory_model");
+    return mockMemoryModel();
+  },
+  /** Both pin the memory model; neither clears the pin, so the new-chat model is used. */
+  setMemoryModel: async (harness?: string | null, model?: string | null): Promise<MemoryModelSettings> => {
+    if (hasBackend()) return call("memory/set_memory_model", { ...(harness ? { harness } : {}), ...(model ? { model } : {}) });
+    if (Boolean(harness) !== Boolean(model)) throw new Error("Pin both a harness and a model, or neither to use your new-chat model.");
+    if (harness && harness !== "claude") throw new Error(`${harness} cannot run memory jobs, which must be tool-free.`);
+    mockMemoryModelPin = harness && model ? { harness, model } : undefined;
+    emitMemoryChanged("account:local");
+    return mockMemoryModel();
   },
   getMemoryInjection: async (): Promise<MemoryInjectionSettings> => {
     if (hasBackend()) return call("memory/get_memory_injection");
@@ -3896,6 +4109,33 @@ export const bridgeApi = {
   },
   // Without `refresh` this reads the stored report; running the model is always
   // an explicit action, because it sends memory text to the harness.
+  /** Taste rules in one status across every repository. The preview has
+   *  no reviews to learn from, so it has none. */
+  listTasteRules: (status?: "active" | "proposed" | "paused" | "rejected" | "expired"): Promise<ListTasteRulesResult> =>
+    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: [] }),
+  /** The review decisions behind one taste rule, oldest first. */
+  getTasteEvidence: (recordId: string): Promise<TasteEvidence> =>
+    hasBackend() ? call("taste/get_taste_evidence", { recordId }) : Promise.resolve({ signals: [], swept: 0 }),
+  /** Pause, resume or pin a taste rule. */
+  setTasteRuleState: (recordId: string, change: { state?: "active" | "paused"; pinned?: boolean }): Promise<MemoryRecord> =>
+    hasBackend()
+      ? call("taste/set_taste_rule_state", { recordId, state: change.state ?? null, pinned: change.pinned ?? null })
+      : Promise.reject(new Error("Taste rules need the desktop app.")),
+  /** What writing a repository's rules into AGENTS.md, CLAUDE.md and
+   *  .cursor/BUGBOT.md would change (`write: false`), or write them. */
+  exportTasteRules: (params: ExportTasteRulesParams): Promise<ExportTasteRulesResult> =>
+    hasBackend() ? call("taste/export_taste_rules", params) : Promise.reject(new Error("Taste rules need the desktop app.")),
+  /** What reading those files back would change (`apply: false`), or apply it. */
+  importTasteRules: (params: ImportTasteRulesParams): Promise<ImportTasteRulesResult> =>
+    hasBackend() ? call("taste/import_taste_rules", params) : Promise.reject(new Error("Taste rules need the desktop app.")),
+  /** Tool requests you keep answering the same way. Suggestions only. */
+  listPermissionSuggestions: (): Promise<PermissionSuggestionList> =>
+    hasBackend() ? call("taste/list_permission_suggestions") : Promise.resolve({ suggestions: [] }),
+  dismissPermissionSuggestion: (key: string): Promise<PermissionSuggestionList> =>
+    hasBackend() ? call("taste/dismiss_permission_suggestion", { key }) : Promise.resolve({ suggestions: [] }),
+  /** A rule the person writes, active at once. */
+  addTasteRule: (params: AddTasteRuleParams): Promise<MemoryRecord> =>
+    hasBackend() ? call("taste/add_taste_rule", params) : Promise.reject(new Error("Taste rules need the desktop app.")),
   memoryInsights: (refresh: boolean): Promise<MemoryInsightsResult> => {
     if (hasBackend()) return call("memory/get_insights", { refresh });
     return new Promise(resolve => setTimeout(() => {

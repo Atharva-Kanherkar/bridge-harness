@@ -1062,6 +1062,7 @@ pub(crate) fn run_usage(db: &Connection, run_id: &str, session_id: Option<&str>)
     }
     let mut rows = 0_i64;
     let mut priced = 0_i64;
+    let mut missing_usage = false;
     let mut total = RunUsage::default();
     for session in &sessions {
         let (count, count_priced, tokens, output, known): (i64, i64, Option<i64>, i64, i64) = db.query_row(
@@ -1071,6 +1072,7 @@ pub(crate) fn run_usage(db: &Connection, run_id: &str, session_id: Option<&str>)
             params![session],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )?;
+        missing_usage |= count == 0;
         rows += count;
         priced += count_priced;
         if let Some(tokens) = tokens {
@@ -1079,7 +1081,10 @@ pub(crate) fn run_usage(db: &Connection, run_id: &str, session_id: Option<&str>)
         total.output_tokens += output;
         total.known_cost_microusd += known;
     }
-    total.cost_microusd = (rows > 0 && rows == priced).then_some(total.known_cost_microusd);
+    if missing_usage {
+        total.tokens = None;
+    }
+    total.cost_microusd = (!missing_usage && rows > 0 && rows == priced).then_some(total.known_cost_microusd);
     Ok(total)
 }
 
@@ -1927,6 +1932,9 @@ mod tests {
         step_session(&core, &run, &definition, 1, "step-2");
         let db = core.db.lock().unwrap();
         ledger(&db, "step-1", 10, 5, Some(100));
+        let partial = run_usage(&db, &run.run.id, Some("step-2")).unwrap();
+        assert_eq!((partial.tokens, partial.cost_microusd), (None, None), "a started step with no usage must not count as free");
+        assert_eq!((partial.output_tokens, partial.known_cost_microusd), (5, 100), "known spend remains a budget lower bound");
         ledger(&db, "step-2", 20, 7, Some(300));
         let usage = run_usage(&db, &run.run.id, Some("step-2")).unwrap();
         assert_eq!((usage.tokens, usage.output_tokens, usage.cost_microusd), (Some(42), 12, Some(400)));

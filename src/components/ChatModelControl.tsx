@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { Skeleton, SkeletonRows, pendingClass } from "@/components/ui/skeleton";
+import { Skeleton, SkeletonRows } from "@/components/ui/skeleton";
 import { Check, ChevronDown, RefreshCw, Search, Star } from "lucide-react";
 import type { AdapterDescriptor, Harness, ModelOption } from "../types";
 import { harnessLabel } from "../utils";
@@ -10,6 +10,12 @@ import { effortIndex, effortLevelsFrom, effortMeaning } from "./effort/effortLev
 import { EffortControl } from "./effort/EffortControl";
 import { SpeedControl } from "./effort/SpeedControl";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { RowButton } from "@/components/ui/row";
+import { Tip } from "@/components/ui/tooltip";
+import { useLatest } from "../useLatest";
+import { useResetOnChange } from "../useResetOnChange";
 
 // Vendor noise at the tail of a catalog label. OpenCode Zen's free tier
 // suffixes "(Unlimited)": it names the plan, not the model. Cursor reports a
@@ -91,9 +97,12 @@ export type ChatModelControlProps = {
 
 const NO_ACCOUNTS: readonly AccountChoice[] = [];
 
-/** The popover's tallest and shortest useful heights, in CSS pixels. */
+/** The popover's tallest and shortest useful heights, in CSS pixels. The
+ *  shortest is what search, the harness rail, a few rows of the list, the
+ *  Thinking row and the footer need together: below it the picker flips to
+ *  the roomier side if there is one, and otherwise scrolls as a whole. */
 const MAX_POPOVER_HEIGHT = 520;
-const MIN_POPOVER_HEIGHT = 240;
+const MIN_POPOVER_HEIGHT = 400;
 const VIEWPORT_MARGIN = 12;
 /** How long an unresolved model stays silent before the pill admits it is
  *  loading. Short enough to explain a slow read, long enough that a local one
@@ -127,10 +136,13 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // since the host is busy with something else now.
   const [inFlight, setInFlight] = useState(false);
   const wasDisabled = useRef(!!disabled);
+  // The host's busy edge drives a small state machine that also hands a queued
+  // effort to the host, so the transition and that call stay in one effect.
   useEffect(() => {
     const was = wasDisabled.current;
     wasDisabled.current = !!disabled;
     if (disabled && !was) {
+      // oxlint-disable-next-line react/set-state-in-effect -- the busy edge is seen only after commit, beside the onEffortChange it may send
       if (!inFlight) { setOpen(false); setPending(null); setQueued(null); }
       return;
     }
@@ -159,13 +171,18 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // change without ever going busy (the Welcome draft) has nothing of ours
   // outstanding any more; one still busy is confirming early, and stays in
   // flight until it settles.
+  // These run after the busy-edge effect above, in the same pass, so a queued
+  // effort is handed over before the optimistic state is dropped. Moving them
+  // into render would clear it first and the effort would never be sent.
   useEffect(() => {
     if (!pending || pending.harness !== harness || pending.model !== model || pending.account !== currentAccount) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- ordered after the busy-edge effect on purpose
     setPending(null);
     if (!disabled) setInFlight(false);
   }, [harness, model, currentAccount, pending, disabled]);
   useEffect(() => {
     if (!queued?.sent || effort !== queued.value) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- ordered after the busy-edge effect on purpose
     setQueued(null);
     if (!disabled) setInFlight(false);
   }, [effort, queued, disabled]);
@@ -173,6 +190,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // mid-request keeps it: the pick already went to the host, and a level chosen
   // meanwhile still goes out when the switch settles.
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- ordered after the busy-edge effect on purpose
     if (!open && !disabled) { setPending(null); setQueued(null); }
   }, [open, disabled]);
   // Fit the popover to the window. The composer sits near the bottom of the
@@ -181,8 +199,9 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // the requested side is too short and the other has more.
   const wrapper = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState<{ side: "up" | "down"; maxHeight: number } | null>(null);
+  useResetOnChange([open], () => { if (!open) setFit(null); });
   useLayoutEffect(() => {
-    if (!open) { setFit(null); return; }
+    if (!open) return;
     const anchor = wrapper.current;
     if (!anchor) return;
     const measure = () => {
@@ -223,8 +242,11 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     };
   }, [open, placement]);
   const side = fit?.side ?? placement;
-  // Too short for the preferred minimum: the whole popover scrolls instead of
-  // crushing the list under its header.
+  // Too short for the preferred minimum. The list keeps its floor either way
+  // (it used to be the only part allowed to shrink, so a short window crushed
+  // it to a sliver under the Thinking row); here the switch caption also
+  // gives up its line, and whatever still does not fit scrolls with the
+  // popover as a whole.
   const tight = !!fit && fit.maxHeight < MIN_POPOVER_HEIGHT;
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -245,8 +267,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // closes itself on Escape — without this, dismissing the picker tore down
   // the whole aside). A menu the footer portalled out (access mode) closes
   // itself first.
-  const closeRef = useRef(closePicker);
-  closeRef.current = closePicker;
+  const closeRef = useLatest(closePicker);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -259,7 +280,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open]);
+  }, [open, closeRef]);
   // The backend descriptor is the authority. A provider is a chat runtime when
   // it advertises messages or a model catalog; adding a new adapter must not
   // require another frontend provider-name allowlist.
@@ -334,8 +355,9 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // short grace period so a fast local read never flashes a spinner.
   const awaitingModel = !!loading && !currentModel && !known;
   const [showAwaiting, setShowAwaiting] = useState(false);
+  useResetOnChange([awaitingModel], () => { if (!awaitingModel) setShowAwaiting(false); });
   useEffect(() => {
-    if (!awaitingModel) { setShowAwaiting(false); return; }
+    if (!awaitingModel) return;
     const timer = setTimeout(() => setShowAwaiting(true), MODEL_LOADING_DELAY_MS);
     return () => clearTimeout(timer);
   }, [awaitingModel]);
@@ -419,8 +441,9 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   }, [jump]);
   // Opening lands on the chat's own harness and account, with focus in the
   // search box so typing filters at once.
+  useResetOnChange([open], () => { if (!open) { setSection(null); setJump(null); } });
   useLayoutEffect(() => {
-    if (!open) { setSection(null); setJump(null); return; }
+    if (!open) return;
     scrollListTo(activeHarness, activeAccount);
     searchRef.current?.focus({ preventScroll: true });
     // Only on open: later changes to the active model must not yank the list.
@@ -435,6 +458,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     lastQuery.current = q;
     const list = listRef.current;
     if (!list) return;
+    // The section to light is read off the list as drawn, so this is a layout effect.
+    // oxlint-disable-next-line react/set-state-in-effect -- the highlighted section comes from the rendered list
     if (!q) { setSection(null); scrollListTo(activeHarness, activeAccount); return; }
     list.scrollTop = 0;
     ownScroll.current = 0;
@@ -557,51 +582,45 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     const favorite: ModelFavorite | null = option.id ? { harness: adapter.id, model: option.id, account: groupAccount } : null;
     const starred = !!favorite && isModelFavorite(favorites, favorite);
     return <div key={`${extra.favoritesRow ? "favorite" : "row"}:${adapter.id}:${groupAccount ?? ""}:${option.id || "default"}`} className="group/row relative">
-      <button
-        type="button" role="option" aria-selected={selected} disabled={!selectable} tabIndex={-1}
+      <RowButton
+        role="option" aria-selected={selected} disabled={!selectable} tabIndex={-1}
         data-model-row="" data-favorite-row={extra.favoritesRow ? "" : undefined}
         onClick={() => pickModel(adapter.id as Harness, option.id || null, groupAccount)}
-        className={cn(
-          "flex h-8 w-full items-center gap-2.5 rounded-md pl-1.5 text-left text-ui outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-40",
-          favorite ? "pr-9" : "pr-2",
-          // Selected and hover never share a ground: the chat's own model is
-          // the selection color, a row under the pointer only a faint wash.
-          selected ? "bg-selection font-medium text-selection-foreground" : "text-foreground hover:bg-accent/50 focus-visible:bg-accent/50",
-          !selectable && "opacity-60",
-        )}
-      >
+        tone="selection"
+      ><span className={cn("flex min-w-0 flex-1 items-center gap-2.5", favorite && "pr-7", selected && "font-medium")}>
         {/* A fixed gutter, so the check never shifts the labels. */}
         <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">{selected && <Check size={13} strokeWidth={2.2} />}</span>
         {extra.favoritesRow && <HarnessMark harness={adapter.id} size={13} className={adapter.available ? undefined : "opacity-40"} />}
         <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{label}</span>
         {extra.accountName && <span className="min-w-0 shrink truncate text-caption font-normal text-faint">{extra.accountName}</span>}
         {option.lifecycle === "preview" && <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 font-mono text-caption font-medium text-muted-foreground">preview</span>}
-      </button>
-      {favorite && <button
-        type="button" tabIndex={-1} aria-pressed={starred}
+      </span></RowButton>
+      {/* The star waits for the row's hover unless it is already set. */}
+      {favorite && <span className={cn("absolute right-1.5 top-1/2 -translate-y-1/2", !starred && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}><Button
+        variant="text" size="icon-2xs" tabIndex={-1}
         aria-label={starred ? `Remove ${label} from favorites` : `Add ${label} to favorites`}
-        title={starred ? "Remove from favorites" : "Add to favorites"}
+        tooltip={starred ? "Remove from favorites" : "Add to favorites"}
         onClick={() => toggleFavorite(favorite)}
-        className={cn("absolute right-1.5 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md transition-[opacity,color] hover:text-foreground", starred ? "text-muted-foreground opacity-100" : "text-muted-foreground/60 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}
+        aria-pressed={starred}
       >
-        <Star size={13} aria-hidden="true" className={starred ? "fill-current" : undefined} />
-      </button>}
+        <Star aria-hidden="true" className={starred ? "fill-current" : undefined} />
+      </Button></span>}
     </div>;
   };
 
-  return <div ref={wrapper} className="relative">
-    <button type="button" disabled={disabled} onClick={() => setOpen(value => !value)} className={cn("flex min-w-0 items-center gap-1.5 rounded-md transition-colors disabled:cursor-default", maxWidthClassName, compact ? "h-8 px-2 text-xs text-muted-foreground enabled:hover:bg-accent" : "h-[28px] px-2 text-meta text-foreground/90 enabled:hover:bg-accent")} title={showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : compactLabel} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}`}>
+  return <div ref={wrapper} className={cn("relative min-w-0", maxWidthClassName)}>
+    <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : compactLabel} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}`}>
       {showAwaiting
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
         : <><HarnessMark harness={activeHarness} size={14} /><span className="whitespace-nowrap overflow-hidden text-ellipsis">{compactLabel}</span></>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
-    </button>
+    </Button>
     {open && <>
       <div className="fixed inset-0 z-30" onClick={closePicker} />
       <div
         ref={dialogRef}
         role="dialog" aria-label="Choose a model"
-        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2", tight && "overflow-y-auto")}
+        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
         style={fit ? { maxHeight: fit.maxHeight } : undefined}
         onKeyDown={onPickerKeyDown}
       >
@@ -612,42 +631,42 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
         <div role="toolbar" aria-label="Harnesses" aria-orientation="horizontal" data-picker-zone="rail" className="order-2 flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border px-3">
           {railItems.map(item => {
             const lit = item.section === railSection;
-            return <button
-              key={item.section} type="button" data-rail={item.section}
+            return <Tip key={item.section} label={item.title} side="bottom"><Button
+              variant="quiet" size="icon-sm" data-rail={item.section}
               tabIndex={item.section === railTabStop ? 0 : -1}
-              aria-label={item.label} aria-current={lit || undefined} title={item.title}
+              aria-label={item.label} aria-current={lit || undefined}
               onClick={() => jumpTo(item.section)}
-              className={cn("relative grid size-8 shrink-0 place-items-center rounded-md outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring", lit ? "bg-accent" : "hover:bg-accent/50", item.dim && "opacity-40")}
             >
               {lit && <span aria-hidden="true" className="absolute -bottom-1.5 h-0.5 w-4 rounded-full bg-foreground" />}
-              {item.icon}
-            </button>;
+              <span className={cn("grid place-items-center", item.dim && "opacity-40")}>{item.icon}</span>
+            </Button></Tip>;
           })}
         </div>
         <div data-picker-zone="models" className="contents">
           <div className="order-1 flex h-11 shrink-0 items-center gap-2.5 border-b border-border pl-3.5 pr-2.5">
             <Search size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-            <input
+            <Input
+              unstyled
+              className="min-w-0 flex-1"
               ref={searchRef}
               type="text"
               value={query}
               onChange={event => setQuery(event.target.value)}
               placeholder="Search models…"
               aria-label="Search models"
-              className="min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none placeholder:text-muted-foreground/70"
             />
-            {onRefresh && <button type="button" disabled={refreshing} aria-busy={refreshing || undefined} aria-label="Refresh model catalogues" title="Refresh model catalogues" onClick={() => {
+            {onRefresh && <Button variant="quiet" size="icon-xs" disabled={refreshing} loading={refreshing} aria-label="Refresh model catalogues" tooltip="Refresh model catalogues" onClick={() => {
               setRefreshing(true);
               setRefreshError(null);
               Promise.resolve().then(onRefresh).catch(() => setRefreshError("Could not refresh models. Try again.")).finally(() => setRefreshing(false));
-            }} className={cn("grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50", pendingClass(refreshing))}>
-              <RefreshCw size={13} aria-hidden="true" />
-            </button>}
+            }}>
+              <RefreshCw aria-hidden="true" />
+            </Button>}
           </div>
           {refreshError && <p role="alert" className="order-2 px-3 py-2 text-xs text-destructive">{refreshError}</p>}
-          <div ref={listRef} onScroll={onListScroll} role="listbox" aria-label={`${roleLabel} models`} aria-busy={switchInFlight || showAwaiting || undefined} className={cn("relative order-3 min-h-0 flex-1 overflow-y-auto px-2 pb-2", tight && "min-h-24 shrink-0", switchInFlight && "cursor-progress")}>
+          <div ref={listRef} onScroll={onListScroll} role="listbox" aria-label={`${roleLabel} models`} aria-busy={switchInFlight || showAwaiting || undefined} className={cn("relative order-3 min-h-36 flex-1 overflow-y-auto px-2 pb-2", switchInFlight && "cursor-progress")}>
                 {showAwaiting
-                  ? <SkeletonRows label="Loading models" rows={4} meta={false} framed={false} className="divide-y-0" rowClassName="min-h-8 px-2 py-1.5" />
+                  ? <SkeletonRows label="Loading models" rows={4} meta={false} framed={false} density="menu" />
                   : <>
                     {showFavorites && <div role="group" aria-label="Favorites" data-section={FAVORITES_SECTION}>
                       <div className={GROUP_HEADER}>
@@ -676,7 +695,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
                     ))}
                   </>}
           </div>
-          {!effortSurface && <div className="order-4">{switchNote}</div>}
+          {!effortSurface && !tight && <div className="order-4">{switchNote}</div>}
         </div>
         {/* Thinking: a label, what the level means, and one segmented row
             under the list, so a model and its effort are set in one open. */}
@@ -691,7 +710,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
               ? <div data-testid="effort-control"><EffortControl {...effortProps} /></div>
               : <p className="px-0.5 text-meta leading-5 text-muted-foreground">No thinking control for this model.</p>}
           </div>
-          {switchNote}
+          {tight ? <div className="h-2" /> : switchNote}
         </div>}
         {/* Footer: speed where the model has a faster tier, and the access
             mode. They wrap rather than overlap when both are wide. */}

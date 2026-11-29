@@ -982,6 +982,125 @@
       "resultSchema": "memory-consolidation-settings.json"
     },
     {
+      "command": "get_memory_model",
+      "domain": "memory",
+      "method": "memory/get_memory_model",
+      "paramsSchema": null,
+      "resultSchema": "memory-model-settings.json"
+    },
+    {
+      "command": "set_memory_model",
+      "domain": "memory",
+      "method": "memory/set_memory_model",
+      "paramsSchema": "set-memory-model-params.json",
+      "resultSchema": "memory-model-settings.json"
+    },
+    {
+      "command": "get_retention_settings",
+      "domain": "memory",
+      "method": "memory/get_retention_settings",
+      "paramsSchema": null,
+      "resultSchema": "memory-retention-settings.json"
+    },
+    {
+      "command": "set_retention_settings",
+      "domain": "memory",
+      "method": "memory/set_retention_settings",
+      "paramsSchema": "set-retention-settings-params.json",
+      "resultSchema": "memory-retention-settings.json"
+    },
+    {
+      "command": "restore_memory_record",
+      "domain": "memory",
+      "method": "memory/restore_memory_record",
+      "paramsSchema": "restore-memory-record-params.json",
+      "resultSchema": "memory-record.json"
+    },
+    {
+      "command": "start_dream",
+      "domain": "memory",
+      "method": "memory/start_dream",
+      "paramsSchema": null,
+      "resultSchema": "memory-dream-started.json"
+    },
+    {
+      "command": "get_dream_report",
+      "domain": "memory",
+      "method": "memory/get_dream_report",
+      "paramsSchema": "get-dream-report-params.json",
+      "resultSchema": "memory-dream-report.json"
+    },
+    {
+      "command": "undo_dream_operation",
+      "domain": "memory",
+      "method": "memory/undo_dream_operation",
+      "paramsSchema": "undo-dream-operation-params.json",
+      "resultSchema": "memory-dream-undo-result.json"
+    },
+    {
+      "command": "undo_dream",
+      "domain": "memory",
+      "method": "memory/undo_dream",
+      "paramsSchema": "undo-dream-params.json",
+      "resultSchema": "memory-dream-undo-result.json"
+    },
+    {
+      "command": "list_taste_rules",
+      "domain": "taste",
+      "method": "taste/list_taste_rules",
+      "paramsSchema": "list-taste-rules-params.json",
+      "resultSchema": "list-taste-rules-result.json"
+    },
+    {
+      "command": "get_taste_evidence",
+      "domain": "taste",
+      "method": "taste/get_taste_evidence",
+      "paramsSchema": "get-taste-evidence-params.json",
+      "resultSchema": "taste-evidence.json"
+    },
+    {
+      "command": "add_taste_rule",
+      "domain": "taste",
+      "method": "taste/add_taste_rule",
+      "paramsSchema": "add-taste-rule-params.json",
+      "resultSchema": "memory-record.json"
+    },
+    {
+      "command": "set_taste_rule_state",
+      "domain": "taste",
+      "method": "taste/set_taste_rule_state",
+      "paramsSchema": "set-taste-rule-state-params.json",
+      "resultSchema": "memory-record.json"
+    },
+    {
+      "command": "export_taste_rules",
+      "domain": "taste",
+      "method": "taste/export_taste_rules",
+      "paramsSchema": "export-taste-rules-params.json",
+      "resultSchema": "export-taste-rules-result.json"
+    },
+    {
+      "command": "import_taste_rules",
+      "domain": "taste",
+      "method": "taste/import_taste_rules",
+      "paramsSchema": "import-taste-rules-params.json",
+      "resultSchema": "import-taste-rules-result.json"
+    },
+    {
+      "command": "list_permission_suggestions",
+      "domain": "taste",
+      "method": "taste/list_permission_suggestions",
+      "paramsSchema": null,
+      "resultSchema": "permission-suggestion-list.json"
+    },
+    {
+      "command": "dismiss_permission_suggestion",
+      "domain": "taste",
+      "method": "taste/dismiss_permission_suggestion",
+      "paramsSchema": "dismiss-permission-suggestion-params.json",
+      "resultSchema": "permission-suggestion-list.json"
+    },
+    {
       "command": "resolve_approval",
       "domain": "approvals",
       "method": "approvals/resolve_approval",
@@ -1871,6 +1990,34 @@
       "resultSchema": "suggest-completion-result.json"
     },
     {
+      "command": "account_status",
+      "domain": "account",
+      "method": "account/account_status",
+      "paramsSchema": null,
+      "resultSchema": "account-status.json"
+    },
+    {
+      "command": "begin_account_sign_in",
+      "domain": "account",
+      "method": "account/begin_account_sign_in",
+      "paramsSchema": null,
+      "resultSchema": "begin-account-sign-in.json"
+    },
+    {
+      "command": "cancel_account_sign_in",
+      "domain": "account",
+      "method": "account/cancel_account_sign_in",
+      "paramsSchema": null,
+      "resultSchema": "account-status.json"
+    },
+    {
+      "command": "sign_out_account",
+      "domain": "account",
+      "method": "account/sign_out_account",
+      "paramsSchema": null,
+      "resultSchema": "account-status.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2550,6 +2697,13 @@
       "resultSchema": "review-overview.json"
     },
     {
+      "command": "review_activity",
+      "domain": "reviews",
+      "method": "reviews/review_activity",
+      "paramsSchema": "review-activity-params.json",
+      "resultSchema": "review-activity-list.json"
+    },
+    {
       "command": "get_review",
       "domain": "reviews",
       "method": "reviews/get_review",
@@ -2601,7 +2755,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 58
+    "minor": 65
   },
   "reserved": {
     "cancel": "$/cancel",

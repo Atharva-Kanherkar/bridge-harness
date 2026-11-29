@@ -21,6 +21,7 @@
 //! each naming the core type still to be mirrored; a method missing from both
 //! tables fails the coverage test below.
 
+mod account;
 mod agents;
 mod apps;
 mod app_preferences;
@@ -59,6 +60,7 @@ mod skills;
 mod slash;
 mod state;
 mod storage;
+mod taste;
 mod terminal;
 mod trails;
 mod usage;
@@ -66,6 +68,7 @@ mod work;
 mod workspaces;
 mod worktrees;
 
+pub use account::*;
 pub use agents::*;
 pub use apps::*;
 pub use app_preferences::*;
@@ -104,6 +107,7 @@ pub use skills::*;
 pub use slash::*;
 pub use state::*;
 pub use storage::*;
+pub use taste::*;
 pub use terminal::*;
 pub use trails::*;
 pub use usage::*;
@@ -318,6 +322,24 @@ typed_methods![
     (ListMemoryRecordsAsOf, ListMemoryRecordsAsOfParams, ListMemoryRecordsResult),
     (GetConsolidationSettings, _, MemoryConsolidationSettings),
     (UpdateConsolidationSettings, UpdateConsolidationSettingsParams, MemoryConsolidationSettings),
+    (GetMemoryModel, _, MemoryModelSettings),
+    (SetMemoryModel, SetMemoryModelParams, MemoryModelSettings),
+    (GetRetentionSettings, _, MemoryRetentionSettings),
+    (SetRetentionSettings, SetRetentionSettingsParams, MemoryRetentionSettings),
+    (RestoreMemoryRecord, RestoreMemoryRecordParams, MemoryRecord),
+    (StartDream, _, MemoryDreamStarted),
+    (GetDreamReport, GetDreamReportParams, MemoryDreamReport),
+    (UndoDreamOperation, UndoDreamOperationParams, MemoryDreamUndoResult),
+    (UndoDream, UndoDreamParams, MemoryDreamUndoResult),
+    // taste
+    (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
+    (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),
+    (AddTasteRule, AddTasteRuleParams, MemoryRecord),
+    (SetTasteRuleState, SetTasteRuleStateParams, MemoryRecord),
+    (ExportTasteRules, ExportTasteRulesParams, ExportTasteRulesResult),
+    (ImportTasteRules, ImportTasteRulesParams, ImportTasteRulesResult),
+    (ListPermissionSuggestions, _, PermissionSuggestionList),
+    (DismissPermissionSuggestion, DismissPermissionSuggestionParams, PermissionSuggestionList),
     // approvals
     (ResolveApproval, ResolveApprovalParams, InteractionResolutionResult),
     (ResolveQuestion, ResolveQuestionParams, InteractionResolutionResult),
@@ -430,6 +452,11 @@ typed_methods![
     (SaveWorkerSettings, SaveWorkerSettingsParams, WorkerSettings),
     (GetChatDefaults, GetChatDefaultsParams, ChatDefaultsView),
     (SaveChatDefaults, SaveChatDefaultsParams, ChatDefaultsView),
+    // account: who is signed in to Bridge itself
+    (AccountStatus, _, AccountStatus),
+    (BeginAccountSignIn, _, BeginAccountSignIn),
+    (CancelAccountSignIn, _, AccountStatus),
+    (SignOutAccount, _, AccountStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
@@ -602,6 +629,7 @@ typed_methods![
     (StartReview, StartReviewParams, ReviewJobResult),
     (ListReviews, ListReviewsParams, ReviewJobList),
     (ReviewOverview, ReviewOverviewParams, ReviewOverview),
+    (ReviewActivity, ReviewActivityParams, ReviewActivityList),
     (GetReview, GetReviewParams, ReviewJobDetail),
     (CancelReview, CancelReviewParams, ReviewJobResult),
     (RetryReview, RetryReviewParams, ReviewJobResult),

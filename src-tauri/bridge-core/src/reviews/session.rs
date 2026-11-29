@@ -24,6 +24,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bridge_protocol::messages::ReviewActivityKind;
 use serde_json::Value;
 
 use super::contract::{self, RawReview, OUTPUT_CONTRACT};
@@ -68,6 +69,86 @@ pub struct SessionStart<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub instructions: &'a str,
+    /// Where the session reports what it does, as it does it. None records
+    /// nothing.
+    pub activity: Option<&'a dyn ActivitySink>,
+}
+
+/// What a reviewer session reports as it works: the dashboard's activity
+/// view. Recording must not fail the review, so it returns nothing.
+pub trait ActivitySink: Send + Sync {
+    fn record(&self, kind: ReviewActivityKind, title: Option<&str>, text: Option<&str>);
+}
+
+impl std::fmt::Debug for dyn ActivitySink + '_ {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ActivitySink")
+    }
+}
+
+/// Longest tool detail recorded, in characters.
+const TOOL_DETAIL_CHARS: usize = 300;
+
+/// Paths inside the checkout relative to it; any other long absolute path as
+/// its last two parts.
+fn display_paths(detail: &str, roots: &[String]) -> String {
+    let mut text = detail.to_owned();
+    for root in roots {
+        text = text.replace(root.as_str(), "");
+    }
+    text.split(' ')
+        .map(|word| {
+            let parts: Vec<&str> = word.split('/').filter(|part| !part.is_empty()).collect();
+            if word.starts_with('/') && parts.len() > 3 {
+                format!("…/{}", parts[parts.len() - 2..].join("/"))
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A tool's or command's short detail: the path, pattern, query or command
+/// it was given, when the event carries one.
+fn tool_detail(event: &NormalizedEvent) -> Option<String> {
+    const KEYS: [&str; 11] = ["file_path", "path", "pattern", "query", "command", "cmd", "url", "glob", "description", "code", "script"];
+    let from = |value: &Value| -> Option<String> {
+        let object = value.as_object()?;
+        let parts: Vec<String> = KEYS
+            .iter()
+            .filter_map(|key| object.get(*key))
+            .filter_map(|value| match value {
+                // Code reads best by its first line.
+                Value::String(text) => text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned),
+                Value::Array(items) => {
+                    let joined = items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+                    (!joined.is_empty()).then_some(joined)
+                }
+                _ => None,
+            })
+            .take(2)
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    };
+    // Codex's tool calls carry `arguments`, an object or JSON text.
+    let arguments = event.data.get("arguments").and_then(|arguments| match arguments {
+        Value::String(text) => serde_json::from_str::<Value>(text).ok().and_then(|parsed| from(&parsed)).or_else(|| {
+            text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)
+        }),
+        other => from(other),
+    });
+    let detail = event
+        .data
+        .get("input")
+        .and_then(from)
+        .or(arguments)
+        .or_else(|| from(&event.data))
+        .or_else(|| event.text.clone().filter(|text| !text.trim().is_empty()))?;
+    Some(match detail.char_indices().nth(TOOL_DETAIL_CHARS) {
+        Some((index, _)) => format!("{}…", &detail[..index]),
+        None => detail,
+    })
 }
 
 /// What the next read from a session found.
@@ -245,25 +326,45 @@ pub enum SessionError {
 impl SessionError {
     /// What the runner should make of it: try again, try another harness, or
     /// give up.
+    ///
+    /// The message is what a person reads, on the dashboard and in a posted
+    /// summary, so it is plain words. What the provider or the parser said
+    /// word for word goes to the log: it is an HTTP body, a stack or a serde
+    /// position as often as a sentence.
     pub fn into_step(self) -> StepError {
         match self {
             SessionError::Cancelled => StepError::Cancelled,
             SessionError::Start(message) | SessionError::Provider(message) if is_transient(&message) => {
-                StepError::Transient(message)
+                eprintln!("[reviews] the reviewer's provider is busy: {message}");
+                StepError::Transient(transient_reason(&message).into())
             }
-            SessionError::Start(message) => StepError::Harness(format!("The reviewer could not start: {message}")),
-            SessionError::Provider(message) => StepError::Harness(message),
-            SessionError::Ended => StepError::Harness("The reviewer stopped before it finished".into()),
+            SessionError::Start(message) => {
+                eprintln!("[reviews] the reviewer could not start: {message}");
+                StepError::Harness(format!("The reviewer could not start because {}.", provider_reason(&message)))
+            }
+            SessionError::Provider(message) => {
+                eprintln!("[reviews] the reviewer's provider failed: {message}");
+                StepError::Harness(format!("The reviewer stopped because {}.", provider_reason(&message)))
+            }
+            SessionError::Ended => StepError::Harness("The reviewer stopped before it finished.".into()),
             SessionError::Deadline(limit) => {
-                StepError::Harness(format!("The reviewer ran past its {}-minute limit", limit.as_secs().div_ceil(60)))
+                StepError::Harness(format!("The reviewer ran past its {}-minute limit.", limit.as_secs().div_ceil(60)))
             }
-            SessionError::ToolLimit(limit) => StepError::Fatal(format!("The reviewer used more than {limit} tools")),
+            SessionError::ToolLimit(limit) => {
+                StepError::Fatal(format!("The reviewer used more than {limit} tools without finishing."))
+            }
+            // Another harness may well answer in shape: worth falling back.
             SessionError::Contract(message) => {
-                StepError::Fatal(format!("The reviewer's answer did not follow the findings contract: {message}"))
+                eprintln!("[reviews] the reviewer's answer did not follow the findings contract: {message}");
+                StepError::Harness(UNREADABLE_ANSWER.into())
             }
         }
     }
 }
+
+/// What a person reads when the reviewer answered, was asked again, and
+/// still gave nothing Bridge could read as a review.
+pub const UNREADABLE_ANSWER: &str = "The reviewer's answer couldn't be read as a review, even after it was asked again.";
 
 /// Worth another try: the provider is busy, not broken.
 fn is_transient(message: &str) -> bool {
@@ -273,6 +374,31 @@ fn is_transient(message: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+/// A busy provider, in plain words.
+fn transient_reason(message: &str) -> &'static str {
+    let lower = message.to_lowercase();
+    if ["timed out", "timeout", "connection reset"].iter().any(|needle| lower.contains(needle)) {
+        "The reviewer couldn't reach its provider. Try again in a few minutes."
+    } else {
+        "The reviewer's provider is busy or rate limiting. Try again in a few minutes."
+    }
+}
+
+/// Why a provider failed, as a clause a person can act on.
+fn provider_reason(message: &str) -> &'static str {
+    let lower = message.to_lowercase();
+    let says = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    if says(&["usage limit", "quota", "out of credits", "credit balance", "usage cap"]) {
+        "its account has reached its usage limit"
+    } else if says(&["not logged in", "log in", "login", "sign in", "signed out", "unauthorized", "401", "403", "api key", "authenticat"]) {
+        "it needs you to sign in again"
+    } else if says(&["unavailable", "not installed", "not found", "no such file", "command not found"]) {
+        "it isn't installed or Bridge can't find it"
+    } else {
+        "its provider reported an error"
+    }
+}
+
 fn request_id(event: &NormalizedEvent) -> Value {
     ["requestId", "request_id", "id"]
         .iter()
@@ -280,25 +406,113 @@ fn request_id(event: &NormalizedEvent) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Drive one turn to its end. Returns the final assistant message.
-fn turn(
-    session: &mut dyn Session,
-    text: &str,
-    usage: &mut Usage,
+/// What one turn reports to the activity sink, each thing once.
+struct TurnLog<'a> {
+    sink: Option<&'a dyn ActivitySink>,
+    /// Assistant messages already recorded, by item.
+    said: std::collections::HashSet<Option<String>>,
+    /// Tools already recorded, by item. Claude reports a tool first while it
+    /// is still writing the arguments, then again with them when it runs: the
+    /// second is the one worth showing.
+    shown: std::collections::HashSet<String>,
+    /// The checkout as the session may name it, longest first.
+    roots: Vec<String>,
+}
+
+impl<'a> TurnLog<'a> {
+    fn new(sink: Option<&'a dyn ActivitySink>, root: &Path) -> Self {
+        // macOS reaches `/var/…` through `/private/var/…`, and a harness may
+        // report either.
+        let mut roots = vec![format!("{}/", root.to_string_lossy().trim_end_matches('/'))];
+        if let Ok(canonical) = std::fs::canonicalize(root) {
+            roots.push(format!("{}/", canonical.to_string_lossy().trim_end_matches('/')));
+        }
+        if let Some(stripped) = roots[0].strip_prefix("/private") {
+            roots.push(stripped.to_owned());
+        } else if roots[0].starts_with("/var/") || roots[0].starts_with("/tmp/") {
+            roots.push(format!("/private{}", roots[0]));
+        }
+        // Longest first, so `/private/var/x/` goes before `/var/x/` matches inside it.
+        roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+        roots.dedup();
+        Self { sink, said: Default::default(), shown: Default::default(), roots }
+    }
+
+    fn record(&self, kind: ReviewActivityKind, title: Option<&str>, text: Option<&str>) {
+        if let Some(sink) = self.sink {
+            sink.record(kind, title, text);
+        }
+    }
+
+    /// A completed assistant message, once per item.
+    fn said(&mut self, item: &Option<String>, text: &str) {
+        if self.said.insert(item.clone()) && !text.trim().is_empty() {
+            self.record(ReviewActivityKind::Message, None, Some(text));
+        }
+    }
+
+    /// A tool or command, once it runs, with its detail.
+    fn tool(&mut self, event: &NormalizedEvent, name: Option<&str>) {
+        let preparing = event.data.get("phase").and_then(Value::as_str) == Some("preparing");
+        let first = match &event.item_id {
+            Some(id) => !preparing && self.shown.insert(id.clone()),
+            None => true,
+        };
+        if !first {
+            return;
+        }
+        let kind = if event.kind == "command.started" { ReviewActivityKind::Command } else { ReviewActivityKind::Tool };
+        let detail = tool_detail(event).map(|detail| display_paths(&detail, &self.roots));
+        let title = name.map(str::to_owned).unwrap_or_else(|| if kind == ReviewActivityKind::Command { "Command".into() } else { "Tool".into() });
+        // A command's name is its command line: no detail twice.
+        self.record(kind, Some(&title), detail.as_deref().filter(|detail| *detail != title));
+    }
+
+    /// Messages that never completed are what the reviewer said too.
+    fn flush(&mut self, parts: &[(Option<String>, String)]) {
+        for (id, part) in parts {
+            self.said(id, part);
+        }
+    }
+}
+
+/// Add a usage report to the session's totals.
+fn add_usage(usage: &mut Usage, event: &NormalizedEvent) {
+    let count = |key: &str| event.data.pointer(&format!("/usage/{key}")).and_then(Value::as_u64).unwrap_or(0);
+    usage.tokens_in += count("input_tokens");
+    usage.tokens_out += count("output_tokens");
+    let cost = event.data.get("totalCostUsd").or_else(|| event.data.get("cost")).and_then(Value::as_f64);
+    if let Some(cost) = cost.filter(|cost| cost.is_finite() && *cost > 0.0) {
+        usage.cost_microusd += (cost * 1_000_000.0).round() as u64;
+    }
+}
+
+/// How one turn is asked and bounded.
+struct TurnAsk<'a> {
+    root: &'a Path,
+    text: &'a str,
+    title: &'a str,
     deadline: Instant,
     limits: Limits,
-    cancel: &CancelToken,
-) -> Result<String, SessionError> {
-    session.send_turn(text).map_err(SessionError::Provider)?;
+    cancel: &'a CancelToken,
+    activity: Option<&'a dyn ActivitySink>,
+}
+
+/// Drive one turn to its end. Returns what the assistant said, in order: its
+/// messages, then the turn's result text when it carries one.
+fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Result<Vec<String>, SessionError> {
+    let mut log = TurnLog::new(ask.activity, ask.root);
+    log.record(ReviewActivityKind::Prompt, Some(ask.title), Some(ask.text));
+    session.send_turn(ask.text).map_err(SessionError::Provider)?;
     let mut parts: Vec<(Option<String>, String)> = Vec::new();
     let mut started = false;
     let mut result_text: Option<String> = None;
     loop {
-        if cancel.is_cancelled() {
+        if ask.cancel.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
-        if Instant::now() >= deadline {
-            return Err(SessionError::Deadline(limits.max_wall));
+        if Instant::now() >= ask.deadline {
+            return Err(SessionError::Deadline(ask.limits.max_wall));
         }
         let events = match session.next(Duration::from_millis(200)) {
             Next::Idle => continue,
@@ -312,21 +526,19 @@ fn turn(
                 "message.delta" | "message.completed" if event.role.as_deref() == Some("assistant") => {
                     started = true;
                     let Some(text) = event.text else { continue };
+                    let completed = event.kind == "message.completed";
                     match parts.iter_mut().find(|(id, _)| *id == event.item_id) {
-                        Some((_, part)) if event.kind == "message.completed" => *part = text,
+                        Some((_, part)) if completed => *part = text,
                         Some((_, part)) => part.push_str(&text),
-                        None => parts.push((event.item_id, text)),
+                        None => parts.push((event.item_id.clone(), text)),
+                    }
+                    if completed {
+                        if let Some((_, part)) = parts.iter().find(|(id, _)| *id == event.item_id) {
+                            log.said(&event.item_id, part);
+                        }
                     }
                 }
-                "usage.updated" => {
-                    let count = |key: &str| event.data.pointer(&format!("/usage/{key}")).and_then(Value::as_u64).unwrap_or(0);
-                    usage.tokens_in += count("input_tokens");
-                    usage.tokens_out += count("output_tokens");
-                    let cost = event.data.get("totalCostUsd").or_else(|| event.data.get("cost")).and_then(Value::as_f64);
-                    if let Some(cost) = cost.filter(|cost| cost.is_finite() && *cost > 0.0) {
-                        usage.cost_microusd += (cost * 1_000_000.0).round() as u64;
-                    }
-                }
+                "usage.updated" => add_usage(usage, &event),
                 // A tool (Claude, OpenCode) or a command (Codex reads files
                 // through its sandboxed shell), counted once per invocation.
                 "tool.started" | "command.started" => {
@@ -335,24 +547,27 @@ fn turn(
                         Some(id) => usage.seen.insert(id.clone()),
                         None => true,
                     };
+                    let name = event.title.clone().or_else(|| event.data.get("command").and_then(Value::as_str).map(str::to_owned));
+                    log.tool(&event, name.as_deref());
                     if fresh {
                         usage.tool_calls += 1;
-                        let name = event.title.clone().or_else(|| event.data.get("command").and_then(Value::as_str).map(str::to_owned));
                         usage.tools.push(name.unwrap_or_else(|| event.kind.clone()));
-                        if usage.tool_calls > limits.max_tool_calls {
-                            return Err(SessionError::ToolLimit(limits.max_tool_calls));
+                        if usage.tool_calls > ask.limits.max_tool_calls {
+                            return Err(SessionError::ToolLimit(ask.limits.max_tool_calls));
                         }
                     }
                 }
                 // Nobody answers a hidden session: refuse at once, and count.
                 "permission.requested" | "approval.requested" => {
                     usage.denied_requests += 1;
+                    log.record(ReviewActivityKind::Denied, Some("Refused a permission request"), event.title.as_deref().or(event.text.as_deref()));
                     if let Err(error) = session.decline(request_id(&event)) {
                         eprintln!("[reviews] could not decline a permission request: {error}");
                     }
                 }
                 "question.requested" => {
                     usage.denied_requests += 1;
+                    log.record(ReviewActivityKind::Denied, Some("Refused a question"), event.text.as_deref().or(event.title.as_deref()));
                     let method = event.data.get("requestMethod").and_then(Value::as_str);
                     if let Err(error) = session.reject_question(request_id(&event), method) {
                         eprintln!("[reviews] could not reject a question: {error}");
@@ -369,15 +584,19 @@ fn turn(
                 "error" if event.status.as_deref() == Some("retrying") => {}
                 "error" => {
                     let detail = event.text.or(event.title).unwrap_or_else(|| "the provider reported an error".into());
+                    log.record(ReviewActivityKind::Error, None, Some(&detail));
                     return Err(SessionError::Provider(detail));
                 }
                 _ => {}
             }
         }
         if done {
-            // The final message: the last thing the assistant said.
-            let last = parts.into_iter().map(|(_, text)| text).filter(|text| !text.trim().is_empty()).last();
-            return Ok(last.or(result_text).unwrap_or_default());
+            log.flush(&parts);
+            let mut said: Vec<String> = parts.into_iter().map(|(_, text)| text).filter(|text| !text.trim().is_empty()).collect();
+            if let Some(result) = result_text.filter(|result| !result.trim().is_empty() && said.last() != Some(result)) {
+                said.push(result);
+            }
+            return Ok(said);
         }
     }
 }
@@ -389,8 +608,30 @@ exactly one fenced ```json block that follows the contract. Do not use any tools
     )
 }
 
-/// Run one reviewer session: the review turn, and one repair turn if its
-/// answer does not parse. Returns the review, and the usage either way.
+/// Repair turns a session gets before its answer counts as unreadable. One
+/// was not always enough: a model asked once sometimes apologises in prose.
+pub const MAX_REPAIRS: usize = 2;
+
+/// The review in what a turn said, read from its last message back: the
+/// review is usually last, but a model may add a closing line after it.
+/// Returns the review and the message it was read from, or the error the
+/// last message gave.
+fn read_review(said: &[String]) -> Result<(RawReview, String), String> {
+    let mut last_error = None;
+    for message in said.iter().rev() {
+        match contract::parse(message) {
+            Ok(review) => return Ok((review, message.clone())),
+            Err(error) => {
+                last_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "The final message was empty: it has no fenced ```json block.".into()))
+}
+
+/// Run one reviewer session: the review turn, and up to [`MAX_REPAIRS`]
+/// repair turns while its answer does not parse. Returns the review, and
+/// the usage either way.
 pub fn run(
     transport: &dyn Transport,
     harness: &str,
@@ -419,13 +660,14 @@ pub fn run_answered(
         Err(error) => return (Err(SessionError::Start(error)), usage),
     };
     let deadline = Instant::now() + limits.max_wall;
-    let result = turn(session.as_mut(), prompt, &mut usage, deadline, limits, cancel).and_then(|text| match contract::parse(&text) {
-        Ok(review) => Ok((review, text)),
-        Err(error) => {
-            let repaired = turn(session.as_mut(), &repair_prompt(&error), &mut usage, deadline, limits, cancel)?;
-            contract::parse(&repaired).map(|review| (review, repaired)).map_err(SessionError::Contract)
-        }
-    });
+    let ask = TurnAsk { root: start.cwd, text: prompt, title: "Bridge asked for a review", deadline, limits, cancel, activity: start.activity };
+    let mut result = turn(session.as_mut(), &ask, &mut usage).and_then(|said| read_review(&said).map_err(SessionError::Contract));
+    for _ in 0..MAX_REPAIRS {
+        let Err(SessionError::Contract(error)) = &result else { break };
+        let repair = repair_prompt(error);
+        let ask = TurnAsk { text: &repair, title: "Bridge asked for the findings again", ..ask };
+        result = turn(session.as_mut(), &ask, &mut usage).and_then(|said| read_review(&said).map_err(SessionError::Contract));
+    }
     session.stop(result.is_ok());
     (result, usage)
 }
@@ -505,6 +747,10 @@ pub fn prompt(pr: &Value, context: &str) -> String {
 - `{context}/threads.json`: review threads already on the PR. Do not repeat what they already say.\n\n\
 Read the diff, read the code around it, then answer as the contract says."
     );
+    if pr["tasteRules"].as_u64().unwrap_or_default() > 0 {
+        let at = text.rfind("\n\nRead the diff").unwrap_or(text.len());
+        text.insert_str(at, &format!("\n{}", crate::taste::review_rules::prompt_line(context)));
+    }
     let omitted: Vec<&str> = pr["omittedFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if !omitted.is_empty() {
         text.push_str(&format!(
@@ -551,9 +797,16 @@ summary which ones they fixed."
 
 // --- one pass -----------------------------------------------------------------
 
+/// A failure in Bridge's own preparation, in plain words; the detail goes to
+/// the log.
+fn internal(what: &str, error: impl std::fmt::Display) -> StepError {
+    eprintln!("[reviews] could not {what}: {error}");
+    StepError::Fatal(format!("Bridge couldn't {what}. Try the review again."))
+}
+
 fn read_json(path: &Path) -> Result<Value, StepError> {
-    let bytes = std::fs::read(path).map_err(|error| StepError::Fatal(format!("Could not read {}: {error}", path.display())))?;
-    serde_json::from_slice(&bytes).map_err(|error| StepError::Fatal(format!("{} is not JSON: {error}", path.display())))
+    let bytes = std::fs::read(path).map_err(|error| internal("read the pull request it prepared", format!("{}: {error}", path.display())))?;
+    serde_json::from_slice(&bytes).map_err(|error| internal("read the pull request it prepared", format!("{}: {error}", path.display())))
 }
 
 /// Copy the context folder into the checkout, where every harness can read
@@ -567,23 +820,24 @@ fn place_context(context: &Path, checkout: &Path) -> Result<(PathBuf, String), S
 
 fn place_context_as(context: &Path, checkout: &Path, name: &str) -> Result<PathBuf, StepError> {
     let target = checkout.join(name);
-    std::fs::create_dir(&target).map_err(|error| StepError::Fatal(format!("Could not make the reviewer's context folder: {error}")))?;
+    std::fs::create_dir(&target).map_err(|error| internal("set up the reviewer's files", error))?;
     let copy_file = |from: &Path, to: &Path, file: &str| -> Result<(), StepError> {
         let mut source =
-            std::fs::File::open(from).map_err(|error| StepError::Fatal(format!("Could not read {file} for the reviewer: {error}")))?;
+            std::fs::File::open(from).map_err(|error| internal("set up the reviewer's files", format!("{file}: {error}")))?;
         let mut copy = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(to)
-            .map_err(|error| StepError::Fatal(format!("Could not place {file} for the reviewer: {error}")))?;
-        std::io::copy(&mut source, &mut copy).map_err(|error| StepError::Fatal(format!("Could not place {file} for the reviewer: {error}")))?;
+            .map_err(|error| internal("set up the reviewer's files", format!("{file}: {error}")))?;
+        std::io::copy(&mut source, &mut copy).map_err(|error| internal("set up the reviewer's files", format!("{file}: {error}")))?;
         Ok(())
     };
     for file in ["pr.json", "diff.patch", "files.json", "threads.json"] {
         copy_file(&context.join(file), &target.join(file), file)?;
     }
-    // A re-review's extra files, when it has them.
-    for file in [INCREMENTAL_PATCH, PRIOR_FINDINGS] {
+    // A re-review's extra files, and the person's taste rules, when there
+    // are any.
+    for file in [INCREMENTAL_PATCH, PRIOR_FINDINGS, crate::taste::review_rules::TASTE_FILE] {
         if context.join(file).is_file() {
             copy_file(&context.join(file), &target.join(file), file)?;
         }
@@ -595,7 +849,7 @@ fn place_context_as(context: &Path, checkout: &Path, name: &str) -> Result<PathB
         CONVENTION_FILES.iter().map(|file| convention_name(file)).filter(|name| conventions.join(name).is_file()).collect();
     if !present.is_empty() {
         std::fs::create_dir(target.join(CONVENTIONS_DIR))
-            .map_err(|error| StepError::Fatal(format!("Could not place the conventions for the reviewer: {error}")))?;
+            .map_err(|error| internal("set up the reviewer's files", format!("conventions: {error}")))?;
         for name in present {
             copy_file(&conventions.join(name), &target.join(CONVENTIONS_DIR).join(name), name)?;
         }
@@ -625,6 +879,29 @@ fn model_and_effort(core: &BridgeCore, harness: &str) -> (Option<String>, String
     (model, effort.to_owned())
 }
 
+/// Stores each thing a pass does and tells the dashboards.
+struct PassActivity<'a> {
+    core: &'a BridgeCore,
+    job_id: &'a str,
+    pass_id: &'a str,
+}
+
+impl ActivitySink for PassActivity<'_> {
+    fn record(&self, kind: ReviewActivityKind, title: Option<&str>, text: Option<&str>) {
+        let stored = {
+            let db = super::lock_db(self.core);
+            super::store::record_activity(&db, self.job_id, self.pass_id, kind, title, text, chrono::Utc::now())
+        };
+        match stored {
+            Ok(Some(entry)) => {
+                self.core.events.publish(crate::events::CoreEvent::ReviewActivity { job_id: self.job_id.to_owned(), entry });
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("[reviews] could not record activity for pass {}: {error}", self.pass_id),
+        }
+    }
+}
+
 /// One reviewer pass on the real harnesses.
 pub fn review_pass(core: &BridgeCore, request: PassRequest<'_>, cancel: &CancelToken) -> Result<PassOutcome, StepError> {
     let transport = RegistryTransport { registry: core.adapter_registry.clone() };
@@ -639,12 +916,12 @@ pub fn review_pass_with(
     cancel: &CancelToken,
     limits: Limits,
 ) -> Result<PassOutcome, StepError> {
-    let checkout = request.prepared.worktree.as_deref().ok_or_else(|| StepError::Fatal("The review has no checkout".into()))?;
-    let context = request.prepared.context.as_deref().ok_or_else(|| StepError::Fatal("The review has no context".into()))?;
+    let checkout = request.prepared.worktree.as_deref().ok_or_else(|| internal("find the pull request's checkout", "no worktree"))?;
+    let context = request.prepared.context.as_deref().ok_or_else(|| internal("find the pull request it prepared", "no context folder"))?;
     let (placed, context_name) = place_context(context, checkout)?;
     let pr = read_json(&placed.join("pr.json"))?;
     let files = read_json(&placed.join("files.json"))?;
-    let patch = std::fs::read_to_string(placed.join("diff.patch")).map_err(|error| StepError::Fatal(error.to_string()))?;
+    let patch = std::fs::read_to_string(placed.join("diff.patch")).map_err(|error| internal("read the pull request's diff", error))?;
 
     let (user_instructions, hide) = {
         let db = super::lock_db(core);
@@ -653,8 +930,12 @@ pub fn review_pass_with(
         (if custom.is_empty() { REVIEW_INSTRUCTIONS.to_owned() } else { custom }, crate::attribution_settings::hide_enabled(&db))
     };
     let (model, effort) = model_and_effort(core, request.harness);
+    if let Err(error) = super::store::set_pass_model(&super::lock_db(core), request.pass_id, model.as_deref(), Some(&effort)) {
+        eprintln!("[reviews] could not record pass {}'s model: {error}", request.pass_id);
+    }
     let instructions = instructions(&conventions_in(&placed), &user_instructions, hide);
-    let start = SessionStart { cwd: checkout, model: model.as_deref(), effort: Some(&effort), instructions: &instructions };
+    let sink = PassActivity { core, job_id: &request.job.id, pass_id: request.pass_id };
+    let start = SessionStart { cwd: checkout, model: model.as_deref(), effort: Some(&effort), instructions: &instructions, activity: Some(&sink) };
     let (result, usage) = run(transport, request.harness, &start, &prompt(&pr, &context_name), cancel, limits);
     // Spent either way: a failed or retried attempt cost what it cost.
     request.usage.add(usage.spent());
@@ -668,7 +949,16 @@ pub fn review_pass_with(
         .collect();
     let validated = contract::validate(review, &changed, &contract::hunks(&patch));
     let prior = read_prior(&placed)?;
-    let findings = without_repeats(validated.findings, &prior);
+    // Only rules this pass was given can have shaped a finding.
+    let given = crate::taste::review_rules::given(&placed);
+    let findings: Vec<_> = without_repeats(validated.findings, &prior)
+        .into_iter()
+        .map(|mut finding| {
+            finding.rule_ids.retain(|id| given.contains(id));
+            finding.rule_ids.dedup();
+            finding
+        })
+        .collect();
     let reviewed = if request.prepared.head_sha.is_empty() { request.job.head_sha.as_str() } else { request.prepared.head_sha.as_str() };
     let fixed = known_fixed(&validated.fixed, &prior, reviewed);
     let mut summary = validated.summary;
@@ -690,6 +980,7 @@ pub fn review_pass_with(
         session_id: None,
         model,
         effort: Some(effort),
+        taste_rule_ids: given,
         // Already on the pass's meter, with every earlier attempt.
         ..PassOutcome::default()
     })
@@ -752,8 +1043,8 @@ fn read_prior(placed: &Path) -> Result<Vec<Prior>, StepError> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let text = std::fs::read(&path).map_err(|error| StepError::Fatal(format!("Could not read {PRIOR_FINDINGS}: {error}")))?;
-    serde_json::from_slice(&text).map_err(|error| StepError::Fatal(format!("Could not read {PRIOR_FINDINGS}: {error}")))
+    let text = std::fs::read(&path).map_err(|error| internal("read the earlier reviews' findings", error))?;
+    serde_json::from_slice(&text).map_err(|error| internal("read the earlier reviews' findings", error))
 }
 
 /// Leave out what a settled earlier finding already said: the same

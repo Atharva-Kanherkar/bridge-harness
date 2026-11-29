@@ -36,7 +36,7 @@ const MAX_RATIONALE_CHARS: usize = 500;
 /// half the time in the live eval: an agent searching its deferred tools for
 /// "memory" found several and picked one. The frame is in the conversation, so
 /// the agent reads it before it searches.
-pub const SESSION_GUIDANCE: &str = "Bridge memory: memory_search recalls and memory_propose remembers, across every chat, agent and harness in Bridge, and nothing else reaches all of them. When the person asks what you remember, or asks you to remember something for later chats, use these two tools, not another memory tool and not a note.";
+pub const SESSION_GUIDANCE: &str = "Bridge memory: memory_search recalls and memory_propose remembers, across every chat, agent and harness in Bridge, and nothing else reaches all of them. When the person asks what you remember, or asks you to remember something for later chats, use these two tools, not another memory tool and not a note. When an answer depends on the person's own past (what they did, own, said or decided before) and the memory packet does not settle it, search before answering: the packet is only the top of what Bridge remembers. Memory keeps short claims, not whole chats, so when it lacks a detail, or the answer counts or adds up things across chats, also search past chats with chats_search.";
 
 /// Harnesses whose adapter attaches the `bridge` MCP server to a chat.
 const HARNESSES_WITH_BRIDGE_TOOLS: [&str; 3] = ["claude", "codex", "opencode"];
@@ -111,6 +111,9 @@ fn summary(record: &MemoryRecord) -> Value {
         "body": record.body,
         "status": record.status,
         "provenance": record.provenance,
+        // When Bridge learned it: what makes "when did I" and "what is my
+        // latest" answerable, and tells an old claim from its correction.
+        "since": record.valid_from.get(..10).unwrap_or(&record.valid_from),
     })
 }
 
@@ -147,6 +150,8 @@ fn search(db: &Connection, args: &Value) -> Result<Outcome, ToolError> {
         .map_err(|error| bad(format!("memory_search takes {{query, limit?, offset?}}: {error}")))?;
     let limit = args.limit.unwrap_or(10).clamp(1, MAX_SEARCH_RESULTS);
     let records = memory_ledger::search(db, ACCOUNT_MEMORY_SCOPE, &args.query, Some(limit), args.offset)
+        .map_err(|error| bad(error.to_string()))?;
+    crate::memory_retention::stamp_used(db, records.iter().map(|record| record.id.as_str()), chrono::Utc::now())
         .map_err(|error| bad(error.to_string()))?;
     Ok(Outcome {
         result: json!({
@@ -274,7 +279,7 @@ mod tests {
     #[test]
     fn auto_apply_mode_still_leaves_an_agent_proposal_for_review() {
         let (_dir, db) = tools_db();
-        memory_extraction::update_settings(&db, ACCOUNT_MEMORY_SCOPE, memory_extraction::MODE_AUTO_APPLY, Some("claude"), Some("sonnet")).unwrap();
+        memory_extraction::update_settings(&db, ACCOUNT_MEMORY_SCOPE, memory_extraction::MODE_AUTO_APPLY).unwrap();
         let outcome = run(&db, "chat", true, PROPOSE, &propose_args("Check upstream trackers before a security hunt")).unwrap();
         assert_eq!(outcome.result["proposed"]["status"], "proposed");
     }
@@ -295,7 +300,7 @@ mod tests {
     fn read_only_sessions_and_manual_only_mode_cannot_propose() {
         let (_dir, db) = tools_db();
         assert_eq!(run(&db, "chat", false, PROPOSE, &propose_args("A claim worth keeping")).unwrap_err().status, 403);
-        memory_extraction::update_settings(&db, ACCOUNT_MEMORY_SCOPE, memory_extraction::MODE_REMEMBER, None, None).unwrap();
+        memory_extraction::update_settings(&db, ACCOUNT_MEMORY_SCOPE, memory_extraction::MODE_REMEMBER).unwrap();
         let error = run(&db, "chat", true, PROPOSE, &propose_args("A claim worth keeping")).unwrap_err();
         assert_eq!(error.status, 403);
         assert!(error.message.contains("/pin"));
@@ -378,11 +383,13 @@ mod tests {
     #[test]
     fn a_full_scope_refuses_the_proposal_and_says_why() {
         let (_dir, db) = tools_db();
-        crate::memory_consolidation::update_settings(&db, ACCOUNT_MEMORY_SCOPE, "off", None, None, Some(1), None, None).unwrap();
-        memory_ledger::save(&db, "Already holding one", None, None).unwrap();
+        crate::memory_retention::update_settings(&db, 7, Some(90), Some(10)).unwrap();
+        for index in 0..10 {
+            memory_ledger::insert_proposal(&db, ACCOUNT_MEMORY_SCOPE, &format!("Waiting proposal {index} on topic {index}"), "fact", None, None, "other").unwrap();
+        }
         let error = run(&db, "chat", true, PROPOSE, &propose_args("A brand new durable rule")).unwrap_err();
         assert_eq!(error.status, 409);
-        assert!(error.message.contains("holds 1 of 1"), "{}", error.message);
+        assert!(error.message.contains("holds 10 of 10 proposals"), "{}", error.message);
     }
 
     #[test]

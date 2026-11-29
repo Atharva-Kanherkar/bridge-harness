@@ -494,6 +494,7 @@ pub fn dispatch(
             reply(api::list_memory_records(
                 core,
                 &p.scope_key,
+                p.layer.as_deref(),
                 p.status.as_deref(),
                 p.cursor.as_deref(),
                 p.limit,
@@ -548,24 +549,81 @@ pub fn dispatch(
         MethodName::GetConsolidationSettings => reply(api::get_consolidation_settings(core)),
         MethodName::UpdateConsolidationSettings => {
             let p: wire::UpdateConsolidationSettingsParams = decode(method, params)?;
+            // `harness` and `model` are deprecated mirrors; the memory model
+            // is set with memory/set_memory_model.
             reply(api::update_consolidation_settings(
                 core,
                 &p.mode,
-                p.harness.as_deref(),
-                p.model.as_deref(),
                 p.max_records,
                 p.allow_removal,
                 p.debounce_seconds,
+                p.dream_hour,
             ))
         }
         MethodName::UpdateExtractionSettings => {
             let p: wire::UpdateExtractionSettingsParams = decode(method, params)?;
-            reply(api::update_extraction_settings(
+            reply(api::update_extraction_settings(core, &p.mode))
+        }
+        MethodName::GetRetentionSettings => reply(api::get_retention_settings(core)),
+        MethodName::SetRetentionSettings => {
+            let p: wire::SetRetentionSettingsParams = decode(method, params)?;
+            reply(api::set_retention_settings(
                 core,
-                &p.mode,
-                p.harness.as_deref(),
-                p.model.as_deref(),
+                p.proposal_ttl_days,
+                p.retire_unused_after_days,
+                p.max_proposals,
             ))
+        }
+        MethodName::RestoreMemoryRecord => {
+            let p: wire::RestoreMemoryRecordParams = decode(method, params)?;
+            reply(api::restore_memory_record(core, &p.record_id))
+        }
+        MethodName::StartDream => reply(api::start_dream(core)),
+        MethodName::ListTasteRules => {
+            let p: wire::ListTasteRulesParams = decode(method, params)?;
+            reply(api::list_taste_rules(core, p.status.as_deref()))
+        }
+        MethodName::GetTasteEvidence => {
+            let p: wire::GetTasteEvidenceParams = decode(method, params)?;
+            reply(api::get_taste_evidence(core, &p.record_id))
+        }
+        MethodName::AddTasteRule => {
+            let p: wire::AddTasteRuleParams = decode(method, params)?;
+            reply(api::add_taste_rule(core, &p))
+        }
+        MethodName::SetTasteRuleState => {
+            let p: wire::SetTasteRuleStateParams = decode(method, params)?;
+            reply(api::set_taste_rule_state(core, &p))
+        }
+        MethodName::ExportTasteRules => {
+            let p: wire::ExportTasteRulesParams = decode(method, params)?;
+            reply(api::export_taste_rules(core, &p))
+        }
+        MethodName::ListPermissionSuggestions => reply(api::list_permission_suggestions(core)),
+        MethodName::DismissPermissionSuggestion => {
+            let p: wire::DismissPermissionSuggestionParams = decode(method, params)?;
+            reply(api::dismiss_permission_suggestion(core, &p.key))
+        }
+        MethodName::ImportTasteRules => {
+            let p: wire::ImportTasteRulesParams = decode(method, params)?;
+            reply(api::import_taste_rules(core, &p))
+        }
+        MethodName::GetDreamReport => {
+            let p: wire::GetDreamReportParams = decode(method, params)?;
+            reply(api::get_dream_report(core, &p.run_id))
+        }
+        MethodName::UndoDreamOperation => {
+            let p: wire::UndoDreamOperationParams = decode(method, params)?;
+            reply(api::undo_dream_operation(core, &p.run_id, p.op_index))
+        }
+        MethodName::UndoDream => {
+            let p: wire::UndoDreamParams = decode(method, params)?;
+            reply(api::undo_dream(core, &p.run_id))
+        }
+        MethodName::GetMemoryModel => reply(api::get_memory_model(core)),
+        MethodName::SetMemoryModel => {
+            let p: wire::SetMemoryModelParams = decode(method, params)?;
+            reply(api::set_memory_model(core, p.harness.as_deref(), p.model.as_deref()))
         }
         MethodName::RetryWorkerTask => {
             let p: wire::RetryWorkerTaskParams = decode(method, params)?;
@@ -867,6 +925,10 @@ pub fn dispatch(
         }
         MethodName::GetChatDefaults => { let p:wire::GetChatDefaultsParams=decode(method,params)?; reply(api::get_chat_defaults(core,p.project_id.as_deref())) },
         MethodName::SaveChatDefaults => { let p:wire::SaveChatDefaultsParams=decode(method,params)?; reply(api::save_chat_defaults(core,&p)) },
+        MethodName::AccountStatus => reply(api::account_status(core)),
+        MethodName::BeginAccountSignIn => reply(api::begin_account_sign_in(core)),
+        MethodName::CancelAccountSignIn => reply(api::cancel_account_sign_in(core)),
+        MethodName::SignOutAccount => reply(api::sign_out_account(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
@@ -1450,6 +1512,10 @@ pub fn dispatch(
         MethodName::ListReviews => {
             let p: wire::ListReviewsParams = decode(method, params)?;
             reply(api::list_reviews(core, &p))
+        }
+        MethodName::ReviewActivity => {
+            let p: wire::ReviewActivityParams = decode(method, params)?;
+            reply(api::review_activity(core, &p))
         }
         MethodName::ReviewOverview => {
             let p: wire::ReviewOverviewParams = decode(method, params)?;

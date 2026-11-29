@@ -1,0 +1,39 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { afterAll, expect } from "vitest";
+import { ROUTES } from "../src/routes";
+
+// Storage is isolated per test file; migrations run once per file.
+await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+
+/**
+ * Every console line any test in the suite causes, checked by shape when the
+ * file ends: only fixed keys, a known route template, a constant code. A line
+ * built that way cannot carry a token, payload, email or id. The capture
+ * replaces console methods directly (not with vi.spyOn), so a test's
+ * vi.restoreAllMocks() leaves it in place.
+ */
+const captured: string[] = [];
+for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+  console[method] = (...args: unknown[]) => {
+    captured.push(args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+  };
+}
+
+const ROUTE_NAMES = new Set([...ROUTES.map((route) => route.name), "unmatched"]);
+const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"]);
+const KEYS = new Set(["event", "method", "route", "status", "code", "error", "ms"]);
+
+afterAll(() => {
+  for (const line of captured) {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    expect(Object.keys(parsed).every((key) => KEYS.has(key)), line).toBe(true);
+    expect(parsed.event, line).toBe("request");
+    expect(METHODS.has(String(parsed.method)), line).toBe(true);
+    expect(ROUTE_NAMES.has(String(parsed.route)), line).toBe(true);
+    expect(Number.isInteger(parsed.status), line).toBe(true);
+    expect(typeof parsed.ms, line).toBe("number");
+    if ("code" in parsed) expect(parsed.code, line).toMatch(/^[a-z_]+$/);
+    if ("error" in parsed) expect(parsed.error, line).toMatch(/^[A-Za-z]+$/);
+  }
+});

@@ -234,6 +234,9 @@ mod tests {
                 auto_review: wire::ReviewAutoMode::Mine,
                 skip_draft_prs: false,
                 incremental: true,
+                handoff: wire::ReviewHandoff::Posted,
+                hide_repeat_drops: false,
+                follow_taste_rules: false,
             },
         )
         .unwrap();

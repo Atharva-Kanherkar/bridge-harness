@@ -1712,19 +1712,12 @@ pub fn start_session(
     } else {
         None
     };
-    for message in &started.startup_messages {
-        if !passes_usage_replay(&mut usage_replay, message) {
-            continue;
-        }
-        persist_agent_value(
-            &db,
-            &state.adapter_registry,
-            adapter_id,
-            &session_id,
-            message,
-        )?;
-    }
     drop(db);
+    for message in &started.startup_messages {
+        if passes_usage_replay(&mut usage_replay, message) {
+            persist_startup_message(state, adapter_id, &session_id, message)?;
+        }
+    }
     // This launch carries no tool choice. With no entry, a stored choice
     // makes the next send relaunch through `start_chat`.
     crate::tool_selection::forget_applied(state, &session_id);
@@ -2577,17 +2570,10 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         if plan == restoration::RestorationPlan::Native && mode == RestorationMode::Native {
             usage_replay = native_resume_usage(&db, &state.adapter_registry, adapter_id, &session_id, &thread_id);
         }
-        for message in &started.startup_messages {
-            if !passes_usage_replay(&mut usage_replay, message) {
-                continue;
-            }
-            persist_agent_value(
-                &db,
-                &state.adapter_registry,
-                adapter_id,
-                &session_id,
-                message,
-            )?;
+    }
+    for message in &started.startup_messages {
+        if passes_usage_replay(&mut usage_replay, message) {
+            persist_startup_message(state, adapter_id, &session_id, message)?;
         }
     }
     // Before the runtime is visible, so a send never finds a warm runtime with
@@ -3132,25 +3118,29 @@ fn passes_usage_replay(seed: &mut Option<CodexUsageReplay>, frame: &serde_json::
     }
 }
 
-fn persist_agent_value(
-    db: &Connection,
-    registry: &adapters::AdapterRegistry,
+fn persist_startup_message(
+    core: &BridgeCore,
     adapter_id: &str,
     session_id: &str,
     value: &serde_json::Value,
-) -> Result<Vec<AgentEvent>, BridgeError> {
-    let normalized = registry.normalize(adapter_id, value);
-    normalized
-        .iter()
-        .map(|event| {
-            store::session_event(
-                db,
-                session_id,
-                event,
-                &serde_json::json!({"adapter":adapter_id,"method":value.get("method")}),
-            )
-        })
-        .collect()
+) -> Result<(), BridgeError> {
+    let events = core.adapter_registry.normalize(adapter_id, value);
+    let prepared = events.iter().any(|event| crate::repo_stamp::exact_kind(store::session_event_entry_kind(event)))
+        .then(|| crate::repo_stamp::Prepared::for_session(&core.db, session_id))
+        .transpose()?;
+    let (db, prepared) = match prepared {
+        Some(prepared) => {
+            let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
+            (db, Some(prepared))
+        }
+        None => (core.db.lock().unwrap(), None),
+    };
+    let repository_state = prepared.as_ref().map(crate::repo_stamp::Prepared::value);
+    let meta = serde_json::json!({"adapter":adapter_id,"method":value.get("method")});
+    for event in events {
+        store::session_event_with_repository_state(&db, session_id, &event, &meta, repository_state)?;
+    }
+    Ok(())
 }
 
 pub fn agent_event_changes_bridge_state(event: &agent::NormalizedEvent) -> bool {
@@ -3298,28 +3288,20 @@ fn handle_agent_value_timed(
     let mut recover_compaction = false;
     let bridge_state_changed;
 
-    // Any `git` this frame's entries need runs now, while the database lock
-    // is free for every other chat's frames. See `repo_stamp`.
-    crate::repo_stamp::refresh_before_lock(session_id);
     {
         let lock_requested = std::time::Instant::now();
-        let db = state.db.lock().unwrap();
-        let db_wait_ms = lock_requested.elapsed().as_secs_f64() * 1000.0;
-        // The reader's first gate check precedes database acquisition. A clean
-        // shutdown may retire this launch while a frame is waiting on the DB;
-        // recheck under the same lock as durable shutdown settlement so that
-        // late turn/error frames cannot undo its stopped state.
-        if state.reader_launches.lock().unwrap().get(session_id)
-            .is_some_and(|gate| !*gate.lock().unwrap())
-        {
-            return;
-        }
-        // A frame buffered by a replaced reader cannot acquire the new
-        // session's prompt authority. Check the launch generation under the
-        // same lock that will authorize and persist the proposal.
-        if expected_launch.is_some_and(|(started_at, provider_session_id)| {
-            !reader_launch_is_current(&db, session_id, started_at, provider_session_id)
-        }) {
+        let mut db = state.db.lock().unwrap();
+        let mut db_wait_ms = lock_requested.elapsed().as_secs_f64() * 1000.0;
+        // Recheck after every acquisition: a stopped or replaced reader has
+        // no authority to persist this frame or apply its policy decisions.
+        let reader_is_current = |db: &Connection| {
+            !state.reader_launches.lock().unwrap().get(session_id)
+                .is_some_and(|gate| !*gate.lock().unwrap())
+                && expected_launch.is_none_or(|(started_at, provider_session_id)| {
+                    reader_launch_is_current(db, session_id, started_at, provider_session_id)
+                })
+        };
+        if !reader_is_current(&db) {
             return;
         }
         let session_context: Option<(Option<String>, String, i64, Option<String>, String, String)> = db
@@ -3344,27 +3326,6 @@ fn handle_agent_value_timed(
         }
         // Direct chats are single-agent: no worker delegation and no auto-compaction.
         let is_direct = session_kind == "direct";
-        let runtime_turn_id = current_turn.lock().unwrap().clone();
-        // Claude and other runtimes allocate a turn locally before receiving
-        // a provider start event. This Arc belongs to the checked reader
-        // generation, so it is also a trusted turn binding for host tools.
-        if let Some(turn_id) = runtime_turn_id.as_deref() {
-            let _ = db.execute(
-                "UPDATE sessions SET active_turn_id=?2 WHERE id=?1 AND active_turn_id IS NULL AND status IN ('working','waiting')",
-                params![session_id, turn_id],
-            );
-        }
-        let mut observed_turn_id = runtime_turn_id
-            .or(stored_turn_id)
-            .or_else(|| {
-                state
-                    .delegations
-                    .lock()
-                    .unwrap()
-                    .last_turn_by_session
-                    .get(session_id)
-                    .cloned()
-            });
         // The exact composer text is persisted locally at submission time.
         // Provider echoes may include hidden user-role file context, so do not
         // duplicate them into the visible conversation.
@@ -3386,6 +3347,54 @@ fn handle_agent_value_timed(
                 event.role.as_deref() != Some("user") || !event.kind.starts_with("message.")
             })
             .collect::<Vec<_>>();
+        let normalization_ms = normalization_started.elapsed().as_secs_f64() * 1000.0;
+        let mut repository_state = None;
+        let mut stored_turn_id = stored_turn_id;
+        if normalized.iter().any(|event| crate::repo_stamp::exact_kind(store::session_event_entry_kind(event))) {
+            let Ok(location) = store::repository_location_for_session(&db, session_id) else { return };
+            drop(db);
+            let prepared = crate::repo_stamp::Prepared::observe(location);
+            let lock_requested = std::time::Instant::now();
+            let Ok((guard, prepared)) = prepared.lock_current(&state.db, session_id) else { return };
+            db = guard;
+            db_wait_ms += lock_requested.elapsed().as_secs_f64() * 1000.0;
+            if !reader_is_current(&db) {
+                return;
+            }
+            let current_turn = db.query_row(
+                "SELECT active_turn_id FROM sessions
+                 WHERE id=?1 AND harness=?2 AND kind=?3
+                   AND NOT EXISTS (SELECT 1 FROM worker_runtime
+                                   WHERE session_id=?1 AND lifecycle_state IN ('completed','cancelled'))",
+                params![session_id, adapter_id, session_kind],
+                |row| row.get(0),
+            );
+            let Ok(turn_id) = current_turn else { return };
+            stored_turn_id = turn_id;
+            repository_state = Some(prepared);
+        }
+        let repository_state = repository_state.as_ref().map(crate::repo_stamp::Prepared::value);
+        let runtime_turn_id = current_turn.lock().unwrap().clone();
+        // Claude and other runtimes allocate a turn locally before receiving
+        // a provider start event. This Arc belongs to the checked reader
+        // generation, so it is also a trusted turn binding for host tools.
+        if let Some(turn_id) = runtime_turn_id.as_deref() {
+            let _ = db.execute(
+                "UPDATE sessions SET active_turn_id=?2 WHERE id=?1 AND active_turn_id IS NULL AND status IN ('working','waiting')",
+                params![session_id, turn_id],
+            );
+        }
+        let mut observed_turn_id = runtime_turn_id
+            .or(stored_turn_id)
+            .or_else(|| {
+                state
+                    .delegations
+                    .lock()
+                    .unwrap()
+                    .last_turn_by_session
+                    .get(session_id)
+                    .cloned()
+            });
         // Route before any root error/turn/control handling. Child prose is
         // never interpreted as a Bridge delegation or prompt mutation.
         let mut root_events = Vec::new();
@@ -3410,12 +3419,14 @@ fn handle_agent_value_timed(
                         &event.data,
                     );
                 }
-                match crate::harness_subagents::route(&db, session_id, &event, &serde_json::json!({"adapter":adapter_id})) {
+                match crate::harness_subagents::route_with_repository_state(&db, session_id, &event, &serde_json::json!({"adapter":adapter_id}), repository_state) {
                     Ok(events) => {
                         let state_changed=events.iter().any(|e|matches!(e.kind.as_str(),"subagent.started"|"subagent.completed"|"subagent.status"|"permission.requested"|"question.requested"));
                         for stored in events {
-                            if stored.kind=="permission.requested" && should_auto_approve_permission(&db, session_id, &event) {
-                                pending_auto_approvals.push((stored.session_id.clone(), stored.sequence));
+                            if stored.kind == event.kind && stored.sequence > 0 {
+                                if let Some(kind) = auto_resolution(&db, session_id, &event) {
+                                    pending_auto_approvals.push((stored.session_id.clone(), stored.sequence, kind));
+                                }
                             }
                             state.events.publish(CoreEvent::Agent(stored));
                         }
@@ -3426,7 +3437,6 @@ fn handle_agent_value_timed(
             } else { root_events.push(event); }
         }
         let mut normalized = root_events;
-        let normalization_ms = normalization_started.elapsed().as_secs_f64() * 1000.0;
         // Interrupting a provider to honor a user's Stop click routinely makes
         // it emit an "error" frame (an aborted turn, a broken pipe, a non-zero
         // exit) that looks identical to a genuine crash. That is not a failure
@@ -3595,7 +3605,7 @@ fn handle_agent_value_timed(
                     // reach this arm. Checked anyway — a structural guarantee
                     // that is also asserted is one that survives a refactor.
                     let is_permission_request = event.kind == "permission.requested";
-                    let auto_approve_this_event = should_auto_approve_permission(&db, session_id, event);
+                    let auto_approve_this_event = auto_resolution(&db, session_id, event).is_some();
                     if own_depth > 0 {
                         let _ = session_supervisor::SessionSupervisor::transition(
                             &db,
@@ -3882,7 +3892,7 @@ fn handle_agent_value_timed(
             }
         }
         for mut normalized_event in normalized {
-            let auto_approve_this_event = should_auto_approve_permission(&db, session_id, &normalized_event);
+            let auto_resolve_this_event = auto_resolution(&db, session_id, &normalized_event);
             // A failure to decide shows the card: asking a person is the safe default.
             let workflow_decision = crate::workflow_run::permission_decision(&db, session_id, &normalized_event)
                 .ok()
@@ -3891,10 +3901,11 @@ fn handle_agent_value_timed(
                 normalized_event.status = Some("settling".into());
                 normalized_event.data["resolvedBy"] = serde_json::json!("workflow");
             }
-            // Policy-owned permission requests are born settling. Clients may
+            // Policy-owned requests (a permission, OpenCode's web search
+            // consent) are born settling. Clients may
             // observe this request before the provider reply returns, but they
             // must never observe an actionable human race window.
-            if auto_approve_this_event && normalized_event.kind == "permission.requested" {
+            if auto_resolve_this_event.is_some() {
                 normalized_event.status = Some("settling".into());
                 normalized_event.data["resolvedBy"] = serde_json::json!("policy");
                 normalized_event.data["resolutionReason"] =
@@ -3949,8 +3960,8 @@ fn handle_agent_value_timed(
                 checkpoint_response_seen = true;
                 checkpoint_turn_handled = true;
                 let output = normalized_event.text.as_deref().unwrap_or_default();
-                match compaction_controller::CompactionController::handle_output(
-                    &db, session_id, output,
+                match compaction_controller::CompactionController::handle_output_with_repository_state(
+                    &db, session_id, output, repository_state,
                 ) {
                     Ok(compaction_controller::CheckpointOutcome::Repair { prompt }) => {
                         checkpoint_prompt_after_turn = Some(prompt);
@@ -4220,11 +4231,12 @@ fn handle_agent_value_timed(
             // streamed text/reasoning and late output after cancellation.
             if !suppress_checkpoint_frame {
                 let persistence_started = std::time::Instant::now();
-                if let Ok(mut event) = store::session_event(
+                if let Ok(mut event) = store::session_event_with_repository_state(
                     &db,
                     session_id,
                     &normalized_event,
                     &serde_json::json!({"adapter":adapter_id,"method":value.get("method")}),
+                    repository_state,
                 ) {
                     pending_telemetry.push(store::telemetry_span(
                         &trace_id,
@@ -4237,8 +4249,8 @@ fn handle_agent_value_timed(
                     // is answering. `session_event` returns sequence 0 for a frame it
                     // chose not to persist, and answering 0 would resolve whatever
                     // approval happens to sit at that sequence.
-                    if auto_approve_this_event && event.kind == "permission.requested" && event.sequence > 0 {
-                        pending_auto_approvals.push((session_id.to_owned(), event.sequence));
+                    if let Some(kind) = auto_resolve_this_event.filter(|_| event.sequence > 0) {
+                        pending_auto_approvals.push((session_id.to_owned(), event.sequence, kind));
                     }
                     if let Some(decision) = workflow_decision.clone() {
                         if event.kind == "permission.requested" && event.sequence > 0 {
@@ -4378,15 +4390,9 @@ fn handle_agent_value_timed(
         if turn_completed {
             // Best-effort: a full extraction queue must never fail a turn, and
             // the enqueue itself decides eligibility (mode, kind, open runs).
-            let _ = crate::memory_extraction::enqueue_after_turn(&db, session_id);
-            // The same instant debounces consolidation. A turn finishing is
-            // what pushes the pending run out again, so the job only ever
-            // reads a scope the conversation has stopped changing.
-            let _ = crate::memory_consolidation::enqueue_after_turn(
-                &db,
-                session_id,
-                chrono::Utc::now(),
-            );
+            if let Ok(memory) = crate::memory_model::resolve(&db, &state.adapter_registry) {
+                let _ = crate::memory_extraction::enqueue_after_turn(&db, session_id, &memory, chrono::Utc::now());
+            }
         }
         early_receipt = state.early_compaction.receipt(
             &crate::early_compaction::Frame {
@@ -4502,8 +4508,8 @@ fn handle_agent_value_timed(
 
     // Before the parent is told a child is blocked: if policy already answered
     // the approval, nobody is blocked and mirroring a card would be a lie.
-    for (approval_session, event_id) in pending_auto_approvals {
-        apply_bypass_approval(core, &approval_session, event_id);
+    for (approval_session, event_id, kind) in pending_auto_approvals {
+        apply_bypass_approval(core, &approval_session, event_id, kind);
     }
     for (event_id, decision) in pending_workflow_decisions {
         crate::api::resolve_workflow_permission(core, session_id, event_id, &decision);
@@ -5057,10 +5063,14 @@ fn run_compaction_recovery(core: &Arc<BridgeCore>, session_id: &str) -> Result<(
         )?
     };
     let git_status = worker_guard::tracked_status(Path::new(&workspace_path)).unwrap_or_default();
-    compaction_controller::CompactionController::reconstruct_from_normalized_events_and_git(
-        &state.db.lock().unwrap(),
+    let prepared = crate::repo_stamp::Prepared::for_session(&state.db, session_id)?;
+    let (db, prepared) = prepared.lock_current(&state.db, session_id)?;
+    compaction_controller::CompactionController::reconstruct_with_repository_state(
+        &db,
         session_id,
         &git_status,
+        compaction_controller::CompactionReason::PhaseBoundary,
+        Some(prepared.value()),
     )?;
     Ok(())
 }
@@ -5759,15 +5769,12 @@ pub fn launch_worker_outcome(
         // else is refused as a delegation instead of surfacing later as a worker
         // launch failure after a reservation was already created.
         let available_capabilities = live_available_capabilities(&state);
-        let resolution = {
-            let db = state.db.lock().unwrap();
-            completion::ensure_verification_target(
-                &db,
-                parent_session_id,
-                directive,
-                &available_capabilities,
-            )
-        };
+        let resolution = completion::ensure_verification_target(
+            &state.db,
+            parent_session_id,
+            directive,
+            &available_capabilities,
+        );
         match resolution {
             Ok(completion::VerificationTargetResolution::Existing) => {}
             Ok(completion::VerificationTargetResolution::SelfRecorded) => {
@@ -5927,7 +5934,7 @@ pub fn launch_worker_outcome(
     let completion_input = serde_json::to_string(directive)
         .map_err(|error| BridgeError::Invalid(format!("Could not serialize worker completion input: {error}")))
         .and_then(|serialized| state.db.lock().unwrap().execute(
-            "INSERT INTO worker_completion_inputs(child_session_id,request,updated_at) VALUES(?1,?2,?3) ON CONFLICT(child_session_id) DO UPDATE SET request=excluded.request,updated_at=excluded.updated_at",
+            "INSERT INTO worker_completion_inputs(child_session_id,request,updated_at) VALUES(?1,?2,?3) ON CONFLICT(child_session_id) DO UPDATE SET request=excluded.request,updated_at=excluded.updated_at,verification_attempt_id=NULL",
             params![reservation.session_id, serialized, Utc::now().to_rfc3339()],
         ).map(|_| ()).map_err(BridgeError::from));
     if let Err(error) = completion_input {
@@ -5940,15 +5947,12 @@ pub fn launch_worker_outcome(
         return WorkerLaunchOutcome::Failed;
     }
     if directive.role == delegation::WorkerRole::Verification {
-        let verification_path =
-            completion::verification_target_path(&state.db.lock().unwrap(), parent_session_id);
+        let verification_path = completion::bind_verification_worker(
+            &state.db, parent_session_id, &reservation.session_id,
+        );
         match verification_path {
             Ok(Some(path)) => {
-                reservation.path = path.clone();
-                let _ = state.db.lock().unwrap().execute(
-                    "UPDATE worker_runtime SET worktree_path=?2,updated_at=?3 WHERE session_id=?1",
-                    params![reservation.session_id, path, Utc::now().to_rfc3339()],
-                );
+                reservation.path = path;
             }
             // Unroutable, not broken. This used to forward rusqlite's
             // `Query returned no rows`, which told the orchestrator neither what
@@ -5987,7 +5991,7 @@ pub fn launch_worker_outcome(
                     core,
                     &reservation,
                     parent_session_id,
-                    "database",
+                    "verification_target",
                     &reason,
                 );
                 return WorkerLaunchOutcome::Failed;
@@ -6943,13 +6947,14 @@ pub fn launch_worker_outcome(
         if activation == WorkerActivation::Native {
             usage_replay = native_resume_usage(&db, &state.adapter_registry, &harness, &session_id, &thread_id);
         }
-        for message in &startup_messages {
-            if !passes_usage_replay(&mut usage_replay, message) {
-                continue;
-            }
-            let _ =
-                persist_agent_value(&db, &state.adapter_registry, &harness, &session_id, message);
+    }
+    for message in &startup_messages {
+        if passes_usage_replay(&mut usage_replay, message) {
+            let _ = persist_startup_message(&state, &harness, &session_id, message);
         }
+    }
+    {
+        let db = state.db.lock().unwrap();
         let spawn_event = agent::NormalizedEvent {
             kind: if reservation.reuse_existing {
                 "delegation.resumed".into()
@@ -7489,9 +7494,46 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
             .or_else(|| event.data.pointer("/data/approvalType"))
             .and_then(serde_json::Value::as_str),
             Some("delegation_path_scope" | "prompt_mutation"))
-        && crate::chat_defaults::effective_access(db, session_id)
-            .map(|access| access == wire::ChatAccess::Full)
-            .unwrap_or(false)
+        && has_full_access(db, session_id)
+}
+
+/// The approval seam's one read of the chat's access level.
+fn has_full_access(db: &Connection, session_id: &str) -> bool {
+    crate::chat_defaults::effective_access(db, session_id)
+        .map(|access| access == wire::ChatAccess::Full)
+        .unwrap_or(false)
+}
+
+/// OpenCode 2.x asks, as a form rather than a permission, before its
+/// `websearch` tool first sends a query to a search provider. Full access has
+/// already said yes to that. A read-only worker runs on a scratch data home
+/// where OpenCode remembers nothing, so without this every research worker
+/// raised the card again.
+///
+/// Only that consent: an ordinary question asks the person for information,
+/// which no policy can supply.
+fn should_auto_answer_question(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
+    event.kind == "question.requested"
+        && crate::api::websearch_consent_allow_label(&event.data).is_some()
+        && !crate::workflow_run::is_workflow_session(db, session_id)
+        && has_full_access(db, session_id)
+}
+
+/// What Full access resolves without a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoResolve {
+    Permission,
+    WebSearchConsent,
+}
+
+fn auto_resolution(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> Option<AutoResolve> {
+    if should_auto_approve_permission(db, session_id, event) {
+        Some(AutoResolve::Permission)
+    } else if should_auto_answer_question(db, session_id, event) {
+        Some(AutoResolve::WebSearchConsent)
+    } else {
+        None
+    }
 }
 
 /// Answer an approval the permission policy granted.
@@ -7502,8 +7544,16 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
 ///
 /// The reason ledger names the policy that matched, so an auto-approval is
 /// auditable after the fact rather than merely absent from the UI.
-fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64) {
-    match crate::api::auto_resolve_provider_permission(core, session_id, event_id) {
+fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64, kind: AutoResolve) {
+    let resolved = match kind {
+        AutoResolve::Permission => crate::api::auto_resolve_provider_permission(core, session_id, event_id),
+        AutoResolve::WebSearchConsent => crate::api::auto_answer_websearch_consent(core, session_id, event_id),
+    };
+    let subject = match kind {
+        AutoResolve::Permission => format!("permission {event_id}"),
+        AutoResolve::WebSearchConsent => format!("OpenCode web search consent {event_id}"),
+    };
+    match resolved {
         Ok(result) if matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved) => {
             {
                 let db = core.db.lock().unwrap();
@@ -7512,10 +7562,15 @@ fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64
                     "permission",
                     "approval.auto_allowed",
                     session_id,
-                    &format!(
-                        "Auto-approve provider permissions chose {} for permission {event_id}",
-                        result.decision
-                    ),
+                    &match kind {
+                        AutoResolve::Permission => format!(
+                            "Auto-approve provider permissions chose {} for {subject}",
+                            result.decision
+                        ),
+                        AutoResolve::WebSearchConsent => {
+                            format!("Auto-approve provider permissions allowed {subject}")
+                        }
+                    },
                 );
             }
             // `resolve_approval` already published, but it published before this
@@ -7532,7 +7587,7 @@ fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64
                 "permission",
                 "approval.auto_allow_failed",
                 session_id,
-                &format!("Auto-approve provider permissions could not resolve permission {event_id}: {error}"),
+                &format!("Auto-approve provider permissions could not resolve {subject}: {error}"),
             );
         }
     }
@@ -10785,7 +10840,7 @@ fn prepare_worker_result_delivery(
     delivery: session_supervisor::WorkerResultDelivery,
 ) -> Result<(), BridgeError> {
     let session_supervisor::WorkerResultDelivery {
-        report, child_session_id, result, repository: evidence_payload, artifacts,
+        report, child_session_id, result, repository: evidence_payload, verification_attempt_id, artifacts,
     } = delivery;
     let state = core.clone();
     {
@@ -10809,15 +10864,13 @@ fn prepare_worker_result_delivery(
     )
     .is_some_and(|turn_id| is_direct_agent_turn(&turn_id));
         let available_capabilities = live_available_capabilities(&state);
-        let completion_result = {
-            let db = state.db.lock().unwrap();
-            completion::create_from_worker_result(
-                &db,
-                &child_session_id,
-                &result,
-                &available_capabilities,
-            )
-        };
+        let completion_result = completion::create_from_worker_result(
+            &state.db,
+            &child_session_id,
+            &result,
+            verification_attempt_id.as_deref(),
+            &available_capabilities,
+        );
         let completion = match completion_result {
             Ok(summary) => summary,
             Err(error) => {
@@ -11473,6 +11526,11 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
         Some(silent) if silent >= deadline => {}
         _ => return,
     }
+    let Ok(prepared) = crate::repo_stamp::Prepared::for_session(&state.db, session_id) else { return };
+    // The reader remained free to settle the turn while Git was running.
+    if !chat_silence_secs(&state, session_id).is_some_and(|silent| silent >= deadline) {
+        return;
+    }
     // Reset first: a second tick must not stall the same turn twice while
     // the provider takes its time reacting to the interrupt.
     reset_chat_heartbeat(&state, session_id);
@@ -11491,18 +11549,6 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
         .get(session_id)
         .map(|runtime| runtime.interrupt().is_ok())
         .unwrap_or(false);
-    let (harness, workspace_id): (String, Option<String>) = {
-        let db = state.db.lock().unwrap();
-        match db.query_row(
-            "SELECT harness, workspace_id FROM sessions WHERE id=?1 AND status='working' AND COALESCE(depth,0)=0",
-            params![session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ) {
-            Ok(row) => row,
-            // Settled by a real frame between the snapshot and now.
-            Err(_) => return,
-        }
-    };
     let mut error = agent::NormalizedEvent::new("error");
     error.status = Some("failed".into());
     error.title = Some("Turn stalled".into());
@@ -11519,12 +11565,19 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
     let mut ended = agent::NormalizedEvent::new("turn.completed");
     ended.status = Some("failed".into());
     ended.data = serde_json::json!({ "bridgeStall": true });
-    let provider_meta = serde_json::json!({ "adapter": harness, "bridgeStall": true });
     let stored: Vec<AgentEvent> = {
-        let db = state.db.lock().unwrap();
+        let Ok((db, prepared)) = prepared.lock_current(&state.db, session_id) else { return };
+        let session: rusqlite::Result<(String, Option<String>)> = db.query_row(
+            "SELECT harness, workspace_id FROM sessions
+             WHERE id=?1 AND status='working' AND COALESCE(depth,0)=0",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        );
+        let Ok((harness, workspace_id)) = session else { return };
+        let provider_meta = serde_json::json!({ "adapter": harness, "bridgeStall": true });
         let mut stored = Vec::new();
         for event in [&error, &ended] {
-            if let Ok(stored_event) = store::session_event(&db, session_id, event, &provider_meta) {
+            if let Ok(stored_event) = store::session_event_with_repository_state(&db, session_id, event, &provider_meta, Some(prepared.value())) {
                 stored.push(stored_event);
             }
         }
@@ -11594,23 +11647,19 @@ fn run_due_completion_checks(core: &Arc<BridgeCore>) {
         check_runner::pending_shell_checks(&db).unwrap_or_default()
     };
     for check in pending {
-        // Claim under the lock, then release it: the command itself must never
-        // run while the global SQLite lock is held.
-        let claimed = {
-            let db = state.db.lock().unwrap();
-            check_runner::claim(&db, &check).unwrap_or(false)
-        };
-        if !claimed {
+        let claimed = with_current_check_revision(core, &check, |db, _| {
+            check_runner::claim(db, &check)
+        });
+        if !matches!(claimed, Ok(Some(true))) {
             continue;
         }
-        // The command runs with no lock held: a `cargo test` can take minutes,
-        // and holding the global SQLite lock across it would freeze every other
-        // session. Only the verdict is written under the lock.
         let outcome = check_runner::run_claimed_check_offline(&check);
-        let ran = {
-            let db = state.db.lock().unwrap();
-            check_runner::record_outcome(&db, &check, &outcome)
-        };
+        let ran = with_current_check_revision(core, &check, |db, stamp| {
+            check_runner::record_outcome(db, &check, &outcome)?;
+            completion::finalize(db, &check.attempt_id, stamp)?;
+            completion::reconcile_parent_readiness(db, &check.session_id)?;
+            Ok(())
+        });
         if let Err(error) = ran {
             let db = state.db.lock().unwrap();
             let _ = store::event(
@@ -11622,29 +11671,38 @@ fn run_due_completion_checks(core: &Arc<BridgeCore>) {
             );
             continue;
         }
-        // Recompute the verdict now that this check is terminal, then release the
-        // parent if the gate is satisfied. The stamp is re-derived from the
-        // checkout, not read back out of the attempt row: passing the stored
-        // values would make `finalize`'s drift guard unfalsifiable, and a tree
-        // that changed under the checks must supersede the attempt.
-        let current = store::repository_state_for_path(Path::new(&check.repository_path));
-        let stamp = current
-            .get("head")
-            .and_then(serde_json::Value::as_str)
-            .zip(current.get("dirtyHash").and_then(serde_json::Value::as_str))
-            .map(|(head, dirty_digest)| completion::RepositoryStamp {
-                head: head.to_owned(),
-                dirty_digest: dirty_digest.to_owned(),
-            });
-        {
-            let db = state.db.lock().unwrap();
-            if let Some(stamp) = stamp {
-                let _ = completion::finalize(&db, &check.attempt_id, &stamp);
-            }
-            let _ = completion::reconcile_parent_readiness(&db, &check.session_id);
+        if matches!(ran, Ok(Some(()))) {
+            core.events.publish(CoreEvent::StateChanged);
         }
-        core.events.publish(CoreEvent::StateChanged);
     }
+}
+
+/// Measure outside the global lock, then compare and apply while the same
+/// attempt is pinned in SQLite. Both the claim and the result use this path.
+fn with_current_check_revision<T>(
+    core: &BridgeCore,
+    check: &check_runner::PendingCheck,
+    apply: impl FnOnce(&Connection, &completion::RepositoryStamp) -> Result<T, BridgeError>,
+) -> Result<Option<T>, BridgeError> {
+    let measured = completion::repository_stamp(Path::new(&check.repository_path));
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stamp = match measured {
+        Ok(stamp) => stamp,
+        Err(error) => {
+            let updated = check_runner::record_stamp_unavailable(&db, check, &error)?;
+            drop(db);
+            if updated {
+                core.events.publish(CoreEvent::StateChanged);
+            }
+            return Ok(None);
+        }
+    };
+    if !completion::confirm_attempt_stamp(&db, &check.attempt_id, &check.repository_path, &stamp)? {
+        drop(db);
+        core.events.publish(CoreEvent::StateChanged);
+        return Ok(None);
+    }
+    Ok(Some(apply(&db, &stamp)?))
 }
 
 pub fn start_learning_maintenance(core: Arc<BridgeCore>) {
@@ -11729,8 +11787,27 @@ pub fn start_worktree_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
+/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`]. One batch per
+/// lock, so the frame handler (which only ever `try_lock`s this database and
+/// skips telemetry when busy) is never held off for long.
+fn prune_telemetry_pass(core: &BridgeCore) {
+    const BATCH: usize = 5_000;
+    let cutoff = (Utc::now() - store::TELEMETRY_RETENTION).to_rfc3339();
+    loop {
+        let deleted = {
+            let Ok(telemetry) = core.telemetry_db.lock() else { return };
+            store::prune_telemetry(&telemetry, &cutoff, BATCH).unwrap_or(0)
+        };
+        if deleted < BATCH {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub fn start_history_snapshot_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || loop {
+        prune_telemetry_pass(&core);
         // Every pass, the boot one included, is gated on the newest snapshot's
         // age, so a development restart loop does not export once per restart
         // and a large database is not copied every tick.
@@ -11783,7 +11860,7 @@ pub fn persist_submitted_user_turn(
     adapter_id: &str,
     display_text: &str,
 ) -> Result<Option<AgentEvent>, BridgeError> {
-    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[])
+    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], None)
 }
 
 /// The same durable user message, stamped with how it reached the provider.
@@ -11796,13 +11873,14 @@ pub fn persist_submitted_user_turn(
 /// Image attachments ride along as data URIs in the event payload so the
 /// conversation can render them from durable history — a reload must not
 /// erase what the user sent.
-pub fn persist_submitted_user_turn_with_delivery(
+fn persist_submitted_user_turn_with_delivery(
     db: &Connection,
     session_id: &str,
     adapter_id: &str,
     display_text: &str,
     delivery: &str,
     images: &[wire::TurnImage],
+    repository_state: Option<&serde_json::Value>,
 ) -> Result<Option<AgentEvent>, BridgeError> {
     let data = if images.is_empty() {
         serde_json::json!({"delivery": delivery})
@@ -11824,11 +11902,12 @@ pub fn persist_submitted_user_turn_with_delivery(
         text: Some(display_text.into()),
         data,
     };
-    store::session_event(
+    store::session_event_with_repository_state(
         db,
         session_id,
         &user_event,
         &serde_json::json!({"adapter": adapter_id}),
+        repository_state,
     )
     .map(Some)
 }
@@ -12216,6 +12295,9 @@ fn deliver_prepared_input(
     delivery: DeliveryMode,
 ) -> Result<(), BridgeError> {
     let state = core;
+    let repository_state = delivery.persists_user_message()
+        .then(|| crate::repo_stamp::Prepared::for_session(&state.db, session_id))
+        .transpose()?;
     // Read the owed frame and let the ledger lock go before the adapter map is
     // taken. Both delivery seams acquire in this order — ledger, then adapters
     // — and `arm` never reaches for the adapter map, so no pair can invert.
@@ -12310,7 +12392,24 @@ fn deliver_prepared_input(
             .unwrap()
             .record_delivered(session_id, frame.digest());
     }
-    let db = state.db.lock().unwrap();
+    persist_delivered_turn(state, session_id, prepared, delivery, repository_state)
+}
+
+/// Record the user message when this delivery owns it, then mark the session working.
+fn persist_delivered_turn(
+    state: &BridgeCore,
+    session_id: &str,
+    prepared: &PreparedInput,
+    delivery: DeliveryMode,
+    repository_state: Option<crate::repo_stamp::Prepared>,
+) -> Result<(), BridgeError> {
+    let (db, repository_state) = match repository_state {
+        Some(prepared) => {
+            let (guard, prepared) = prepared.lock_current(&state.db, session_id)?;
+            (guard, Some(prepared))
+        }
+        None => (state.db.lock().unwrap(), None),
+    };
     // Claude stream-json does not reliably echo the submitted user turn; persist
     // it locally. A queued follow-up was already persisted at submission time.
     if delivery.persists_user_message() {
@@ -12326,8 +12425,9 @@ fn deliver_prepared_input(
             &prepared.display_text,
             delivery.stamp(),
             &prepared.images,
+            repository_state.as_ref().map(crate::repo_stamp::Prepared::value),
         )? {
-            core.events.publish(CoreEvent::Agent(event));
+            state.events.publish(CoreEvent::Agent(event));
         }
     }
     let _ = db.execute(
@@ -12335,7 +12435,7 @@ fn deliver_prepared_input(
         params![session_id],
     );
     drop(db);
-    core.events.publish(CoreEvent::StateChanged);
+    state.events.publish(CoreEvent::StateChanged);
     Ok(())
 }
 
@@ -12576,11 +12676,14 @@ fn persist_direct_agent_request(
             "agentRole": agent.role,
         }),
     };
-    let stored = store::session_event(
-        &core.db.lock().unwrap(),
+    let prepared = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
+    let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
+    let stored = store::session_event_with_repository_state(
+        &db,
         session_id,
         &event,
         &serde_json::json!({"adapter": adapter_id, "directDispatch": true}),
+        Some(prepared.value()),
     )?;
     core.events.publish(CoreEvent::Agent(stored));
     Ok(())
@@ -12974,6 +13077,7 @@ fn answer_pending_question(
         |row| row.get(0),
     )?;
     drop(db);
+    let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let adapters = core.adapters.lock().unwrap();
     let runtime = adapters
         .get(session_id)
@@ -12999,7 +13103,7 @@ fn answer_pending_question(
         return Ok(None);
     }
     settle_question_resolution(core, session_id, event_id, is_worker, "answered")?;
-    let db = core.db.lock().unwrap();
+    let (db, repository_state) = repository_state.lock_current(&core.db, session_id)?;
     if let Some(user_event) = persist_submitted_user_turn_with_delivery(
         &db,
         session_id,
@@ -13007,6 +13111,7 @@ fn answer_pending_question(
         &sanitized,
         "answered_question",
         &[],
+        Some(repository_state.value()),
     )? {
         core.events.publish(CoreEvent::Agent(user_event));
     }
@@ -13250,8 +13355,9 @@ fn hold_input(
     front: bool,
     steered: bool,
 ) -> Result<session_input::QueuedInput, BridgeError> {
+    let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let queued = {
-        let db = core.db.lock().unwrap();
+        let (db, repository_state) = repository_state.lock_current(&core.db, session_id)?;
         let enqueue = if front {
             session_input::enqueue_steer
         } else {
@@ -13279,6 +13385,7 @@ fn hold_input(
             &prepared.display_text,
             if steered { "steered" } else { "queued" },
             &prepared.images,
+            Some(repository_state.value()),
         )? {
             core.events.publish(CoreEvent::Agent(event));
         }
@@ -13913,8 +14020,9 @@ fn emit_local_assistant(
     adapter_id: &str,
     text: &str,
 ) -> Result<(), BridgeError> {
-    let db = core.db.lock().unwrap();
-    let event = store::session_event(
+    let prepared = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
+    let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
+    let event = store::session_event_with_repository_state(
         &db,
         session_id,
         &agent::NormalizedEvent {
@@ -13927,6 +14035,7 @@ fn emit_local_assistant(
             data: serde_json::json!({ "bridgeLocal": true }),
         },
         &serde_json::json!({ "adapter": adapter_id }),
+        Some(prepared.value()),
     )?;
     core.events.publish(CoreEvent::Agent(event));
     Ok(())
@@ -14323,8 +14432,9 @@ fn stop_turn(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Resul
 fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Result<(), BridgeError> {
     // The DB lock serializes this boundary with normalization/publication.
     // Once released, no buffered frame can reopen the stopped turn.
+    let prepared = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let runtime = {
-        let db = core.db.lock().unwrap();
+        let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
         let transaction = db.unchecked_transaction()?;
         void_orphaned_questions(&transaction, session_id, "turn_cancelled");
         if cause == TurnStop::User {
@@ -14341,7 +14451,9 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         };
         event.title = Some(title.into());
         event.data = serde_json::json!({"reason":reason});
-        let stored = store::session_event_in_transaction(&transaction, session_id, &event, &serde_json::Value::Null)?;
+        let stored = store::session_event_in_transaction_with_repository_state(
+            &transaction, session_id, &event, &serde_json::Value::Null, Some(prepared.value()),
+        )?;
         transaction.commit()?;
         let _ = crate::harness_subagents::interrupt_children(&db, session_id);
         core.deactivate_reader_launch(session_id);
@@ -20362,6 +20474,137 @@ mod permission_policy_tests {
             |row| row.get(0),
         ).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&submitted).unwrap(), serde_json::json!({"0": ["SQLite"], "1": ["Auth", "Something else"]}));
+    }
+
+    /// OpenCode 2.x's web search consent form, as `opencode_v2` hands it on.
+    fn websearch_consent_frame(form_kind: &str) -> serde_json::Value {
+        serde_json::json!({"type": "question.asked", "properties": {
+            "id": "frm_ws", "sessionID": "root", "formKind": form_kind,
+            "questions": [{
+                "header": "Web Search",
+                "question": "Allow OpenCode to search the web for up-to-date information?",
+                "options": [
+                    {"label": "Allow search via Exa, Tavily", "description": "", "value": "allow"},
+                    {"label": "Choose another provider", "description": "", "value": "choose"},
+                    {"label": "Disable web search", "description": "", "value": "disable"}
+                ],
+                "multiple": false, "custom": false
+            }],
+            "tool": {"callID": null, "messageID": null}
+        }})
+    }
+
+    fn opencode(core: &Arc<BridgeCore>, session_id: &str) {
+        core.db.lock().unwrap().execute(
+            "UPDATE sessions SET harness='opencode',provider_session_id='root' WHERE id=?1",
+            params![session_id],
+        ).unwrap();
+    }
+
+    fn question_entry(core: &Arc<BridgeCore>, session_id: &str, kind: &str) -> serde_json::Value {
+        let payload: String = core.db.lock().unwrap().query_row(
+            "SELECT payload FROM session_entries WHERE session_id=?1 AND kind=?2 ORDER BY sequence DESC LIMIT 1",
+            params![session_id, kind],
+            |row| row.get(0),
+        ).unwrap();
+        serde_json::from_str(&payload).unwrap()
+    }
+
+    /// The 2026-11-25 regression: Full access was on and research workers
+    /// still raised "Allow OpenCode to search the web?" five times, because
+    /// the auto-approval only matched `permission.requested`.
+    #[test]
+    fn full_access_allows_opencode_web_search_without_a_card() {
+        let (_fixture, core, _managed_root) = core_with_session(true);
+        opencode(&core, "chat");
+        let handles = attach(&core, "chat");
+
+        deliver(&core, &websearch_consent_frame("websearch.provider"));
+
+        assert_eq!(
+            handles.answered.lock().unwrap().as_slice(),
+            &[(serde_json::json!("frm_ws"), serde_json::json!([["Allow search via Exa, Tavily"]]))],
+            "answered once, with the allow option"
+        );
+        let requested = question_entry(&core, "chat", "question.requested");
+        assert_eq!(requested["status"], "settling", "born settling: no actionable card");
+        assert_eq!(requested["data"]["resolvedBy"], "policy");
+        let resolved = question_entry(&core, "chat", "question.resolved");
+        assert_eq!(resolved["status"], "answered");
+        assert_eq!(resolved["data"]["resolvedBy"], "policy");
+        assert_eq!(ledger(&core, "approval."), vec!["approval.auto_allowed".to_owned()]);
+    }
+
+    #[test]
+    fn web_search_consent_still_asks_without_full_access() {
+        let (_fixture, core, _managed_root) = core_with_session(false);
+        opencode(&core, "chat");
+        let handles = attach(&core, "chat");
+
+        deliver(&core, &websearch_consent_frame("websearch.provider"));
+
+        assert!(handles.answered.lock().unwrap().is_empty());
+        assert_eq!(question_entry(&core, "chat", "question.requested")["status"], "pending");
+        assert!(ledger(&core, "approval.").is_empty());
+    }
+
+    /// The model's own `question` tool asks for information, and a form whose
+    /// options are provider ids is a choice only the person can make.
+    #[test]
+    fn full_access_never_answers_any_other_opencode_form() {
+        let (_fixture, core, _managed_root) = core_with_session(true);
+        opencode(&core, "chat");
+        let handles = attach(&core, "chat");
+
+        deliver(&core, &websearch_consent_frame("question"));
+        let mut provider_choice = websearch_consent_frame("websearch.provider");
+        provider_choice["properties"]["id"] = serde_json::json!("frm_pick");
+        provider_choice["properties"]["questions"][0]["options"] = serde_json::json!([
+            {"label": "Exa", "description": "", "value": "exa"},
+            {"label": "Tavily", "description": "", "value": "tavily"}
+        ]);
+        deliver(&core, &provider_choice);
+
+        assert!(handles.answered.lock().unwrap().is_empty());
+        let pending: i64 = core.db.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id='chat' AND kind='question.requested'
+               AND json_extract(payload,'$.status')='pending'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(pending, 2);
+        assert!(ledger(&core, "approval.").is_empty());
+        // The policy resolver refuses a form it does not own, even if asked.
+        let sequence: i64 = core.db.lock().unwrap().query_row(
+            "SELECT MIN(sequence) FROM session_entries WHERE session_id='chat' AND kind='question.requested'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert!(crate::api::auto_answer_websearch_consent(&core, "chat", sequence).is_err());
+        assert!(handles.answered.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_worker_web_search_consent_under_full_access_never_blocks_the_parent() {
+        let (_fixture, core, _managed_root) = core_with_worker(true);
+        opencode(&core, "child");
+        let child = attach(&core, "child");
+        let _parent = attach(&core, "parent");
+
+        deliver_to(&core, "child", &websearch_consent_frame("websearch.provider"));
+
+        assert_eq!(child.answered.lock().unwrap().len(), 1, "the worker's search was allowed");
+        let blocked_cards: i64 = core.db.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM session_entries
+             WHERE session_id='parent' AND kind='delegation.blocked'
+               AND json_extract(payload,'$.data.childBlocked')=1",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(blocked_cards, 0, "the parent is never told its worker is blocked");
+        let runtime = store::worker_runtime(&core.db.lock().unwrap(), "child").unwrap().unwrap();
+        assert_eq!(runtime.lifecycle_state, "working");
+        assert_eq!(runtime.waiting_reason, None);
     }
 
     /// `session_event` returns sequence 0 for a frame it did not persist, and

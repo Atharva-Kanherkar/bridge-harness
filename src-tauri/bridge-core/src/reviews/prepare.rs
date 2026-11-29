@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use bridge_protocol::messages::ReviewFindingDecision;
 use serde_json::json;
 
 use super::steps::{
@@ -132,6 +133,11 @@ impl LiveSteps {
 }
 
 impl ReviewSteps for LiveSteps {
+    fn hand_off(&self, session_id: &str, text: &str) -> Result<(), String> {
+        let core = self.core().ok_or_else(|| "Bridge is shutting down".to_owned())?;
+        crate::live_turn::submit_input(&core, session_id.to_owned(), text.to_owned()).map(|_| ()).map_err(|error| error.to_string())
+    }
+
     fn prepare(&self, job: &JobRow, cancel: &CancelToken) -> Result<Prepared, StepError> {
         let core = self.core().ok_or_else(|| StepError::Fatal("Bridge is shutting down".into()))?;
         prepare(&core, &self.config, job, cancel)
@@ -174,25 +180,31 @@ impl ReviewSteps for LiveSteps {
 fn surface_error(error: GithubSurfaceError) -> StepError {
     match error {
         // The network or GitHub hiccuped: worth another try.
-        GithubSurfaceError::CommandFailed { .. } | GithubSurfaceError::Io(_) => StepError::Transient(error.to_string()),
-        GithubSurfaceError::RateLimited { ref message, retry_after, .. } => StepError::RateLimited(message.clone(), retry_after),
+        GithubSurfaceError::CommandFailed { .. } | GithubSurfaceError::Io(_) => StepError::transient_logged(error.user_message(), &error),
+        GithubSurfaceError::RateLimited { ref message, retry_after, .. } => {
+            eprintln!("[reviews] GitHub is rate limiting Bridge: {message}");
+            StepError::RateLimited(error.user_message(), retry_after)
+        }
         // Signed out, no repository, a response Bridge cannot read: trying
         // again changes nothing.
-        other => StepError::Fatal(other.to_string()),
+        other => StepError::fatal_logged(other.user_message(), &other),
     }
 }
 
 fn fetch_error(what: &str, error: BridgeError) -> StepError {
     let message = error.to_string();
     if message.contains("couldn't find remote ref") {
-        StepError::Fatal(format!("{what} is not on GitHub any more: {message}"))
+        StepError::fatal_logged(format!("{what} is not on GitHub any more."), message)
     } else {
-        StepError::Transient(format!("Could not fetch {what}: {message}"))
+        StepError::transient_logged(format!("Couldn't fetch {what} from GitHub. Try again in a few minutes."), message)
     }
 }
 
+/// What a person reads when Bridge could not write the review's own files.
+const PREPARE_FAILED: &str = "Bridge couldn't prepare the pull request for review. Try again.";
+
 fn fatal(error: BridgeError) -> StepError {
-    StepError::Fatal(error.to_string())
+    StepError::fatal_logged(PREPARE_FAILED, error)
 }
 
 /// The remote whose URL is the pull request's repository, so a fork setup
@@ -234,13 +246,13 @@ fn find_merge_base(workspace: &Path, remote: &str, refspecs: &[String], base: &s
             break;
         }
         git::fetch_deepening(workspace, remote, refspecs, deepen)
-            .map_err(|error| StepError::Transient(format!("Could not fetch more history: {error}")))?;
+            .map_err(|error| StepError::transient_logged("Couldn't fetch the pull request's history from GitHub. Try again in a few minutes.", error))?;
         match git::merge_base(workspace, base, head) {
             Ok(found) => return Ok(found),
             Err(error) => last = error,
         }
     }
-    Err(StepError::Fatal(format!("The pull request shares no history with its base branch: {last}")))
+    Err(StepError::fatal_logged("The pull request shares no history with its base branch.", last))
 }
 
 /// What one attempt left: its checkout, its folder (and the job's, once
@@ -272,9 +284,11 @@ pub fn prepare(
     cancel: &CancelToken,
 ) -> Result<Prepared, StepError> {
     let claim = job.lease_owner.clone().ok_or(StepError::Cancelled)?;
-    let workspace = PathBuf::from(core.workspace_path(&job.workspace_id).map_err(|error| StepError::Fatal(error.to_string()))?);
+    let workspace = PathBuf::from(
+        core.workspace_path(&job.workspace_id).map_err(|error| StepError::fatal_logged("The review's project is no longer in Bridge.", error))?,
+    );
     if !git::is_repository(&workspace) {
-        return Err(StepError::Fatal(format!("{} is not a git repository", workspace.display())));
+        return Err(StepError::fatal_logged("The review's project folder is not a Git repository.", workspace.display()));
     }
     let layout = Layout::for_core(core);
     let checkout = layout.checkout(job);
@@ -303,6 +317,7 @@ pub fn prepare(
         &job.id,
         &detail.summary.title,
         detail.summary.author.as_ref().map(|author| author.login.as_str()),
+        Some(detail.summary.head_branch.as_str()).filter(|branch| !branch.is_empty()),
     )
     .map_err(fatal)?;
     let head_spec = format!("+refs/pull/{number}/head:{head_ref}");
@@ -317,6 +332,7 @@ pub fn prepare(
         None => Incremental::Full,
     };
     let threads = core.github_surface.pr_review_threads_in(&workspace, &repository, number).map_err(surface_error)?;
+    record_thread_signals(core, job, &threads);
     let prior = if job.incremental_from_sha.is_some() {
         let prior = store::prior_findings(&super::lock_db(core), store::PrKey::of(job), &job.id).map_err(fatal)?;
         before_head(&workspace, &remote, &head, &from_ref, prior)
@@ -366,6 +382,7 @@ pub fn prepare(
         merge_base: &merge_base,
         incremental: &incremental,
         prior: &prior,
+        taste_for: &|changed: &[String]| taste_rules_for(core, job, changed),
     };
     write_context(&workspace, &context, config, &facts)?;
     Ok(Prepared { worktree: Some(checkout), context: Some(context), head_sha: head, incremental, fixable, guard: Some(guard) })
@@ -459,7 +476,7 @@ fn cut_checkout(core: &BridgeCore, workspace: &Path, job: &JobRow, claim: &str, 
         if let Err(clear) = store::clear_worktree(&super::lock_db(core), &job.id, claim) {
             eprintln!("[reviews] could not give back the reservation of {}: {clear}", job.id);
         }
-        return Err(StepError::Transient(format!("Could not check out the pull request: {error}")));
+        return Err(StepError::transient_logged("Couldn't check out the pull request. Try again.", error));
     }
     Ok(())
 }
@@ -473,16 +490,36 @@ struct ContextFacts<'a> {
     merge_base: &'a str,
     incremental: &'a Incremental,
     prior: &'a [(store::PriorFinding, Relation)],
+    /// The person's taste rules for these changed paths (#1202).
+    taste_for: &'a dyn Fn(&[String]) -> Vec<bridge_protocol::messages::MemoryRecord>,
+}
+
+/// The repository's active taste rules for a review of these changed paths,
+/// when the setting is on. Best effort: a review never fails because its
+/// taste could not be read.
+fn taste_rules_for(core: &Arc<BridgeCore>, job: &JobRow, changed: &[String]) -> Vec<bridge_protocol::messages::MemoryRecord> {
+    let db = super::lock_db(core);
+    let rules = super::settings::load(&db).and_then(|settings| {
+        if !settings.follow_taste_rules {
+            return Ok(Vec::new());
+        }
+        let scope = crate::taste::signals::repository_scope(&job.repo_owner, &job.repo_name, &job.workspace_id);
+        crate::taste::review_rules::for_review(&db, &scope, changed)
+    });
+    rules.unwrap_or_else(|error| {
+        eprintln!("[reviews] could not read taste rules for job {}: {error}", job.id);
+        Vec::new()
+    })
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), StepError> {
-    let text = serde_json::to_vec_pretty(value).map_err(|error| StepError::Fatal(error.to_string()))?;
-    std::fs::write(path, text).map_err(|error| StepError::Fatal(format!("Could not write {}: {error}", path.display())))
+    let text = serde_json::to_vec_pretty(value).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
+    std::fs::write(path, text).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, format!("{}: {error}", path.display())))
 }
 
 fn write_context(workspace: &Path, context: &Path, config: &PrepareConfig, facts: &ContextFacts<'_>) -> Result<(), StepError> {
-    let ContextFacts { job, detail, threads, head, base_tip, merge_base, incremental, prior } = facts;
-    std::fs::create_dir_all(context).map_err(|error| StepError::Fatal(error.to_string()))?;
+    let ContextFacts { job, detail, threads, head, base_tip, merge_base, incremental, prior, taste_for } = facts;
+    std::fs::create_dir_all(context).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
     let files = git::diff_files(workspace, merge_base, head).map_err(fatal)?;
     let (patch, omitted) = capped_patch(workspace, merge_base, head, &files, config.max_diff_bytes)?;
     // The new commits of a re-review, under the same cap. What does not fit
@@ -494,7 +531,7 @@ fn write_context(workspace: &Path, context: &Path, config: &PrepareConfig, facts
         }
         _ => None,
     };
-    std::fs::write(context.join("diff.patch"), &patch).map_err(|error| StepError::Fatal(error.to_string()))?;
+    std::fs::write(context.join("diff.patch"), &patch).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
     write_json(
         &context.join("files.json"),
         &json!(files
@@ -508,6 +545,11 @@ fn write_context(workspace: &Path, context: &Path, config: &PrepareConfig, facts
             }))
             .collect::<Vec<_>>()),
     )?;
+    let changed: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    let taste = taste_for(&changed);
+    if !taste.is_empty() {
+        write_json(&context.join(crate::taste::review_rules::TASTE_FILE), &crate::taste::review_rules::context_json(&taste))?;
+    }
     write_json(
         &context.join("pr.json"),
         &json!({
@@ -530,11 +572,12 @@ fn write_context(workspace: &Path, context: &Path, config: &PrepareConfig, facts
             "diffTruncated": !omitted.is_empty(),
             "omittedFiles": omitted,
             "incremental": incremental_json(incremental, head, new_commits.as_ref().map(|(_, omitted)| omitted.as_slice())),
+            "tasteRules": taste.len(),
         }),
     )?;
-    write_json(&context.join("threads.json"), &serde_json::to_value(threads).map_err(|error| StepError::Fatal(error.to_string()))?)?;
+    write_json(&context.join("threads.json"), &serde_json::to_value(threads).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?)?;
     if let Some((new_patch, _)) = &new_commits {
-        std::fs::write(context.join(INCREMENTAL_PATCH), new_patch).map_err(|error| StepError::Fatal(error.to_string()))?;
+        std::fs::write(context.join(INCREMENTAL_PATCH), new_patch).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
     }
     if job.incremental_from_sha.is_some() {
         write_json(&context.join(PRIOR_FINDINGS), &prior_findings_json(prior, threads))?;
@@ -561,6 +604,45 @@ fn incremental_json(incremental: &Incremental, head: &str, omitted: Option<&[Str
     }
 }
 
+/// The GitHub thread a posted finding's comment opened, if any.
+fn thread_of<'a>(
+    finding: &store::PriorFinding,
+    threads: &'a [crate::github_surface::ReviewThread],
+) -> Option<&'a crate::github_surface::ReviewThread> {
+    let comment = finding.github_comment_id.as_deref()?;
+    threads
+        .iter()
+        .find(|thread| thread.comments.iter().any(|item| item.database_id.is_some_and(|id| id.to_string() == comment)))
+}
+
+/// How the threads of this PR's earlier posted findings stand, as taste
+/// signals: resolved, or gone stale with no reply. Best effort, since a review
+/// must not fail because its signals could not be written.
+fn record_thread_signals(core: &Arc<BridgeCore>, job: &JobRow, threads: &[crate::github_surface::ReviewThread]) {
+    use crate::taste::signals;
+    let db = super::lock_db(core);
+    let at = store::stamp(chrono::Utc::now());
+    let result = store::prior_findings(&db, store::PrKey::of(job), &job.id).and_then(|prior| {
+        for finding in prior.iter().filter(|finding| finding.posted) {
+            let Some(thread) = thread_of(finding, threads) else { continue };
+            let outcome = signals::thread_outcome(
+                thread.is_resolved,
+                thread.is_outdated,
+                thread.comments.len().saturating_sub(1),
+                finding.fixed_in_sha.is_some(),
+                finding.decision == ReviewFindingDecision::Dropped,
+            );
+            if let Some(outcome) = outcome {
+                signals::record_thread(&db, &finding.id, outcome, &at)?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        eprintln!("[reviews] could not record thread signals for job {}: {error}", job.id);
+    }
+}
+
 /// Each earlier finding with its decision, whether it was posted, how its
 /// head stands to the one under review, and the state of its thread on
 /// GitHub (found by the posted comment's id).
@@ -568,11 +650,7 @@ pub fn prior_findings_json(prior: &[(store::PriorFinding, Relation)], threads: &
     json!(prior
         .iter()
         .map(|(finding, relation)| {
-            let thread = finding.github_comment_id.as_deref().and_then(|comment| {
-                threads.iter().find(|thread| {
-                    thread.comments.iter().any(|item| item.database_id.is_some_and(|id| id.to_string() == comment))
-                })
-            });
+            let thread = thread_of(finding, threads);
             json!({
                 "id": finding.id,
                 "reviewedHead": finding.head_sha,
@@ -619,9 +697,9 @@ fn write_conventions(workspace: &Path, folder: &Path, base_tip: &str) -> Result<
         if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > MAX_CONVENTION_BYTES {
             continue;
         }
-        std::fs::create_dir_all(folder).map_err(|error| StepError::Fatal(error.to_string()))?;
+        std::fs::create_dir_all(folder).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
         std::fs::write(folder.join(super::session::convention_name(file)), &output.stdout)
-            .map_err(|error| StepError::Fatal(format!("Could not write the conventions for the reviewer: {error}")))?;
+            .map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
     }
     Ok(())
 }

@@ -7,6 +7,28 @@ pub const MAX_MEMORY_BODY_CHARS: usize = 4000;
 pub const MAX_MEMORY_LIST_LIMIT: u32 = 50;
 /// The kind vocabulary, in the order surfaces present it.
 pub const MEMORY_KINDS: [&str; 4] = ["preference", "fact", "decision", "constraint"];
+/// The layer every memory a person or agent saves belongs to.
+pub const MEMORY_LAYER: &str = "memory";
+/// Rules learned from what a person keeps, edits and drops (the taste layer).
+pub const TASTE_LAYER: &str = "taste";
+/// The layers, in the order surfaces present them.
+pub const MEMORY_LAYERS: [&str; 2] = [MEMORY_LAYER, TASTE_LAYER];
+
+fn memory_layer() -> String {
+    MEMORY_LAYER.to_string()
+}
+
+fn is_memory_layer(layer: &str) -> bool {
+    layer == MEMORY_LAYER
+}
+
+fn is_zero_score(score: &f64) -> bool {
+    *score == 0.0
+}
+
+fn is_zero_count(count: &u32) -> bool {
+    *count == 0
+}
 
 /// Explicit pin. Scope is always written as `account:local` by the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -25,14 +47,18 @@ pub struct SaveMemoryRecordParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListMemoryRecordsParams {
     pub scope_key: String,
-    /// `active` (default) or `proposed`. Nothing else lists.
+    /// `active` (default), `proposed`, or `expired` (retired or expired
+    /// records a person can restore). Nothing else lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// The `nextCursor` of the previous page. Absent reads the first page. A
-    /// cursor that does not parse, or belongs to another status, is refused
-    /// rather than read as the first page.
+    /// cursor that does not parse, or belongs to another status or layer, is
+    /// refused rather than read as the first page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// `memory` (default) or `taste`. A list shows one layer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     /// Records per page, 1 to [`MAX_MEMORY_LIST_LIMIT`]. Absent is the maximum.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -44,7 +70,7 @@ pub struct DeleteMemoryRecordParams {
     pub record_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryRecord {
     pub id: String,
@@ -83,6 +109,28 @@ pub struct MemoryRecord {
     pub conflict_group: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// `memory` or `taste`. Absent on the wire means `memory`, so a memory
+    /// reads exactly as it did before layers existed.
+    #[serde(default = "memory_layer", skip_serializing_if = "is_memory_layer")]
+    pub layer: String,
+    /// Taste rules only: the paths a rule applies to, as globs. Absent means
+    /// every path in its scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_globs: Option<Vec<String>>,
+    /// Taste rules only: how well the rule has held up. It rises when what it
+    /// shaped is kept and falls when it is dropped. Absent means 0.
+    #[serde(default, skip_serializing_if = "is_zero_score")]
+    pub outcome_score: f64,
+    /// How many signals (kept, edited, dropped or fixed findings) back the
+    /// record. Absent means none.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub evidence_count: u32,
+    /// Taste rules only: kept from pausing or expiring on its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Taste rules only: why a paused rule paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<String>,
 }
 
 /// Read a scope as it stood at an instant: exactly the records whose validity
@@ -95,7 +143,7 @@ pub struct ListMemoryRecordsAsOfParams {
     pub at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListMemoryRecordsResult {
     pub scope_key: String,
@@ -176,6 +224,9 @@ pub struct ReviewMemoryRecordsResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateExtractionSettingsParams {
     pub mode: String,
+    /// Deprecated and ignored: extraction runs on the memory model
+    /// (`memory/set_memory_model`). Accepted for one release so older
+    /// clients still decode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +238,10 @@ pub struct UpdateExtractionSettingsParams {
 pub struct MemoryExtractionRun {
     pub status: String,
     pub proposal_count: i64,
+    /// Candidates the run found already remembered, so it wrote nothing for
+    /// them. Absent from a pre-1.62 daemon, which reads as 0.
+    #[serde(default)]
+    pub known_count: i64,
     pub observed_tokens: i64,
     pub spend_microusd: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,6 +254,8 @@ pub struct MemoryExtractionRun {
 pub struct MemoryExtractionSettings {
     pub scope_key: String,
     pub mode: String,
+    /// Deprecated read-only mirror of the resolved memory model
+    /// (`memory/get_memory_model`). Absent when none resolves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -209,13 +266,15 @@ pub struct MemoryExtractionSettings {
 }
 
 /// Consolidation is opt-in per scope. `off` is the default and means nothing
-/// automatic; `propose` runs the pinned profile once a scope has been quiet
-/// for the debounce window. The job is bookkeeping rather than judgement, so
-/// the profile it points at is deliberately the user's choice of a cheap one.
+/// automatic; `propose` runs on the memory model once a scope has been quiet
+/// for the debounce window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateConsolidationSettingsParams {
     pub mode: String,
+    /// Deprecated and ignored: consolidation runs on the memory model
+    /// (`memory/set_memory_model`). Accepted for one release so older
+    /// clients still decode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,14 +286,24 @@ pub struct UpdateConsolidationSettingsParams {
     /// operation asking for removal is refused rather than downgraded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_removal: Option<bool>,
-    /// How long a scope must stay quiet before a queued run becomes due.
+    /// How long a full scope waits before its dream becomes due.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debounce_seconds: Option<i64>,
+    /// The local hour, 0-23, the nightly dream becomes due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dream_hour: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryConsolidationRun {
+    /// The run's id, for `memory/get_dream_report`. Absent from a pre-1.63
+    /// daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// What queued it: `nightly`, `manual`, `full`, or `turn` before 1.63.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
     /// One of `queued`, `running`, `completed`, `failed`, or `cancelled`.
     pub status: String,
     pub applied_count: i64,
@@ -251,19 +320,90 @@ pub struct MemoryConsolidationRun {
 pub struct MemoryConsolidationSettings {
     pub scope_key: String,
     pub mode: String,
+    /// Deprecated read-only mirror of the resolved memory model
+    /// (`memory/get_memory_model`). Absent when none resolves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub max_records: i64,
+    /// Deprecated and ignored: a dream's retire is restorable, so it needs no
+    /// opt-in.
     pub allow_removal: bool,
     pub debounce_seconds: i64,
+    /// The local hour, 0-23, the nightly dream becomes due. 3 from a pre-1.63
+    /// daemon.
+    #[serde(default = "default_dream_hour")]
+    pub dream_hour: i64,
     /// What the scope currently holds against `maxRecords`. A write that would
     /// take this past the budget is refused; nothing is ever evicted for it.
     pub held_records: i64,
     /// The newest settled run in this scope, spend observed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_run: Option<MemoryConsolidationRun>,
+}
+
+/// The harness and model the user pinned for memory jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryModelChoice {
+    pub harness: String,
+    pub model: String,
+}
+
+/// Where the memory model came from: the user's pin, the new-chat default,
+/// or what a new chat starts on when that default is unset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryModelSource {
+    User,
+    ChatDefault,
+    Standard,
+}
+
+/// The one harness and model every memory job runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedMemoryModel {
+    pub harness: String,
+    /// Absent runs the harness on its default model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub source: MemoryModelSource,
+}
+
+/// A choice the resolver passed over, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedMemoryModel {
+    pub harness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub source: MemoryModelSource,
+    pub reason: String,
+}
+
+/// Extraction, consolidation and automatic approval all run on `resolved`.
+/// It is absent only when no choice can run a tool-free turn; `skipped` then
+/// says why for each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryModelSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<MemoryModelChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<ResolvedMemoryModel>,
+    pub skipped: Vec<SkippedMemoryModel>,
+}
+
+/// Pin both a harness and a model, or neither to clear the pin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetMemoryModelParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -363,15 +503,142 @@ pub struct MemoryRecallStats {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryActivityEntry {
-    /// `extraction` or `consolidation`.
+    /// `extraction`, `consolidation`, or `retention` (a sweep that expired
+    /// proposals or retired unused memories).
     pub source: String,
     pub status: String,
     /// Proposals written (extraction) or changes applied (consolidation).
     pub applied: i64,
     pub refused: i64,
+    /// Candidates an extraction run found already remembered. 0 for other
+    /// sources and from a pre-1.62 daemon.
+    #[serde(default)]
+    pub known: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub at: String,
+    /// The run's id. Present for consolidation runs from a 1.63 daemon, so a
+    /// dream can be opened and undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Observed spend. 0 for sweeps and from a pre-1.63 daemon.
+    #[serde(default)]
+    pub spend_microusd: i64,
+    /// What a dream changed, by kind. Absent for other sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dream: Option<MemoryDreamTally>,
+}
+
+/// What one dream applied, by kind, and how many of those were undone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamTally {
+    pub merged: i64,
+    pub corrected: i64,
+    pub expired: i64,
+    pub grouped: i64,
+    pub retired: i64,
+    pub approved: i64,
+    pub rejected: i64,
+    pub kept: i64,
+    pub undone: i64,
+}
+
+fn default_dream_hour() -> i64 {
+    3
+}
+
+/// "Dream now": the run that will dream, and whether it was already open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamStarted {
+    pub run_id: String,
+    pub already_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetDreamReportParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UndoDreamParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UndoDreamOperationParams {
+    pub run_id: String,
+    /// The change's `index` in the report.
+    pub op_index: i64,
+}
+
+/// One record as a dream change saw it, for the before and after of a diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamRecord {
+    pub id: String,
+    pub body: String,
+    pub kind: String,
+    pub status: String,
+    /// A memory the person saved themselves.
+    pub pin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// One applied change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamOperation {
+    pub index: i64,
+    /// `merge`, `correct`, `expire`, `group`, `retire`, `approve` or `reject`.
+    pub operation: String,
+    /// A rejection's reason or a group's subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The records it changed, as they were.
+    pub before: Vec<MemoryDreamRecord>,
+    /// The records it changed or created, as it left them.
+    pub after: Vec<MemoryDreamRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at: Option<String>,
+}
+
+/// Everything one dream did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamReport {
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    pub status: String,
+    pub at: String,
+    pub spend_microusd: i64,
+    pub operations: Vec<MemoryDreamOperation>,
+    pub kept: i64,
+    /// Operations the gate refused.
+    pub refused: i64,
+    /// Records past the night's batches, left for the next dream.
+    pub deferred: i64,
+}
+
+/// A change undo all left alone, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamSkip {
+    pub index: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamUndoResult {
+    pub report: MemoryDreamReport,
+    pub skipped: Vec<MemoryDreamSkip>,
 }
 
 /// Settled runs, newest first.
@@ -454,6 +721,38 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn record_json() -> serde_json::Value {
+        json!({
+            "id": "r", "scopeKey": "account:local", "kind": "preference", "body": "Uses bun",
+            "provenance": "user_explicit", "status": "active", "validFrom": "t",
+            "createdAt": "t", "updatedAt": "t"
+        })
+    }
+
+    #[test]
+    fn a_memory_reads_and_writes_as_it_did_before_layers() {
+        let record: MemoryRecord = serde_json::from_value(record_json()).unwrap();
+        assert_eq!((record.layer.as_str(), record.path_globs.clone(), record.outcome_score, record.evidence_count), (MEMORY_LAYER, None, 0.0, 0));
+        assert_eq!(serde_json::to_value(&record).unwrap(), record_json(), "no new keys on a memory");
+    }
+
+    #[test]
+    fn a_taste_rule_carries_its_layer_paths_trust_and_evidence() {
+        let mut wire = record_json();
+        wire["layer"] = json!("taste");
+        wire["pathGlobs"] = json!(["src/**"]);
+        wire["outcomeScore"] = json!(2.5);
+        wire["evidenceCount"] = json!(4);
+        let record: MemoryRecord = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(record.layer, TASTE_LAYER);
+        assert_eq!(record.path_globs.as_deref(), Some(&["src/**".to_string()][..]));
+        assert_eq!((record.outcome_score, record.evidence_count), (2.5, 4));
+        assert_eq!(serde_json::to_value(&record).unwrap(), wire);
+        let params: ListMemoryRecordsParams =
+            serde_json::from_value(json!({"scopeKey": "project:a/b", "layer": "taste"})).unwrap();
+        assert_eq!(params.layer.as_deref(), Some("taste"));
+    }
+
     #[test]
     fn list_pages_and_review_batches_have_camel_case_wire_shapes() {
         let params: ListMemoryRecordsParams = serde_json::from_value(json!({
@@ -489,6 +788,114 @@ mod tests {
     }
 
     #[test]
+    fn memory_model_settings_have_camel_case_wire_shapes() {
+        let settings = MemoryModelSettings {
+            pinned: None,
+            resolved: Some(ResolvedMemoryModel {
+                harness: "claude".into(),
+                model: Some("claude-haiku-5-5".into()),
+                source: MemoryModelSource::ChatDefault,
+            }),
+            skipped: vec![SkippedMemoryModel {
+                harness: "codex".into(),
+                model: None,
+                source: MemoryModelSource::User,
+                reason: "no per-tool authority".into(),
+            }],
+        };
+        let wire = serde_json::to_value(&settings).unwrap();
+        assert!(wire.get("pinned").is_none(), "no pin is absent, not null");
+        assert_eq!(wire["resolved"]["source"], json!("chat_default"));
+        assert_eq!(wire["resolved"]["model"], json!("claude-haiku-5-5"));
+        assert_eq!(wire["skipped"][0]["source"], json!("user"));
+        assert!(wire["skipped"][0].get("model").is_none());
+
+        let clear: SetMemoryModelParams = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(clear, SetMemoryModelParams { harness: None, model: None });
+        let pin: SetMemoryModelParams =
+            serde_json::from_value(json!({ "harness": "claude", "model": "claude-haiku-5-5" })).unwrap();
+        assert_eq!(pin.model.as_deref(), Some("claude-haiku-5-5"));
+        assert!(serde_json::from_value::<SetMemoryModelParams>(json!({ "account": "x" })).is_err());
+    }
+
+    #[test]
+    fn already_known_counts_default_to_zero_from_an_older_daemon() {
+        let run: MemoryExtractionRun = serde_json::from_value(json!({
+            "status": "completed", "proposalCount": 1, "observedTokens": 10, "spendMicrousd": 5, "updatedAt": "now"
+        }))
+        .unwrap();
+        assert_eq!(run.known_count, 0);
+        let wire = serde_json::to_value(MemoryExtractionRun { known_count: 3, ..run }).unwrap();
+        assert_eq!(wire["knownCount"], json!(3));
+        let entry: MemoryActivityEntry = serde_json::from_value(json!({
+            "source": "extraction", "status": "completed", "applied": 2, "refused": 0, "at": "now"
+        }))
+        .unwrap();
+        assert_eq!(entry.known, 0);
+        assert_eq!(serde_json::to_value(MemoryActivityEntry { known: 4, ..entry }).unwrap()["known"], json!(4));
+    }
+
+    #[test]
+    fn dream_shapes_are_camel_case_and_default_from_an_older_daemon() {
+        let entry: MemoryActivityEntry = serde_json::from_value(json!({
+            "source": "consolidation", "status": "completed", "applied": 2, "refused": 0, "at": "now"
+        }))
+        .unwrap();
+        assert_eq!((entry.run_id.as_deref(), entry.spend_microusd, entry.dream.as_ref()), (None, 0, None));
+        let wire = serde_json::to_value(MemoryActivityEntry {
+            run_id: Some("r".into()),
+            spend_microusd: 40_000,
+            dream: Some(MemoryDreamTally { merged: 6, approved: 4, ..MemoryDreamTally::default() }),
+            ..entry
+        })
+        .unwrap();
+        assert_eq!(wire["runId"], json!("r"));
+        assert_eq!(wire["spendMicrousd"], json!(40_000));
+        assert_eq!(wire["dream"]["merged"], json!(6));
+        assert_eq!(wire["dream"]["undone"], json!(0));
+
+        let settings: MemoryConsolidationSettings = serde_json::from_value(json!({
+            "scopeKey": "account:local", "mode": "propose", "maxRecords": 200, "allowRemoval": false,
+            "debounceSeconds": 600, "heldRecords": 3
+        }))
+        .unwrap();
+        assert_eq!(settings.dream_hour, 3, "a pre-1.63 daemon dreams at 03:00");
+        let update: UpdateConsolidationSettingsParams =
+            serde_json::from_value(json!({ "mode": "off", "dreamHour": 5 })).unwrap();
+        assert_eq!(update.dream_hour, Some(5));
+
+        let undo: UndoDreamOperationParams = serde_json::from_value(json!({ "runId": "r", "opIndex": 2 })).unwrap();
+        assert_eq!(undo.op_index, 2);
+        assert!(serde_json::from_value::<UndoDreamParams>(json!({ "runId": "r", "x": 1 })).is_err());
+        let report = MemoryDreamReport {
+            run_id: "r".into(),
+            trigger: Some("nightly".into()),
+            status: "completed".into(),
+            at: "now".into(),
+            spend_microusd: 1,
+            operations: vec![MemoryDreamOperation {
+                index: 0,
+                operation: "merge".into(),
+                reason: None,
+                before: vec![MemoryDreamRecord { id: "a".into(), body: "b".into(), kind: "fact".into(), status: "active".into(), pin: false, expires_at: None }],
+                after: vec![],
+                undone_at: None,
+            }],
+            kept: 1,
+            refused: 0,
+            deferred: 0,
+        };
+        let wire = serde_json::to_value(MemoryDreamUndoResult { report, skipped: vec![MemoryDreamSkip { index: 0, reason: "changed".into() }] }).unwrap();
+        assert_eq!(wire["report"]["runId"], json!("r"));
+        assert_eq!(wire["report"]["spendMicrousd"], json!(1));
+        assert!(wire["report"]["operations"][0].get("undoneAt").is_none());
+        assert!(wire["report"]["operations"][0]["before"][0].get("expiresAt").is_none());
+        assert_eq!(wire["skipped"][0]["index"], json!(0));
+        let started = serde_json::to_value(MemoryDreamStarted { run_id: "r".into(), already_open: true }).unwrap();
+        assert_eq!(started["alreadyOpen"], json!(true));
+    }
+
+    #[test]
     fn save_and_list_refuse_unknown_fields_and_null_scope() {
         assert!(
             serde_json::from_value::<SaveMemoryRecordParams>(json!({})).is_err(),
@@ -519,4 +926,42 @@ mod tests {
         }))
         .is_ok());
     }
+}
+
+/// How the account scope cleans itself up, and what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRetentionSettings {
+    pub scope_key: String,
+    /// Days a proposal waits for review before it expires: 3, 7, 14 or 30.
+    pub proposal_ttl_days: i64,
+    /// Days without use before an active memory that is not a pin retires:
+    /// 30, 90 or 180. Absent means never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retire_unused_after_days: Option<i64>,
+    /// Proposals the scope may hold at once, apart from the active budget.
+    pub max_proposals: i64,
+    /// The active budget (`max_records` on the consolidation settings).
+    pub max_active: i64,
+    pub held_active: i64,
+    pub held_proposals: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetRetentionSettingsParams {
+    pub proposal_ttl_days: i64,
+    /// Absent or null: never retire unused memories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire_unused_after_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_proposals: Option<i64>,
+}
+
+/// Bring back a retired or expired memory as a new active record that
+/// supersedes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreMemoryRecordParams {
+    pub record_id: String,
 }

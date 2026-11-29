@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../api";
+import { errorMessage, friendlyError } from "../errors";
 import { MenuBarSettingsPage } from "../features/menu-bar/MenuBarSettingsPage";
 import { profileDraftsFromSetup } from "../modelProfiles";
-import type { AdapterDescriptor, AgentDefinition, AgentRole, BridgeEvent, ConfigState, HarnessConfig, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PermissionPolicy, ReasoningEffort } from "../types";
+import type { AdapterDescriptor, AgentDefinition, BridgeEvent, ConfigState, HarnessConfig, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PermissionPolicy } from "../types";
 import { useManagedAgents } from "./ManagedAgentsPanel";
 import { PromptStudio } from "./PromptStudio";
 import { WorkSettingsSection } from "./WorkSettingsSection";
@@ -15,6 +16,7 @@ import { SettingsPage } from "./settings/kit";
 import { EarlyCompactionSetting } from "./settings/EarlyCompactionSetting";
 import { AppearancePage } from "./settings/AppearancePage";
 import { UpdatesPage } from "./settings/UpdatesPage";
+import { AccountPage } from "./settings/AccountPage";
 import { NotificationsPage } from "./settings/NotificationsPage";
 import type { UpdateInfo } from "../updater";
 import { PermissionsSection } from "./settings/PermissionsPage";
@@ -31,6 +33,7 @@ import { PAGE_ROWS, SETTINGS_ROWS, type SearchableRow } from "./settings/setting
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
 import { ChatDefaultsPage } from "./settings/ChatDefaultsPage";
 import { VoiceSettingsPage } from "./settings/VoiceSettingsPage";
+import { useResetOnChange } from "../useResetOnChange";
 
 export type { PageId, Section };
 export { PermissionsSection };
@@ -76,7 +79,8 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   const [harnessDetailId, setHarnessDetailId] = useState<string | null>(null);
   const [openCodeCatalog, setOpenCodeCatalog] = useState<OpenCodeCatalog>();
   const [openCodeDiscoveryError, setOpenCodeDiscoveryError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  // The settings are read on open, so the screen is busy from its first frame.
+  const [busy, setBusy] = useState(true);
   const [saved, setSaved] = useState(false);
   // Reset all deletes the early compaction switch too. That switch loads its
   // own value, so each reset gives it a new key and it reads the value again.
@@ -84,7 +88,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   // One copy of the runtime list, read by both the Harnesses list and a single
   // harness's detail page, so an install never has to be reported twice.
   const managed = useManagedAgents(undefined, onHealthChange);
-  useEffect(() => { setSection(canonicalSection(initialSection)); setPresetDetailId(null); setHarnessDetailId(null); }, [initialSection]);
+  useResetOnChange([initialSection], () => { setSection(canonicalSection(initialSection)); setPresetDetailId(null); setHarnessDetailId(null); });
   // The row a search hit asked for, revealed once its page has drawn it.
   const [reveal, setReveal] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -116,14 +120,14 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
     return () => { cancelled = true; if (retry !== undefined) window.clearTimeout(retry); };
   }, [reveal, section, config, modelSetup]);
 
+  useResetOnChange([onError], () => setBusy(true));
   useEffect(() => {
     let active = true;
-    setBusy(true);
     Promise.all([bridgeApi.configState(), bridgeApi.modelSetup()]).then(([next, setup]) => {
       if (!active) return;
       setConfig(next);
       setModelSetup(setup); setProfiles(profileDraftsFromSetup(setup));
-    }).catch(error => onError(String(error))).finally(() => { if (active) setBusy(false); });
+    }).catch(error => onError(friendlyError(error, "Couldn't load your settings."))).finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
   }, [onError]);
 
@@ -133,7 +137,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   async function savePolicy(policy: PermissionPolicy) {
     setBusy(true);
     try { setConfig(await bridgeApi.savePermissionPolicy(policy)); flashSaved(); }
-    catch (error) { onError(String(error)); }
+    catch (error) { onError(friendlyError(error, "Couldn't save the permission setting.")); }
     finally { setBusy(false); }
   }
 
@@ -144,7 +148,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
     let active = true;
     bridgeApi.refreshOpenCodeCatalog()
       .then(catalog => { if (active) setOpenCodeCatalog(catalog); })
-      .catch(error => { if (active) setOpenCodeDiscoveryError(error instanceof Error ? error.message : String(error)); });
+      .catch(error => { if (active) setOpenCodeDiscoveryError(errorMessage(error)); });
     return () => { active = false; };
   }, [openCodeCatalog, openCodeDiscoveryError]);
 
@@ -217,7 +221,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       setPresetDetailId(restored ? (restored.id ?? null) : null);
       flashSaved();
     }
-    catch (error) { onError(String(error)); } finally { setBusy(false); }
+    catch (error) { onError(friendlyError(error, `Couldn't ${verb.toLowerCase()} ${agent.name}.`)); } finally { setBusy(false); }
   };
 
   const makeDefault = async (agent: AgentDefinition) => {
@@ -232,7 +236,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       });
       flashSaved();
     }
-    catch (error) { onError(String(error)); } finally { setBusy(false); }
+    catch (error) { onError(friendlyError(error, `Couldn't make ${agent.name} the default.`)); } finally { setBusy(false); }
   };
 
   const saveHarness = async (next: HarnessConfig) => {
@@ -258,7 +262,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       }
       flashSaved();
     }
-    catch (error) { onError(String(error)); } finally { setBusy(false); }
+    catch (error) { onError(friendlyError(error, "Couldn't reset the coding agent.")); } finally { setBusy(false); }
   };
 
   const saveModels = async (next: ModelProfileDraft[]) => {
@@ -277,7 +281,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       setResets(count => count + 1);
       setModelSetup(setup); setProfiles(profileDraftsFromSetup(setup)); onModelSetupChange(setup); flashSaved();
     }
-    catch (error) { onError(String(error)); } finally { setBusy(false); }
+    catch (error) { onError(friendlyError(error, "Couldn't reset your settings.")); } finally { setBusy(false); }
   };
 
   const navigate = (next: PageId) => { setSection(next); setQuery(""); setPresetDetailId(null); setHarnessDetailId(null); };
@@ -304,8 +308,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       onExit={onExit}
     />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {/* The window's title strip over the page column: it drags the window and
-        lines the first heading up with the rail's search, nothing more. */}
+    {/* Continue the draggable title strip across the page column. */}
     <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block" />
     <div ref={contentRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
 
@@ -316,6 +319,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       </SettingsPage> : null}
 
       {section === "chatDefaults" && config && <ChatDefaultsPage adapters={adapters} agents={config.agents} />}
+      {section === "account" && <AccountPage />}
       {section === "general" && <AppearancePage />}
       {section === "data" && <StoragePage onError={onError} copilot={storageCopilot} />}
       {section === "updates" && <UpdatesPage availableUpdate={availableUpdate} onUpdate={onUpdate} />}
