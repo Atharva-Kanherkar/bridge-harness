@@ -1,10 +1,89 @@
+import { parseAllowlist, verifyCaller } from "./auth";
+import { getDevice, touchDevice } from "./directory";
 import type { Env } from "./env";
-import { errorResponse, notFound } from "./http";
+import { errorResponse, HttpError, notFound, unauthorized } from "./http";
+import { logRequest } from "./log";
+import { ROUTES, type Context, type Route } from "./routes";
+import { parseDeviceHeader } from "./validate";
 
 export { OwnerStore } from "./owner-store";
 
+const KNOWN_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+
+type Match = { route: Route; params: string[] } | { allow: string[] } | null;
+
+function match(method: string, pathname: string): Match {
+  const allow: string[] = [];
+  for (const route of ROUTES) {
+    const found = route.pattern.exec(pathname);
+    if (!found) continue;
+    if (route.method === method) return { route, params: found.slice(1) };
+    allow.push(route.method);
+  }
+  return allow.length > 0 ? { allow } : null;
+}
+
+/**
+ * Every request: route, then the token (401 before any read or write), then
+ * the device header, then the handler. Access to an owner is decided by the
+ * handler against the directory, never by anything the client asserts.
+ */
+async function handle(request: Request, env: Env, route: Route, params: string[], now: number) {
+  const caller = await verifyCaller(
+    request.headers.get("authorization"),
+    parseAllowlist(env.WORKOS_CLIENT_IDS),
+    now,
+  );
+  if (!caller) throw unauthorized();
+
+  const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
+  const device = await getDevice(env.DB, deviceId);
+  if (device && (device.person_id !== caller.personId || device.revoked_at !== null)) {
+    throw unauthorized();
+  }
+  if (route.device === "registered" && !device) {
+    throw new HttpError(403, "device_not_registered");
+  }
+  if (device) await touchDevice(env.DB, device, now);
+
+  const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now };
+  return route.handle(ctx);
+}
+
 export default {
-  async fetch(): Promise<Response> {
-    return errorResponse(notFound());
+  async fetch(request, env): Promise<Response> {
+    const started = Date.now();
+    const { pathname } = new URL(request.url);
+    const found = match(request.method, pathname);
+    const routeName = found && "route" in found ? found.route.name : "unmatched";
+    let response: Response;
+    let code: string | undefined;
+    let errorName: string | undefined;
+    try {
+      if (!found) throw notFound();
+      if (!("route" in found)) {
+        throw new HttpError(405, "method_not_allowed");
+      }
+      response = await handle(request, env, found.route, found.params, started);
+    } catch (error) {
+      if (error instanceof HttpError) {
+        code = error.code;
+        const allow = found && "allow" in found ? { allow: found.allow.join(", ") } : undefined;
+        response = errorResponse(error, allow);
+      } else {
+        code = "internal";
+        errorName = error instanceof Error ? error.constructor.name : typeof error;
+        response = errorResponse(new HttpError(500, "internal"));
+      }
+    }
+    logRequest({
+      method: KNOWN_METHODS.has(request.method) ? request.method : "OTHER",
+      route: routeName,
+      status: response.status,
+      ...(code ? { code } : {}),
+      ...(errorName ? { error: errorName } : {}),
+      ms: Date.now() - started,
+    });
+    return response;
   },
 } satisfies ExportedHandler<Env>;
