@@ -15,9 +15,17 @@ pub mod collection;
 mod config;
 pub(crate) mod engine;
 pub(crate) mod store;
+mod worker;
 
 pub use collection::{Collection, LocalChange, LocalChanges, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};
+pub use worker::{notify_local_change, register_collection, start_cloud_sync, wake, SyncRuntime};
+
+use crate::runtime::BridgeCore;
+
+/// Something a client shows about sync moved. The `sync/changed` hint is
+/// published from here once the sync protocol exists.
+fn announce(_core: &BridgeCore) {}
 
 #[cfg(test)]
 mod tests;

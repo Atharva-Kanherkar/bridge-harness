@@ -666,3 +666,119 @@ fn backoff_grows_with_jitter_and_is_capped() {
         assert!(delay >= base * 2 && delay <= base * 4);
     }
 }
+
+// ---------------------------------------------------------------- the worker
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting until {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+impl Install {
+    /// Start the worker against `cloud`, with this install's auth.
+    fn start_worker(&self, cloud: &FakeCloud) {
+        let config = cloud.config.clone();
+        let auth = Arc::new(FakeAuth::with(&self.auth.token.lock().unwrap().clone().unwrap_or_default()));
+        register_collection(&self.core, self.items.clone()).unwrap();
+        worker::start_with(self.core.clone(), Arc::new(move || Some(config.clone())), auth);
+    }
+}
+
+#[test]
+fn the_worker_runs_on_a_local_change_and_on_the_account_changing() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.start_worker(&cloud);
+    mac1.put("theme", json!({ "value": "dark" }));
+    notify_local_change(&mac1.core);
+    wait_until("the change reaches the cloud", || cloud.records(&owner_of("ana")).contains_key("theme"));
+
+    mac1.put("font", json!({ "size": 13 }));
+    notify_local_change(&mac1.core);
+    wait_until("the next change follows", || cloud.records(&owner_of("ana")).contains_key("font"));
+
+    // Signing out wakes it too; the pass it runs then makes no request.
+    let passes = mac1.core.sync.passes();
+    let requests = cloud.request_count();
+    crate::bridge_account::sign_out(&mac1.core).ok();
+    wait_until("the account change wakes a pass", || mac1.core.sync.passes() > passes);
+    assert_eq!(cloud.request_count(), requests, "signed out: no request");
+}
+
+#[test]
+fn starting_twice_runs_one_worker() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.start_worker(&cloud);
+    mac1.start_worker(&cloud);
+    wake(&mac1.core);
+    wait_until("a pass ran", || mac1.core.sync.passes() >= 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(cloud.requests_matching("GET /v1/me"), 1, "one worker, one pass");
+}
+
+#[test]
+fn a_slow_server_never_blocks_the_database_or_a_wake() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.with(|state| state.delay = std::time::Duration::from_secs(3));
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("theme", json!({ "value": "dark" }));
+    let started = std::time::Instant::now();
+    mac1.start_worker(&cloud);
+    assert!(started.elapsed() < std::time::Duration::from_millis(100), "starting returns at once");
+    wake(&mac1.core);
+    wait_until("a request is in flight", || cloud.request_count() > 0);
+    assert!(mac1.core.sync.state().syncing);
+    let reading = std::time::Instant::now();
+    let switches = store::switches(&mac1.core.try_db().unwrap(), "ana").unwrap();
+    assert!(!switches.is_empty());
+    assert!(reading.elapsed() < std::time::Duration::from_millis(200), "the database is free while the cloud is slow");
+    let waking = std::time::Instant::now();
+    wake(&mac1.core);
+    notify_local_change(&mac1.core);
+    assert!(waking.elapsed() < std::time::Duration::from_millis(50));
+}
+
+#[test]
+fn a_failing_server_is_reported_in_plain_words_and_backs_off() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.with(|state| state.fail_with = Some(500));
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    register_collection(&mac1.core, mac1.items.clone()).unwrap();
+    let result = worker::run_once(&mac1.core, Some(&cloud.config), &mac1.auth);
+    assert_eq!(result, Err(PassError::Server(500)));
+    let state = mac1.core.sync.state();
+    assert!(!state.syncing);
+    assert_eq!(state.last_error.as_deref(), Some("Bridge Cloud had a problem (error 500). Bridge will try again."));
+    cloud.with(|state| state.fail_with = None);
+    synced(worker::run_once(&mac1.core, Some(&cloud.config), &mac1.auth));
+    assert_eq!(mac1.core.sync.state().last_error, None, "a good pass clears it");
+}
+
+#[test]
+fn a_collection_name_the_cloud_refuses_is_not_registered() {
+    struct Bad;
+    impl Collection for Bad {
+        fn name(&self) -> &'static str {
+            "Bad Name"
+        }
+        fn schema_version(&self) -> u32 {
+            1
+        }
+        fn changes_since(&self, _: &rusqlite::Connection, _: Option<&str>) -> Result<LocalChanges, crate::BridgeError> {
+            Ok(LocalChanges::default())
+        }
+        fn apply_record(&self, _: &rusqlite::Transaction<'_>, _: &PulledRecord<'_>) -> Result<(), crate::BridgeError> {
+            Ok(())
+        }
+        fn apply_tombstone(&self, _: &rusqlite::Transaction<'_>, _: &str) -> Result<(), crate::BridgeError> {
+            Ok(())
+        }
+    }
+    let mac1 = Install::new(None, "tok");
+    assert!(register_collection(&mac1.core, Arc::new(Bad)).is_err());
+    assert!(mac1.core.sync.collections().is_empty());
+}

@@ -465,3 +465,42 @@ fn account_tokens_do_not_survive_redaction() {
         assert!(!sanitized.contains(access), "{sanitized}");
     }
 }
+
+#[test]
+fn concurrent_refreshes_spend_the_refresh_token_once() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    // WorkOS refresh tokens are single-use: a second refresh with the spent
+    // one is refused, and a refused refresh signs the person out.
+    let spent = Arc::new(Mutex::new(false));
+    let seen_spent = spent.clone();
+    let (config, seen) = fake_workos(move |request| {
+        std::thread::sleep(Duration::from_millis(150));
+        let mut used = seen_spent.lock().unwrap();
+        if request.body["refresh_token"] == REFRESH_1 && *used {
+            return (400, serde_json::json!({ "error": "invalid_grant" }));
+        }
+        *used = true;
+        (200, session_body(REFRESH_2))
+    });
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let core = core.clone();
+            let config = config.clone();
+            std::thread::spawn(move || refresh_for_cloud_with(&core, &config, None).map(|token| token.to_string()))
+        })
+        .collect();
+    let tokens: Vec<Option<String>> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+    assert!(tokens.iter().all(Option::is_some), "everyone got a token");
+    assert!(tokens.windows(2).all(|pair| pair[0] == pair[1]), "the same one");
+    assert_eq!(seen.try_iter().count(), 1, "one request to WorkOS, not four");
+    assert_eq!(status_with(&core, Some(&config)).unwrap().state, AccountState::SignedIn, "nobody was signed out by a race");
+
+    // Refused by the cloud: that exact token is replaced, once.
+    let current = access_token(&core).unwrap().to_string();
+    let (config, seen) = fake_workos(|_| (200, session_body(REFRESH_1)));
+    keychain::save(REFRESH_2).unwrap();
+    assert!(refresh_for_cloud_with(&core, &config, Some(&current)).is_some());
+    assert_eq!(seen.try_iter().count(), 1);
+}

@@ -126,6 +126,9 @@ pub struct BridgeCore {
     /// The Bridge account's in-memory half: a sign-in under way and the
     /// access token. See `bridge_account`.
     pub account: crate::bridge_account::AccountRuntime,
+    /// Bridge Cloud sync's worker: registered collections, its wake signal
+    /// and the last pass. See `cloud_sync`.
+    pub sync: crate::cloud_sync::SyncRuntime,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -435,6 +438,7 @@ impl BridgeCore {
             connector_poller: crate::connector_runs_live::ConnectorPoller::default(),
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
+            sync: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
@@ -612,6 +616,7 @@ impl BridgeCore {
             connector_poller: crate::connector_runs_live::ConnectorPoller::default(),
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
+            sync: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
