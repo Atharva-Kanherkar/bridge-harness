@@ -184,3 +184,130 @@ test('smoke retries until a new certificate comes up', async () => {
   assert.deepEqual(result, { ok: true, attempts: 3 });
   assert.equal(log.length, 2);
 });
+
+// ---------------------------------------------------------------- deploy workflow
+
+const { spawnSync } = await import('node:child_process');
+const { mkdtempSync, rmSync } = await import('node:fs');
+const { tmpdir } = await import('node:os');
+
+const workflow = readFileSync(join(root, '.github', 'workflows', 'cloud-deploy.yml'), 'utf8');
+
+/** The `run: |` block of the step with this id, dedented, as bash will see it. */
+function runBlock(stepId) {
+  const start = workflow.indexOf(`- id: ${stepId}`);
+  assert.ok(start >= 0, `step ${stepId} exists`);
+  const lines = workflow.slice(start).split('\n');
+  const runAt = lines.findIndex((line) => /^\s+run: \|$/.test(line));
+  const body = [];
+  for (const line of lines.slice(runAt + 1)) {
+    if (line.trim() !== '' && !line.startsWith(' '.repeat(10))) break;
+    body.push(line.slice(10));
+  }
+  return body.join('\n');
+}
+
+/** Run the target job's script as GitHub would, and read what it outputs. */
+function pickTarget(env) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-deploy-'));
+  const output = join(dir, 'out');
+  try {
+    const result = spawnSync('bash', ['-e', '-c', runBlock('pick')], {
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, CHOSEN: '', ...env },
+      encoding: 'utf8',
+    });
+    let outputs = {};
+    try {
+      outputs = Object.fromEntries(
+        readFileSync(output, 'utf8').trim().split('\n').filter(Boolean).map((line) => line.split('=')),
+      );
+    } catch {
+      // no output file: the script failed before writing
+    }
+    return { status: result.status, stdout: result.stdout, outputs };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('workflow triggers: a push to main touching cloud/, or a manual run', () => {
+  assert.match(workflow, /\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['cloud\/\*\*'\]\n/);
+  assert.match(workflow, /workflow_dispatch:[\s\S]*type: choice\n\s+options: \[staging, production\]\n\s+default: staging/);
+  assert.doesNotMatch(workflow, /pull_request/, 'never deploys from a pull request');
+  assert.match(workflow, /\npermissions:\n {2}contents: read\n/);
+});
+
+test('a push deploys staging; production only from a manual run on main', () => {
+  assert.deepEqual(pickTarget({ EVENT: 'push', REF: 'refs/heads/main' }), {
+    status: 0,
+    stdout: '',
+    outputs: { environment: 'staging', url: 'https://bridge-cloud-staging.agentclash.dev' },
+  });
+  // A push never reaches production, even if an input were somehow set.
+  assert.equal(
+    pickTarget({ EVENT: 'push', REF: 'refs/heads/main', CHOSEN: 'production' }).outputs.environment,
+    'staging',
+  );
+  assert.deepEqual(pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/main', CHOSEN: 'production' }).outputs, {
+    environment: 'production',
+    url: 'https://bridge-cloud.agentclash.dev',
+  });
+  assert.equal(
+    pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/feature', CHOSEN: 'staging' }).outputs.environment,
+    'staging',
+  );
+  const offMain = pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/feature', CHOSEN: 'production' });
+  assert.equal(offMain.status, 1);
+  assert.deepEqual(offMain.outputs, {});
+  assert.match(offMain.stdout, /Production deploys only from main/);
+  const unknown = pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/main', CHOSEN: 'qa' });
+  assert.equal(unknown.status, 1);
+});
+
+test('the deploy job runs in the picked GitHub environment', () => {
+  assert.match(workflow, /environment:\n\s+name: \$\{\{ needs\.target\.outputs\.environment \}\}\n\s+url: \$\{\{ needs\.target\.outputs\.url \}\}/);
+  assert.match(workflow, /needs: target/);
+});
+
+test('gate before migrations before deploy before smoke', () => {
+  const order = [
+    'run: npm ci',
+    'run: npm run lint',
+    'run: npm run typecheck',
+    'run: npm test',
+    'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
+    'run: npx wrangler deploy --env "$TARGET"',
+    'run: node scripts/smoke.mjs "$URL"',
+  ];
+  const at = order.map((line) => workflow.indexOf(line));
+  for (const [i, index] of at.entries()) assert.ok(index > 0, `step present: ${order[i]}`);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'steps run in this order');
+  assert.doesNotMatch(workflow, /continue-on-error|\|\| true/, 'no step may fail quietly');
+});
+
+test('the token comes from secrets only, inside step env, and only where wrangler needs it', () => {
+  const secretLines = workflow.split('\n').filter((line) => line.includes('secrets.'));
+  assert.equal(secretLines.length, 2, 'migrations and deploy only');
+  for (const line of secretLines) {
+    assert.match(line, /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
+  }
+  const accountLines = workflow.split('\n').filter((line) => line.includes('CLOUDFLARE_ACCOUNT_ID'));
+  assert.equal(accountLines.length, 2);
+  for (const line of accountLines) {
+    assert.match(line, /^ {10}CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.CLOUDFLARE_ACCOUNT_ID \}\}$/);
+  }
+  assert.doesNotMatch(workflow, /echo[^\n]*(secrets\.|CLOUDFLARE_API_TOKEN)/, 'never printed');
+});
+
+test('one deploy per environment at a time, never cancelled midway', () => {
+  assert.match(
+    workflow,
+    /concurrency:\n\s+group: cloud-deploy-\$\{\{ needs\.target\.outputs\.environment \}\}\n\s+cancel-in-progress: false/,
+  );
+});
+
+test('the smoke check targets the hostnames wrangler.jsonc routes', () => {
+  for (const [envName, host] of Object.entries(ENVIRONMENTS)) {
+    assert.ok(workflow.includes(`url=https://${host} ;;`), `${envName} url`);
+  }
+});
