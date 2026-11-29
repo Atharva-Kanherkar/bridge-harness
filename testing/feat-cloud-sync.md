@@ -17,7 +17,7 @@ knowing what a record means. Real collections are C3; the UI is C4.
   else (another scheme, a path, a query, credentials, `http://` to any other
   host) is treated as no address. A trailing slash is dropped.
 
-### Local store (migration 113)
+### Local store (migration 114)
 
 - `sync_device(person_id, id, name, created_at)`: one row per person who
   syncs on this install, made on first use, id `dev_` + 32 hex characters.
@@ -33,9 +33,10 @@ knowing what a record means. Real collections are C3; the UI is C4.
   attempt_count, next_attempt_at, created_at)`: at most one row per owner,
   collection and record (a newer local change replaces the queued one).
   Status `pending` or `parked`.
-- `sync_record_revs(owner_id, collection, record_id, rev, synced_hash)`: the
-  last rev seen and a hash of the last synced state, so the next push knows
-  its `base_rev` and an echo is not pushed back.
+- `sync_record_revs(owner_id, collection, record_id, rev, synced_hash,
+  synced_schema)`: the last rev seen, a hash of the last synced state (scope
+  and payload) and its schema version, so the next push knows its `base_rev`
+  and an echo is not pushed back.
 - Existing tables are untouched; no token column anywhere.
 
 ### Collection trait
@@ -63,10 +64,15 @@ knowing what a record means. Real collections are C3; the UI is C4.
 5. Gathering a change: the payload passes `secret_interception::sanitize`;
    if that changes it, the change is refused locally, recorded as the
    collection's error, and never queued. A change equal to the last synced
-   state is not queued (no echo). Only the personal owner gets local changes
-   in this slice.
+   state is not queued (no echo): equal means the same scope and payload,
+   and a schema version no newer than the synced one, so an older install
+   never rewrites a record a newer one upgraded, and a scope-only move still
+   goes out. Only the personal owner gets local changes in this slice.
 6. Pull: `after = min(last_seq)` over the collections on, pages of 500. Each
-   page is applied and every cursor advanced in **one transaction**. A record
+   page is applied and every cursor advanced in **one transaction**, which
+   first gathers local changes again for the personal owner's established
+   collections, so an edit made while the request was in flight is queued
+   and shadows the pulled record instead of being overwritten. A record
    with a pending local change is not applied (the local change shadows it)
    but its rev is recorded; if the pulled state equals the pending one, the
    pending row is dropped (it already landed).
@@ -81,7 +87,9 @@ knowing what a record means. Real collections are C3; the UI is C4.
    refuse the session), so this person's device row is replaced and sync
    continues as a new device. Otherwise the pass ends with "sign in again".
 9. If the signed-in person changes during a pass, the pass stops before its
-   next write.
+   next write. The person's switches are read again before every request and
+   before a pulled page is applied: a collection turned off mid-pass gets no
+   further request and no applied record.
 10. Owners not in this person's `/me` are never pushed or pulled, and their
     rows are left as they are.
 
@@ -96,6 +104,13 @@ knowing what a record means. Real collections are C3; the UI is C4.
   slow or failing server: none of them delays startup, a method call, a turn,
   or shutdown.
 - Never logs or stores a token.
+- A token refresh that keeps the same person signed in does not wake the
+  worker; only a real change of who is signed in does. After a pass ends in
+  "sign in again", a local change does not start another pass: an account
+  change, `sync/run_sync_now` or turning a collection on does.
+- `sync/changed` is published when a pass changes what the status reports: a
+  queued, pushed or applied change, or a collection's error appearing or
+  clearing (a locally refused change included).
 
 ### Wire
 
@@ -113,7 +128,7 @@ knowing what a record means. Real collections are C3; the UI is C4.
   when sign-in is unavailable on this host, or when signed out.
 - `set_sync_collection` on an unavailable host, or for a collection this build
   does not sync, answers a plain error.
-- Protocol 1.65; a 1.64 client still pairs.
+- Protocol 1.66; a 1.65 client still pairs.
 
 ## Unit Tests
 
@@ -121,7 +136,7 @@ knowing what a record means. Real collections are C3; the UI is C4.
 requests):
 
 - `config_accepts_https_and_loopback_only`
-- `migration_113_creates_the_sync_tables_with_no_token_columns`
+- `migration_114_creates_the_sync_tables_with_no_token_columns`
 - `device_row_is_made_once`
 - `zero_requests_when_signed_out_without_an_address_or_with_everything_off`
 - `two_stores_converge_after_create_edit_and_delete_on_either_side`
@@ -143,6 +158,12 @@ requests):
 - `a_revoked_device_comes_back_as_a_new_device_after_a_new_sign_in`
 - `two_people_on_one_install_get_their_own_device_ids`
 - `backoff_grows_with_jitter_and_is_capped`
+- `an_edit_made_while_a_pull_is_in_flight_survives_and_goes_out`
+- `a_collection_turned_off_mid_pass_gets_no_more_requests`
+- `a_scope_only_move_is_pushed_and_an_older_schema_never_downgrades`
+- `a_locally_refused_change_publishes_a_sync_hint`
+- `after_sign_in_again_local_changes_do_not_start_passes`
+- `a_refresh_that_keeps_the_person_does_not_wake_sync` (`bridge_account`)
 
 `bridge_account`:
 
