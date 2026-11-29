@@ -3,9 +3,13 @@
  * grids, rounded marks with breathing room between them, tabular numbers, a
  * single highlight on hover, and estimates drawn dashed or hollow so they
  * never read as facts.
+ *
+ * Every chart is one tab stop. The arrow keys move the same highlight hover
+ * shows, and a polite live region reads out what it lands on, so a value a
+ * pointer can reach a keyboard and a screen reader can reach too.
  */
 
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ChartBlock } from "../spec";
 import { cellOf, channel, linear, niceTicks, prepare, seriesColors, SINGLE_SERIES, type Prepared } from "./data";
 import { formatCategory, formatNumber, parseTemporal } from "./format";
@@ -47,14 +51,65 @@ interface Tip {
   total?: string;
 }
 
+/** What the live region says for a highlighted entry: "Sep 25: Claude $0.12,
+ *  Codex $0.07. Total $0.19." */
+export function spokenTip(tip: Pick<Tip, "title" | "rows" | "total"> | null): string {
+  if (!tip) return "";
+  const rows = tip.rows.map(row => `${row.label} ${row.value}${row.estimate ? " (estimate)" : ""}`).join(", ");
+  return `${tip.title}: ${rows}${tip.total ? `. Total ${tip.total}` : ""}.`;
+}
+
+export const CHART_KEYS_HINT = "Use the arrow keys to read each value.";
+
+/**
+ * Keyboard parity with hover over a list of entries in reading order: the
+ * arrow keys step through them, Home and End jump to the ends, Escape and
+ * leaving the chart clear the highlight. Escape with nothing highlighted is
+ * left to whoever else listens for it.
+ */
+function useChartKeys<T>(entries: readonly T[], hover: T | null, setHover: (entry: T | null) => void) {
+  return {
+    tabIndex: 0,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (entries.length === 0) return;
+      const at = hover === null ? -1 : entries.indexOf(hover);
+      const step = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[event.key];
+      let next: T | null | undefined;
+      if (step !== undefined) next = entries[at < 0 ? (step > 0 ? 0 : entries.length - 1) : Math.min(entries.length - 1, Math.max(0, at + step))];
+      else if (event.key === "Home") next = entries[0];
+      else if (event.key === "End") next = entries[entries.length - 1];
+      else if (event.key === "Escape" && hover !== null) next = null;
+      if (next === undefined) return;
+      event.preventDefault();
+      setHover(next);
+    },
+    onBlur: () => setHover(null),
+  };
+}
+
+type ChartKeys = ReturnType<typeof useChartKeys<unknown>>;
+
+/** The focus ring every chart's tab stop draws: the app's ring token. */
+const FOCUS = "rounded-md outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-4 focus-visible:outline-ring";
+
+/** The hint and the live region a focusable chart carries. */
+function Spoken({ hintId, text }: { hintId: string; text: string }) {
+  return <>
+    <span id={hintId} className="sr-only">{CHART_KEYS_HINT}</span>
+    <span aria-live="polite" aria-atomic="true" className="sr-only" data-chart-announcement="">{text}</span>
+  </>;
+}
+
 function Tooltip({ tip, width }: { tip: Tip | null; width: number }) {
   if (!tip) return null;
   const left = Math.min(Math.max(tip.x + 14, 0), width - 200);
+  // Hidden from assistive tech: the chart's live region reads the same entry.
   return (
     <div
       className="u-overlay pointer-events-none absolute z-10 min-w-[160px] rounded-xl px-3 py-2 text-meta"
       style={{ left, top: Math.max(tip.y - 12, 0) }}
-      role="status"
+      aria-hidden="true"
+      data-chart-tooltip=""
     >
       <div className="mb-1 font-medium text-foreground">{tip.title}</div>
       {tip.rows.map(row => (
@@ -91,12 +146,24 @@ function Legend({ prepared, colors, total }: { prepared: Prepared; colors: Map<s
   );
 }
 
-function ChartFrame({ label, height, children, tip, width, frameRef }: { label: string; height: number; children: ReactNode; tip: Tip | null; width: number; frameRef: React.RefObject<HTMLDivElement> }) {
+function ChartFrame({ label, height, children, tip, width, frameRef, keys, spoken }: {
+  label: string;
+  height: number;
+  children: ReactNode;
+  tip: Tip | null;
+  width: number;
+  frameRef: React.RefObject<HTMLDivElement>;
+  keys: ChartKeys;
+  /** What the live region says; the visible tip's text unless given. */
+  spoken?: string;
+}) {
+  const hintId = useId();
   return (
     <div ref={frameRef} className="relative w-full">
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label} className="block overflow-visible font-sans">
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label} aria-describedby={hintId} className={`block overflow-visible font-sans ${FOCUS}`} {...keys}>
         {children}
       </svg>
+      <Spoken hintId={hintId} text={spoken ?? spokenTip(tip)} />
       <Tooltip tip={tip} width={width} />
     </div>
   );
@@ -188,6 +255,7 @@ function VerticalBars({ block, prepared }: { block: ChartBlock; prepared: Prepar
   const labels = prepared.categories.map(category => categoryLabel(prepared, category));
   const shown = thin(labels, innerW);
   const dim = (at: number) => (hover === null || hover === at ? 1 : 0.38);
+  const keys = useChartKeys(prepared.categories.map((_, at) => at), hover, setHover);
 
   const tipFor = (at: number): Tip => {
     const category = prepared.categories[at];
@@ -264,7 +332,7 @@ function VerticalBars({ block, prepared }: { block: ChartBlock; prepared: Prepar
   return (
     <>
       <Legend prepared={prepared} colors={colors} total={grouped ? undefined : total} />
-      <ChartFrame label={`${block.form} of ${prepared.valueTitle ?? "values"} by ${prepared.categoryTitle ?? "category"}`} height={height} tip={hover === null ? null : tipFor(hover)} width={width} frameRef={ref}>
+      <ChartFrame label={`${block.form} of ${prepared.valueTitle ?? "values"} by ${prepared.categoryTitle ?? "category"}`} height={height} tip={hover === null ? null : tipFor(hover)} width={width} frameRef={ref} keys={keys}>
         {ticks.map(tick => (
           <g key={tick}>
             <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} stroke="var(--border)" />
@@ -296,10 +364,20 @@ function HorizontalBars({ block, prepared }: { block: ChartBlock; prepared: Prep
   const totals = prepared.categories.map(category => prepared.series.reduce((sum, series) => sum + Math.max(0, cellOf(prepared, category, series)?.value ?? 0), 0));
   const max = Math.max(...totals, 0) || 1;
   const x = linear([0, max], [labelW, width - valueW]);
+  const keys = useChartKeys(prepared.categories.map((_, at) => at), hover, setHover);
+  // No tooltip here, so the live region names the series behind each total.
+  const spoken = hover === null ? "" : spokenTip({
+    title: labels[hover],
+    rows: prepared.series
+      .map(series => ({ series, cell: cellOf(prepared, prepared.categories[hover], series) }))
+      .filter(entry => entry.cell)
+      .map(({ series, cell }) => ({ label: series === SINGLE_SERIES ? (prepared.valueTitle ?? "Value") : series, value: fmt(prepared, cell!.value), estimate: cell!.estimate })),
+    total: prepared.series.length > 1 ? fmt(prepared, totals[hover]) : undefined,
+  });
   return (
     <>
       <Legend prepared={prepared} colors={colors} />
-      <ChartFrame label={`${block.form} ranking ${prepared.valueTitle ?? "values"}`} height={height} width={width} frameRef={ref} tip={null}>
+      <ChartFrame label={`${block.form} ranking ${prepared.valueTitle ?? "values"}`} height={height} width={width} frameRef={ref} tip={null} keys={keys} spoken={spoken}>
         {prepared.categories.map((category, at) => {
           let start = 0;
           const top = at * row + 7;
@@ -392,11 +470,12 @@ function Lines({ block, prepared }: { block: ChartBlock; prepared: Prepared }) {
       .map(({ series, cell }) => ({ label: series === SINGLE_SERIES ? (prepared.valueTitle ?? "Value") : series, value: fmt(prepared, cell!.value), color: colors.get(series), estimate: cell!.estimate })),
   };
   const nearest = (offset: number) => positions.reduce((best, position, at) => Math.abs(position - offset) < Math.abs(positions[best] - offset) ? at : best, 0);
+  const keys = useChartKeys(prepared.categories.map((_, at) => at), hover, setHover);
 
   return (
     <>
       <Legend prepared={prepared} colors={colors} />
-      <ChartFrame label={`${block.form} of ${prepared.valueTitle ?? "values"} over ${prepared.categoryTitle ?? "time"}`} height={height} tip={tip} width={width} frameRef={ref}>
+      <ChartFrame label={`${block.form} of ${prepared.valueTitle ?? "values"} over ${prepared.categoryTitle ?? "time"}`} height={height} tip={tip} width={width} frameRef={ref} keys={keys}>
         {ticks.map(tick => (
           <g key={tick}>
             <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} stroke="var(--border)" />
@@ -447,10 +526,13 @@ function Scatter({ block }: { block: ChartBlock }) {
     ],
   } : null;
   const prepared = { series, seriesField } as unknown as Prepared;
+  // Points read left to right, then bottom to top.
+  const order = rows.map((_, at) => at).sort((a, b) => (rows[a][xField] as number) - (rows[b][xField] as number) || (rows[a][yField] as number) - (rows[b][yField] as number));
+  const keys = useChartKeys(order, hover, setHover);
   return (
     <>
       <Legend prepared={prepared} colors={colors} />
-      <ChartFrame label={`scatter of ${yField} against ${xField}`} height={height} tip={tip} width={width} frameRef={ref}>
+      <ChartFrame label={`scatter of ${yField} against ${xField}`} height={height} tip={tip} width={width} frameRef={ref} keys={keys}>
         {yTicks.map(tick => (
           <g key={`y${tick}`}>
             <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} stroke="var(--border)" />
@@ -498,8 +580,33 @@ function Heatmap({ block }: { block: ChartBlock }) {
     title: `${hy} · ${hx}`,
     rows: [{ label: channel(block, "color")?.title ?? valueField, value: formatNumber(Number(hoveredRow[valueField]), format), estimate: hoveredRow.estimate === true }],
   } : null;
+  // Left and right move along a row, up and down between rows.
+  const keys: ChartKeys = {
+    tabIndex: 0,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (!columns.length || !lines.length) return;
+      const col = hover ? columns.indexOf(hx) : -1;
+      const row = hover ? lines.indexOf(hy) : -1;
+      const move: Record<string, () => [number, number]> = {
+        ArrowRight: () => [Math.min(columns.length - 1, col + 1), Math.max(row, 0)],
+        ArrowLeft: () => [Math.max(0, col - 1), Math.max(row, 0)],
+        ArrowDown: () => [Math.max(col, 0), Math.min(lines.length - 1, row + 1)],
+        ArrowUp: () => [Math.max(col, 0), Math.max(0, row - 1)],
+        Home: () => [0, Math.max(row, 0)],
+        End: () => [columns.length - 1, Math.max(row, 0)],
+      };
+      if (event.key === "Escape" && hover) { event.preventDefault(); setHover(null); return; }
+      const to = move[event.key];
+      if (!to) return;
+      event.preventDefault();
+      const [nextCol, nextRow] = col < 0 ? [0, 0] : to();
+      setHover(`${columns[nextCol]}|${lines[nextRow]}`);
+    },
+    onBlur: () => setHover(null),
+  };
+  const spoken = hover && !hoveredRow ? `${hy} · ${hx}: no value.` : spokenTip(tip);
   return (
-    <ChartFrame label={`heatmap of ${valueField} by ${xField} and ${yField}`} height={height} tip={tip} width={width} frameRef={ref}>
+    <ChartFrame label={`heatmap of ${valueField} by ${xField} and ${yField}`} height={height} tip={tip} width={width} frameRef={ref} keys={keys} spoken={spoken}>
       {lines.map((line, row) => (
         <text key={line} x={labelW - 10} y={row * (cell + gap) + cell / 2 + 4} textAnchor="end" fontSize={AXIS} fill="var(--muted-foreground)">{line}</text>
       ))}
@@ -546,9 +653,14 @@ function Proportion({ block }: { block: ChartBlock }) {
     segments.push({ part, entry, x: cursor, w });
     cursor += w + gap;
   }
+  const keys = useChartKeys(parts.map(([part]) => part), hover, setHover);
+  const hintId = useId();
+  const highlighted = hover === null ? undefined : totals.get(hover);
+  const spoken = hover === null || !highlighted ? "" : `${hover}: ${formatNumber(highlighted.value, format)}${highlighted.estimate ? " (estimate)" : ""}, ${((highlighted.value / sum) * 100).toFixed(1)}%.`;
   return (
     <div ref={ref} className="w-full">
-      <svg width={width} height={14} viewBox={`0 0 ${width} 14`} role="img" aria-label={`proportion of ${sizeField} by ${partField}`} className="block">
+      <Spoken hintId={hintId} text={spoken} />
+      <svg width={width} height={14} viewBox={`0 0 ${width} 14`} role="img" aria-label={`proportion of ${sizeField} by ${partField}`} aria-describedby={hintId} className={`block ${FOCUS}`} {...keys}>
         {segments.map(({ part, entry, x, w }) => {
           const color = colors.get(part)!;
           return <rect key={part} x={x} y={0} width={w} height={14} rx={5} fill={color} fillOpacity={entry.estimate ? 0.35 : 0.95} stroke={entry.estimate ? color : undefined} strokeDasharray={entry.estimate ? "4 3" : undefined} opacity={hover === null || hover === part ? 1 : 0.4} onMouseEnter={() => setHover(part)} onMouseLeave={() => setHover(null)} />;
@@ -572,6 +684,7 @@ function Proportion({ block }: { block: ChartBlock }) {
 
 function Funnel({ prepared }: { block: ChartBlock; prepared: Prepared }) {
   const [ref, width] = useWidth();
+  const [hover, setHover] = useState<number | null>(null);
   const steps = prepared.categories.map(category => ({ category, cell: cellOf(prepared, category, prepared.series[0]) }));
   const first = steps[0]?.cell?.value || 1;
   const max = Math.max(...steps.map(step => step.cell?.value ?? 0), 1);
@@ -579,19 +692,25 @@ function Funnel({ prepared }: { block: ChartBlock; prepared: Prepared }) {
   const valueW = 92;
   const room = width - labelW - valueW;
   const row = 40;
+  const conversion = (at: number) => {
+    const value = steps[at].cell?.value ?? 0;
+    const prior = at > 0 ? steps[at - 1].cell?.value ?? 0 : 0;
+    return at === 0 ? "start" : at === 1 || !prior ? `${((value / first) * 100).toFixed(0)}% of start` : `${((value / first) * 100).toFixed(0)}% · ${((value / prior) * 100).toFixed(0)}% of previous`;
+  };
+  const keys = useChartKeys(steps.map((_, at) => at), hover, setHover);
+  const spoken = hover === null ? "" : `${steps[hover].category}: ${fmt(prepared, steps[hover].cell?.value ?? 0)}${steps[hover].cell?.estimate ? " (estimate)" : ""}, ${hover === 0 ? "the first step" : conversion(hover).replace(" · ", " of start, ")}.`;
   return (
-    <ChartFrame label={`funnel of ${prepared.valueTitle ?? "values"}`} height={steps.length * row} tip={null} width={width} frameRef={ref}>
+    <ChartFrame label={`funnel of ${prepared.valueTitle ?? "values"}`} height={steps.length * row} tip={null} width={width} frameRef={ref} keys={keys} spoken={spoken}>
       {steps.map((step, at) => {
         const value = step.cell?.value ?? 0;
         const w = Math.max(3, (value / max) * room);
         const center = labelW + room / 2;
-        const prior = at > 0 ? steps[at - 1].cell?.value ?? 0 : 0;
         return (
-          <g key={step.category}>
+          <g key={step.category} opacity={hover === null || hover === at ? 1 : 0.4}>
             <text x={0} y={at * row + 22} fontSize={12.5} fill="var(--foreground)">{step.category}</text>
             <rect x={center - w / 2} y={at * row + 6} width={w} height={26} rx={6} fill="var(--ring)" fillOpacity={step.cell?.estimate ? 0.3 : 0.9 - at * (0.5 / Math.max(1, steps.length - 1))} stroke={step.cell?.estimate ? "var(--ring)" : undefined} strokeDasharray={step.cell?.estimate ? "4 3" : undefined} />
             <text x={width} y={at * row + 18} textAnchor="end" fontSize={12.5} fill="var(--foreground)" className="tabular-nums">{fmt(prepared, value)}</text>
-            <text x={width} y={at * row + 32} textAnchor="end" fontSize={11} fill="var(--muted-foreground)" className="tabular-nums">{at === 0 ? "start" : at === 1 || !prior ? `${((value / first) * 100).toFixed(0)}% of start` : `${((value / first) * 100).toFixed(0)}% · ${((value / prior) * 100).toFixed(0)}% of previous`}</text>
+            <text x={width} y={at * row + 32} textAnchor="end" fontSize={11} fill="var(--muted-foreground)" className="tabular-nums">{conversion(at)}</text>
           </g>
         );
       })}
