@@ -5,12 +5,66 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use super::common::{HarnessId, JsSafeU64};
+use super::common::{HarnessId, JsSafeI64, JsSafeU64};
 use super::forest::SessionForestSnapshot;
-use super::state::BridgeState;
+use super::state::{BridgeState, Session};
 
 pub const DEFAULT_REPLAY_EVENT_LIMIT: u32 = 500;
 pub const MAX_REPLAY_EVENT_LIMIT: u32 = 1_000;
+
+/// Default and maximum page size for `sessions/list_sessions`.
+pub const DEFAULT_LIST_SESSIONS_LIMIT: u32 = 50;
+pub const MAX_LIST_SESSIONS_LIMIT: u32 = 200;
+
+/// Fetch one session by id, including Bridge's own background runs and
+/// archived chats that `state/get_app_state` omits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetSessionParams {
+    pub session_id: String,
+}
+
+/// The session as stored, or null when no session has that id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSessionResult {
+    pub session: Option<Session>,
+}
+
+/// Page through sessions, optionally filtered to one `kind` (for example a
+/// background run kind omitted from `state/get_app_state`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListSessionsParams {
+    /// Filter to sessions whose `kind` matches this value. Absent lists every
+    /// kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The `nextCursor` of the previous page. Absent reads the first page. A
+    /// cursor that does not parse, or belongs to a different filter, is
+    /// refused rather than read as the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Sessions per page, clamped to 1..=[`MAX_LIST_SESSIONS_LIMIT`]. Absent
+    /// defaults to [`DEFAULT_LIST_SESSIONS_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Include archived sessions. Absent or false returns unarchived rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_archived: Option<bool>,
+}
+
+/// One page of sessions returned by `sessions/list_sessions`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSessionsResult {
+    pub sessions: Vec<Session>,
+    /// Every session matching the filter, not just this page.
+    pub total: JsSafeI64,
+    /// Pass back as `cursor` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
 
 /// Hard cap on the segments returned by `sessions/get_context_breakdown`.
 /// Ordering is deterministic, so truncation is stable across recomputes.
@@ -1394,5 +1448,37 @@ mod tests {
             }))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn get_session_and_list_sessions_params_are_strict_and_camel_case() {
+        let get = serde_json::from_value::<GetSessionParams>(json!({"sessionId": "run-1"})).unwrap();
+        assert_eq!(get.session_id, "run-1");
+        assert!(serde_json::from_value::<GetSessionParams>(json!({"session_id": "run-1"})).is_err());
+        assert!(
+            serde_json::from_value::<GetSessionParams>(json!({"sessionId": "run-1", "extra": true}))
+                .is_err()
+        );
+
+        let empty_list = serde_json::from_value::<ListSessionsParams>(json!({})).unwrap();
+        assert_eq!(
+            empty_list,
+            ListSessionsParams { kind: None, cursor: None, limit: None, include_archived: None }
+        );
+        let filtered = serde_json::from_value::<ListSessionsParams>(json!({
+            "kind": "workflow",
+            "cursor": "c1",
+            "limit": 25,
+            "includeArchived": true
+        }))
+        .unwrap();
+        assert_eq!(filtered.kind.as_deref(), Some("workflow"));
+        assert_eq!(filtered.cursor.as_deref(), Some("c1"));
+        assert_eq!(filtered.limit, Some(25));
+        assert_eq!(filtered.include_archived, Some(true));
+        assert!(
+            serde_json::from_value::<ListSessionsParams>(json!({"include_archived": true})).is_err()
+        );
+        assert!(serde_json::from_value::<ListSessionsParams>(json!({"unknown": 1})).is_err());
     }
 }

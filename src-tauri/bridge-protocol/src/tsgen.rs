@@ -61,6 +61,11 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     roots.push(("VoiceTranscriptEvent", serde_json::to_value(
         schema_for!(crate::messages::VoiceTranscriptEvent)
     ).unwrap()));
+    // Hidden session kinds belong to no single payload, but clients filter
+    // sessions against them — generate both the union type and runtime list.
+    roots.push(("HiddenSessionKind", serde_json::to_value(
+        schema_for!(crate::messages::HiddenSessionKind)
+    ).unwrap()));
     for (name, schema) in &mut roots {
         if let Some(object) = schema.as_object_mut() {
             // schemars titles transparent wrappers after their inner type
@@ -402,6 +407,12 @@ pub fn typescript() -> String {
     }
     out.push_str("} as const;\n\n");
 
+    out.push_str("export const HIDDEN_SESSION_KINDS = [\n");
+    for kind in crate::HIDDEN_SESSION_KINDS {
+        out.push_str(&format!("  \"{kind}\",\n"));
+    }
+    out.push_str("] as const;\n\n");
+
     out.push_str("/** Params types for methods whose payloads are contracted so far. */\n");
     out.push_str("export interface BridgeMethodParams {\n");
     for entry in TYPED_METHODS {
@@ -536,6 +547,14 @@ mod tests {
                 method.as_str()
             );
         }
+        assert!(typescript.contains("export const HIDDEN_SESSION_KINDS = ["));
+        for kind in crate::HIDDEN_SESSION_KINDS {
+            assert!(
+                typescript.contains(&format!("  \"{kind}\",")),
+                "HIDDEN_SESSION_KINDS is missing {kind}"
+            );
+        }
+        assert!(typescript.contains("export type HiddenSessionKind = "));
         assert!(typescript.contains("harnesses: Record<string, boolean>;"));
     }
 

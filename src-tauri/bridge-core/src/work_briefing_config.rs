@@ -15,6 +15,7 @@ use bridge_protocol::messages as wire;
 use serde::{Deserialize, Serialize};
 
 use crate::briefing_policy::{certify_briefing, BriefingUnsupported};
+#[cfg(test)]
 use crate::suggestion_engine::SUGGESTION_SESSION_KIND;
 
 /// The session kind a briefing run happens under.
@@ -169,22 +170,11 @@ fn effort_str(effort: wire::Effort) -> &'static str {
 
 /// Is this session one a human should ever see in a list?
 ///
-/// A predicate rather than an ordering rule: a briefing or suggestion session that
-/// merely sorted last would still be one keystroke from being opened, resumed, or
-/// sent a turn.
+/// Single source of truth lives in [`bridge_protocol::HIDDEN_SESSION_KINDS`] so
+/// `bridge-core`, `bridge-protocol`, and the generated TypeScript list cannot
+/// drift.
 pub fn is_hidden_session_kind(kind: Option<&str>) -> bool {
-    matches!(
-        kind,
-        Some(BRIEFING_SESSION_KIND) | Some(SUGGESTION_SESSION_KIND)
-    ) || kind == Some(crate::memory_extraction::EXTRACTION_SESSION_KIND)
-        || kind == Some(crate::routing_evaluation::EVALUATION_SESSION_KIND)
-        || kind == Some(crate::memory_consolidation::CONSOLIDATION_SESSION_KIND)
-        || kind == Some(crate::chat_search::CHAT_SEARCH_SESSION_KIND)
-        || kind == Some(crate::connector_runs_live::CONNECTOR_SESSION_KIND)
-        // Workflow runs stay out of chat lists, search and memory, but remain
-        // in state so the Workflows page can open one by id.
-        || kind == Some(crate::workflow_run::WORKFLOW_SESSION_KIND)
-        || kind == Some(crate::workflow_draft::DRAFT_SESSION_KIND)
+    bridge_protocol::is_hidden_session_kind(kind)
 }
 
 #[cfg(test)]

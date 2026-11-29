@@ -373,6 +373,20 @@
       "resultSchema": "session-changes-result.json"
     },
     {
+      "command": "get_session",
+      "domain": "sessions",
+      "method": "sessions/get_session",
+      "paramsSchema": "get-session-params.json",
+      "resultSchema": "get-session-result.json"
+    },
+    {
+      "command": "list_sessions",
+      "domain": "sessions",
+      "method": "sessions/list_sessions",
+      "paramsSchema": "list-sessions-params.json",
+      "resultSchema": "list-sessions-result.json"
+    },
+    {
       "command": "get_session_forest",
       "domain": "sessions",
       "method": "sessions/get_session_forest",
@@ -2755,7 +2769,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 65
+    "minor": 66
   },
   "reserved": {
     "cancel": "$/cancel",

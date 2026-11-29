@@ -278,9 +278,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// be read, instead of failing the whole list. Every field is optional and
 /// only in results: a 1.64 client ignores them, and a 1.65 client reads
 /// their absence as an older daemon.
+/// **1.66 adds on-demand background-run reads**: `sessions/get_session` and
+/// `sessions/list_sessions`, and exports `HIDDEN_SESSION_KINDS` so clients
+/// share one canonical list with the daemon. `state/get_app_state` now omits
+/// `workflow` and `workflow_draft` alongside the other background kinds (no
+/// client read them from app state); `state/get_state` stays unchanged.
+/// Additive: a 1.65 client still pairs with a 1.66 daemon; a 1.66 client
+/// rejects a 1.65 daemon, which lacks the new session read methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 65,
+    minor: 66,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -696,11 +703,30 @@ mod tests {
     fn multi_step_workflows_pair_only_with_a_matching_daemon_and_client() {
         let before = ProtocolVersion { major: 1, minor: 64 };
         let steps = ProtocolVersion { major: 1, minor: 65 };
-        assert_eq!(PROTOCOL_VERSION, steps);
         assert!(!steps.accepts(before), "a 1.64 client would save every step's servers and files away");
         assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 56 }));
         assert!(!before.accepts(steps), "a 1.65 client's steps would be refused by a 1.64 daemon");
         assert!(steps.accepts(steps));
+    }
+
+    #[test]
+    fn on_demand_session_reads_are_additive_over_1_65() {
+        let before = ProtocolVersion { major: 1, minor: 65 };
+        let on_demand = ProtocolVersion { major: 1, minor: 66 };
+        assert_eq!(PROTOCOL_VERSION, on_demand);
+        assert!(
+            on_demand.accepts(before),
+            "a 1.65 client never calls sessions/get_session or sessions/list_sessions"
+        );
+        assert!(
+            !before.accepts(on_demand),
+            "a 1.66 client needs sessions/get_session and sessions/list_sessions"
+        );
+        assert!(on_demand.accepts(on_demand));
+        assert!(
+            !on_demand.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.66 preserves the 1.65 multi-step workflow boundary"
+        );
     }
 
     #[test]
@@ -776,11 +802,13 @@ mod tests {
     }
 
     #[test]
-    fn a_1_64_client_pairs_with_a_daemon_that_names_app_connections() {
+    fn a_1_64_client_is_blocked_at_the_1_65_multi_step_boundary() {
         let before = ProtocolVersion { major: 1, minor: 64 };
         let identity = ProtocolVersion { major: 1, minor: 65 };
-        assert_eq!(PROTOCOL_VERSION, identity);
-        assert!(identity.accepts(before), "a 1.64 client ignores the optional connection fields");
+        assert!(
+            !identity.accepts(before),
+            "1.65 also carries MULTI_STEP_MINOR, which rejects 1.64 clients"
+        );
     }
 
     #[test]

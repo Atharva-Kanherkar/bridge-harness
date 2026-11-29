@@ -345,6 +345,20 @@ pub fn dispatch(
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
         }
 
+        MethodName::GetSession => {
+            let p: wire::GetSessionParams = decode(method, params)?;
+            reply(api::get_session(core, &p.session_id))
+        }
+        MethodName::ListSessions => {
+            let p: wire::ListSessionsParams = decode(method, params)?;
+            reply(api::list_sessions(
+                core,
+                p.kind.as_deref(),
+                p.cursor.as_deref(),
+                p.limit,
+                p.include_archived.unwrap_or(false),
+            ))
+        }
         MethodName::GetSessionForest => {
             let p: wire::GetSessionForestParams = decode(method, params)?;
             reply(api::get_session_forest(core, &p.session_id, p.limit))

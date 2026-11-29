@@ -1284,6 +1284,36 @@ async fn get_app_state(state: State<'_, Arc<BridgeCore>>) -> Result<BridgeState,
 }
 
 #[tauri::command]
+async fn get_session(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::store::SessionLookup, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Session read", move || api::get_session(&core, &session_id)).await
+}
+
+#[tauri::command]
+async fn list_sessions(
+    kind: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+    include_archived: Option<bool>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::store::SessionPage, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Session list", move || {
+        api::list_sessions(
+            &core,
+            kind.as_deref(),
+            cursor.as_deref(),
+            limit,
+            include_archived.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_session_forest(
     session_id: String,
     limit: Option<u32>,
@@ -4256,6 +4286,8 @@ pub fn run() -> i32 {
             save_review_job_settings,
             get_state,
             get_app_state,
+            get_session,
+            list_sessions,
             get_session_forest,
             get_session_forest_digest,
             get_context_breakdown,
