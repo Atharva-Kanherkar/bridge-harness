@@ -170,6 +170,30 @@ describe("device header", () => {
   });
 });
 
+describe("last_seen_at", () => {
+  it("is refreshed on use, at most every 5 minutes", async () => {
+    const who = await signIn(key, person(), device());
+    const read = async () =>
+      (
+        await env.DB.prepare("SELECT last_seen_at FROM devices WHERE id = ?1")
+          .bind(who.device)
+          .first<{ last_seen_at: string }>()
+      )?.last_seen_at;
+    const old = "2026-01-01T00:00:00.000Z";
+    await env.DB.prepare("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1").bind(who.device, old).run();
+    await call("/v1/devices", { token: who.token, device: who.device });
+    const refreshed = await read();
+    expect(refreshed).not.toBe(old);
+    expect(Date.now() - Date.parse(refreshed ?? "")).toBeLessThan(60_000);
+
+    // A recent value is left alone: no write on every request.
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    await env.DB.prepare("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1").bind(who.device, recent).run();
+    await call("/v1/devices", { token: who.token, device: who.device });
+    expect(await read()).toBe(recent);
+  });
+});
+
 describe("devices", () => {
   it("registers idempotently and renames on a repeat", async () => {
     const sub = person();
