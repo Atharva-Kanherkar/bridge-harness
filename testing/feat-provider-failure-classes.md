@@ -129,6 +129,10 @@ safety block, and only on an allowlisted vendor host (`chatgpt.com`,
   to continue. Model unavailable: says to pick another model.
 - Aborted: neutral "Turn stopped" line wording.
 - An error row with status `retrying` draws as a quiet one-line status, not a card.
+- A `model.rerouted` row (Codex `model/rerouted`, Claude `model_refusal_fallback`)
+  draws as the model-change divider with both models and its plain-words reason,
+  live and replayed. It used to collapse into a "Used 1 tool" group that hid the
+  reason. (Added after step 5: found while verifying the reroute row.)
 - History folding: two adjacent error rows with the same text (Codex `error` +
   failed `turn/completed`) draw as one card. A Claude `<synthetic>` assistant
   reply followed by an error with the same text before the next user message is
@@ -177,6 +181,8 @@ Vitest:
 - `src/components/AgentConversation` error card test (jsdom): safety block has
   Edit and Learn more and no Retry; usage limit keeps the warning tone; retrying
   row is a status line.
+- `src/components/AgentConversation` reroute test: a `model.rerouted` event
+  renders the divider with both models and the reason, not a tool group.
 
 ## Integration / functional tests
 
