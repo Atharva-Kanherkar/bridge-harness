@@ -6,7 +6,7 @@ import { bridgeApi } from "../api";
 import { loadApps, resetAppsStore } from "../apps/store";
 import { MOCK_PERSONAL_APP, mockDeletePersonalApp, mockSetAppEnabled, resetMockApps } from "../appsMock";
 import { MOCK_APP_HASH, MOCK_APP_SURFACE_ID } from "../personalAppMock";
-import { PersonalAppSurface } from "./PersonalAppSurface";
+import { OPENCODE_APPS_OFF, PersonalAppSurface } from "./PersonalAppSurface";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall } = {};
@@ -96,4 +96,87 @@ it("never lets an abandoned open replace a newer pane's open", async () => {
   expect(order).toEqual(["open 1", "opened 1", "close open-1", "open 2", "opened 2"]);
   expect(closed).not.toHaveBeenCalledWith("open-2");
   expect(container.querySelector("[data-personal-app-surface]")).not.toBeNull();
+});
+
+const buttonNamed = (label: string) => [...container.querySelectorAll("button")].find(node => node.textContent === label) as HTMLButtonElement | undefined;
+
+it("opening shows the skeleton under a line that names the app", async () => {
+  // Opens for one app run one at a time, so this one is let go at the end.
+  let finish!: (value: Awaited<ReturnType<typeof bridgeApi.openPersonalAppSurface>>) => void;
+  vi.spyOn(bridgeApi, "openPersonalAppSurface").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle();
+  const region = container.querySelector('[aria-label="Opening Slack DM"]')!;
+  expect(region.getAttribute("aria-busy")).toBe("true");
+  expect(region.textContent).toContain("Opening Slack DM…");
+  expect(region.querySelector(".skeleton-shimmer"), "the project's loading skeleton").not.toBeNull();
+  finish({ openId: MOCK_APP_SURFACE_ID, appId: "slack-dm", version: 1, contentHash: MOCK_APP_HASH });
+  await settle(); await settle();
+});
+
+it("a failed open offers Try again, which opens again", async () => {
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockRejectedValueOnce(new Error("claude.ai Slack is not connected in Claude Code; connect it there, then try again"));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle(); await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("not connected in Claude Code");
+  await act(async () => { buttonNamed("Try again")!.click(); });
+  await settle(); await settle();
+  expect(opened).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("Writes ask first");
+});
+
+it("OpenCode turned off shows the full guidance and Open Settings, and never changes the setting", async () => {
+  const listed = await bridgeApi.listApps();
+  vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...listed, personal: listed.personal!.map(entry => ({ ...entry, app: { ...entry.app, harness: "opencode" } })) });
+  vi.spyOn(bridgeApi, "getAppPreferences").mockResolvedValue({ values: { allowOpencodeAppCourier: false } } as never);
+  const save = vi.spyOn(bridgeApi, "saveAppPreferences");
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockRejectedValue(new Error("Personal apps through OpenCode are off. They are less safe: OpenCode reaches MCP servers only through its code mode."));
+  const settings = vi.fn();
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} onOpenSettings={settings} />));
+  await settle(); await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(OPENCODE_APPS_OFF);
+  expect(OPENCODE_APPS_OFF, "the remedy survives, not only the first sentence").toContain("turn them on in Settings, Permissions");
+  act(() => buttonNamed("Open Settings")!.click());
+  expect(settings).toHaveBeenCalledTimes(1);
+  await act(async () => { buttonNamed("Try again")!.click(); });
+  await settle(); await settle();
+  expect(opened).toHaveBeenCalledTimes(2);
+  expect(save, "Bridge never turns a provider on by itself").not.toHaveBeenCalled();
+});
+
+it("an OpenCode app that fails for another reason gets the plain error", async () => {
+  const listed = await bridgeApi.listApps();
+  vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...listed, personal: listed.personal!.map(entry => ({ ...entry, app: { ...entry.app, harness: "opencode" } })) });
+  vi.spyOn(bridgeApi, "getAppPreferences").mockResolvedValue({ values: { allowOpencodeAppCourier: true } } as never);
+  vi.spyOn(bridgeApi, "openPersonalAppSurface").mockRejectedValue(new Error("railway is not connected in OpenCode; connect it there, then try again"));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} onOpenSettings={vi.fn()} />));
+  await settle(); await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("not connected in OpenCode");
+  expect(buttonNamed("Open Settings")).toBeUndefined();
+});
+
+it("before the list answers it never says the app was deleted, and a failed list offers Try again", async () => {
+  const list = vi.spyOn(bridgeApi, "listApps").mockReturnValue(new Promise(() => undefined));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(container.textContent).not.toContain("deleted");
+  expect(container.querySelector('[aria-label="Loading your apps"]')).not.toBeNull();
+  act(() => root.unmount()); root = createRoot(container); resetAppsStore();
+  list.mockRejectedValue(new Error("Bridge daemon is unreachable"));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Bridge's background service isn't responding.");
+  expect(container.textContent).not.toContain("deleted");
+  list.mockRestore();
+  await act(async () => { buttonNamed("Try again")!.click(); });
+  await settle(); await settle();
+  expect(container.textContent).toContain("Writes ask first");
+});
+
+it("an app core could not read says so instead of claiming it was deleted", async () => {
+  vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ apps: [], personal: [], unreadablePersonal: [{ id: MOCK_PERSONAL_APP.id, version: 1 }] });
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Bridge can't read this app's stored version");
+  expect(container.textContent).not.toContain("deleted");
 });
