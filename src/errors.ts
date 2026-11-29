@@ -1,3 +1,5 @@
+import { firstVendorUrl, vendorUrl } from "./providerFailure";
+import type { ProviderFailure, ProviderFailureCategory } from "./types";
 import { formatReset, type UsageSnapshot } from "./usage";
 
 // Turn a raw provider/adapter error string into something a human can act on.
@@ -5,7 +7,20 @@ import { formatReset, type UsageSnapshot } from "./usage";
 // usage, say so — and, when we already know the rate-limit windows, when it
 // resets — instead of surfacing a bare stack-tracey "we errored out".
 
-export type ErrorKind = "usage-limit" | "rate-limit" | "auth" | "network" | "generic";
+export type ErrorKind =
+  | "usage-limit" | "rate-limit" | "auth" | "network" | "generic"
+  // A provider's safety system or usage policy blocked the turn.
+  | "safety"
+  // The harness's own reviewer, hook or policy refused to go on.
+  | "denied"
+  | "capacity" | "context" | "output" | "model" | "server" | "aborted";
+
+/**
+ * How a failure card reads at a glance. A wait is not a fault, and a
+ * provider's decision (a safety block, a model the account cannot use) is
+ * neither: it draws in the quiet card, not the destructive wash.
+ */
+export type ErrorTone = "fault" | "wait" | "neutral";
 
 /**
  * Which credential the provider rejected, when its own words say.
@@ -24,6 +39,21 @@ export interface DescribedError {
   message: string;
   /** Present on `auth`: which credential the text blames. */
   authMode?: AuthMode;
+  tone: ErrorTone;
+  /** Whether sending the same message again is worth offering. */
+  retry: boolean;
+  /** The provider's own explanation, shown as it was written. */
+  explanation?: string;
+  /** The provider's own page for this failure, on a vendor host only. */
+  learnMoreUrl?: string;
+}
+
+/** What core's class (or the wording) says beyond the kind. */
+interface FailureHints {
+  reason?: string;
+  vendor?: string;
+  explanation?: string;
+  learnMoreUrl?: string;
 }
 
 // Deliberately specific phrases — a bare "limit" or "rate" would misfire on
@@ -37,6 +67,19 @@ const USAGE_LIMIT = /(usage[\s_-]?limit|\bquota\b|out of (?:usage|credits?|token
 const RATE_LIMIT = /(rate[\s_-]?limit|too many requests|\b429\b|retry[\s_-]?after|requests per (?:minute|second|hour))/i;
 const AUTH = /(unauthorized|\b401\b|\b403\b|forbidden|not (?:logged|signed) in|authentication failed|invalid api key|api[\s_-]?key|expired (?:token|credentials)|please (?:log|sign) ?in|logged out|re-?authenticate)/i;
 const NETWORK = /(econnrefused|etimedout|timed out|network error|dns|offline|failed to fetch|connection (?:refused|reset|closed)|unreachable|socket hang up)/i;
+// A spent plan in the wordings that lack "usage limit": Claude's "You've hit
+// your session limit" and "5-hour limit", OpenCode's "Insufficient account
+// funds". Checked with USAGE_LIMIT, before the throttle.
+const SPENT = /(hit your [a-z0-9 -]{0,24}limit|insufficient (?:account )?(?:funds|balance))/i;
+// The safety wordings providers actually send. Specific on purpose: a bare
+// "flagged" or "policy" is ordinary prose.
+const SAFETY_OPENAI_CYBER = /flagged for possible cybersecurity risk/i;
+const SAFETY_ANTHROPIC_CYBER = /safeguards flagged this message/i;
+const SAFETY_USAGE_POLICY = /(violates? our usage policy|violation of our usage policy|can't help with this[\s\S]*(?:usage policy|anthropic\.com\/legal\/aup))/i;
+const SAFETY_CONTENT_FILTER = /(content[\s_]filter|content management policy)/i;
+const CAPACITY = /(at capacity|overloaded)/i;
+const CONTEXT = /(prompt is too long|context window|context[\s_]length|maximum context length|input is too long)/i;
+const MODEL = /(issue with the selected model|does not support this model|is not supported when using|requires explicit opt in|model[\s_]not[\s_]found)/i;
 
 // What the text blames, when it names a credential at all.
 const API_KEY_AUTH = /(api[\s_-]?key|apikey|_API_KEY|bearer token)/i;
@@ -78,13 +121,58 @@ function parseEnvelope(raw: string): unknown {
 }
 
 export function classifyErrorKind(raw: string | undefined | null): ErrorKind {
-  const text = raw ?? "";
-  if (USAGE_LIMIT.test(text)) return "usage-limit";
+  const text = (raw ?? "").replace(/\u2019/g, "'");
+  if (safetyHints(text)) return "safety";
+  if (USAGE_LIMIT.test(text) || SPENT.test(text)) return "usage-limit";
+  if (CAPACITY.test(text)) return "capacity";
   if (RATE_LIMIT.test(text)) return "rate-limit";
+  if (CONTEXT.test(text)) return "context";
+  if (MODEL.test(text)) return "model";
   if (AUTH.test(text)) return "auth";
   if (NETWORK.test(text)) return "network";
   return "generic";
 }
+
+/** Which safety system the wording names, when it is a safety block at all. */
+function safetyHints(text: string): FailureHints | undefined {
+  if (SAFETY_OPENAI_CYBER.test(text)) return { reason: "cyber", vendor: "openai" };
+  if (SAFETY_ANTHROPIC_CYBER.test(text)) return { reason: "cyber", vendor: "anthropic" };
+  if (SAFETY_USAGE_POLICY.test(text)) return { reason: "usage_policy", vendor: /(anthropic|claude)/i.test(text) ? "anthropic" : undefined };
+  if (SAFETY_CONTENT_FILTER.test(text)) return { reason: "content_filter" };
+  return undefined;
+}
+
+const KIND_OF_CATEGORY: Record<ProviderFailureCategory, ErrorKind> = {
+  safety_block: "safety",
+  harness_denial: "denied",
+  usage_limit: "usage-limit",
+  rate_limit: "rate-limit",
+  capacity: "capacity",
+  auth: "auth",
+  context_full: "context",
+  output_limit: "output",
+  model_unavailable: "model",
+  server_error: "server",
+  connection: "network",
+  aborted: "aborted",
+  unknown: "generic",
+};
+
+const TONE_OF_KIND: Record<ErrorKind, ErrorTone> = {
+  "usage-limit": "wait",
+  "rate-limit": "wait",
+  capacity: "wait",
+  safety: "neutral",
+  denied: "neutral",
+  context: "neutral",
+  output: "neutral",
+  model: "neutral",
+  aborted: "neutral",
+  auth: "fault",
+  network: "fault",
+  server: "fault",
+  generic: "fault",
+};
 
 /** Whether a kind is a wait rather than a fault — the two that draw in warning tone. */
 export function isThrottleKind(kind: ErrorKind): boolean {
@@ -112,6 +200,13 @@ export function providerFromText(raw: string | undefined | null): string | undef
   if (/(claude|anthropic)/i.test(text)) return "Claude";
   if (/(codex|openai|\bgpt\b)/i.test(text)) return "Codex";
   return undefined;
+}
+
+const VENDOR_LABELS: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", google: "Google" };
+
+/** "OpenAI" for core's `openai`; an unknown vendor id is not shown. */
+function vendorLabel(vendor: string | undefined): string | undefined {
+  return vendor ? VENDOR_LABELS[vendor.toLowerCase()] : undefined;
 }
 
 /** The model vendor a runtime label speaks to on its own account, if it has one. */
@@ -180,9 +275,97 @@ export interface DescribeOptions {
 export function describeError(raw: string | undefined | null, options: DescribeOptions = {}): DescribedError {
   const text = (raw ?? "").trim();
   const kind = classifyErrorKind(text);
+  return describeAs(kind, text, options, kind === "safety" ? { ...safetyHints(text.replace(/\u2019/g, "'")), learnMoreUrl: firstVendorUrl(text) } : {});
+}
+
+/**
+ * A failure as core classified it. The class decides the card; the wording
+ * only fills in what the class leaves open (which account, which credential).
+ */
+export function describeFailure(failure: ProviderFailure, raw: string | undefined | null, options: DescribeOptions = {}): DescribedError {
+  const text = (raw ?? "").trim();
+  const kind = KIND_OF_CATEGORY[failure.category] ?? "generic";
+  return describeAs(kind, text, options, {
+    reason: failure.reason ?? undefined,
+    vendor: failure.vendor ?? undefined,
+    explanation: failure.explanation ?? undefined,
+    learnMoreUrl: vendorUrl(failure.learnMoreUrl),
+  });
+}
+
+function describeAs(kind: ErrorKind, text: string, options: DescribeOptions, hints: FailureHints): DescribedError {
+  const described: DescribedError = { ...describeKind(kind, text, options, hints), tone: "fault", retry: true };
+  described.tone = TONE_OF_KIND[described.kind];
+  described.retry = described.kind !== "safety";
+  if (hints.explanation && hints.explanation !== text) described.explanation = hints.explanation;
+  const link = described.kind === "safety" ? vendorUrl(hints.learnMoreUrl) : undefined;
+  if (link) described.learnMoreUrl = link;
+  return described;
+}
+
+type KindCopy = Pick<DescribedError, "kind" | "title" | "message" | "authMode">;
+
+function describeKind(kind: ErrorKind, text: string, options: DescribeOptions, hints: FailureHints): KindCopy {
   const provider = options.provider?.trim() || providerFromText(text);
 
   const source = provider ?? "The provider";
+
+  if (kind === "safety") return safetyCopy(source, provider, hints);
+  if (kind === "denied") return deniedCopy(source, provider, hints);
+
+  if (kind === "capacity") {
+    return {
+      kind,
+      title: provider ? `${provider} is at capacity` : "The provider is at capacity",
+      message: `${source} has no capacity for this model right now. That is the provider's load, not your usage. Retry in a moment, or switch to another model.`,
+    };
+  }
+
+  if (kind === "context") {
+    return {
+      kind,
+      title: "This chat is too long for the model",
+      message: "The conversation no longer fits the model's context window. Compact the chat or start a new one, then send the message again.",
+    };
+  }
+
+  if (kind === "output") {
+    return {
+      kind,
+      title: "The reply hit its output limit",
+      message: "The model ran out of room for its answer. Ask it to continue, or split the task into smaller steps.",
+    };
+  }
+
+  if (kind === "model") {
+    const said = plainSentence(text);
+    return {
+      kind,
+      title: provider ? `${provider} can't use this model` : "Model unavailable",
+      message: [said, "Pick another model, then send the message again."].filter(Boolean).join(" "),
+    };
+  }
+
+  if (kind === "server") {
+    return {
+      kind,
+      title: provider ? `${provider} had a server error` : "Provider server error",
+      message: `${source}'s API failed on its side. Retry in a moment.`,
+    };
+  }
+
+  if (kind === "aborted") {
+    return {
+      kind,
+      title: "Turn stopped",
+      message: `${source} stopped this turn before it finished. Send the message again to continue.`,
+    };
+  }
+
+  if (kind === "auth" && hints.reason) {
+    const special = accountCopy(source, provider, hints.reason);
+    if (special) return special;
+  }
 
   if (kind === "usage-limit") {
     const message = [
@@ -245,6 +428,76 @@ export function describeError(raw: string | undefined | null, options: DescribeO
   }
 
   return { kind: "generic", title: "Something went wrong", message: friendlyError(text) };
+}
+
+const SAFETY_TITLES: Record<string, (who: string) => string> = {
+  cyber: who => `Flagged by ${who}'s cyber safeguards`,
+  bio: who => `Flagged by ${who}'s biosecurity safeguards`,
+  misalignment: who => `Stopped by ${who}'s safety review`,
+  usage_policy: who => `Declined under ${who}'s usage policy`,
+  content_filter: who => `Blocked by ${who}'s content filter`,
+};
+
+const SAFETY_GROUNDS: Record<string, string> = {
+  cyber: " as possible cybersecurity risk",
+  bio: " as possible biological risk",
+  usage_policy: " under its usage policy",
+  content_filter: " with its content filter",
+};
+
+/**
+ * A provider's safety decision, said as the provider's and not as Bridge's or
+ * the user's fault. Bridge does not retry or reroute it; the copy says so,
+ * and points at the provider's own way through when there is one.
+ */
+function safetyCopy(source: string, provider: string | undefined, hints: FailureHints): KindCopy {
+  const who = vendorLabel(hints.vendor) ?? vendorOf(provider) ?? "the provider";
+  const reason = hints.reason ?? "";
+  const title = (SAFETY_TITLES[reason] ?? (name => `Flagged by ${name}'s safety system`))(who);
+  const legitimate = reason === "cyber"
+    ? `If this is legitimate security work, edit the message to add context${vendorUrl(hints.learnMoreUrl) ? ", or apply for verified access through the provider's program" : ""}.`
+    : "If this was a misreading, edit the message to add context.";
+  return {
+    kind: "safety",
+    title,
+    message: `${source} stopped this turn because ${who}'s safety system flagged the request${SAFETY_GROUNDS[reason] ?? ""}. Bridge did not send it again. ${legitimate}`,
+  };
+}
+
+function deniedCopy(source: string, provider: string | undefined, hints: FailureHints): KindCopy {
+  if (hints.reason === "inference_hook") {
+    return {
+      kind: "denied",
+      title: "Blocked by a workspace hook",
+      message: "A hook configured for this workspace refused the request before it reached the model. Change the hook or edit the message, then retry.",
+    };
+  }
+  if (hints.reason === "too_many_denials") {
+    return {
+      kind: "denied",
+      title: `${provider ?? "The agent"} stopped after repeated denials`,
+      message: `${source}'s own approval reviewer denied too many actions in a row, so it ended the turn. Review what it tried above, then retry or edit the message.`,
+    };
+  }
+  return {
+    kind: "denied",
+    title: `${provider ?? "The agent"} refused to continue`,
+    message: `${source}'s own policy refused to continue this turn. Retry or edit the message.`,
+  };
+}
+
+/** Account states a new sign-in does not repair. */
+function accountCopy(source: string, provider: string | undefined, reason: string): KindCopy | undefined {
+  if (reason === "account_on_hold") {
+    return { kind: "auth", title: provider ? `${provider} account is on hold` : "Account on hold", message: `${source} reports that this account is on hold. Check the account with the provider; signing in again will not lift it.` };
+  }
+  if (reason === "verification_required") {
+    return { kind: "auth", title: provider ? `${provider} needs account verification` : "Account verification needed", message: `${source} needs this account verified before it answers. Finish verification with the provider, then retry.` };
+  }
+  if (reason === "oauth_org_not_allowed") {
+    return { kind: "auth", title: "This organization can't use it", message: `${source} signed in, but the organization on this account is not allowed to use it. Sign in with another account or ask the organization's admin.` };
+  }
+  return undefined;
 }
 
 // --- what a person reads ------------------------------------------------------

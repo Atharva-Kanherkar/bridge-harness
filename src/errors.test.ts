@@ -9,6 +9,23 @@ const snapshot = (usedPercent: number, resetsInSeconds?: number, label = "Weekly
 });
 
 describe("classifyErrorKind", () => {
+  // Rows written before core classified failures are read from their words.
+  // These are the recorded wordings that all drew as "Something went wrong".
+  it("reads the provider wordings older rows carry", () => {
+    const cases: Array<[string, string]> = [
+      ["You've hit your session limit · resets 6:20pm (Asia/Calcutta)", "usage-limit"],
+      ["You’ve hit your 5-hour limit · resets 7:50pm (Asia/Tokyo)", "usage-limit"],
+      ["Upstream request failed: Insufficient account funds", "usage-limit"],
+      ["This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber", "safety"],
+      ["API Error: Sonnet 5's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster.", "safety"],
+      ["API Error: Claude can't help with this. Start a new session to continue.\nLearn more: https://www.anthropic.com/legal/aup", "safety"],
+      ["Selected model is at capacity. Please try a different model.", "capacity"],
+      ["Prompt is too long", "context"],
+      ["There's an issue with the selected model (fable-5-1). It may not exist or you may not have access to it.", "model"],
+    ];
+    for (const [text, kind] of cases) expect(classifyErrorKind(text), text).toBe(kind);
+  });
+
   it("detects usage/quota exhaustion in real-world phrasings", () => {
     for (const text of [
       "You have hit your weekly usage limit",
@@ -210,7 +227,29 @@ describe("describeError", () => {
       kind: "generic",
       title: "Something went wrong",
       message: "The worktree was removed.",
+      tone: "fault",
+      retry: true,
     });
     expect(describeError("thread 'main' panicked at src/lib.rs:12:5").message).toBe("Something went wrong. Try again.");
+  });
+});
+
+describe("describeError on older rows", () => {
+  it("draws a worded safety block as the provider's, with its link and no retry", () => {
+    const described = describeError("This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber", { provider: "Codex" });
+    expect(described).toMatchObject({ kind: "safety", tone: "neutral", retry: false, title: "Flagged by OpenAI's cyber safeguards", learnMoreUrl: "https://chatgpt.com/cyber" });
+    const claude = describeError("API Error: Sonnet 5's safeguards flagged this message.", { provider: "Claude" });
+    expect(claude.title).toBe("Flagged by Anthropic's cyber safeguards");
+    expect(claude.learnMoreUrl).toBeUndefined();
+  });
+
+  it("calls a Claude session limit a usage limit", () => {
+    expect(describeError("You've hit your session limit · resets 6:20pm (Asia/Calcutta)", { provider: "Claude" })).toMatchObject({ kind: "usage-limit", tone: "wait", title: "Claude usage limit reached" });
+  });
+
+  it("keeps the old kinds' tones", () => {
+    expect(describeError("429 Too Many Requests").tone).toBe("wait");
+    expect(describeError("ECONNREFUSED").tone).toBe("fault");
+    expect(describeError("Something odd").retry).toBe(true);
   });
 });
