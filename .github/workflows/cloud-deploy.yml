@@ -4,8 +4,11 @@ name: Cloud deploy
 # nothing (cloud/wrangler.jsonc):
 #   staging     bridge-cloud-staging.agentclash.dev   every merge to main touching cloud/
 #   production  bridge-cloud.agentclash.dev           a manual run from main, approved
-# The GitHub "production" environment requires the maintainer's approval and
-# accepts main only; the target job refuses production from any other ref too.
+# The GitHub environment "cloud-production" requires the maintainer's approval
+# and accepts main only; the target job refuses production from any other ref
+# too. The "cloud-" prefix keeps these apart from the Production and Preview
+# environments the Vercel integration uses: GitHub matches names
+# case-insensitively.
 # Every run tests first, then migrates, deploys and smoke-checks. Migrations are
 # additive only: they land before the new code and the old code keeps serving.
 
@@ -30,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       environment: ${{ steps.pick.outputs.environment }}
+      github_environment: ${{ steps.pick.outputs.github_environment }}
       url: ${{ steps.pick.outputs.url }}
     steps:
       - id: pick
@@ -54,6 +58,7 @@ jobs:
               exit 1 ;;
           esac
           echo "environment=$target" >> "$GITHUB_OUTPUT"
+          echo "github_environment=cloud-$target" >> "$GITHUB_OUTPUT"
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
   deploy:
@@ -61,7 +66,7 @@ jobs:
     needs: target
     runs-on: ubuntu-latest
     environment:
-      name: ${{ needs.target.outputs.environment }}
+      name: ${{ needs.target.outputs.github_environment }}
       url: ${{ needs.target.outputs.url }}
     # One deploy per environment at a time, and never cut off midway.
     concurrency:

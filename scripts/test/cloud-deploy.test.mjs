@@ -241,7 +241,11 @@ test('a push deploys staging; production only from a manual run on main', () => 
   assert.deepEqual(pickTarget({ EVENT: 'push', REF: 'refs/heads/main' }), {
     status: 0,
     stdout: '',
-    outputs: { environment: 'staging', url: 'https://bridge-cloud-staging.agentclash.dev' },
+    outputs: {
+      environment: 'staging',
+      github_environment: 'cloud-staging',
+      url: 'https://bridge-cloud-staging.agentclash.dev',
+    },
   });
   // A push never reaches production, even if an input were somehow set.
   assert.equal(
@@ -250,6 +254,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
   );
   assert.deepEqual(pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/main', CHOSEN: 'production' }).outputs, {
     environment: 'production',
+    github_environment: 'cloud-production',
     url: 'https://bridge-cloud.agentclash.dev',
   });
   assert.equal(
@@ -264,9 +269,14 @@ test('a push deploys staging; production only from a manual run on main', () => 
   assert.equal(unknown.status, 1);
 });
 
-test('the deploy job runs in the picked GitHub environment', () => {
-  assert.match(workflow, /environment:\n\s+name: \$\{\{ needs\.target\.outputs\.environment \}\}\n\s+url: \$\{\{ needs\.target\.outputs\.url \}\}/);
+test('the deploy job runs in the cloud- GitHub environment, apart from Vercel\'s', () => {
+  assert.match(
+    workflow,
+    /environment:\n\s+name: \$\{\{ needs\.target\.outputs\.github_environment \}\}\n\s+url: \$\{\{ needs\.target\.outputs\.url \}\}/,
+  );
   assert.match(workflow, /needs: target/);
+  // GitHub matches environment names case-insensitively; Vercel owns Production and Preview.
+  assert.doesNotMatch(workflow, /^\s+name: (production|preview|staging)\s*$/im);
 });
 
 test('gate before migrations before deploy before smoke', () => {
