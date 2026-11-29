@@ -3,7 +3,30 @@
 # changed, and launch the Tauri app in dev mode. Refuses to run on a dirty
 # working tree instead of stashing, so local work never gets silently
 # clobbered by the pull.
+#
+# Use this for iterating on Bridge code, not as a daily driver: dev builds keep
+# workspace crates unoptimized (~20x slower JSON encoding than release). For
+# day-to-day use, run a release bundle (see docs/latency.md).
 set -eu
+
+case "${1:-}" in
+  -h|--help)
+    cat <<'EOF'
+Usage: sh scripts/dev-latest.sh
+
+Pulls latest main (if clean), installs deps when bun.lock changed, and runs
+`bun run tauri dev` for local development.
+
+Daily-driver guidance:
+  Do not use dev builds day to day; debug workspace crates spend ~20x longer
+  encoding state responses than release builds (see docs/latency.md).
+  - macOS release bundle: bun run release:dmg:adhoc
+  - Linux release bundle: bun run tauri build --config src-tauri/tauri.linux.conf.json --ci
+  - Release daemon only:  bun run prepare:daemon
+EOF
+    exit 0
+    ;;
+esac
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"

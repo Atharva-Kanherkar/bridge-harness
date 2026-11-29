@@ -90,12 +90,14 @@ incremental = false
 debug = 0
 incremental = false
 
-# The Bridge people run day to day is often a dev build (`bun run tauri dev`),
-# and these dependencies sit on its hot paths: every database read and write,
-# every response encoded, every history snapshot hashed. Unoptimized, SQLite
-# alone made the app state read several times slower, and hashing an 8 GB
-# snapshot took 8.5 minutes. Only these crates are optimized; Bridge's own
-# crates keep fast incremental builds.
+# Optimize only the four hot-path dependencies in dev (and inherited test)
+# builds. Measured offline in `perf_bench::perf_bench_build_profile` (see
+# `docs/latency.md`): these four crates capture ~85–95% of the dependency
+# speedup (3.8x faster app-state build, 3.0x faster forest snapshot, 2.0x
+# faster entry append) for +19 s on a clean `bridged` build, whereas
+# `[profile.dev.package."*"] opt-level = 2` adds +142 s to clean builds for
+# ~1–2 ms further gain because `#[derive(Serialize)]` and normalization run in
+# workspace crates. For daily-driver speed, run a release build.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
