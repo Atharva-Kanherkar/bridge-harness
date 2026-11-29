@@ -7,6 +7,10 @@ export const connectionNote = (harness: string): string | undefined => harness =
   ? "Less safe: this app runs through OpenCode, whose code mode can also make network requests Bridge cannot approve. Bridge still allows only the exact MCP call shown; use it at your own discretion. Each call uses a model turn, so it is slower, and its tools are not verified."
   : undefined;
 
+/** Whether the app's connection runs only once the person has turned on
+ *  personal apps through OpenCode (Settings, Permissions). */
+export const needsOpencodeOptIn = (harness: string) => harness === "opencode";
+
 export const LIVE_READS_UNAVAILABLE = "Live reads run only in the Bridge Mac app, where a preview cannot reach the network. Writes still show what would be sent.";
 
 /**

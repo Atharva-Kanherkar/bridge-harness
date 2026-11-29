@@ -47,7 +47,7 @@ const asToolResult = (value: unknown): CallToolResult => {
 };
 
 /** The view's call rejects with the host's error, not a display string. */
-const asError = (reason: unknown): Error => reason instanceof Error ? reason : new Error(errorMessage(reason));
+const asError = (reason: unknown): Error => reason instanceof Error ? reason : new Error(errorMessage(reason)); // raw-error: goes back to the app's own view as its call's error, never shown by Bridge
 
 /** A promise's settle pair that ignores everything after the first call. */
 function settleOnce(resolve: (result: CallToolResult) => void, reject: (error: Error) => void): Pick<Slot, "resolve" | "reject"> {

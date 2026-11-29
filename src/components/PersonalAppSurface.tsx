@@ -5,6 +5,7 @@ import { applyAnswer, retryApps, useApps, useAppsStatus, usePersonalApps, useUnr
 import { friendlyError } from "../errors";
 import type { PersonalAppSurfaceOpen } from "../protocol/generated/protocol";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
+import { needsOpencodeOptIn } from "./personalAppShared";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "./ui/skeleton";
 import { useResetOnChange } from "../useResetOnChange";
@@ -25,16 +26,16 @@ export function serialized<T>(appId: string, task: () => Promise<T>): Promise<T>
 
 /** Why the pane could not open the app. A provider the person has not
  *  turned on is a setting to change, not a fault to retry. */
-type OpenFailure = { kind: "error"; message: string } | { kind: "opencode-off" };
+type OpenFailure = { kind: "error"; text: string } | { kind: "opencode-off" };
 
 /** The refusal, read against the setting rather than against its words. */
 async function openFailure(reason: unknown, harness: string | undefined): Promise<OpenFailure> {
-  if (harness === "opencode") {
+  if (harness && needsOpencodeOptIn(harness)) {
     // Unknown counts as on: only a setting that says off is reported as off.
     const allowed = await bridgeApi.getAppPreferences().then(prefs => prefs.values.allowOpencodeAppCourier === true, () => true);
     if (!allowed) return { kind: "opencode-off" };
   }
-  return { kind: "error", message: friendlyError(reason, "Couldn't open this app.") };
+  return { kind: "error", text: friendlyError(reason, "Couldn't open this app.") };
 }
 
 export const OPENCODE_APPS_OFF = "Personal apps through OpenCode are off. OpenCode can also make network requests Bridge cannot approve, so these apps stay off until you turn them on in Settings, Permissions, at your own discretion. Or rebuild this app in a Claude Code or Codex chat.";
@@ -97,7 +98,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     try {
       applyAnswer(await bridgeApi.setAppEnabled(appId, true));
     } catch (reason) {
-      setFailure({ kind: "error", message: friendlyError(reason, "Couldn't turn this app on.") });
+      setFailure({ kind: "error", text: friendlyError(reason, "Couldn't turn this app on.") });
     }
   };
   const tryAgain = () => {
@@ -121,7 +122,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     {onOpenSettings && <Button size="sm" variant="outline" onClick={onOpenSettings}><Settings aria-hidden="true" />Open Settings</Button>}
     <Button size="sm" variant="ghost" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>
   </>} />;
-  else if (failure) body = <Notice role="alert" text={failure.message} action={again} />;
+  else if (failure) body = <Notice role="alert" text={failure.text} action={again} />;
   else if (!open) body = <SkeletonRegion label={`Opening ${entry.app.name}`}>
     <p aria-hidden="true" className="mb-3 text-xs text-muted-foreground">Opening {entry.app.name}…</p>
     <Skeleton className="h-40 rounded-2xl" />

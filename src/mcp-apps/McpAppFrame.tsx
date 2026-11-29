@@ -103,7 +103,8 @@ class StartupError extends Error {
   constructor(message: string, readonly load = false) { super(message); }
 }
 
-type Failure = { message: string; load: boolean };
+/** What the card says about a start that failed: a sentence Bridge wrote. */
+type Failure = { text: string; load: boolean };
 
 export function McpAppFrame({ input, theme, displayMode = "inline", actions, className, initialHeight = 320, onHeight, title, personalView, onToolCall }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -140,7 +141,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
       closePartial();
       const known = reason instanceof StartupError ? reason : new StartupError("Bridge couldn't connect to this view.");
       if (known.load) setLoadFailures(count => count + 1);
-      setFailure({ message: known.message, load: known.load });
+      setFailure({ text: known.message, load: known.load });
     };
     const timer = setTimeout(() => fail(new StartupError("It took too long to start.")), STARTUP_TIMEOUT_MS);
     void (async () => {
@@ -220,7 +221,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
       <div className="p-3" data-mcp-app-failed={personalView?.resourceUri ?? "ui://bridge/visual"}>
         <Alert variant="error">
           <AlertTitle>{title} didn't start.</AlertTitle>
-          <AlertDescription>{reload ? `${failure.message} Reloading Bridge usually fixes this.` : failure.message}</AlertDescription>
+          <AlertDescription>{reload ? `${failure.text} Reloading Bridge usually fixes this.` : failure.text}</AlertDescription>
           <AlertAction>
             <Button size="sm" variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
               <RotateCcw aria-hidden="true" />Try again
