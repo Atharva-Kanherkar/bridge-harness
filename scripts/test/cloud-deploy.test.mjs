@@ -103,3 +103,84 @@ test('no secret-looking value in wrangler.jsonc', () => {
   assert.doesNotMatch(text, /api_token|apiToken|CLOUDFLARE_API_TOKEN|Bearer /i, 'no Cloudflare token');
   assert.doesNotMatch(text, /"(?:secret|password|token)"\s*:/i);
 });
+
+// ---------------------------------------------------------------- smoke check
+
+const { smokeCheck } = await import('../../cloud/scripts/smoke.mjs');
+
+function jsonResponse(status, body, headers = { 'cache-control': 'no-store' }) {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+}
+
+/** A stub deployment: answers /v1/me and the unknown path as given. */
+function stubFetch({ me = () => jsonResponse(401, { error: 'unauthorized' }), unknown = () => jsonResponse(404, { error: 'not_found' }) } = {}) {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new URL(url).pathname === '/v1/me' ? me() : unknown();
+  };
+  return { fetch, calls };
+}
+
+const fast = { attempts: 1, delayMs: 0 };
+
+test('smoke passes on a 401 for /v1/me and a 404 for an unknown path', async () => {
+  const { fetch, calls } = stubFetch();
+  assert.deepEqual(await smokeCheck('https://bridge-cloud-staging.agentclash.dev/', { fetch, ...fast }), {
+    ok: true,
+    attempts: 1,
+  });
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    [
+      'https://bridge-cloud-staging.agentclash.dev/v1/me',
+      'https://bridge-cloud-staging.agentclash.dev/v1/smoke-unknown-path',
+    ],
+  );
+  for (const { init } of calls) {
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('authorization'), null, 'sends no credentials');
+    assert.equal(init.method ?? 'GET', 'GET', 'writes nothing');
+  }
+});
+
+test('smoke fails on a 200, a wrong body, a missing no-store, a wrong 404 and a network error', async () => {
+  const cases = {
+    'a 200': { me: () => jsonResponse(200, { person: {} }) },
+    'a wrong body': { me: () => jsonResponse(401, { error: 'nope' }) },
+    'not JSON': { me: () => new Response('<html>', { status: 401, headers: { 'cache-control': 'no-store' } }) },
+    'no no-store': { me: () => jsonResponse(401, { error: 'unauthorized' }, {}) },
+    'a wrong unknown path': { unknown: () => jsonResponse(200, { hello: 1 }) },
+    'a network error': {
+      me: () => {
+        throw new TypeError('fetch failed');
+      },
+    },
+  };
+  for (const [name, handlers] of Object.entries(cases)) {
+    const { fetch } = stubFetch(handlers);
+    const result = await smokeCheck('https://bridge-cloud.agentclash.dev', { fetch, ...fast });
+    assert.equal(result.ok, false, name);
+    assert.ok(result.problem.length > 0, name);
+  }
+});
+
+test('smoke retries until a new certificate comes up', async () => {
+  let calls = 0;
+  const { fetch } = stubFetch({
+    me: () => {
+      calls += 1;
+      if (calls < 3) throw new TypeError('certificate not ready');
+      return jsonResponse(401, { error: 'unauthorized' });
+    },
+  });
+  const log = [];
+  const result = await smokeCheck('https://bridge-cloud.agentclash.dev', {
+    fetch,
+    attempts: 5,
+    delayMs: 0,
+    log: (line) => log.push(line),
+  });
+  assert.deepEqual(result, { ok: true, attempts: 3 });
+  assert.equal(log.length, 2);
+});
