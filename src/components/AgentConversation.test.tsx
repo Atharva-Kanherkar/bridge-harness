@@ -144,6 +144,22 @@ describe("AgentConversation", () => {
     expect(html).toContain('data-failure-kind="usage-limit"');
     expect(html).not.toContain("Something went wrong");
   });
+  it("shows a safety reroute as a visible row that says why", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat", status: "idle" }} events={[
+      event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "trace the exploit" }),
+      event(2, "model.rerouted", { status: "completed", title: "Model rerouted", text: "Claude retried this turn on claude-sonnet-5-5 after claude-opus-5-5 declined it (cyber safeguards).", data: { fromModel: "claude-opus-5-5", toModel: "claude-sonnet-5-5", reason: "refusal", category: "cyber" } }),
+    ]} onResolve={() => undefined} />);
+    expect(html).not.toContain("Used 1 tool");
+    expect(html).toContain("declined the turn (cyber safeguards)");
+    expect(html).toMatch(/→/);
+    // Codex's own reroute reads the same way.
+    const codex = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat", status: "idle" }} events={[
+      event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "scan it" }),
+      event(2, "model.rerouted", { status: "completed", title: "Model rerouted", text: "Codex moved this turn from gpt-5.6-sol to gpt-5.6-terra because OpenAI flagged possible high-risk cyber activity.", data: { threadId: "t", turnId: "u", fromModel: "gpt-5.6-sol", toModel: "gpt-5.6-terra", reason: "highRiskCyberActivity" } }),
+    ]} onResolve={() => undefined} />);
+    expect(codex).toContain("OpenAI flagged possible high-risk cyber activity");
+    expect(codex).not.toContain("Used 1 tool");
+  });
   it("draws a provider's own reconnect as a status line, not an error card", () => {
     const html = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat" }} events={[
       event(1, "error", { status: "retrying", text: "Reconnecting... 2/5", data: { willRetry: true } }),

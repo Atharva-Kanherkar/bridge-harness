@@ -1977,9 +1977,11 @@ function ModelChangedRow({ item }: { item: ConversationItem }) {
     harness ? harnessLabel(String(harness)) : undefined,
     model ? modelLabel(String(model)) : undefined,
   ].filter(Boolean).join(" · ");
-  const from = side(item.data.previousHarness, item.data.previousModel);
-  const to = side(item.data.harness, item.data.model);
-  const detail = modelChangeDetail(item.data);
+  // A provider's reroute names its two models as `fromModel`/`toModel`.
+  const reroute = typeof item.data.fromModel === "string" && typeof item.data.toModel === "string";
+  const from = reroute ? side(undefined, item.data.fromModel) : side(item.data.previousHarness, item.data.previousModel);
+  const to = reroute ? side(undefined, item.data.toModel) : side(item.data.harness, item.data.model);
+  const detail = reroute ? rerouteReason(item.data, from) ?? (item.text || null) : modelChangeDetail(item.data);
   return <div className="my-3 flex items-center gap-2 font-mono text-caption text-muted-foreground font-medium">
     <span className="h-px flex-1 bg-border" aria-hidden="true"/>
     <span className="flex min-w-0 shrink flex-col items-center gap-0.5 normal-case tracking-normal">
@@ -1988,6 +1990,16 @@ function ModelChangedRow({ item }: { item: ConversationItem }) {
     </span>
     <span className="h-px flex-1 bg-border" aria-hidden="true"/>
   </div>;
+}
+
+/// Why a provider moved the turn to another model, in a few words.
+export function rerouteReason(data: Record<string, unknown>, from: string): string | null {
+  if (data.reason === "highRiskCyberActivity") return "rerouted: OpenAI flagged possible high-risk cyber activity";
+  if (data.reason === "refusal") {
+    const category = typeof data.category === "string" && data.category ? ` (${data.category} safeguards)` : "";
+    return `rerouted: ${from || "the model"} declined the turn${category}`;
+  }
+  return null;
 }
 
 function compactWindow(tokens: number): string {
