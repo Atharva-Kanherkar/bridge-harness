@@ -1,13 +1,15 @@
-// Bridge Cloud API. The top level is local development and tests; staging and
-// production are separate Workers with separate D1 databases. Their
-// database_id values belong to the maintainer's Cloudflare account and are
-// filled in when deploys are set up.
+// Bridge Cloud API. The top level is local development and tests only.
+// Staging (our own checks) and production (people) are separate Workers that
+// share nothing: each has its own D1 database, Durable Object namespace and
+// hostname. Bindings and vars do not inherit in Wrangler, so each environment
+// declares its own. Deploys run from .github/workflows/cloud-deploy.yml.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "bridge-cloud-dev",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
+  "preview_urls": false,
   // Request logs would carry headers; the Worker writes its own redacted line.
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   "vars": { "WORKOS_CLIENT_IDS": "" },
@@ -26,12 +28,16 @@
   "env": {
     "staging": {
       "name": "bridge-cloud-staging",
-      "vars": { "WORKOS_CLIENT_IDS": "" },
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "bridge-cloud-staging.agentclash.dev", "custom_domain": true }],
+      // The app's one WorkOS client, public. A WorkOS staging client can replace it here.
+      "vars": { "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2" },
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "bridge-cloud-staging",
-          "database_id": "00000000-0000-0000-0000-000000000001",
+          "database_id": "845a2dab-a164-44bb-9816-4a3c6f158779",
           "migrations_dir": "migrations"
         }
       ],
@@ -41,12 +47,15 @@
     },
     "production": {
       "name": "bridge-cloud-production",
-      "vars": { "WORKOS_CLIENT_IDS": "" },
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "bridge-cloud.agentclash.dev", "custom_domain": true }],
+      "vars": { "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2" },
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "bridge-cloud-production",
-          "database_id": "00000000-0000-0000-0000-000000000002",
+          "database_id": "2637acc5-c8ab-4daf-961a-9f8b1d2e5d2a",
           "migrations_dir": "migrations"
         }
       ],
