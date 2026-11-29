@@ -67,10 +67,35 @@ same as one that does not exist.
 
 ## Environments
 
-`wrangler.jsonc` defines local development at the top level, and `staging` and
-`production` as separate Workers with separate D1 databases. Their
-`database_id` values and `WORKOS_CLIENT_IDS` are placeholders until deploys are
-set up in the maintainer's Cloudflare account.
+`wrangler.jsonc` keeps local development at the top level. Staging and
+production are separate Workers that share nothing:
+
+| | Staging | Production |
+| --- | --- | --- |
+| URL | `https://bridge-cloud-staging.agentclash.dev` | `https://bridge-cloud.agentclash.dev` |
+| Worker | `bridge-cloud-staging` | `bridge-cloud-production` |
+| D1 database | `bridge-cloud-staging` | `bridge-cloud-production` |
+| GitHub environment | `cloud-staging` | `cloud-production` (maintainer approval, `main` only) |
+| Deploys | every merge to `main` touching `cloud/` | a manual run of **Cloud deploy** from `main` |
+
+Both accept the app's one WorkOS client for now. `workers.dev` and preview
+URLs are off.
+
+`.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, then
+`wrangler d1 migrations apply DB --env <env> --remote`, then
+`wrangler deploy --env <env>`, then `node scripts/smoke.mjs <url>`. It needs
+`CLOUDFLARE_API_TOKEN` in each GitHub environment (Account: Workers Scripts
+Edit and D1 Edit; Zone `agentclash.dev`: Workers Routes Edit) and the
+`CLOUDFLARE_ACCOUNT_ID` repository variable.
+
+```bash
+gh workflow run "Cloud deploy" -f environment=production   # then approve it in Actions
+node scripts/smoke.mjs https://bridge-cloud-staging.agentclash.dev
+npx wrangler rollback --env staging                        # code only; data stays
+```
+
+Migrations are additive only: they run before the new code is live and the
+old code keeps serving in between. A migration is never rolled back.
 
 ## Logs
 
