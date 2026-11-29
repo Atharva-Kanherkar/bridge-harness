@@ -1,0 +1,234 @@
+[
+  {
+    "name": "catalogue-failure",
+    "emptyMessage": 1,
+    "errorsShown": 0,
+    "retryButtons": 0,
+    "errors": []
+  },
+  {
+    "name": "frame-load-failure",
+    "text": "Slack DM\nclaude.ai Slack · via Claude Code\nv1\n\nFind and message a teammate without leaving the chat\n\nWrites ask first. You see the exact call before anything is sent.\n\nAccess · 1 read · 1 write",
+    "frame": {
+      "srcdocBytes": 0,
+      "height": 320
+    },
+    "errors": [
+      "Failed to fetch dynamically imported module: http://127.0.0.1:1420/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269"
+    ]
+  },
+  {
+    "name": "account-widening-ui",
+    "confirmation": "This version adds access\n\nTarget changes to claude.ai Slack via Claude Code.\n\nAllow access and lock\nCancel"
+  },
+  {
+    "name": "chart-keyboard",
+    "focusableMarks": 0,
+    "label": "stacked-bar of usd by day",
+    "pointerTooltip": [
+      "Sep 25Claude$0.12Codex$0.07OpenCode$0.02Total$0.21"
+    ],
+    "accessibility": "- article \"Daily spend by harness\":\n  - text: Claude $1.25 Codex $0.70 OpenCode $0.16\n  - img \"stacked-bar of usd by day\": $0.00 $0.20 $0.40 $0.60 $0.80 Sep 25 Sep 26 Sep 27 Sep 28 Sep 29 Sep 30 Oct 1\n  - text: 1 Bridge usage ledger\n  - button \"Split Sep 30 by model\"\n  - button \"Show tokens instead\""
+  },
+  {
+    "name": "visual-layout",
+    "viewport": {
+      "width": 420,
+      "height": 480
+    },
+    "clientWidth": 386,
+    "scrollWidth": 386,
+    "height": 415
+  },
+  {
+    "name": "visual-layout",
+    "viewport": {
+      "width": 800,
+      "height": 600
+    },
+    "clientWidth": 486,
+    "scrollWidth": 486,
+    "height": 393
+  },
+  {
+    "name": "visual-layout",
+    "viewport": {
+      "width": 1280,
+      "height": 900
+    },
+    "clientWidth": 798,
+    "scrollWidth": 798,
+    "height": 393
+  },
+  {
+    "name": "visual-forms",
+    "forms": [
+      {
+        "fixture": "bar · spend by harness",
+        "forms": [
+          "chart/bar"
+        ],
+        "renderMs": 148.36241699999937,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 326
+      },
+      {
+        "fixture": "stacked-bar · daily spend",
+        "forms": [
+          "chart/stacked-bar"
+        ],
+        "renderMs": 82.68370800000048,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 393
+      },
+      {
+        "fixture": "grouped-bar · tests by suite",
+        "forms": [
+          "chart/grouped-bar"
+        ],
+        "renderMs": 85.96075000000019,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 357
+      },
+      {
+        "fixture": "line · solar with an estimate",
+        "forms": [
+          "chart/line",
+          "document/findings"
+        ],
+        "renderMs": 75.5490409999993,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 429
+      },
+      {
+        "fixture": "area · context window",
+        "forms": [
+          "chart/area"
+        ],
+        "renderMs": 65.11445800000001,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 362
+      },
+      {
+        "fixture": "scatter · latency vs size",
+        "forms": [
+          "chart/scatter"
+        ],
+        "renderMs": 63.680750000000444,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 377
+      },
+      {
+        "fixture": "heatmap · activity by hour",
+        "forms": [
+          "chart/heatmap"
+        ],
+        "renderMs": 59.30529100000058,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 310
+      },
+      {
+        "fixture": "proportion · cost share",
+        "forms": [
+          "chart/proportion",
+          "document/metric"
+        ],
+        "renderMs": 62.165124999999534,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 266
+      },
+      {
+        "fixture": "waterfall · monthly change",
+        "forms": [
+          "chart/waterfall"
+        ],
+        "renderMs": 68.08495799999946,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 326
+      },
+      {
+        "fixture": "funnel · onboarding",
+        "forms": [
+          "chart/funnel"
+        ],
+        "renderMs": 93.49083299999984,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 246
+      },
+      {
+        "fixture": "grid diagram · approval flow",
+        "forms": [
+          "diagram/grid",
+          "document/steps"
+        ],
+        "renderMs": 75.90400000000045,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 636
+      },
+      {
+        "fixture": "cards · open PRs",
+        "forms": [
+          "document/cards"
+        ],
+        "renderMs": 60.569250000000466,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 172
+      },
+      {
+        "fixture": "compare · plans",
+        "forms": [
+          "document/compare"
+        ],
+        "renderMs": 72.078125,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 306
+      },
+      {
+        "fixture": "table · slowest tests",
+        "forms": [
+          "document/table"
+        ],
+        "renderMs": 64.60275000000001,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 289
+      },
+      {
+        "fixture": "callout and checklist · release",
+        "forms": [
+          "document/callout",
+          "document/checklist"
+        ],
+        "renderMs": 62.562417000001005,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 249
+      },
+      {
+        "fixture": "pros-cons and glossary · daemon mode",
+        "forms": [
+          "document/pros-cons",
+          "document/glossary"
+        ],
+        "renderMs": 60.75749999999971,
+        "clientWidth": 1232,
+        "scrollWidth": 1232,
+        "height": 105
+      }
+    ],
+    "errors": []
+  }
+]

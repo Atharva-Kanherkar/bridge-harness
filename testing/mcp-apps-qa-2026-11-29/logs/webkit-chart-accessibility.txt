@@ -1,0 +1,6 @@
+- article "Daily spend by harness":
+  - text: Claude $1.25 Codex $0.70 OpenCode $0.16
+  - img "stacked-bar of usd by day": $0.00 $0.20 $0.40 $0.60 $0.80 Sep 25 Sep 26 Sep 27 Sep 28 Sep 29 Sep 30 Oct 1
+  - text: 1 Bridge usage ledger
+  - button "Split Sep 30 by model"
+  - button "Show tokens instead"

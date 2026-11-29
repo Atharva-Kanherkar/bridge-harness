@@ -1,0 +1,56 @@
+{
+  "date": "2026-11-29",
+  "url": "http://127.0.0.1:1420",
+  "productionPreviewUrl": "http://127.0.0.1:1463",
+  "sourceCommit": "70d34883e7987d6dbc26446e0a8a0efc42a041a8",
+  "healthScore": 89,
+  "scoreScope": "Observed feature paths only; normal-flow console and links. Not a release signoff or whole-application score. Controlled fault errors are reported separately.",
+  "issues": [
+    {
+      "id": "MCP-001",
+      "title": "Scrolling off screen discards unsent app input",
+      "severity": "high",
+      "category": "functional"
+    },
+    {
+      "id": "MCP-002",
+      "title": "Concurrent write offers orphan a pending request",
+      "severity": "high",
+      "category": "functional"
+    },
+    {
+      "id": "MCP-003",
+      "title": "Account and project identity missing from access confirmation",
+      "severity": "medium",
+      "category": "ux"
+    },
+    {
+      "id": "MCP-004",
+      "title": "Catalogue and surface errors lack actionable recovery",
+      "severity": "medium",
+      "category": "ux"
+    },
+    {
+      "id": "MCP-005",
+      "title": "Frame startup failure leaves a blank app without Retry",
+      "severity": "medium",
+      "category": "ux"
+    },
+    {
+      "id": "MCP-006",
+      "title": "Chart values have no keyboard equivalent",
+      "severity": "medium",
+      "category": "accessibility"
+    }
+  ],
+  "categoryScores": {
+    "console": 100,
+    "links": 100,
+    "visual": 100,
+    "functional": 70,
+    "ux": 76,
+    "performance": 100,
+    "content": 100,
+    "accessibility": 92
+  }
+}

@@ -1,0 +1,96 @@
+const { chromium, webkit } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? 'playwright');
+import { mkdir, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const engineName = process.argv[2] || 'chromium';
+const engine = engineName === 'webkit' ? webkit : chromium;
+const base = process.env.BRIDGE_QA_BASE_URL ?? 'http://127.0.0.1:1463';
+const browser = await engine.launch({headless:true});
+const context = await browser.newContext({viewport:{width:1440,height:1000}, reducedMotion:'reduce'});
+const page = await context.newPage();
+page.setDefaultTimeout(10000);
+const results = [], errors = [], requests = [];
+page.on('pageerror', e=>errors.push(e.message));
+page.on('request', r=>requests.push(r.url()));
+const record = (name, data)=>{results.push({name,...data}); console.log(JSON.stringify({name,...data}));};
+const shot = async name=>{await mkdir(path.join(dir,'screenshots',engineName),{recursive:true});await page.screenshot({path:path.join(dir,'screenshots',engineName,`production-${name}.png`)});};
+async function run(name, fn) {try {await fn();} catch(e){record(name,{error:e.stack});await shot(`${name}-error`).catch(()=>{});}}
+const appFrame = card=>card.locator(':scope > iframe').contentFrame().locator('iframe').contentFrame();
+async function loadChat() {await page.goto(base);await page.getByText('New chat',{exact:true}).first().click();await page.locator('[data-personal-app-state=preview]').waitFor();}
+async function isolated(component, props, extra='') {
+  await page.goto(base);
+  await page.evaluate(async({component,props,extra})=>{
+    const React=(await import('/node_modules/.vite/deps/react.js')).default;
+    const {createRoot}=await import('/node_modules/.vite/deps/react-dom_client.js');
+    const exported=await import(`/src/${component.path}`);
+    const element=document.createElement('div');element.id='qa-root';element.className='fixed inset-0 z-50 overflow-auto bg-background p-6';
+    document.body.append(element);
+    const root=createRoot(element);window.__qaRoot=root;window.__qaReact=React;window.__qaComponent=exported[component.name];
+    if(extra) await new Function('return (async()=>{'+extra+'})()')();
+    window.__qaRender=(p)=>root.render(React.createElement(exported[component.name],p));
+    window.__qaRender(props);
+  },{component,props,extra});
+}
+
+await run('preview-happy-path',async()=>{
+  await loadChat();const card=page.locator('[data-personal-app-state=preview]');await card.scrollIntoViewIfNeeded();const app=appFrame(card);
+  await app.getByLabel('Name or email').waitFor();
+  const prefill=await app.getByLabel('Name or email').inputValue();const start=performance.now();
+  await app.getByRole('button',{name:'Find teammate'}).click();await app.getByRole('status').filter({hasText:'Ada Lovelace'}).waitFor();
+  const readMs=performance.now()-start;
+  await app.getByRole('button',{name:'Preview message'}).click();await app.getByRole('status').filter({hasText:'Nothing was sent'}).waitFor();
+  await shot('preview-light');await page.evaluate(()=>document.documentElement.classList.add('dark'));await page.waitForTimeout(100);await shot('preview-dark');
+  record('preview-happy-path',{prefill,readMs,preview:true});
+});
+await run('lazy-form-state',async()=>{
+  const card=page.locator('[data-personal-app-state=preview]');const app=appFrame(card);await app.getByLabel('Message',{exact:true}).fill('UNSENT QA DRAFT: keep this text');
+  await shot('lazy-form-before');
+  const scroll=await card.evaluate(el=>{let p=el.parentElement;while(p){if(p.scrollHeight>p.clientHeight+500&&/(auto|scroll)/.test(getComputedStyle(p).overflowY)){const data={scrollHeight:p.scrollHeight,height:p.clientHeight,before:p.scrollTop};p.scrollTop=0;return data;}p=p.parentElement;}return null;});
+  await page.waitForTimeout(350);const unmounted=await card.locator(':scope > iframe').count()===0;
+  await card.scrollIntoViewIfNeeded();await app.getByLabel('Message',{exact:true}).waitFor();
+  const after=await app.getByLabel('Message',{exact:true}).inputValue();await shot('lazy-form-after');
+  record('lazy-form-state',{scroll,unmounted,after,lost:after!=='UNSENT QA DRAFT: keep this text'});
+});
+await run('saved-approval-and-store',async()=>{
+  await page.goto(base);await page.getByRole('button',{name:/^Apps,/}).click();await page.getByRole('dialog',{name:'Apps',exact:true}).getByText('Slack DM',{exact:true}).click();
+  const card=page.locator('[data-personal-app-state=open]');const app=appFrame(card);await app.getByLabel('Name or email').fill('Ada');await app.getByRole('button',{name:'Preview message'}).click();
+  const approval=page.getByRole('dialog',{name:'Confirm connector action'});await approval.waitFor();await shot('approval');
+  const exact=await approval.getByLabel('Exact arguments').innerText();await approval.getByRole('button',{name:'Cancel',exact:true}).click();
+  await app.getByRole('status').filter({hasText:'declined'}).waitFor();
+  await app.getByRole('button',{name:'Preview message'}).click();await approval.getByRole('button',{name:'Send',exact:true}).click();await app.getByRole('status').filter({hasText:'Sent (demo)'}).waitFor();
+  record('saved-approval-and-store',{exact,cancel:true,send:true});
+  await page.getByRole('button',{name:/^Apps,/}).click();await page.getByRole('dialog',{name:'Apps',exact:true}).getByText('Store',{exact:true}).click();
+  const row=page.locator('[data-personal-app=slack-dm]');await row.waitFor();await row.getByRole('button',{name:'Pin Slack DM',exact:true}).click();await row.getByRole('button',{name:'Unpin Slack DM',exact:true}).waitFor();
+  await row.getByRole('button',{name:'Turn Slack DM off',exact:true}).click();await row.getByRole('button',{name:'Turn Slack DM on',exact:true}).waitFor();
+  await page.getByRole('button',{name:/^Apps,/}).click();const absent=await page.getByRole('dialog',{name:'Apps',exact:true}).getByText('Slack DM',{exact:true}).count()===0;await page.keyboard.press('Escape');
+  await row.getByRole('button',{name:'Turn Slack DM on',exact:true}).click();await row.getByRole('button',{name:'Open Slack DM',exact:true}).waitFor();
+  await row.getByRole('button',{name:'Delete Slack DM',exact:true}).click();await shot('delete-confirmation');
+  const cancel=await row.getByRole('button',{name:'Cancel',exact:true}).count();
+  await row.getByRole('button',{name:'Cancel',exact:true}).click();
+  record('store-lifecycle',{pin:true,toggle:true,offAbsentFromLauncher:absent,deleteConfirmation:cancel>0});
+});
+await run('visual-smoke',async()=>{
+  await loadChat();const cards=page.locator('[data-visual-state=drawn]');record('visual-count',{count:await cards.count()});
+  if(!await cards.count())return;const card=cards.first();await card.scrollIntoViewIfNeeded();const frame=card.locator(':scope > iframe').contentFrame();await frame.locator('body').waitFor();
+  await shot('visual-inline');await card.getByRole('button',{name:'Expand visual'}).click();await page.getByRole('button',{name:'Exit fullscreen'}).waitFor();await shot('visual-expanded');await page.keyboard.press('Escape');
+  record('visual-smoke',{inline:true,expand:true,collapse:true});
+});
+await run('cold-frame-latency',async()=>{
+  const samples=[];
+  for(let i=0;i<8;i++){
+    await page.goto(base);await page.getByRole('button',{name:/^Apps,/}).click();const target=page.getByRole('dialog',{name:'Apps',exact:true}).getByText('Slack DM',{exact:true});
+    const started=performance.now();await target.click();await appFrame(page.locator('[data-personal-app-state=open]')).getByLabel('Message',{exact:true}).waitFor();samples.push(performance.now()-started);
+  }
+  record('cold-frame-latency',{n:samples.length,ms:samples});
+});
+
+const fc=await browser.newContext({viewport:{width:1280,height:900}});const fp=await fc.newPage();const injected=[];fp.on('pageerror',e=>injected.push(e.message));
+await fp.route(/app-bridge-[^/]+\.js$/,r=>r.abort('connectionreset'));
+await fp.goto(base);await fp.getByRole('button',{name:/^Apps(?:,|$)/}).click();await fp.getByRole('dialog',{name:'Apps',exact:true}).getByText('Slack DM',{exact:true}).click();await fp.locator('[data-personal-app-state=open]').waitFor();await fp.waitForTimeout(1000);
+await fp.screenshot({path:path.join(dir,'screenshots',engineName,'production-frame-load-failure.png')});
+record('production-frame-load-failure',{errors:injected,text:await fp.locator('[data-personal-app-state=open]').innerText(),srcdocBytes:await fp.locator('[data-personal-app-state=open] > iframe').evaluate(x=>x.srcdoc.length)});
+await writeFile(path.join(dir,'logs',engineName+'-production-results.json'),JSON.stringify(results,null,2));await browser.close();
+
+if (results.some(item => item.error)) process.exitCode = 1;

@@ -1,0 +1,8 @@
+{"name":"preview-happy-path","prefill":"Ada","readMs":81.48341600000003,"preview":true}
+{"name":"lazy-form-state","scroll":{"scrollHeight":5164,"height":799,"before":3741},"unmounted":true,"after":"The preview is ready for a look.","lost":true}
+{"name":"saved-approval-and-store","exact":"{\"recipient\":\"Ada\",\"text\":\"The preview is ready for a look.\"}","cancel":true,"send":true}
+{"name":"store-lifecycle","pin":true,"toggle":true,"offAbsentFromLauncher":true,"deleteConfirmation":true}
+{"name":"visual-count","count":1}
+{"name":"visual-smoke","inline":true,"expand":true,"collapse":true}
+{"name":"cold-frame-latency","n":8,"ms":[171.25012500000048,155.12912499999948,199.83899999999994,182.71683399999893,199.2457910000012,189.99795900000026,168.78666599999997,207.58841700000085]}
+{"name":"production-frame-load-failure","errors":["TypeError: Importing a module script failed."],"text":"Slack DM\nclaude.ai Slack · via Claude Code\nv1\n\nFind and message a teammate without leaving the chat\n\nWrites ask first. You see the exact call before anything is sent.\n\nAccess · 1 read · 1 write","srcdocBytes":0}

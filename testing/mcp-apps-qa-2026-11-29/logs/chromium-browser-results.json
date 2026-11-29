@@ -1,0 +1,106 @@
+[
+  {
+    "name": "preview-happy-path",
+    "prefill": "Ada",
+    "readMs": 121.46520900000019,
+    "preview": true
+  },
+  {
+    "name": "lazy-form-state",
+    "scroll": {
+      "scrollHeight": 5159,
+      "height": 799,
+      "before": 3742
+    },
+    "unmounted": true,
+    "after": "The preview is ready for a look.",
+    "lost": true
+  },
+  {
+    "name": "saved-approval-and-store",
+    "exact": "{\"recipient\":\"Ada\",\"text\":\"The preview is ready for a look.\"}",
+    "cancel": true,
+    "send": true
+  },
+  {
+    "name": "store-lifecycle",
+    "pin": true,
+    "toggle": true,
+    "offAbsentFromLauncher": true,
+    "deleteConfirmation": true
+  },
+  {
+    "name": "visual-count",
+    "count": 1
+  },
+  {
+    "name": "visual-smoke",
+    "inline": true,
+    "expand": true,
+    "collapse": true
+  },
+  {
+    "name": "cold-frame-latency",
+    "n": 8,
+    "ms": [
+      311.61708400000043,
+      106.7597910000004,
+      92.5158330000013,
+      125.26783400000022,
+      143.42758299999878,
+      132.78000000000065,
+      135.50233300000036,
+      140.58699999999953
+    ]
+  },
+  {
+    "name": "slow-surface-open",
+    "loading": "Opening Slack DM…",
+    "hasSkeleton": 0
+  },
+  {
+    "name": "surface-error-recovery",
+    "text": "QA: MCP connection was interrupted; retry now.",
+    "buttons": []
+  },
+  {
+    "name": "concurrent-writes",
+    "result": "refused 2: The person declined this action\n",
+    "calls": [
+      {
+        "tool": "slack_send_message",
+        "args": {
+          "text": "QA 1"
+        },
+        "approve": false
+      },
+      {
+        "tool": "slack_send_message",
+        "args": {
+          "text": "QA 2"
+        },
+        "approve": false
+      }
+    ]
+  },
+  {
+    "name": "console-health",
+    "errors": [],
+    "requests": [
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/src/mcp-apps/visual/generated/visual.html?import&raw",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269",
+      "/node_modules/.vite/deps/@modelcontextprotocol_ext-apps_app-bridge.js?v=30c2c269"
+    ]
+  }
+]

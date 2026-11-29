@@ -1,0 +1,64 @@
+[
+  {
+    "name": "preview-happy-path",
+    "prefill": "Ada",
+    "readMs": 74.65412499999991,
+    "preview": true
+  },
+  {
+    "name": "lazy-form-state",
+    "scroll": {
+      "scrollHeight": 5159,
+      "height": 799,
+      "before": 3742
+    },
+    "unmounted": true,
+    "after": "The preview is ready for a look.",
+    "lost": true
+  },
+  {
+    "name": "saved-approval-and-store",
+    "exact": "{\"recipient\":\"Ada\",\"text\":\"The preview is ready for a look.\"}",
+    "cancel": true,
+    "send": true
+  },
+  {
+    "name": "store-lifecycle",
+    "pin": true,
+    "toggle": true,
+    "offAbsentFromLauncher": true,
+    "deleteConfirmation": true
+  },
+  {
+    "name": "visual-count",
+    "count": 1
+  },
+  {
+    "name": "visual-smoke",
+    "inline": true,
+    "expand": true,
+    "collapse": true
+  },
+  {
+    "name": "cold-frame-latency",
+    "n": 8,
+    "ms": [
+      107.73170800000025,
+      88.72045899999966,
+      104.44883299999947,
+      121.1866659999996,
+      129.05654099999992,
+      121.31854199999998,
+      124.3642090000003,
+      74.18483299999934
+    ]
+  },
+  {
+    "name": "production-frame-load-failure",
+    "errors": [
+      "Failed to fetch dynamically imported module: http://127.0.0.1:1463/assets/app-bridge-Dx-Qf4OJ.js"
+    ],
+    "text": "Slack DM\nclaude.ai Slack · via Claude Code\nv1\n\nFind and message a teammate without leaving the chat\n\nWrites ask first. You see the exact call before anything is sent.\n\nAccess · 1 read · 1 write",
+    "srcdocBytes": 0
+  }
+]

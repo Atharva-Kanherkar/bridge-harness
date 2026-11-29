@@ -1,0 +1,26 @@
+[
+  {
+    "name": "concurrent-writes-initial",
+    "result": "refused 2: The person declined this action\n",
+    "calls": [
+      {
+        "tool": "slack_send_message",
+        "args": {
+          "text": "QA 1"
+        },
+        "approve": false
+      },
+      {
+        "tool": "slack_send_message",
+        "args": {
+          "text": "QA 2"
+        },
+        "approve": false
+      }
+    ]
+  },
+  {
+    "name": "concurrent-writes-after-62-seconds",
+    "result": "refused 2: The person declined this action\n"
+  }
+]

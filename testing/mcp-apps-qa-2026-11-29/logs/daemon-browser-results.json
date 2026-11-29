@@ -1,0 +1,50 @@
+[
+  {
+    "name": "real-daemon-catalogue",
+    "personalCards": 100
+  },
+  {
+    "name": "real-daemon-toggle-persistence",
+    "offSurvivesReload": true
+  },
+  {
+    "name": "real-daemon-connection-error",
+    "text": "Personal apps through OpenCode are off.",
+    "buttons": []
+  },
+  {
+    "name": "rpc-summary",
+    "calls": [
+      {
+        "method": "apps/list_apps",
+        "ms": 74.38587500000017
+      },
+      {
+        "method": "apps/set_app_pinned",
+        "ms": 41.69079099999999
+      },
+      {
+        "method": "apps/set_app_enabled",
+        "ms": 47.02649999999994
+      },
+      {
+        "method": "apps/list_apps",
+        "ms": 50.64370800000006
+      },
+      {
+        "method": "apps/list_apps",
+        "ms": 205.28945799999929
+      },
+      {
+        "method": "apps/set_app_enabled",
+        "ms": 567.8838750000004
+      },
+      {
+        "method": "apps/open_personal_app_surface",
+        "ms": 30.06983300000047,
+        "error": "Personal apps through OpenCode are off. They are less safe: OpenCode reaches MCP servers only through its code mode, which can also make network requests Bridge cannot approve. You can turn them on in Settings, Permissions, at your own discretion, or connect this server in Claude Code or Codex"
+      }
+    ],
+    "errors": []
+  }
+]
