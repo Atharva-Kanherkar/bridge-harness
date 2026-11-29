@@ -6,7 +6,8 @@ The parts of multiplayer and cloud Notes that need no server: a page's change lo
 
 ### Local links stay local
 - A page's project (`workspaceId`) and chat links (`sessionIds`) are not written to the shared page document. They are logged in `page_updates` as rows with `scope = 'local'`, replayed into a second Yjs document that never leaves the device.
-- `notes/*` reads are unchanged: a note still reports its `workspaceId` and `sessionIds`, the Markdown file still carries `project:`, a file edit of `project:` is still imported, `rebuild_index` still restores both from the log, and a version read at an older `seq` still sees the links as they were then.
+- Page history lists shared changes only. A write that changes the page and a link is still one version; a link-only change is no longer a version (it was a property-only one, which the history dialog never listed).
+- `notes/*` reads are otherwise unchanged: a note still reports its `workspaceId` and `sessionIds`, the Markdown file still carries `project:`, a file edit of `project:` is still imported, `rebuild_index` still restores both from the log, and a version read at an older `seq` still sees the links as they were then.
 - Opening a store written by an older build (schema v5) moves every page's project and chat links into local rows and removes both keys from the shared document, in the migration's transaction. `updated_at`, `last_actor` and the page's file do not change, and a page whose file was up to date stays up to date.
 
 ### A change has an identity

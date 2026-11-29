@@ -612,7 +612,14 @@ impl NotesService {
             let mut versions = Vec::new();
             for row in rows {
                 let (seq, hlc, actor, bytes, scope) = row?;
-                page.apply_scoped(doc::Scope::parse(&scope), &bytes)?;
+                let scope = doc::Scope::parse(&scope);
+                page.apply_scoped(scope, &bytes)?;
+                // A project or chat link is this install's own, not a version
+                // of the page: one write that also changed the page stays one
+                // version.
+                if scope == doc::Scope::Local {
+                    continue;
+                }
                 let next = page.body();
                 let (added, removed) = changed_chars(&body, &next);
                 versions.push(NoteVersion { seq, actor, at: hlc_time(&hlc), body_changed: next != body, added, removed, title: page.props().title });

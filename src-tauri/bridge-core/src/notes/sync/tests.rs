@@ -91,6 +91,9 @@ fn project_and_chat_ids_stay_out_of_the_shared_document() {
     let cleared = notes.update(UpdateNote { id: note.id.clone(), clear_workspace: true, ..Default::default() }, PERSON).unwrap();
     assert!(cleared.seq > read.seq && cleared.workspace_id.is_none());
     notes.update(UpdateNote { id: note.id.clone(), workspace_id: Some("ws-known".into()), ..Default::default() }, PERSON).unwrap();
+    // Linking is not a version of the page: history shows the one write that
+    // made it, however many links changed since.
+    assert_eq!(notes.history(&note.id).unwrap().versions.len(), 1);
     // The log alone restores both.
     notes.rebuild_index().unwrap();
     let rebuilt = notes.read(&note.id).unwrap().note;
