@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import { refusalFor, type Change, type Refusal } from "./validate";
+import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
 
 /**
  * One owner's records: one SQLite-backed Durable Object per owner, addressed
@@ -177,20 +177,44 @@ export class OwnerStore extends DurableObject<Env> {
     );
   }
 
-  /** Records with `seq` greater than `after`, ascending, tombstones included. */
+  /**
+   * Records with `seq` greater than `after`, ascending, tombstones included.
+   * A page ends at `limit` records or once its payloads pass
+   * `LIMITS.maxPullBytes`, whichever comes first, and always holds at least
+   * one record when there is one. Sizes are read first, without payloads, so
+   * nothing past the page is loaded.
+   */
   pull(after: number, limit: number): Page | Gone {
     if (this.wiped()) return { gone: true };
-    const rows = this.ctx.storage.sql
-      .exec<RecordRow>(
-        `SELECT collection, id, scope_key, schema_version, payload, rev, seq, locked,
-                updated_at, updated_by_person, updated_by_device, deleted_at
-         FROM records WHERE seq > ? ORDER BY seq LIMIT ?`,
+    const sql = this.ctx.storage.sql;
+    const sizes = sql
+      .exec<{ seq: number; bytes: number | null }>(
+        "SELECT seq, length(CAST(payload AS BLOB)) AS bytes FROM records WHERE seq > ? ORDER BY seq LIMIT ?",
         after,
         limit + 1,
       )
       .toArray();
-    const hasMore = rows.length > limit;
-    const records = rows.slice(0, limit).map(
+    let take = 0;
+    let bytes = 0;
+    for (const row of sizes) {
+      const size = row.bytes ?? 0;
+      if (take === limit || (take > 0 && bytes + size > LIMITS.maxPullBytes)) break;
+      bytes += size;
+      take += 1;
+    }
+    const last = sizes[take - 1]?.seq;
+    if (last === undefined) return { records: [], next_after: after, has_more: false };
+    const rows = sql
+      .exec<RecordRow>(
+        `SELECT collection, id, scope_key, schema_version, payload, rev, seq, locked,
+                updated_at, updated_by_person, updated_by_device, deleted_at
+         FROM records WHERE seq > ? AND seq <= ? ORDER BY seq`,
+        after,
+        last,
+      )
+      .toArray();
+    const hasMore = sizes.length > take;
+    const records = rows.map(
       (row): StoredRecord => ({
         collection: row.collection,
         id: row.id,

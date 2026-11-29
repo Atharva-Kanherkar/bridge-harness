@@ -9,6 +9,13 @@ import { badRequest, HttpError } from "./http";
 export const LIMITS = {
   maxChanges: 100,
   maxPullLimit: 500,
+  /**
+   * A pull page also stops once its payloads pass this many UTF-8 bytes,
+   * always returning at least one record. 500 records of 64 KB would be about
+   * 31 MB, and twice that as JavaScript strings, which is near the RPC message
+   * cap and past what a 128 MB isolate should hold.
+   */
+  maxPullBytes: 4 * 1024 * 1024,
   maxPayloadBytes: 64 * 1024,
   /** 100 changes of 64 KB each, plus their envelopes. */
   maxBodyBytes: 8 * 1024 * 1024,

@@ -61,6 +61,9 @@ async function secondDevice(who: SignedIn): Promise<SignedIn> {
   return { ...who, token, device: other };
 }
 
+/** About 60 KB of UTF-8; the arrows make the string two bytes per character in V8. */
+const bigPayload = (i: number) => ({ i, text: "→".repeat(200) + "a".repeat(60 * 1024 - 700) });
+
 function base64Url(text: string): string {
   const bytes = new TextEncoder().encode(text);
   return btoa(String.fromCharCode(...bytes))
@@ -521,6 +524,38 @@ describe("push and pull", () => {
       "payload_required",
       "applied",
     ]);
+  });
+
+  it("caps a page by bytes, so large payloads with wide characters still page", async () => {
+    const who = await signIn(key, person(), device());
+    for (let batch = 0; batch < 3; batch += 1) {
+      const changes = Array.from({ length: 100 }, (_, j) =>
+        change({ id: `big${batch * 100 + j}`, payload: bigPayload(batch * 100 + j) }),
+      );
+      const pushed = await push(who, changes);
+      expect(pushed.body.results.every((r) => r.status === "applied")).toBe(true);
+    }
+
+    const first = await call(`/v1/owners/${who.ownerId}/records`, { token: who.token, device: who.device });
+    expect(first.status).toBe(200);
+    const text = await first.text();
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThan(5 * 1024 * 1024);
+    const page = JSON.parse(text) as { records: { id: string; payload: { i: number; text: string } }[]; next_after: number; has_more: boolean };
+    expect(page.has_more).toBe(true);
+    expect(page.records.length).toBeGreaterThan(1);
+    expect(page.records.length).toBeLessThan(300);
+    expect(page.records[0]?.payload).toEqual(bigPayload(0));
+
+    const seen = page.records.map((r) => r.id);
+    let cursor = page.next_after;
+    for (let more = page.has_more; more; ) {
+      const following = await pull(who, `?after=${cursor}`);
+      expect(following.status).toBe(200);
+      seen.push(...following.body.records.map((r) => r.id));
+      cursor = following.body.next_after;
+      more = following.body.has_more;
+    }
+    expect(seen).toEqual(Array.from({ length: 300 }, (_, i) => `big${i}`));
   });
 
   it("refuses more than 100 changes and accepts exactly 100", async () => {
