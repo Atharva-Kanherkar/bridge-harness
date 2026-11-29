@@ -63,9 +63,9 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     ).unwrap()));
     // A provider failure rides on every `error` session event as
     // `data.failure`. Generated so the client reads the shape core writes.
-    roots.push(("ProviderFailure", serde_json::to_value(
-        schema_for!(crate::messages::ProviderFailure)
-    ).unwrap()));
+    if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ProviderFailure)) {
+        roots.push(("ProviderFailure", schema));
+    }
     for (name, schema) in &mut roots {
         if let Some(object) = schema.as_object_mut() {
             // schemars titles transparent wrappers after their inner type

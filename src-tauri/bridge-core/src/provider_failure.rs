@@ -98,24 +98,33 @@ fn finish(failure: &mut ProviderFailure, text: &str) {
         failure.learn_more_url = None;
         return;
     }
-    if failure.learn_more_url.is_none() {
-        failure.learn_more_url = first_vendor_url(text)
-            .or_else(|| failure.explanation.as_deref().and_then(first_vendor_url));
-    }
+    failure.learn_more_url = failure
+        .learn_more_url
+        .as_deref()
+        .and_then(vendor_url)
+        .or_else(|| first_vendor_url(text))
+        .or_else(|| failure.explanation.as_deref().and_then(first_vendor_url));
 }
 
 const VENDOR_HOSTS: &[&str] = &["chatgpt.com", "openai.com", "anthropic.com", "claude.com", "opencode.ai"];
 
-fn first_vendor_url(text: &str) -> Option<String> {
-    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
-    let pattern = PATTERN.get_or_init(|| Regex::new(r"https://[^\s<>()\[\]`'\x22]+").ok()).as_ref()?;
-    let found = pattern.find(text)?.as_str();
-    let url = found.trim_end_matches(['.', ',', ';', ':', '!', '?']);
-    let host = url.trim_start_matches("https://").split(['/', '?', '#']).next()?.to_ascii_lowercase();
+fn vendor_url(candidate: &str) -> Option<String> {
+    let trimmed = candidate.trim().trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
     let allowed = VENDOR_HOSTS
         .iter()
         .any(|vendor| host == *vendor || host.ends_with(&format!(".{vendor}")));
-    allowed.then(|| url.to_owned())
+    allowed.then(|| parsed.to_string())
+}
+
+fn first_vendor_url(text: &str) -> Option<String> {
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| Regex::new(r"https://[^\s<>()\[\]`'\x22]+").ok()).as_ref()?;
+    pattern.find_iter(text).find_map(|found| vendor_url(found.as_str()))
 }
 
 /// Lowercase with curly apostrophes folded, so one pattern covers "You’ve".
@@ -123,10 +132,10 @@ fn fold(text: &str) -> String {
     text.to_lowercase().replace('\u{2019}', "'")
 }
 
-fn whole_number(haystack: &str, number: &str) -> bool {
-    haystack.match_indices(number).any(|(at, _)| {
+fn whole_word(haystack: &str, token: &str) -> bool {
+    haystack.match_indices(token).any(|(at, _)| {
         let before = haystack[..at].chars().next_back();
-        let after = haystack[at + number.len()..].chars().next();
+        let after = haystack[at + token.len()..].chars().next();
         !before.is_some_and(|c| c.is_ascii_alphanumeric()) && !after.is_some_and(|c| c.is_ascii_alphanumeric())
     })
 }
@@ -143,20 +152,123 @@ fn any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
 }
 
+const SPENT_PHRASES: &[&str] = &[
+    "usage limit",
+    "usage_limit",
+    "usage-limit",
+    "insufficient account funds",
+    "insufficient balance",
+    "insufficient_quota",
+    "insufficient quota",
+    "credit balance is too low",
+    "out of usage",
+    "out of credit",
+    "out of credits",
+    "out of tokens",
+    "monthly limit",
+    "weekly limit",
+    "daily limit",
+    "plan limit",
+    "spend limit",
+    "usage cap",
+    "no remaining",
+    "no credits",
+];
+
+const RATE_LIMIT_PHRASES: &[&str] = &[
+    "rate limit",
+    "rate-limit",
+    "rate_limit",
+    "too many requests",
+    "retry-after",
+    "retry_after",
+    "retry after",
+    "requests per minute",
+    "requests per second",
+    "requests per hour",
+];
+
+const CONTEXT_PHRASES: &[&str] = &[
+    "prompt is too long",
+    "context window",
+    "context length",
+    "context_length_exceeded",
+    "maximum context length",
+    "input is too long",
+];
+
+const OUTPUT_PHRASES: &[&str] = &[
+    "max_output_tokens",
+    "max output tokens",
+    "output token limit",
+    "output length",
+];
+
+const MODEL_PHRASES: &[&str] = &[
+    "issue with the selected model",
+    "does not support this model",
+    "is not supported when using",
+    "model not found",
+    "model_not_found",
+    "may not exist or you may not have access",
+];
+
+const AUTH_PHRASES: &[&str] = &[
+    "not logged in",
+    "not signed in",
+    "please run /login",
+    "please log in",
+    "please sign in",
+    "please login",
+    "please signin",
+    "logged out",
+    "failed to authenticate",
+    "authentication failed",
+    "re-authenticate",
+    "reauthenticate",
+    "oauth session expired",
+    "access token could not be refreshed",
+    "token has been revoked",
+    "expired token",
+    "expired credentials",
+    "invalid api key",
+    "invalid x-api-key",
+    "api key",
+    "api_key",
+    "api-key",
+    "sign in again",
+    "unauthorized",
+    "forbidden",
+    "authentication_error",
+];
+
+const CONNECTION_PHRASES: &[&str] = &[
+    "can't reach the api server",
+    "stream disconnected",
+    "unable to connect",
+    "error sending request",
+    "enotfound",
+    "econnreset",
+    "econnrefused",
+    "etimedout",
+    "timed out",
+    "socket hang up",
+    "connection reset",
+    "connection refused",
+    "connection closed",
+    "network error",
+    "fetch failed",
+    "failed to fetch",
+    "unreachable",
+    "offline",
+    "reconnecting",
+    "no response from api",
+];
+
 /// Whether the wording says the account is spent, as opposed to throttled.
 fn says_spent(haystack: &str) -> bool {
     hit_your_limit(haystack)
-        || any(haystack, &[
-            "usage limit",
-            "insufficient account funds",
-            "insufficient balance",
-            "insufficient_quota",
-            "insufficient quota",
-            "credit balance is too low",
-            "out of credits",
-            "spend limit",
-            "usage cap",
-        ])
+        || any(haystack, SPENT_PHRASES)
         || haystack.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "quota")
 }
 
@@ -185,75 +297,33 @@ fn text_reading(haystack: &str) -> (Category, Option<&'static str>, Option<&'sta
     if any(haystack, &["at capacity", "overloaded"]) {
         return (Category::Capacity, None, None);
     }
-    if any(haystack, &["rate limit", "rate-limit", "rate_limit", "too many requests"]) || whole_number(haystack, "429") {
+    if any(haystack, RATE_LIMIT_PHRASES) || whole_word(haystack, "429") {
         return (Category::RateLimit, None, None);
     }
-    if any(haystack, &[
-        "prompt is too long",
-        "context window",
-        "context length",
-        "context_length_exceeded",
-        "maximum context length",
-        "input is too long",
-    ]) {
+    if any(haystack, CONTEXT_PHRASES) {
         return (Category::ContextFull, None, None);
     }
-    if any(haystack, &["max_output_tokens", "max output tokens", "output token limit", "output length"]) {
+    if any(haystack, OUTPUT_PHRASES) {
         return (Category::OutputLimit, None, None);
     }
     if haystack.contains("requires explicit opt in") {
         return (Category::ModelUnavailable, Some("opt_in_required"), None);
     }
-    if any(haystack, &[
-        "issue with the selected model",
-        "does not support this model",
-        "is not supported when using",
-        "model not found",
-        "model_not_found",
-        "may not exist or you may not have access",
-    ]) {
+    if any(haystack, MODEL_PHRASES) {
         return (Category::ModelUnavailable, None, None);
     }
-    if any(haystack, &[
-        "not logged in",
-        "please run /login",
-        "failed to authenticate",
-        "oauth session expired",
-        "access token could not be refreshed",
-        "token has been revoked",
-        "invalid api key",
-        "invalid x-api-key",
-        "sign in again",
-        "unauthorized",
-        "authentication_error",
-    ]) || whole_number(haystack, "401")
-    {
+    if any(haystack, AUTH_PHRASES) || whole_word(haystack, "401") || whole_word(haystack, "403") {
         return (Category::Auth, None, None);
     }
-    if any(haystack, &[
-        "can't reach the api server",
-        "stream disconnected",
-        "unable to connect",
-        "error sending request",
-        "enotfound",
-        "econnreset",
-        "econnrefused",
-        "etimedout",
-        "socket hang up",
-        "connection reset",
-        "network error",
-        "fetch failed",
-        "reconnecting",
-        "no response from api",
-    ]) {
+    if any(haystack, CONNECTION_PHRASES) || whole_word(haystack, "dns") {
         return (Category::Connection, None, None);
     }
     if any(haystack, &["internal server error", "server error"])
-        || ["500", "502", "504"].iter().any(|code| whole_number(haystack, code))
+        || ["500", "502", "504"].iter().any(|code| whole_word(haystack, code))
     {
         return (Category::ServerError, None, None);
     }
-    if whole_number(haystack, "503") {
+    if whole_word(haystack, "503") {
         return (Category::Capacity, None, None);
     }
     let trimmed = haystack.trim().trim_end_matches('.');
@@ -319,8 +389,16 @@ fn codex(text: &str, data: &Value) -> Option<ProviderFailure> {
                     let spent = says_spent(&fold(text));
                     typed(if spent { Category::UsageLimit } else { Category::RateLimit }, None)
                 }
-                Some(503) => typed(Category::Capacity, None),
+                Some(503 | 529) => typed(Category::Capacity, None),
                 Some(500..=599) => typed(Category::ServerError, None),
+                Some(400..=499) => {
+                    let worded = classify_text(text);
+                    if worded.category != Category::Unknown {
+                        ProviderFailure { code: Some(code.clone()), ..worded }
+                    } else {
+                        typed(Category::Connection, None)
+                    }
+                }
                 _ => typed(Category::Connection, None),
             }
         }
@@ -350,7 +428,10 @@ fn claude(text: &str, data: &Value) -> Option<ProviderFailure> {
         .and_then(|api| api.get("stopReason"))
         .and_then(Value::as_str)
         .or_else(|| data.get("stop_reason").and_then(Value::as_str));
-    let stop_details = api.and_then(|api| api.get("stopDetails")).filter(|details| details.is_object());
+    let stop_details = api
+        .and_then(|api| api.get("stopDetails"))
+        .or_else(|| data.get("stop_details"))
+        .filter(|details| details.is_object());
     let typed = |category: Category, reason: Option<&str>, code: Option<&str>| {
         let mut failure = failure(category, Source::Typed);
         failure.reason = reason.map(str::to_owned);
@@ -369,7 +450,11 @@ fn claude(text: &str, data: &Value) -> Option<ProviderFailure> {
         failure.reason = Some(category.unwrap_or_else(|| {
             // The wording still says which: the cyber safeguards and the
             // general usage policy read differently.
-            text_reading(&fold(text)).1.unwrap_or("usage_policy").to_owned()
+            let (text_category, text_reason, _) = text_reading(&fold(text));
+            let inferred = (text_category == Category::SafetyBlock)
+                .then_some(text_reason)
+                .flatten();
+            inferred.unwrap_or("usage_policy").to_owned()
         }));
         failure.explanation = stop_details
             .and_then(|details| details.get("explanation"))
@@ -403,7 +488,7 @@ fn claude(text: &str, data: &Value) -> Option<ProviderFailure> {
         return Some(typed(Category::UsageLimit, Some("budget"), Some("error_max_budget_usd")));
     }
     let mut failure = classify_text(text);
-    if failure.category == Category::Unknown && code == Some("server_error") {
+    if matches!(failure.category, Category::Unknown | Category::ServerError) && code == Some("server_error") {
         failure = typed(Category::ServerError, None, code);
     }
     failure.code = failure.code.or_else(|| code.map(str::to_owned));
@@ -517,7 +602,9 @@ mod tests {
         assert_eq!(stream(json!(401), "unexpected status 401").category, Category::Auth);
         assert_eq!(stream(json!(403), "forbidden").category, Category::Auth);
         assert_eq!(stream(json!(503), "service unavailable").category, Category::Capacity);
+        assert_eq!(stream(json!(529), "overloaded").category, Category::Capacity);
         assert_eq!(stream(json!(502), "bad gateway").category, Category::ServerError);
+        assert_eq!(stream(json!(400), OPENAI_CYBER).category, Category::SafetyBlock);
         let attempts = |text: &str| codex_case(json!({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}), text);
         assert_eq!(attempts("exceeded retry limit, last status: 429 Too Many Requests").category, Category::RateLimit);
         assert_eq!(attempts("You've hit your usage limit. Try again at 5:01 AM.").category, Category::UsageLimit);
@@ -564,6 +651,10 @@ mod tests {
             &json!({"apiError": {"error": "invalid_request", "stopReason": "refusal", "stopDetails": null}}));
         assert_eq!(plain.reason.as_deref(), Some("usage_policy"));
         assert_eq!(plain.learn_more_url.as_deref(), Some("https://www.anthropic.com/legal/aup"));
+        // A non-safety wording inside an uncategorized refusal must not leak its reason.
+        let unrelated = classify("claude", Some("This feature requires explicit opt in."),
+            &json!({"apiError": {"error": "invalid_request", "stopReason": "refusal", "stopDetails": null}}));
+        assert_eq!((unrelated.category, unrelated.reason.as_deref()), (Category::SafetyBlock, Some("usage_policy")));
     }
 
     #[test]
@@ -588,7 +679,7 @@ mod tests {
             assert_eq!(failure.vendor.as_deref(), Some("anthropic"));
         }
         let server = classify("claude", Some("API Error: 500 something broke"), &api("server_error"));
-        assert_eq!(server.category, Category::ServerError);
+        assert_eq!((server.category, server.source), (Category::ServerError, Source::Typed));
         let capacity = classify("claude", Some("API Error: The API is at capacity. This is usually temporary."), &api("server_error"));
         assert_eq!(capacity.category, Category::Capacity);
         let unreachable = classify("claude", Some("API Error: Can't reach the API server, check your internet or DNS (ENOTFOUND)"), &api("unknown"));
@@ -663,6 +754,15 @@ mod tests {
             ("stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)", Category::Connection, None, None),
             ("Reconnecting... 2/5", Category::Connection, None, None),
             ("Aborted", Category::Aborted, None, None),
+            ("403 Forbidden", Category::Auth, None, None),
+            ("Please log in to continue", Category::Auth, None, None),
+            ("Authentication failed", Category::Auth, None, None),
+            ("connection refused", Category::Connection, None, None),
+            ("failed to fetch", Category::Connection, None, None),
+            ("Request timed out", Category::Connection, None, None),
+            ("You are out of usage on this plan", Category::UsageLimit, None, None),
+            ("Weekly limit reached", Category::UsageLimit, None, None),
+            ("Exceeded requests per minute", Category::RateLimit, None, None),
             ("effect/sql/SqlError: Failed to execute statement", Category::Unknown, None, None),
         ];
         for (text, category, reason, vendor) in cases {
@@ -685,6 +785,14 @@ mod tests {
         assert_eq!(block(OPENAI_CYBER).learn_more_url.as_deref(), Some("https://chatgpt.com/cyber"));
         assert_eq!(block("This content was flagged for possible cybersecurity risk. See https://evil.example/cyber.").learn_more_url, None);
         assert_eq!(block("This content was flagged for possible cybersecurity risk. See https://chatgpt.com.evil.example/x").learn_more_url, None);
+        assert_eq!(block(r"This content was flagged for possible cybersecurity risk. See https://evil.example\.chatgpt.com/x").learn_more_url, None);
+        assert_eq!(block("This content was flagged for possible cybersecurity risk. See https://user:pass@sub.chatgpt.com/x").learn_more_url, None);
+        assert_eq!(block("This content was flagged for possible cybersecurity risk. See https://evil.example@.chatgpt.com/x").learn_more_url, None);
+        // A non-vendor link earlier in the text does not hide the vendor's own page.
+        assert_eq!(
+            block("content filter blocked this; see https://evil.example/a then https://openai.com/policies.").learn_more_url.as_deref(),
+            Some("https://openai.com/policies")
+        );
         // Only a safety block carries a link: a usage limit's upgrade page is
         // not a "learn more" about the block.
         assert_eq!(block("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro)").learn_more_url, None);

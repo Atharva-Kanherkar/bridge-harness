@@ -2095,8 +2095,18 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             for (field, key) in [("category", "api_refusal_category"), ("explanation", "api_refusal_explanation")] {
-                let missing = details.get(field).is_none_or(Value::is_null);
-                if let (true, Some(value)) = (missing, message.get(key).and_then(Value::as_str)) {
+                let missing = details
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_none_or(|value| value.trim().is_empty());
+                if let (true, Some(value)) = (
+                    missing,
+                    message
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty()),
+                ) {
                     details[field] = json!(value);
                 }
             }
@@ -2104,8 +2114,12 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
             vec![]
         }
         // Claude Code retried a refused turn on a fallback model. The reader
-        // must see that the answer below came from another model, and why.
-        "model_refusal_fallback" => vec![claude_refusal_reroute(message)],
+        // must see that the answer below came from another model, and why, and
+        // any kept refusal from the first attempt is now superseded.
+        "model_refusal_fallback" => {
+            state.pending_api_error = None;
+            vec![claude_refusal_reroute(message)]
+        }
         "init" | "session_ready" => {
             // A turn that died before its result must not hand its API error
             // to the next one.
@@ -2370,34 +2384,80 @@ fn claude_message_text(payload: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// Merge `stop_details` fields without letting null or blank values wipe out
+/// populated details already recorded from `model_refusal_no_fallback`.
+fn merge_claude_stop_details(existing: Option<&Value>, incoming: &Value) -> Value {
+    let mut merged = existing
+        .filter(|details| details.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if let (Some(target), Some(source)) = (merged.as_object_mut(), incoming.as_object()) {
+        for (key, value) in source {
+            let incoming_empty = value.is_null()
+                || value.as_str().is_some_and(|text| text.trim().is_empty());
+            let existing_populated = target
+                .get(key)
+                .is_some_and(|current| !current.is_null() && !current.as_str().is_some_and(|text| text.trim().is_empty()));
+            if incoming_empty && existing_populated {
+                continue;
+            }
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    merged
+}
+
+/// Capture a main-thread synthetic API error frame onto stream state so its
+/// code and refusal details travel on the result's error event instead of
+/// appearing as an assistant reply. Returns `true` when the frame was held back.
+fn capture_claude_api_error(message: &Value, state: &mut ClaudeStreamState) -> bool {
+    let is_main_thread = message.get("parent_tool_use_id").is_none_or(Value::is_null);
+    let Some(code) = message.get("error").and_then(Value::as_str) else {
+        if is_main_thread {
+            // A real assistant frame on the main thread means the turn recovered
+            // past any earlier retried API error.
+            state.pending_api_error = None;
+        }
+        return false;
+    };
+    if !is_main_thread {
+        return false;
+    }
+    let payload = message.get("message").cloned().unwrap_or_else(|| json!({}));
+    let text = claude_message_text(&payload);
+    let stop_reason = payload.get("stop_reason").and_then(Value::as_str);
+    // Keep prior details only when they came from an earlier
+    // `model_refusal_no_fallback` notice for this refusal; a previous
+    // synthetic error must never bleed its fields into a newer one.
+    let reuse_refusal_notice = state.pending_api_error.as_ref().is_some_and(|existing| {
+        existing.get("error").is_none()
+            && existing.get("stopReason").and_then(Value::as_str) == Some("refusal")
+            && stop_reason.is_none_or(|reason| reason == "refusal")
+    });
+    let pending = if reuse_refusal_notice {
+        state.pending_api_error.get_or_insert_with(|| json!({}))
+    } else {
+        state.pending_api_error.insert(json!({}))
+    };
+    pending["error"] = json!(code);
+    if let Some(stop_reason) = payload.get("stop_reason").filter(|value| !value.is_null()) {
+        pending["stopReason"] = stop_reason.clone();
+    }
+    if let Some(details) = payload.get("stop_details").filter(|details| details.is_object()) {
+        pending["stopDetails"] = merge_claude_stop_details(pending.get("stopDetails"), details);
+    }
+    if !text.is_empty() {
+        pending["text"] = json!(text);
+    }
+    true
+}
+
 fn normalize_claude_assistant(
     message: &Value,
     state: &mut ClaudeStreamState,
 ) -> Vec<NormalizedEvent> {
-    // Claude Code reports an API failure (a refusal, a spent session, a model
-    // it cannot reach) by synthesizing an assistant message with `error` set,
-    // then ends the turn with an error result carrying the same text. The
-    // message is not a reply: keeping it drew every failure twice, once as
-    // prose, and filed "API Error: ..." under the assistant's words for search
-    // and memory. Its code travels to the result's error event instead. A
-    // subagent's failure has no result of its own, so it stays as it was.
-    if let Some(code) = message.get("error").and_then(Value::as_str) {
-        if message.get("parent_tool_use_id").is_none_or(Value::is_null) {
-            let payload = message.get("message").cloned().unwrap_or_else(|| json!({}));
-            let text = claude_message_text(&payload);
-            let pending = state.pending_api_error.get_or_insert_with(|| json!({}));
-            pending["error"] = json!(code);
-            if let Some(stop_reason) = payload.get("stop_reason").filter(|value| !value.is_null()) {
-                pending["stopReason"] = stop_reason.clone();
-            }
-            if let Some(details) = payload.get("stop_details").filter(|details| details.is_object()) {
-                pending["stopDetails"] = details.clone();
-            }
-            if !text.is_empty() {
-                pending["text"] = json!(text);
-            }
-            return vec![];
-        }
+    if capture_claude_api_error(message, state) {
+        return vec![];
     }
     let payload = message.get("message").cloned().unwrap_or_else(|| json!({}));
     let message_id = payload
@@ -5533,6 +5593,65 @@ mod provider_failure_stream_tests {
         assert_eq!(errors[0].data["apiError"]["stopDetails"]["explanation"], "Flagged by the biology safeguards.");
         let failure = crate::provider_failure::classify("claude", errors[0].text.as_deref(), &errors[0].data);
         assert_eq!((failure.category, failure.reason.as_deref()), (ProviderFailureCategory::SafetyBlock, Some("bio")));
+    }
+
+    #[test]
+    fn claude_refusal_no_fallback_details_survive_null_stop_details_object() {
+        let mut state = ClaudeStreamState::default();
+        let notice = json!({"type": "system", "subtype": "model_refusal_no_fallback", "original_model": "claude-sonnet-5",
+            "request_id": "req_test", "api_refusal_category": "bio", "api_refusal_explanation": "Flagged by the biology safeguards.",
+            "content": "", "uuid": "u-2", "session_id": "s"});
+        assert!(normalize_claude_message_with_state(&notice, &mut state).is_empty());
+        let plain = "API Error: Claude can't help with this.";
+        let mut events = normalize_claude_message_with_state(
+            &synthetic("invalid_request", plain, "refusal", json!({"type": "refusal", "category": null, "explanation": ""})),
+            &mut state,
+        );
+        events.extend(normalize_claude_message_with_state(&error_result(plain, "refusal"), &mut state));
+        let errors = errors(&events);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].data["apiError"]["stopDetails"]["category"], "bio");
+        assert_eq!(errors[0].data["apiError"]["stopDetails"]["explanation"], "Flagged by the biology safeguards.");
+    }
+
+    #[test]
+    fn claude_recovered_fallback_turn_does_not_emit_a_phantom_error() {
+        let mut state = ClaudeStreamState::default();
+        let mut events = normalize_claude_message_with_state(&refusal_message(), &mut state);
+        events.extend(normalize_claude_message_with_state(
+            &json!({"type": "system", "subtype": "model_refusal_fallback", "trigger": "refusal", "direction": "retry",
+                "scope": "session", "original_model": "claude-opus-5-5", "fallback_model": "claude-sonnet-5-5",
+                "request_id": null, "api_refusal_category": "cyber", "content": "", "uuid": "u-3", "session_id": "s"}),
+            &mut state,
+        ));
+        let mut reply = synthetic("x", "Here is the defensive audit.", "end_turn", Value::Null);
+        reply.as_object_mut().unwrap().remove("error");
+        reply["message"]["model"] = json!("claude-sonnet-5-5");
+        events.extend(normalize_claude_message_with_state(&reply, &mut state));
+        events.extend(normalize_claude_message_with_state(
+            &json!({"type": "result", "subtype": "success", "is_error": false, "result": "Here is the defensive audit.", "session_id": "s"}),
+            &mut state,
+        ));
+        assert!(errors(&events).is_empty(), "a recovered turn must not fail on result");
+        assert!(events.iter().any(|event| event.kind == "model.rerouted"));
+        assert!(events.iter().any(|event| event.kind == "message.completed"));
+    }
+
+    #[test]
+    fn claude_later_synthetic_error_does_not_inherit_stale_refusal_fields() {
+        let mut state = ClaudeStreamState::default();
+        assert!(normalize_claude_message_with_state(&refusal_message(), &mut state).is_empty());
+        let mut overloaded = synthetic("overloaded", "Overloaded", "end_turn", Value::Null);
+        overloaded["message"]["stop_reason"] = Value::Null;
+        assert!(normalize_claude_message_with_state(&overloaded, &mut state).is_empty());
+        let events = normalize_claude_message_with_state(
+            &json!({"type": "result", "subtype": "success", "is_error": true, "result": "Overloaded", "session_id": "s"}),
+            &mut state,
+        );
+        let errors = errors(&events);
+        assert_eq!(errors.len(), 1);
+        let failure = crate::provider_failure::classify("claude", errors[0].text.as_deref(), &errors[0].data);
+        assert_eq!(failure.category, ProviderFailureCategory::Capacity);
     }
 
     #[test]
