@@ -326,7 +326,7 @@ pub fn from_store(store: &Store, paths: &Paths) -> Vec<Candidate> {
         if workspace.checkouts.is_empty() {
             let Some(repo) = workspace.repo_id.as_ref().and_then(|id| store.repos.get(id)) else { continue };
             let path = workspace.path.clone().or_else(|| workspace_folder(repo, &workspace.directory, &paths.workspaces_root));
-            if let Some(path) = path.filter(|path| path.is_absolute()) {
+            if let Some(path) = path.filter(|path| path.is_absolute() && !import_worktrees::is_skipped_tool_path(&paths.home, path)) {
                 out.push(candidate(path, workspace.name.clone(), workspace.archived, format!("conductor:{key}"), Some(repo.scripts.clone())));
             }
             continue;
@@ -339,8 +339,9 @@ pub fn from_store(store: &Store, paths: &Paths) -> Vec<Candidate> {
                 .or_else(|| (index == 0).then(|| workspace.path.clone()).flatten())
                 .or_else(|| workspace_folder(repo, &workspace.directory, &paths.workspaces_root));
             // Conductor writes absolute paths; anything else would resolve
-            // against Bridge's own working folder.
-            let Some(path) = path.filter(|path| path.is_absolute()) else { continue };
+            // against Bridge's own working folder. Tool-owned cloud/sync paths
+            // are skipped.
+            let Some(path) = path.filter(|path| path.is_absolute() && !import_worktrees::is_skipped_tool_path(&paths.home, path)) else { continue };
             // One Bridge workspace per folder: a multi-repo workspace's other
             // checkouts are named for their repository.
             let title = match (&workspace.name, index > 0) {

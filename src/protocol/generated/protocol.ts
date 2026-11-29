@@ -2520,6 +2520,7 @@ export interface ImportJob {
   tool: string;
   total: number;
   updatedAt: string;
+  warnings?: string[];
   workspaces?: number;
 }
 

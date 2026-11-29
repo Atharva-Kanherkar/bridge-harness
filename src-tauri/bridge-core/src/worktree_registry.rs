@@ -128,7 +128,8 @@ impl WorktreeRecord {
     /// something Bridge cut, however its row got written. Git would refuse to
     /// remove it, but relying on that refusal is luck rather than a guarantee.
     fn is_candidate(&self) -> bool {
-        !matches!(self.state.as_str(), STATE_EXTERNAL | STATE_REMOVED)
+        self.kind != KIND_EXTERNAL
+            && !matches!(self.state.as_str(), STATE_EXTERNAL | STATE_REMOVED)
             && canonical_key(self.as_path()) != canonical_key(Path::new(&self.repo_root))
     }
 
@@ -260,6 +261,89 @@ pub fn register(db: &Connection, new: &NewWorktree) -> Result<String, BridgeErro
     Ok(id)
 }
 
+/// Record a checkout owned by another tool (or found outside Bridge's
+/// namespace) as `external`. Unlike [`register`], this never marks a checkout
+/// `active` and always stamps `kind = 'external'`, `state = 'external'` so no
+/// reclaim or sweep path can ever delete it.
+pub fn register_external(
+    db: &Connection,
+    repo_root: &Path,
+    path: &Path,
+    branch: Option<&str>,
+    owner_workspace_id: Option<&str>,
+    reason: &str,
+) -> Result<String, BridgeError> {
+    let now = Utc::now().to_rfc3339();
+    let path_key = canonical_key(path);
+    let repo_key = canonical_key(repo_root);
+    let existing: Option<String> = db
+        .query_row(
+            "SELECT id FROM worktrees WHERE path=?1",
+            params![path_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        db.execute(
+            "UPDATE worktrees SET kind=?2,repo_root=?3,branch=COALESCE(?4,branch),
+                 owner_workspace_id=COALESCE(?5,owner_workspace_id),
+                 state=?6,retained_reason=?7,last_used_at=?8
+             WHERE id=?1",
+            params![
+                id,
+                KIND_EXTERNAL,
+                repo_key,
+                branch,
+                owner_workspace_id,
+                STATE_EXTERNAL,
+                reason,
+                now,
+            ],
+        )?;
+        return Ok(id);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        &format!(
+            "INSERT INTO worktrees({COLUMNS}) \
+             VALUES(?1,?2,?3,?4,?5,NULL,?6,NULL,?7,NULL,?8,NULL,NULL,NULL,?9,?10)"
+        ),
+        params![
+            id,
+            KIND_EXTERNAL,
+            repo_key,
+            path_key,
+            branch,
+            owner_workspace_id,
+            STATE_EXTERNAL,
+            reason,
+            now,
+            now,
+        ],
+    )?;
+    Ok(id)
+}
+
+/// Detach an external worktree row from a forgotten Bridge workspace while
+/// keeping its `external` ownership intact so Bridge still never reclaims it.
+pub(crate) fn detach_external_workspace(
+    db: &Connection,
+    workspace_id: &str,
+) -> Result<(), BridgeError> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='worktrees')",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists {
+        db.execute(
+            "UPDATE worktrees SET owner_workspace_id=NULL WHERE owner_workspace_id=?1 AND kind=?2",
+            params![workspace_id, KIND_EXTERNAL],
+        )?;
+    }
+    Ok(())
+}
+
 /// Record that a directory is gone, whoever removed it.
 pub fn mark_removed(db: &Connection, path: &Path, reason: &str) -> Result<(), BridgeError> {
     db.execute(
@@ -341,6 +425,7 @@ fn settle_idle_states(db: &Connection) -> Result<(), BridgeError> {
         &format!(
             "UPDATE worktrees SET state=?1
               WHERE state=?2
+                AND kind<>?3
                 AND NOT EXISTS(
                     SELECT 1 FROM worker_runtime r LEFT JOIN sessions s ON s.id=r.session_id
                      WHERE r.worktree_path=worktrees.path
@@ -350,7 +435,7 @@ fn settle_idle_states(db: &Connection) -> Result<(), BridgeError> {
                     SELECT 1 FROM sessions
                      WHERE cwd=worktrees.path AND status IN ({LIVE_STATES}))"
         ),
-        params![STATE_IDLE, STATE_ACTIVE],
+        params![STATE_IDLE, STATE_ACTIVE, KIND_EXTERNAL],
     )?;
     Ok(())
 }
@@ -526,6 +611,22 @@ fn unadopted_binding(db: &Connection, path: &str) -> Result<bool, BridgeError> {
 struct ClassificationFacts {
     live_users: Vec<String>,
     unadopted: bool,
+    adopted_external: bool,
+}
+
+fn is_adopted_external(db: &Connection, record: &WorktreeRecord) -> Result<bool, BridgeError> {
+    if record.kind == KIND_EXTERNAL || record.state == STATE_EXTERNAL {
+        return Ok(true);
+    }
+    if crate::import_worktrees::is_external_path(db, record.as_path())? {
+        return Ok(true);
+    }
+    if let Some(workspace_id) = record.owner_workspace_id.as_deref() {
+        if crate::import_worktrees::is_external(db, workspace_id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn classification_facts(
@@ -542,6 +643,7 @@ fn classification_facts(
     Ok(ClassificationFacts {
         live_users: users,
         unadopted: unadopted_binding(db, &record.path)?,
+        adopted_external: is_adopted_external(db, record)?,
     })
 }
 
@@ -561,8 +663,10 @@ fn classify_with(record: &WorktreeRecord, facts: &ClassificationFacts) -> Dispos
 }
 
 fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Disposition {
-    if record.state == STATE_EXTERNAL {
-        return Disposition::Retained("outside Bridge's worktree namespace".into());
+    if record.kind == KIND_EXTERNAL || record.state == STATE_EXTERNAL || facts.adopted_external {
+        return Disposition::Retained(
+            "this checkout is owned externally and is never reclaimed by Bridge".into(),
+        );
     }
     let path = record.as_path();
     if !path.is_dir() {
@@ -1050,25 +1154,13 @@ pub fn reconcile(
             // Somebody else's worktree of a repository Bridge happens to know.
             // Inventory it; never claim it.
             let db = db.lock().unwrap();
-            let id = register(
+            let _ = register_external(
                 &db,
-                &NewWorktree {
-                    kind: KIND_EXTERNAL.to_owned(),
-                    repo_root: repo.to_string_lossy().to_string(),
-                    path: path_text.clone(),
-                    branch: entry.branch.clone(),
-                    owner_session_id: None,
-                    owner_workspace_id: None,
-                    base_commit: None,
-                },
-            )?;
-            db.execute(
-                "UPDATE worktrees SET state=?2,retained_reason=?3 WHERE id=?1",
-                params![
-                    id,
-                    STATE_EXTERNAL,
-                    "outside Bridge's worktree namespace; reported but never reclaimed"
-                ],
+                &repo,
+                Path::new(&path_text),
+                entry.branch.as_deref(),
+                None,
+                "outside Bridge's worktree namespace; reported but never reclaimed",
             )?;
             drop(db);
             recorded.insert(path_text, ());
@@ -1339,7 +1431,7 @@ pub fn sweep(
             // Containment is checked here *and* again immediately before
             // deletion: a row can name a path outside the namespace however it
             // was written, and such a path is not Bridge's to remove.
-            if !inside_namespace(record.as_path(), namespace_root) {
+            if !inside_namespace(record.as_path(), namespace_root) || is_adopted_external(&db, &record)? {
                 continue;
             }
             let record_facts = classification_facts(&db, &record)?;
@@ -1710,14 +1802,16 @@ pub fn reclaim(
     retention: &WorktreeRetention,
     force: bool,
 ) -> Result<WorktreeReclaimResult, BridgeError> {
-    let record = {
+    let (record, external) = {
         let db = db.lock().unwrap();
-        records(&db)?
+        let record = records(&db)?
             .into_iter()
             .find(|row| row.id == worktree_id)
-            .ok_or_else(|| BridgeError::Invalid(format!("no worktree {worktree_id} is recorded")))?
+            .ok_or_else(|| BridgeError::Invalid(format!("no worktree {worktree_id} is recorded")))?;
+        let external = is_adopted_external(&db, &record)?;
+        (record, external)
     };
-    if !record.is_candidate() {
+    if external || !record.is_candidate() {
         return Ok(WorktreeReclaimResult {
             reclaimed: false,
             bytes_freed: 0,
@@ -1787,9 +1881,15 @@ pub fn reclaim(
 /// The checkout a session owns, if it has one. Archiving a chat reclaims *its*
 /// worktree — never the workspace's, which belongs to every other chat in it.
 pub fn owned_by_session(db: &Connection, session_id: &str) -> Result<Option<WorktreeRecord>, BridgeError> {
-    Ok(records(db)?.into_iter().find(|row| {
-        row.owner_session_id.as_deref() == Some(session_id) && row.is_candidate()
-    }))
+    for row in records(db)? {
+        if row.owner_session_id.as_deref() == Some(session_id)
+            && row.is_candidate()
+            && !is_adopted_external(db, &row)?
+        {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 /// A full maintenance pass, run because a person asked. Same work the tick does.
