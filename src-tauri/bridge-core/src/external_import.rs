@@ -934,39 +934,8 @@ fn classify_native_session(
         )
         .optional()?;
     let Some((session, hash)) = existing else {
-        if let Some(ext_fp) = payload_str(payload, "externalSourceFingerprint") {
-            let source_session: Option<String> = db
-                .query_row(
-                    "SELECT session_id FROM import_session_sources WHERE source_path_fingerprint=?1 LIMIT 1",
-                    params![ext_fp],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(session) = source_session {
-                return Ok(Some(result_with_status(
-                    candidate,
-                    ImportCandidateStatus::SkippedDuplicate,
-                    Some(session),
-                    "external_import_source_already_imported",
-                    "This chat was imported from another tool whose session is already in Bridge; nothing was written",
-                )));
-            }
-        }
-        let aliased_session: Option<String> = db
-            .query_row(
-                "SELECT session_id FROM import_session_sources WHERE source_path_fingerprint=?1 AND tool='external_import_alias' LIMIT 1",
-                params![candidate.source.source_path_fingerprint],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(session) = aliased_session {
-            return Ok(Some(result_with_status(
-                candidate,
-                ImportCandidateStatus::SkippedDuplicate,
-                Some(session),
-                "external_import_source_already_imported",
-                "This chat was already imported through another tool; nothing was written",
-            )));
+        if let Some(result) = classify_external_copy(db, candidate, plan, dry_run)? {
+            return Ok(Some(result));
         }
         return classify_legacy_import(db, candidate, plan, dry_run);
     };
@@ -1003,6 +972,105 @@ fn classify_native_session(
         revision_of: Some(session),
         diagnostics: candidate.diagnostics.clone(),
     }))
+}
+
+/// `import_session_sources.tool` for the original transcript a copied chat
+/// came from (Codex's `external_agent_session_imports.json`).
+const EXTERNAL_IMPORT_ALIAS: &str = "external_import_alias";
+
+/// One tool's copy of another's chat meets the same conversation imported
+/// through the other tool, in either order. Unchanged, it is a duplicate. A
+/// side that went on after the copy was made holds turns the other lacks, so
+/// it is a changed chat, as when a chat grows after its import: never dropped.
+fn classify_external_copy(
+    db: &Connection,
+    candidate: &ImportCandidate,
+    plan: &ImportPlan,
+    dry_run: bool,
+) -> Result<Option<ImportCandidateResult>, BridgeError> {
+    let payload = &candidate.normalized_payload;
+    // The copy, after its original.
+    if let Some(original) = payload_str(payload, "externalSourceFingerprint") {
+        if let Some((session, _)) = live_source_session(db, original, None)? {
+            let continued = payload
+                .get("externalCopyContinued")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return Ok(Some(external_copy_result(candidate, plan, dry_run, session, continued)));
+        }
+    }
+    // The original, after its copy: changed if it went on past the copy.
+    let Some((session, copied_at)) = live_source_session(
+        db,
+        &candidate.source.source_path_fingerprint,
+        Some(EXTERNAL_IMPORT_ALIAS),
+    )?
+    else {
+        return Ok(None);
+    };
+    let parse = |at: Option<&str>| at.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    let continued = match (parse(candidate.updated_at.as_deref()), parse(copied_at.as_deref())) {
+        (Some(updated), Some(copied)) => updated > copied,
+        _ => true,
+    };
+    Ok(Some(external_copy_result(candidate, plan, dry_run, session, continued)))
+}
+
+fn external_copy_result(
+    candidate: &ImportCandidate,
+    plan: &ImportPlan,
+    dry_run: bool,
+    session: String,
+    continued: bool,
+) -> ImportCandidateResult {
+    if !continued {
+        return result_with_status(
+            candidate,
+            ImportCandidateStatus::SkippedDuplicate,
+            Some(session),
+            "external_import_source_already_imported",
+            "Bridge already has this chat, imported through the other tool that holds a copy of it; nothing was written",
+        );
+    }
+    if plan.conflict_policy != ConflictPolicy::ImportAsNewHistoricalRevision {
+        return result_with_status(
+            candidate,
+            ImportCandidateStatus::ChangedSource,
+            Some(session),
+            "changed_source",
+            "This chat went on after another tool copied it, and Bridge has the other copy; choose a new historical revision or skip it",
+        );
+    }
+    ImportCandidateResult {
+        candidate_id: candidate.candidate_id.clone(),
+        status: if dry_run {
+            ImportCandidateStatus::DryRun
+        } else {
+            ImportCandidateStatus::Imported
+        },
+        created_bridge_ids: Vec::new(),
+        revision_of: Some(session),
+        diagnostics: candidate.diagnostics.clone(),
+    }
+}
+
+/// The chat still in Bridge that a source file was imported into, with when
+/// that chat started. A chat since removed does not count.
+fn live_source_session(
+    db: &Connection,
+    fingerprint: &str,
+    tool: Option<&str>,
+) -> Result<Option<(String, Option<String>)>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT src.session_id, s.started_at FROM import_session_sources src
+             JOIN sessions s ON s.id = src.session_id
+             WHERE src.source_path_fingerprint=?1 AND (?2 IS NULL OR src.tool=?2)
+             ORDER BY src.created_at LIMIT 1",
+            params![fingerprint, tool],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// A chat an older adapter version imported, recorded under its old key
@@ -1579,9 +1647,10 @@ fn write_conversation(
     if let Some(ext_fp) = payload_str(payload, "externalSourceFingerprint") {
         transaction.execute(
             "INSERT OR IGNORE INTO import_session_sources(session_id,tool,source_path_fingerprint,import_id,created_at)
-             VALUES(?1,'external_import_alias',?2,?3,?4)",
+             VALUES(?1,?2,?3,?4,?5)",
             params![
                 normalized.deterministic_bridge_id,
+                EXTERNAL_IMPORT_ALIAS,
                 ext_fp,
                 import_id,
                 imported_at

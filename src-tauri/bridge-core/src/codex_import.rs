@@ -17,7 +17,7 @@ use crate::external_import::{
     ImportDiagnostic, NormalizedImportCandidate, RedactionSummary, SchemaGate,
     SourceClassification, Stability, ValidationResult,
 };
-use crate::import_bundle::{self, BundleSource, TransferBundle};
+use crate::import_bundle::{self, BundleEntryKind, BundleSource, ImportedFrom, TransferBundle};
 use crate::BridgeError;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
@@ -103,6 +103,10 @@ fn is_markdown_file(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("md")
 }
 
+fn is_hidden(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with('.'))
+}
+
 fn is_skill_file(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md")
 }
@@ -155,7 +159,13 @@ fn collect_matching_files(
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    // Hidden entries are Codex's own, not the person's: `skills/.system`
+    // holds the skills Codex installs for itself.
+    let mut children: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| !is_hidden(&entry.file_name()))
+        .map(|entry| entry.path())
+        .collect();
     children.sort();
     for path in children {
         let canonical = match canonicalize_approved_path(approved, &path) {
@@ -289,9 +299,10 @@ fn has_goals_or_automations(root: &Path) -> bool {
     })
 }
 
+/// Setup under a Codex home. A project's own `AGENTS.md` stays with its
+/// repository, where the agent already reads it: only the home's is global.
 fn discover_setup_under(
     root: &Path,
-    is_home: bool,
     approved: &[PathBuf],
     artifacts: &mut Vec<DiscoveredArtifact>,
     diagnostics: &mut Vec<ImportDiagnostic>,
@@ -309,9 +320,6 @@ fn discover_setup_under(
             None,
             artifacts,
         )?;
-    }
-    if !is_home {
-        return Ok(());
     }
     let config_toml = root.join("config.toml");
     if config_toml.is_file() {
@@ -429,21 +437,18 @@ impl CodexImporter {
         for path in rollouts_under(&roots, known) {
             push_artifact(&path, &roots, &mut artifacts)?;
         }
-        for root in &roots {
-            let is_home = is_codex_home(root, known);
-            discover_setup_under(root, is_home, &roots, &mut artifacts, &mut diagnostics)?;
-            if is_home {
-                discover_memories_under(root, &roots, &mut artifacts, &mut diagnostics)?;
-                if has_goals_or_automations(root) {
-                    diagnostics.push(ImportDiagnostic {
-                        code: "codex_automations_not_imported".into(),
-                        severity: "info".into(),
-                        classification: SourceClassification::Documented,
-                        message: "Codex automations and goals are not imported".into(),
-                        recovery: None,
-                        source_label: None,
-                    });
-                }
+        for root in roots.iter().filter(|root| is_codex_home(root, known)) {
+            discover_setup_under(root, &roots, &mut artifacts, &mut diagnostics)?;
+            discover_memories_under(root, &roots, &mut artifacts, &mut diagnostics)?;
+            if has_goals_or_automations(root) {
+                diagnostics.push(ImportDiagnostic {
+                    code: "codex_automations_not_imported".into(),
+                    severity: "info".into(),
+                    classification: SourceClassification::Documented,
+                    message: "Codex automations and goals are not imported".into(),
+                    recovery: None,
+                    source_label: None,
+                });
             }
         }
         artifacts.sort_by(|left, right| {
@@ -630,9 +635,17 @@ impl ExternalHarnessImporter for CodexImporter {
     }
 }
 
+/// A Codex thread that is Codex's copy of another agent's session.
+#[derive(Debug, Clone)]
+struct ExternalCopy {
+    source_path: String,
+    /// When Codex made the copy, in Unix seconds.
+    imported_at: Option<i64>,
+}
+
 /// Codex threads that are themselves imports of another agent's session
-/// (`external_agent_session_imports.json`): thread id to the source file.
-fn external_imports(home: &Path) -> HashMap<String, String> {
+/// (`external_agent_session_imports.json`), by thread id.
+fn external_imports(home: &Path) -> HashMap<String, ExternalCopy> {
     let Ok(text) = fs::read_to_string(home.join("external_agent_session_imports.json")) else {
         return HashMap::new();
     };
@@ -646,14 +659,40 @@ fn external_imports(home: &Path) -> HashMap<String, String> {
             records
                 .iter()
                 .filter_map(|record| {
+                    let imported_at = record.get("imported_at").and_then(Value::as_i64).map(|at| {
+                        // Seconds today; read milliseconds too should that change.
+                        if at > 100_000_000_000 { at / 1000 } else { at }
+                    });
                     Some((
                         record.get("imported_thread_id")?.as_str()?.to_owned(),
-                        record.get("source_path")?.as_str()?.to_owned(),
+                        ExternalCopy {
+                            source_path: record.get("source_path")?.as_str()?.to_owned(),
+                            imported_at,
+                        },
                     ))
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// How long after `imported_at` Codex may still be writing the copy itself.
+const COPY_WRITE_GRACE_SECS: i64 = 10;
+
+/// Whether someone typed into a copy after Codex made it. Codex replays the
+/// original's user turns into the copy as user messages, all stamped as it
+/// writes them, so only a user message later than that counts. A message
+/// without a readable time counts, so a continuation is never taken for an
+/// untouched copy.
+fn continued_after_copy(parsed: &rollout::ParsedRollout, imported_at: Option<i64>) -> bool {
+    let Some(imported_at) = imported_at else {
+        return parsed.typed_messages > 0;
+    };
+    let cutoff = imported_at + COPY_WRITE_GRACE_SECS;
+    parsed.chat.entries.iter().any(|entry| {
+        entry.kind == BundleEntryKind::UserMessage
+            && DateTime::parse_from_rfc3339(&entry.at).map_or(true, |at| at.timestamp() > cutoff)
+    })
 }
 
 fn bundle_source(discovery: &DiscoveryResult, schema_version: Option<&str>) -> BundleSource {
@@ -680,7 +719,7 @@ fn preview_rollouts(
     }
     let mut bundle = TransferBundle::new(bundle_source(discovery, Some(ROLLOUT_GATE)));
     let mut titles: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
-    let mut imports: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+    let mut imports: HashMap<PathBuf, HashMap<String, ExternalCopy>> = HashMap::new();
     let mut skipped: HashMap<String, Vec<ImportDiagnostic>> = HashMap::new();
     let mut copies = 0u32;
     for artifact in artifacts {
@@ -714,18 +753,18 @@ fn preview_rollouts(
                 .get(id)
                 .cloned()
         });
-        // A copy of another agent's session that nobody typed into here: the
-        // conversation comes over from its own tool.
-        if parsed.typed_messages == 0
-            && copied_from
-                .as_deref()
-                .is_some_and(|source| Path::new(source).is_file())
-        {
-            copies += 1;
-            continue;
-        }
-        if let Some(source) = copied_from {
-            parsed.chat.imported_from_source_ref = Some(source);
+        if let Some(copy) = copied_from {
+            let continued = continued_after_copy(&parsed, copy.imported_at);
+            // A copy of another agent's session that nobody typed into here:
+            // the conversation comes over from its own tool.
+            if !continued && Path::new(&copy.source_path).is_file() {
+                copies += 1;
+                continue;
+            }
+            parsed.chat.imported_from = Some(ImportedFrom {
+                source_ref: copy.source_path,
+                continued,
+            });
         }
         if parsed.chat.entries.is_empty() {
             out.push(unsupported_candidate(
@@ -941,7 +980,7 @@ pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, Brid
     let mut artifacts = Vec::new();
     let mut diagnostics = Vec::new();
     for root in roots {
-        discover_setup_under(root, true, roots, &mut artifacts, &mut diagnostics)?;
+        discover_setup_under(root, roots, &mut artifacts, &mut diagnostics)?;
     }
     let mut left_out = 0u64;
     for path in rollouts_under(roots, roots) {
@@ -1059,7 +1098,7 @@ fn count_files_matching(dir: &Path, predicate: fn(&Path) -> bool, depth: usize) 
         return 0;
     };
     let mut count = 0u64;
-    for entry in entries.flatten() {
+    for entry in entries.flatten().filter(|entry| !is_hidden(&entry.file_name())) {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else {
             continue;

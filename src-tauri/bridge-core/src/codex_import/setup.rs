@@ -257,10 +257,10 @@ fn redacted_mcp_server(table: &toml::Table) -> Value {
     Value::Object(out)
 }
 
-/// Remove userinfo (`user:pass@`) and query strings from a URL so an embedded
-/// token or API key never survives into the bundle.
+/// Remove userinfo (`user:pass@`), the query and the fragment from a URL so
+/// an embedded token or API key never survives into the bundle.
 fn strip_url_credentials(url: &str) -> String {
-    let base = url.split_once('?').map_or(url, |(before, _)| before);
+    let base = url.split(['?', '#']).next().unwrap_or(url);
     if let Some((scheme, rest)) = base.split_once("://") {
         let authority_end = rest.find('/').unwrap_or(rest.len());
         let authority = &rest[..authority_end];

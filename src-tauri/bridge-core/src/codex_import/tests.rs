@@ -114,6 +114,7 @@ const FORBIDDEN_ALL_SECRETS: &[&str] = &[
     "SENTINEL_GITHUB_ORG_VALUE",
     "SENTINEL_URL_PASS",
     "SENTINEL_URL_QUERY_TOKEN",
+    "SENTINEL_URL_FRAGMENT_TOKEN",
     "SENTINEL_HTTP_HEADER_VALUE",
     "SENTINEL_CUSTOM_HEADER_VALUE",
     "SENTINEL_ENV_HEADER_REF",
@@ -232,6 +233,7 @@ fn assert_v1_setup(db: &Connection) {
         kinds,
         vec![
             ("instruction", "AGENTS.md"),
+            ("mcp_server", "events"),
             ("mcp_server", "github"),
             ("mcp_server", "remote_api"),
             ("preference", "Codex: model"),
@@ -253,6 +255,7 @@ fn assert_v1_setup(db: &Connection) {
     let github_cfg = &mcp_payload("github")["config"];
     assert_eq!(github_cfg["command"], "npx");
     assert_eq!(github_cfg["envKeys"], json!(["GITHUB_ORG", "GITHUB_TOKEN"]));
+    assert_eq!(mcp_payload("events")["config"]["url"], "https://events.example.test/sse");
     let remote_cfg = &mcp_payload("remote_api")["config"];
     assert_eq!(remote_cfg["url"], "https://api.example.test/mcp");
     assert_eq!(remote_cfg["envKeys"], json!(["REMOTE_API_BEARER"]));
@@ -271,6 +274,9 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
     copy_dir(&fixture_v1(), &home);
     create_memories_sqlite(&home, true);
     write_forbidden_files(&home);
+    // The skills Codex installs for itself are not the person's.
+    fs::create_dir_all(home.join("skills/.system/imagegen")).unwrap();
+    fs::write(home.join("skills/.system/imagegen/SKILL.md"), "# Codex's own").unwrap();
 
     let discovery = CodexImporter
         .discover_with_homes(&request(&home), std::slice::from_ref(&home))
@@ -388,7 +394,13 @@ fn fork_in_a_later_batch_attaches_to_existing_parent() {
     assert_eq!(fork_parent_id.as_deref(), Some(parent_id.as_str()));
 }
 
-fn write_external_import_fixture(root: &Path) -> (PathBuf, PathBuf) {
+/// When Codex copied the Claude Code chat below into a thread of its own.
+const COPIED_AT: &str = "2026-11-01T10:05:00Z";
+
+/// A Claude Code chat and Codex's copy of it, made as Codex makes one: the
+/// original's turns replayed, user turn included, all stamped at [`COPIED_AT`].
+/// `continued_in_codex` adds a turn typed into the copy two minutes later.
+fn write_external_import_fixture(root: &Path, continued_in_codex: bool) -> (PathBuf, PathBuf) {
     let claude = root.join(".claude");
     let claude_session = claude.join("projects/-work-app/claude-sess-1.jsonl");
     fs::create_dir_all(claude_session.parent().unwrap()).unwrap();
@@ -402,13 +414,18 @@ fn write_external_import_fixture(root: &Path) -> (PathBuf, PathBuf) {
     let codex = root.join(".codex");
     let codex_rollout = codex.join("sessions/2026/11/01/rollout-2026-11-01T10-05-00-55555555-5555-4555-8555-555555555555.jsonl");
     fs::create_dir_all(codex_rollout.parent().unwrap()).unwrap();
-    let codex_lines = [
-        json!({"timestamp":"2026-11-01T10:05:00Z","type":"session_meta","payload":{"id":"55555555-5555-4555-8555-555555555555","cwd":"/work/app","timestamp":"2026-11-01T10:05:00Z","source":"cli"}}).to_string(),
-        json!({"timestamp":"2026-11-01T10:05:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Fix the auth bug"}]}}}).to_string(),
-        json!({"timestamp":"2026-11-01T10:05:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"text","text":"Fixed auth."}]}}}).to_string(),
-    ]
-    .join("\n");
-    fs::write(&codex_rollout, codex_lines).unwrap();
+    let mut codex_lines = vec![
+        json!({"timestamp":COPIED_AT,"type":"session_meta","payload":{"id":"55555555-5555-4555-8555-555555555555","cwd":"/work/app","timestamp":COPIED_AT,"source":"cli"}}).to_string(),
+        json!({"timestamp":"2026-11-01T10:05:00.100Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Fix the auth bug"}]}}}).to_string(),
+        json!({"timestamp":"2026-11-01T10:05:00.200Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"text","text":"Fixed auth."}]}}}).to_string(),
+    ];
+    if continued_in_codex {
+        codex_lines.extend([
+            json!({"timestamp":"2026-11-01T10:07:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u2","content":[{"type":"text","text":"Now add a regression test"}]}}}).to_string(),
+            json!({"timestamp":"2026-11-01T10:07:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a2","content":[{"type":"text","text":"Added the test."}]}}}).to_string(),
+        ]);
+    }
+    fs::write(&codex_rollout, codex_lines.join("\n")).unwrap();
     fs::write(
         codex.join("external_agent_session_imports.json"),
         json!({
@@ -416,7 +433,7 @@ fn write_external_import_fixture(root: &Path) -> (PathBuf, PathBuf) {
                 "imported_thread_id": "55555555-5555-4555-8555-555555555555",
                 "source_path": claude_session.canonicalize().unwrap().to_string_lossy(),
                 "content_sha256": "abc123",
-                "imported_at": 1762000000
+                "imported_at": DateTime::parse_from_rfc3339(COPIED_AT).unwrap().timestamp()
             }]
         })
         .to_string(),
@@ -425,15 +442,8 @@ fn write_external_import_fixture(root: &Path) -> (PathBuf, PathBuf) {
     (claude, codex)
 }
 
-/// External-import deduplication: a Codex thread listed in
-/// `external_agent_session_imports.json` whose Claude Code source is also
-/// imported becomes exactly one Bridge chat in either order.
-#[test]
-fn external_import_dedupe_produces_one_chat_in_either_import_order() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path());
-
-    let claude_disc = ClaudeCodeImporter
+fn claude_chats(claude_dir: &Path) -> Vec<NormalizedImportCandidate> {
+    let discovery = ClaudeCodeImporter
         .discover_with_homes(
             &DiscoveryRequest {
                 provider: crate::claude_import::PROVIDER.into(),
@@ -443,61 +453,160 @@ fn external_import_dedupe_produces_one_chat_in_either_import_order() {
                 schema_version: None,
                 format_versions: BTreeMap::new(),
             },
-            std::slice::from_ref(&claude_dir),
+            &[claude_dir.to_path_buf()],
         )
         .unwrap();
-    let claude_cands: Vec<_> = ClaudeCodeImporter
-        .preview(
-            &claude_disc,
-            &DiscoverySelection {
-                artifact_ids: claude_disc
-                    .artifacts
-                    .iter()
-                    .filter(|a| a.kind == CandidateKind::Conversation)
-                    .map(|a| a.artifact_id.clone())
-                    .collect(),
-            },
-        )
-        .unwrap()
-        .into_iter()
-        .map(|c| ClaudeCodeImporter.normalize(c).unwrap())
-        .collect();
+    conversations(&ClaudeCodeImporter, &discovery)
+}
 
-    let codex_disc = CodexImporter
-        .discover_with_homes(&request(&codex_dir), std::slice::from_ref(&codex_dir))
+fn codex_chats(codex_dir: &Path) -> Vec<NormalizedImportCandidate> {
+    let discovery = CodexImporter
+        .discover_with_homes(&request(codex_dir), &[codex_dir.to_path_buf()])
         .unwrap();
-    let codex_cands: Vec<_> = CodexImporter
-        .preview(
-            &codex_disc,
-            &DiscoverySelection {
-                artifact_ids: codex_disc
-                    .artifacts
-                    .iter()
-                    .filter(|a| a.kind == CandidateKind::Conversation)
-                    .map(|a| a.artifact_id.clone())
-                    .collect(),
-            },
-        )
+    conversations(&CodexImporter, &discovery)
+}
+
+fn conversations(
+    importer: &dyn ExternalHarnessImporter,
+    discovery: &DiscoveryResult,
+) -> Vec<NormalizedImportCandidate> {
+    let artifact_ids = discovery
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == CandidateKind::Conversation)
+        .map(|artifact| artifact.artifact_id.clone())
+        .collect();
+    importer
+        .preview(discovery, &DiscoverySelection { artifact_ids })
         .unwrap()
         .into_iter()
-        .map(|c| CodexImporter.normalize(c).unwrap())
-        .collect();
+        .filter(|candidate| candidate.kind == CandidateKind::Conversation)
+        .map(|candidate| importer.normalize(candidate).unwrap())
+        .collect()
+}
 
-    // Order A: Claude first, then Codex.
+fn commit(
+    db: &Connection,
+    candidates: &[NormalizedImportCandidate],
+    policy: ConflictPolicy,
+) -> crate::external_import::ImportCommit {
+    commit_import(db, candidates, &plan_for(candidates, policy, None)).unwrap()
+}
+
+fn imported_chats(db: &Connection) -> i64 {
+    db.query_row("SELECT COUNT(*) FROM sessions WHERE kind='imported'", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A Codex copy nobody typed into adds nothing to its original: left out
+/// while the original is there, a duplicate once only Bridge has it.
+#[test]
+fn an_untouched_codex_copy_comes_over_once_through_its_original() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path(), false);
+    assert!(codex_chats(&codex_dir).is_empty(), "the replayed user turn is not a continuation");
+
+    let db = crate::store::open(Path::new(":memory:")).unwrap();
+    let original = commit(&db, &claude_chats(&claude_dir), ConflictPolicy::Skip);
+    assert_eq!(original.imported, 1);
+
+    // The original file is gone now; the copy is its only trace on disk.
+    fs::remove_dir_all(&claude_dir).unwrap();
+    let copy = codex_chats(&codex_dir);
+    assert_eq!(copy.len(), 1);
+    let again = commit(&db, &copy, ConflictPolicy::Skip);
+    assert_eq!((again.imported, again.skipped, again.changed), (0, 1, 0));
+    assert_eq!(imported_chats(&db), 1);
+}
+
+/// A copy someone went on with in Codex holds turns its original lacks.
+/// Whichever comes first, the conversation is one chat and no turn is lost.
+#[test]
+fn a_codex_copy_continued_after_the_copy_is_never_dropped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path(), true);
+    let claude = claude_chats(&claude_dir);
+    let codex = codex_chats(&codex_dir);
+    assert_eq!(codex.len(), 1);
+
+    // Original first: the copy is a changed chat, not a duplicate.
     let db_a = crate::store::open(Path::new(":memory:")).unwrap();
-    let c1 = commit_import(&db_a, &claude_cands, &plan_for(&claude_cands, ConflictPolicy::Skip, None)).unwrap();
-    let c2 = commit_import(&db_a, &codex_cands, &plan_for(&codex_cands, ConflictPolicy::Skip, None)).unwrap();
-    assert_eq!((c1.imported, c2.imported, c2.skipped), (1, 0, 1));
-    let count_a: i64 = db_a.query_row("SELECT COUNT(*) FROM sessions WHERE kind='imported'", [], |r| r.get(0)).unwrap();
-    assert_eq!(count_a, 1);
+    let original = commit(&db_a, &claude, ConflictPolicy::Skip);
+    let skipped = commit(&db_a, &codex, ConflictPolicy::Skip);
+    assert_eq!((skipped.imported, skipped.skipped, skipped.changed), (0, 0, 1));
+    let revision = commit(&db_a, &codex, ConflictPolicy::ImportAsNewHistoricalRevision);
+    assert_eq!(revision.imported, 1);
+    assert_eq!(
+        revision.candidate_results[0].revision_of.as_deref(),
+        original.created_bridge_ids.first().map(String::as_str),
+        "the continuation is a new revision of the original chat"
+    );
 
-    // Order B: Codex first, then Claude.
+    // Copy first: everything in the original is already in the copy.
     let db_b = crate::store::open(Path::new(":memory:")).unwrap();
-    let c1 = commit_import(&db_b, &codex_cands, &plan_for(&codex_cands, ConflictPolicy::Skip, None)).unwrap();
-    let c2 = commit_import(&db_b, &claude_cands, &plan_for(&claude_cands, ConflictPolicy::Skip, None)).unwrap();
-    assert_eq!((c1.imported, c2.imported, c2.skipped), (1, 0, 1));
-    let count_b: i64 = db_b.query_row("SELECT COUNT(*) FROM sessions WHERE kind='imported'", [], |r| r.get(0)).unwrap();
-    assert_eq!(count_b, 1);
+    assert_eq!(commit(&db_b, &codex, ConflictPolicy::Skip).imported, 1);
+    let original = commit(&db_b, &claude, ConflictPolicy::Skip);
+    assert_eq!((original.imported, original.skipped, original.changed), (0, 1, 0));
+    assert_eq!(imported_chats(&db_b), 1);
+}
+
+/// An original someone went on with after Codex copied it is not a
+/// duplicate of the copy Bridge already has.
+#[test]
+fn an_original_continued_after_its_copy_is_changed_not_a_duplicate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path(), true);
+    let claude_session = claude_dir.join("projects/-work-app/claude-sess-1.jsonl");
+    let mut lines = fs::read_to_string(&claude_session).unwrap();
+    lines.push('\n');
+    lines.push_str(&json!({"type":"user","uuid":"cu2","sessionId":"claude-sess-1","timestamp":"2026-11-01T10:10:00Z","message":{"role":"user","content":"Also check logout"}}).to_string());
+    fs::write(&claude_session, lines).unwrap();
+
+    let db = crate::store::open(Path::new(":memory:")).unwrap();
+    assert_eq!(commit(&db, &codex_chats(&codex_dir), ConflictPolicy::Skip).imported, 1);
+    let original = commit(&db, &claude_chats(&claude_dir), ConflictPolicy::Skip);
+    assert_eq!((original.imported, original.skipped, original.changed), (0, 0, 1));
+}
+
+/// A chat removed from Bridge no longer stands in for the other side.
+#[test]
+fn a_removed_chat_does_not_block_its_copy_or_original() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path(), true);
+    let db = crate::store::open(Path::new(":memory:")).unwrap();
+    assert_eq!(commit(&db, &codex_chats(&codex_dir), ConflictPolicy::Skip).imported, 1);
+    // Removed as a purge removes it; its source rows stay behind.
+    db.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM sessions WHERE kind='imported';")
+        .unwrap();
+    assert_eq!(commit(&db, &claude_chats(&claude_dir), ConflictPolicy::Skip).imported, 1);
+}
+
+/// Codex's own skills (`skills/.system`) and a project's `AGENTS.md` are not
+/// the person's global setup.
+#[test]
+fn codex_own_skills_and_a_projects_agents_md_stay_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join(".codex");
+    fs::create_dir_all(home.join("skills/.system/imagegen")).unwrap();
+    fs::write(home.join("skills/.system/imagegen/SKILL.md"), "# Codex's own").unwrap();
+    fs::create_dir_all(home.join("skills/deploy")).unwrap();
+    fs::write(home.join("skills/deploy/SKILL.md"), "# Deploy").unwrap();
+    let project = tmp.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("AGENTS.md"), "Project rules").unwrap();
+    let mut both = request(&home);
+    both.approved_roots.push(project.to_string_lossy().into_owned());
+
+    let discovery = CodexImporter
+        .discover_with_homes(&both, std::slice::from_ref(&home))
+        .unwrap();
+    let labels: Vec<&str> = discovery
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.source_label.as_str())
+        .collect();
+    assert_eq!(labels, ["skills/deploy/SKILL.md"]);
+    assert_eq!(count_non_chat_items(&home), (1, 0));
 }
 
 /// Memory schema gate fails closed on both an unknown `MEMORY_GATE` version

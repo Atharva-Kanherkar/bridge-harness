@@ -174,6 +174,16 @@ pub enum AgentRole {
     Subagent,
 }
 
+/// The other tool's transcript a copied chat came from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedFrom {
+    pub source_ref: String,
+    /// Someone typed into the copy after it was made, so it holds turns the
+    /// original does not: never a mere duplicate of it.
+    pub continued: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleChat {
@@ -207,10 +217,10 @@ pub struct BundleChat {
     /// in another import batch.
     #[serde(default)]
     pub fork_parent_native_key: Option<String>,
-    /// Another tool's transcript file this chat was imported from (e.g. Codex's
-    /// `external_agent_session_imports.json`), so importing both becomes one chat.
+    /// Another tool's chat this one is a copy of (Codex's
+    /// `external_agent_session_imports.json`), so importing both is one chat.
     #[serde(default)]
-    pub imported_from_source_ref: Option<String>,
+    pub imported_from: Option<ImportedFrom>,
     pub agent_role: Option<AgentRole>,
     pub entries_source: EntriesSource,
     #[serde(default)]
@@ -478,8 +488,8 @@ fn merge_chat(existing: &mut ResolvedChat, incoming: BundleChat, incoming_source
     if chat.fork_parent_native_key.is_none() {
         chat.fork_parent_native_key = incoming.fork_parent_native_key;
     }
-    if chat.imported_from_source_ref.is_none() {
-        chat.imported_from_source_ref = incoming.imported_from_source_ref;
+    if chat.imported_from.is_none() {
+        chat.imported_from = incoming.imported_from;
     }
     for pr in incoming.pull_requests {
         if !chat.pull_requests.contains(&pr) {
@@ -508,10 +518,6 @@ struct Resolver {
     pending_parent: Vec<(String, String, String)>,
     /// (tool, fork identity, fork parent key in that tool's bundle).
     pending_fork_parent: Vec<(String, String, String)>,
-    /// Normalized `source_ref` -> chat index, for deduplicating external imports.
-    source_ref_index: HashMap<String, usize>,
-    /// Normalized `imported_from_source_ref` -> chat index (when copy arrives first).
-    imported_from_index: HashMap<String, usize>,
     workspace_by_path: HashMap<String, usize>,
     workspace_key_map: HashMap<(String, String), String>,
     project_by_root: HashMap<String, usize>,
@@ -648,61 +654,19 @@ impl Resolver {
         if let Some(fork_parent) = chat.fork_parent_chat_key.clone() {
             self.pending_fork_parent.push((tool.to_owned(), identity.clone(), fork_parent));
         }
-        let normalized_source_ref = normalize_path(&chat.source_ref);
-        let normalized_imported_from = chat.imported_from_source_ref.as_deref().map(normalize_path);
-        // Check direct identity match first, then cross-tool external-import
-        // match (e.g. a Codex thread pointing at a Claude session's file).
-        if let Some(&index) = self.chat_index.get(&identity) {
-            merge_chat(&mut self.out.chats[index], chat, source);
-        } else if let Some(index) = normalized_imported_from
-            .as_deref()
-            .and_then(|src| self.source_ref_index.get(src).copied())
-        {
-            let target_identity = self.out.chats[index].identity.clone();
-            self.local_identity.insert((tool.to_owned(), chat.key.clone()), target_identity);
-            merge_chat(&mut self.out.chats[index], chat, source);
-        } else if let Some(index) = self.imported_from_index.remove(&normalized_source_ref) {
-            // The external copy arrived before its original source: promote the
-            // original's identity and primary source while keeping both contributors.
-            let old_identity = self.out.chats[index].identity.clone();
-            let old_chat = self.out.chats[index].chat.clone();
-            let old_primary = self.out.chats[index].primary.clone();
-            let old_contributors = self.out.chats[index].contributors.clone();
-            self.out.chats[index] = ResolvedChat {
-                identity: identity.clone(),
-                contributors: vec![Contributor::of(tool, &chat)],
-                primary: source.clone(),
-                parent_identity: self.out.chats[index].parent_identity.clone(),
-                fork_parent_identity: self.out.chats[index].fork_parent_identity.clone(),
-                chat,
-            };
-            merge_chat(&mut self.out.chats[index], old_chat, &old_primary);
-            for extra in old_contributors.into_iter().skip(1) {
-                self.out.chats[index].contributors.push(extra);
+        match self.chat_index.get(&identity) {
+            Some(index) => merge_chat(&mut self.out.chats[*index], chat, source),
+            None => {
+                self.chat_index.insert(identity.clone(), self.out.chats.len());
+                self.out.chats.push(ResolvedChat {
+                    identity,
+                    contributors: vec![Contributor::of(tool, &chat)],
+                    primary: source.clone(),
+                    parent_identity: None,
+                    fork_parent_identity: None,
+                    chat,
+                });
             }
-            self.chat_index.remove(&old_identity);
-            self.chat_index.insert(identity.clone(), index);
-            for mapped in self.local_identity.values_mut() {
-                if *mapped == old_identity {
-                    *mapped = identity.clone();
-                }
-            }
-            self.source_ref_index.insert(normalized_source_ref, index);
-        } else {
-            let index = self.out.chats.len();
-            self.chat_index.insert(identity.clone(), index);
-            self.source_ref_index.insert(normalized_source_ref, index);
-            if let Some(imported_from) = normalized_imported_from {
-                self.imported_from_index.entry(imported_from).or_insert(index);
-            }
-            self.out.chats.push(ResolvedChat {
-                identity,
-                contributors: vec![Contributor::of(tool, &chat)],
-                primary: source.clone(),
-                parent_identity: None,
-                fork_parent_identity: None,
-                chat,
-            });
         }
     }
 
@@ -1191,9 +1155,9 @@ fn chat_payload(
 ) -> Value {
     let chat = &resolved_chat.chat;
     let external_source_fingerprint = chat
-        .imported_from_source_ref
-        .as_deref()
-        .map(|path| path_fingerprint(Path::new(&normalize_path(path))));
+        .imported_from
+        .as_ref()
+        .map(|copy| path_fingerprint(Path::new(&normalize_path(&copy.source_ref))));
     // What the conversation says, independent of which tool delivered it:
     // the same session through Conductor and through Claude Code compares equal.
     let transcript_hash = content_hash(&Value::Array(messages.clone()));
@@ -1240,6 +1204,8 @@ fn chat_payload(
         }
         if let Some(fingerprint) = external_source_fingerprint {
             object.insert("externalSourceFingerprint".into(), Value::String(fingerprint));
+            let continued = chat.imported_from.as_ref().is_some_and(|copy| copy.continued);
+            object.insert("externalCopyContinued".into(), Value::Bool(continued));
         }
     }
     payload

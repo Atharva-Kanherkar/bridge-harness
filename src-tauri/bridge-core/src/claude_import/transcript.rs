@@ -601,7 +601,7 @@ fn finish(mut reader: Reader, path: &Path, key: &str, label: &str) -> ParsedTran
         parent_native_key: None,
         fork_parent_chat_key: None,
         fork_parent_native_key: None,
-        imported_from_source_ref: None,
+        imported_from: None,
         agent_role: None,
         entries_source: if reader.entries.is_empty() {
             EntriesSource::None

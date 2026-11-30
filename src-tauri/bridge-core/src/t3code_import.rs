@@ -299,7 +299,7 @@ pub fn copy_chat(store: &Store, thread: &Thread, messages: &[Message], reference
         parent_native_key: None,
         fork_parent_chat_key: None,
         fork_parent_native_key: None,
-        imported_from_source_ref: None,
+        imported_from: None,
         agent_role: thread.parent.as_ref().map(|_| AgentRole::Subagent),
         entries_source: EntriesSource::ToolCopy,
         entries,

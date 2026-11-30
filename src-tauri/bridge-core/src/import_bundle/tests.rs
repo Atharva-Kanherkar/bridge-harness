@@ -69,7 +69,7 @@ pub(crate) fn chat(key: &str, harness: &str, native: Option<&str>, entries: Vec<
         parent_native_key: None,
         fork_parent_chat_key: None,
         fork_parent_native_key: None,
-        imported_from_source_ref: None,
+        imported_from: None,
         agent_role: None,
         entries_source: EntriesSource::Native,
         entries,

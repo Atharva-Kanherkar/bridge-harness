@@ -16,6 +16,9 @@ enabled = true
 GITHUB_TOKEN = "SENTINEL_GITHUB_ENV_VALUE"
 GITHUB_ORG = "SENTINEL_GITHUB_ORG_VALUE"
 
+[mcp_servers.events]
+url = "https://events.example.test/sse#access_token=SENTINEL_URL_FRAGMENT_TOKEN"
+
 [mcp_servers.remote_api]
 url = "https://alice:SENTINEL_URL_PASS@api.example.test/mcp?token=SENTINEL_URL_QUERY_TOKEN"
 bearer_token_env_var = "REMOTE_API_BEARER"

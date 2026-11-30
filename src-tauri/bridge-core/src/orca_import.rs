@@ -441,7 +441,7 @@ pub fn copy_chat(store: &Store, chat: &Chat, items: &[Item], reference: &str, li
         parent_native_key: lead_chat.and_then(|lead| lead.native.as_ref()).map(NativeSession::key),
         fork_parent_chat_key: None,
         fork_parent_native_key: None,
-        imported_from_source_ref: None,
+        imported_from: None,
         agent_role,
         entries_source: EntriesSource::ToolCopy,
         entries,

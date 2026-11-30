@@ -291,7 +291,7 @@ pub fn read_session(conn: &Connection, row: &SessionRow, source: &SessionSource<
         parent_native_key: row.parent_id.as_deref().map(native_key),
         fork_parent_chat_key: None,
         fork_parent_native_key: None,
-        imported_from_source_ref: None,
+        imported_from: None,
         agent_role: is_subagent.then_some(AgentRole::Subagent),
         entries_source: EntriesSource::Native,
         source_ref: source.source_ref.clone(),

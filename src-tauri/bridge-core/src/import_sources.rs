@@ -487,6 +487,7 @@ mod tests {
         touch(&codex.join("rules/default.rules"));
         touch(&codex.join("prompts/review.md"));
         touch(&codex.join("skills/deploy/SKILL.md"));
+        touch(&codex.join("skills/.system/imagegen/SKILL.md"));
         touch(&codex.join("memories/note.md"));
         touch(&codex.join("memories_1.sqlite"));
 

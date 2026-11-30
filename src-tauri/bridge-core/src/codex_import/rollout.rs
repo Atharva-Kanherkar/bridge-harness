@@ -225,7 +225,7 @@ pub fn read_rollout(source: &RolloutSource<'_>) -> std::io::Result<ParsedRollout
         parent_native_key: meta.parent_thread_id.as_ref().map(|parent| format!("codex:{parent}")),
         fork_parent_chat_key: meta.forked_from_id.as_ref().map(|parent| format!("codex:{parent}")),
         fork_parent_native_key: meta.forked_from_id.as_ref().map(|parent| format!("codex:{parent}")),
-        imported_from_source_ref: None,
+        imported_from: None,
         agent_role: is_subagent.then_some(AgentRole::Subagent),
         entries_source: EntriesSource::Native,
         source_ref: source.path.to_string_lossy().into_owned(),
