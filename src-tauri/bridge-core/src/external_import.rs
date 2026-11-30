@@ -729,6 +729,7 @@ fn parents_first(selected: Vec<&NormalizedImportCandidate>) -> Vec<&NormalizedIm
             .candidate
             .normalized_payload
             .get("parentCandidateId")
+            .or_else(|| candidate.candidate.normalized_payload.get("forkParentCandidateId"))
             .and_then(Value::as_str)
             .filter(|parent| ids.contains(parent))
             .map(str::to_owned)
@@ -933,6 +934,9 @@ fn classify_native_session(
         )
         .optional()?;
     let Some((session, hash)) = existing else {
+        if let Some(result) = classify_external_copy(db, candidate, plan, dry_run)? {
+            return Ok(Some(result));
+        }
         return classify_legacy_import(db, candidate, plan, dry_run);
     };
     let transcript_hash = payload_str(payload, "transcriptHash").unwrap_or(&candidate.content_hash);
@@ -968,6 +972,105 @@ fn classify_native_session(
         revision_of: Some(session),
         diagnostics: candidate.diagnostics.clone(),
     }))
+}
+
+/// `import_session_sources.tool` for the original transcript a copied chat
+/// came from (Codex's `external_agent_session_imports.json`).
+const EXTERNAL_IMPORT_ALIAS: &str = "external_import_alias";
+
+/// One tool's copy of another's chat meets the same conversation imported
+/// through the other tool, in either order. Unchanged, it is a duplicate. A
+/// side that went on after the copy was made holds turns the other lacks, so
+/// it is a changed chat, as when a chat grows after its import: never dropped.
+fn classify_external_copy(
+    db: &Connection,
+    candidate: &ImportCandidate,
+    plan: &ImportPlan,
+    dry_run: bool,
+) -> Result<Option<ImportCandidateResult>, BridgeError> {
+    let payload = &candidate.normalized_payload;
+    // The copy, after its original.
+    if let Some(original) = payload_str(payload, "externalSourceFingerprint") {
+        if let Some((session, _)) = live_source_session(db, original, None)? {
+            let continued = payload
+                .get("externalCopyContinued")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return Ok(Some(external_copy_result(candidate, plan, dry_run, session, continued)));
+        }
+    }
+    // The original, after its copy: changed if it went on past the copy.
+    let Some((session, copied_at)) = live_source_session(
+        db,
+        &candidate.source.source_path_fingerprint,
+        Some(EXTERNAL_IMPORT_ALIAS),
+    )?
+    else {
+        return Ok(None);
+    };
+    let parse = |at: Option<&str>| at.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    let continued = match (parse(candidate.updated_at.as_deref()), parse(copied_at.as_deref())) {
+        (Some(updated), Some(copied)) => updated > copied,
+        _ => true,
+    };
+    Ok(Some(external_copy_result(candidate, plan, dry_run, session, continued)))
+}
+
+fn external_copy_result(
+    candidate: &ImportCandidate,
+    plan: &ImportPlan,
+    dry_run: bool,
+    session: String,
+    continued: bool,
+) -> ImportCandidateResult {
+    if !continued {
+        return result_with_status(
+            candidate,
+            ImportCandidateStatus::SkippedDuplicate,
+            Some(session),
+            "external_import_source_already_imported",
+            "Bridge already has this chat, imported through the other tool that holds a copy of it; nothing was written",
+        );
+    }
+    if plan.conflict_policy != ConflictPolicy::ImportAsNewHistoricalRevision {
+        return result_with_status(
+            candidate,
+            ImportCandidateStatus::ChangedSource,
+            Some(session),
+            "changed_source",
+            "This chat went on after another tool copied it, and Bridge has the other copy; choose a new historical revision or skip it",
+        );
+    }
+    ImportCandidateResult {
+        candidate_id: candidate.candidate_id.clone(),
+        status: if dry_run {
+            ImportCandidateStatus::DryRun
+        } else {
+            ImportCandidateStatus::Imported
+        },
+        created_bridge_ids: Vec::new(),
+        revision_of: Some(session),
+        diagnostics: candidate.diagnostics.clone(),
+    }
+}
+
+/// The chat still in Bridge that a source file was imported into, with when
+/// that chat started. A chat since removed does not count.
+fn live_source_session(
+    db: &Connection,
+    fingerprint: &str,
+    tool: Option<&str>,
+) -> Result<Option<(String, Option<String>)>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT src.session_id, s.started_at FROM import_session_sources src
+             JOIN sessions s ON s.id = src.session_id
+             WHERE src.source_path_fingerprint=?1 AND (?2 IS NULL OR src.tool=?2)
+             ORDER BY src.created_at LIMIT 1",
+            params![fingerprint, tool],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// A chat an older adapter version imported, recorded under its old key
@@ -1316,6 +1419,45 @@ fn imported_parent(
     Ok(existing.as_deref().map(lookup).transpose()?.flatten())
 }
 
+/// The Bridge chat an imported fork branched from: stays top-level with
+/// `fork_parent_session_id`, never in `parent_session_id`.
+fn imported_fork_parent(
+    transaction: &Transaction<'_>,
+    payload: &Value,
+) -> Result<Option<String>, BridgeError> {
+    let lookup = |id: &str| {
+        transaction
+            .query_row("SELECT id FROM sessions WHERE id=?1", params![id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+    };
+    if let Some(found) = payload_str(payload, "forkParentCandidateId")
+        .map(lookup)
+        .transpose()?
+        .flatten()
+    {
+        return Ok(Some(found));
+    }
+    let Some(native_key) = payload_str(payload, "forkParentNativeKey") else {
+        return Ok(None);
+    };
+    let existing: Option<String> = transaction
+        .query_row(
+            "SELECT session_id FROM import_native_sessions WHERE native_key=?1
+             UNION ALL
+             SELECT session_id FROM bridge_native_sessions WHERE native_key=?1
+             UNION ALL
+             SELECT id FROM sessions WHERE harness || ':' || provider_session_id = ?1
+                AND COALESCE(kind,'') <> 'imported'
+             LIMIT 1",
+            params![native_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(existing.as_deref().map(lookup).transpose()?.flatten())
+}
+
 fn write_conversation(
     transaction: &Transaction<'_>,
     import_id: &str,
@@ -1348,6 +1490,7 @@ fn write_conversation(
         None => None,
     };
     let parent = imported_parent(transaction, payload)?;
+    let fork_parent = imported_fork_parent(transaction, payload)?;
     let archived_at = payload
         .get("archived")
         .and_then(Value::as_bool)
@@ -1355,8 +1498,8 @@ fn write_conversation(
         .then(|| imported_at.to_owned());
     transaction.execute(
         "INSERT INTO sessions(id,workspace_id,harness,label,status,started_at,ended_at,metric_source,
-            provider_session_id,active_turn_id,title,title_source,kind,cwd,model,effort,parent_session_id,depth,archived_at)
-         VALUES(?1,?2,?3,?4,'stopped',?5,?6,'imported',NULL,NULL,?7,'imported','imported',?8,?9,?10,?11,?12,?13)",
+            provider_session_id,active_turn_id,title,title_source,kind,cwd,model,effort,parent_session_id,depth,archived_at,fork_parent_session_id)
+         VALUES(?1,?2,?3,?4,'stopped',?5,?6,'imported',NULL,NULL,?7,'imported','imported',?8,?9,?10,?11,?12,?13,?14)",
         params![
             normalized.deterministic_bridge_id,
             workspace_id,
@@ -1371,6 +1514,7 @@ fn write_conversation(
             parent.as_ref().map(|(id, _)| id.clone()),
             parent.as_ref().map(|(_, depth)| depth + 1).unwrap_or(0),
             archived_at,
+            fork_parent,
         ],
     )?;
     let mut created = vec![normalized.deterministic_bridge_id.clone()];
@@ -1495,6 +1639,19 @@ fn write_conversation(
                 normalized.deterministic_bridge_id,
                 tool,
                 path_fingerprint(Path::new(&source_ref)),
+                import_id,
+                imported_at
+            ],
+        )?;
+    }
+    if let Some(ext_fp) = payload_str(payload, "externalSourceFingerprint") {
+        transaction.execute(
+            "INSERT OR IGNORE INTO import_session_sources(session_id,tool,source_path_fingerprint,import_id,created_at)
+             VALUES(?1,?2,?3,?4,?5)",
+            params![
+                normalized.deterministic_bridge_id,
+                EXTERNAL_IMPORT_ALIAS,
+                ext_fp,
                 import_id,
                 imported_at
             ],

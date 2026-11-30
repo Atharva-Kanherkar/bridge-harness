@@ -322,6 +322,7 @@ pub(crate) fn import_families(
                 .candidate
                 .normalized_payload
                 .get("parentCandidateId")
+                .or_else(|| candidate.candidate.normalized_payload.get("forkParentCandidateId"))
                 .and_then(serde_json::Value::as_str)
                 .map(|parent| (id, parent))
         })

@@ -174,6 +174,16 @@ pub enum AgentRole {
     Subagent,
 }
 
+/// The other tool's transcript a copied chat came from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedFrom {
+    pub source_ref: String,
+    /// Someone typed into the copy after it was made, so it holds turns the
+    /// original does not: never a mere duplicate of it.
+    pub continued: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleChat {
@@ -199,6 +209,18 @@ pub struct BundleChat {
     /// another import batch: the writer finds it in the store by that key.
     #[serde(default)]
     pub parent_native_key: Option<String>,
+    /// The chat this conversation was forked from (a conversation-tree branch,
+    /// not a delegated subagent): stays top-level with `fork_parent_session_id`.
+    #[serde(default)]
+    pub fork_parent_chat_key: Option<String>,
+    /// The fork parent's native identity (`codex:<thread>`), for a parent read
+    /// in another import batch.
+    #[serde(default)]
+    pub fork_parent_native_key: Option<String>,
+    /// Another tool's chat this one is a copy of (Codex's
+    /// `external_agent_session_imports.json`), so importing both is one chat.
+    #[serde(default)]
+    pub imported_from: Option<ImportedFrom>,
     pub agent_role: Option<AgentRole>,
     pub entries_source: EntriesSource,
     #[serde(default)]
@@ -353,6 +375,7 @@ pub struct ResolvedChat {
     /// Every `(tool, source_ref)` that contributed, primary first.
     pub contributors: Vec<Contributor>,
     pub parent_identity: Option<String>,
+    pub fork_parent_identity: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -459,6 +482,15 @@ fn merge_chat(existing: &mut ResolvedChat, incoming: BundleChat, incoming_source
     if chat.agent_role.is_none() {
         chat.agent_role = incoming.agent_role;
     }
+    if chat.fork_parent_chat_key.is_none() {
+        chat.fork_parent_chat_key = incoming.fork_parent_chat_key;
+    }
+    if chat.fork_parent_native_key.is_none() {
+        chat.fork_parent_native_key = incoming.fork_parent_native_key;
+    }
+    if chat.imported_from.is_none() {
+        chat.imported_from = incoming.imported_from;
+    }
     for pr in incoming.pull_requests {
         if !chat.pull_requests.contains(&pr) {
             chat.pull_requests.push(pr);
@@ -484,6 +516,8 @@ struct Resolver {
     local_identity: HashMap<(String, String), String>,
     /// (tool, child identity, parent key in that tool's bundle).
     pending_parent: Vec<(String, String, String)>,
+    /// (tool, fork identity, fork parent key in that tool's bundle).
+    pending_fork_parent: Vec<(String, String, String)>,
     workspace_by_path: HashMap<String, usize>,
     workspace_key_map: HashMap<(String, String), String>,
     project_by_root: HashMap<String, usize>,
@@ -617,6 +651,9 @@ impl Resolver {
         if let Some(parent) = chat.parent_chat_key.clone() {
             self.pending_parent.push((tool.to_owned(), identity.clone(), parent));
         }
+        if let Some(fork_parent) = chat.fork_parent_chat_key.clone() {
+            self.pending_fork_parent.push((tool.to_owned(), identity.clone(), fork_parent));
+        }
         match self.chat_index.get(&identity) {
             Some(index) => merge_chat(&mut self.out.chats[*index], chat, source),
             None => {
@@ -626,6 +663,7 @@ impl Resolver {
                     contributors: vec![Contributor::of(tool, &chat)],
                     primary: source.clone(),
                     parent_identity: None,
+                    fork_parent_identity: None,
                     chat,
                 });
             }
@@ -711,6 +749,25 @@ impl Resolver {
                 }
             }
         }
+        for (tool, fork_identity, parent_key) in std::mem::take(&mut self.pending_fork_parent) {
+            let found = self.local_identity.get(&(tool.clone(), parent_key)).cloned();
+            let by_native = || {
+                self.chat_index
+                    .get(&fork_identity)
+                    .and_then(|index| self.out.chats[*index].chat.fork_parent_native_key.clone())
+            };
+            let Some(parent_identity) = found.or_else(by_native) else {
+                continue;
+            };
+            if parent_identity == fork_identity {
+                continue;
+            }
+            if let Some(index) = self.chat_index.get(&fork_identity) {
+                if self.out.chats[*index].fork_parent_identity.is_none() {
+                    self.out.chats[*index].fork_parent_identity = Some(parent_identity);
+                }
+            }
+        }
         break_parent_cycles(&mut self.out);
         order_parents_first(&mut self.out.chats);
         self.out
@@ -741,6 +798,18 @@ fn break_parent_cycles(out: &mut ResolvedImport) {
                 .as_ref()
                 .and_then(|parent| index.get(parent).copied());
         }
+        let mut seen_fork = HashSet::new();
+        let mut cursor = Some(start);
+        while let Some(position) = cursor {
+            if !seen_fork.insert(position) {
+                out.chats[start].fork_parent_identity = None;
+                break;
+            }
+            cursor = out.chats[position]
+                .fork_parent_identity
+                .as_ref()
+                .and_then(|parent| index.get(parent).copied());
+        }
     }
 }
 
@@ -752,10 +821,17 @@ fn order_parents_first(chats: &mut Vec<ResolvedChat>) {
     while !remaining.is_empty() {
         let before = remaining.len();
         let (ready, rest): (Vec<_>, Vec<_>) = remaining.into_iter().partition(|chat| {
-            chat.parent_identity
+            let parent_ready = chat
+                .parent_identity
                 .as_ref()
                 .map(|parent| !identities.contains(parent) || placed.contains(parent))
-                .unwrap_or(true)
+                .unwrap_or(true);
+            let fork_ready = chat
+                .fork_parent_identity
+                .as_ref()
+                .map(|parent| !identities.contains(parent) || placed.contains(parent))
+                .unwrap_or(true);
+            parent_ready && fork_ready
         });
         for chat in ready {
             placed.insert(chat.identity.clone());
@@ -1069,6 +1145,72 @@ fn lower_messages(chat: &BundleChat, out: &mut LoweredImport) -> Vec<Value> {
     messages
 }
 
+fn chat_payload(
+    resolved_chat: &ResolvedChat,
+    messages: Vec<Value>,
+    workspace_path: Option<String>,
+    title_source: TitleSource,
+    parent_candidate: Option<String>,
+    fork_parent_candidate: Option<String>,
+) -> Value {
+    let chat = &resolved_chat.chat;
+    let external_source_fingerprint = chat
+        .imported_from
+        .as_ref()
+        .map(|copy| path_fingerprint(Path::new(&normalize_path(&copy.source_ref))));
+    // What the conversation says, independent of which tool delivered it:
+    // the same session through Conductor and through Claude Code compares equal.
+    let transcript_hash = content_hash(&Value::Array(messages.clone()));
+    let mut payload = json!({
+        "messages": messages,
+        "transcriptHash": transcript_hash,
+        "projectHint": chat.cwd,
+        "historical": true,
+        "resumable": false,
+        "harness": chat.harness,
+        "sourceTool": resolved_chat.primary.tool,
+        "sourceBadge": format!("Imported from {}", tool_label(&resolved_chat.primary.tool)),
+        "nativeRef": chat.native_ref,
+        "nativeKey": chat.native_ref.as_ref().map(NativeRef::key),
+        "cwd": chat.cwd,
+        "workspacePath": workspace_path,
+        "titleSource": title_source,
+        "entriesSource": chat.entries_source,
+        "archived": chat.archived,
+        "pinned": chat.pinned,
+        "model": chat.model,
+        "effort": chat.effort,
+        "agentRole": chat.agent_role,
+        "parentCandidateId": parent_candidate,
+        // When the parent is skipped (already imported, or changed), the
+        // writer finds its existing chat through its native identity.
+        "parentNativeKey": resolved_chat.parent_identity,
+        "legacyNativeId": chat.legacy_native_id,
+        "legacyContentHash": chat.legacy_content_hash,
+        "pullRequests": chat.pull_requests,
+        "alsoFrom": resolved_chat.contributors.iter().skip(1).map(|contributor| json!({
+            "tool": contributor.tool,
+            "sourceRef": contributor.source_ref,
+            "legacyNativeId": contributor.legacy_native_id,
+            "legacyContentHash": contributor.legacy_content_hash,
+        })).collect::<Vec<_>>(),
+    });
+    if let Some(object) = payload.as_object_mut() {
+        if let Some(fork_candidate) = fork_parent_candidate {
+            object.insert("forkParentCandidateId".into(), Value::String(fork_candidate));
+        }
+        if let Some(fork_native) = &resolved_chat.fork_parent_identity {
+            object.insert("forkParentNativeKey".into(), Value::String(fork_native.clone()));
+        }
+        if let Some(fingerprint) = external_source_fingerprint {
+            object.insert("externalSourceFingerprint".into(), Value::String(fingerprint));
+            let continued = chat.imported_from.as_ref().is_some_and(|copy| copy.continued);
+            object.insert("externalCopyContinued".into(), Value::Bool(continued));
+        }
+    }
+    payload
+}
+
 /// Lower one resolved chat into a conversation candidate, or count it as
 /// excluded when nothing in it can be shown.
 fn lower_chat(
@@ -1111,43 +1253,18 @@ fn lower_chat(
         .parent_identity
         .as_ref()
         .and_then(|parent| candidate_by_identity.get(parent).cloned());
-    // What the conversation says, independent of which tool delivered it:
-    // the same session through Conductor and through Claude Code compares equal.
-    let transcript_hash = content_hash(&Value::Array(messages.clone()));
-    let payload = json!({
-        "messages": messages,
-        "transcriptHash": transcript_hash,
-        "projectHint": chat.cwd,
-        "historical": true,
-        "resumable": false,
-        "harness": chat.harness,
-        "sourceTool": resolved_chat.primary.tool,
-        "sourceBadge": format!("Imported from {}", tool_label(&resolved_chat.primary.tool)),
-        "nativeRef": chat.native_ref,
-        "nativeKey": chat.native_ref.as_ref().map(NativeRef::key),
-        "cwd": chat.cwd,
-        "workspacePath": workspace_path,
-        "titleSource": title_source,
-        "entriesSource": chat.entries_source,
-        "archived": chat.archived,
-        "pinned": chat.pinned,
-        "model": chat.model,
-        "effort": chat.effort,
-        "agentRole": chat.agent_role,
-        "parentCandidateId": parent_candidate,
-        // When the parent is skipped (already imported, or changed), the
-        // writer finds its existing chat through its native identity.
-        "parentNativeKey": resolved_chat.parent_identity,
-        "legacyNativeId": chat.legacy_native_id,
-        "legacyContentHash": chat.legacy_content_hash,
-        "pullRequests": chat.pull_requests,
-        "alsoFrom": resolved_chat.contributors.iter().skip(1).map(|contributor| json!({
-            "tool": contributor.tool,
-            "sourceRef": contributor.source_ref,
-            "legacyNativeId": contributor.legacy_native_id,
-            "legacyContentHash": contributor.legacy_content_hash,
-        })).collect::<Vec<_>>(),
-    });
+    let fork_parent_candidate = resolved_chat
+        .fork_parent_identity
+        .as_ref()
+        .and_then(|parent| candidate_by_identity.get(parent).cloned());
+    let payload = chat_payload(
+        resolved_chat,
+        messages,
+        workspace_path,
+        title_source,
+        parent_candidate,
+        fork_parent_candidate,
+    );
     let native_id = Some(
         chat.native_ref
             .as_ref()
