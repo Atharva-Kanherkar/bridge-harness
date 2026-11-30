@@ -61,16 +61,25 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
             UNIQUE (owner_id, collection, record_id)
         );
         CREATE INDEX IF NOT EXISTS idx_sync_outbox_due ON sync_outbox(owner_id, status, next_attempt_at);
-        -- The last rev seen per record, for the next push's base_rev; a
-        -- fingerprint of the last synced state (scope and payload) and its
-        -- schema version, so an echo is not pushed back.
+        -- The last rev seen per record, for the next push's base_rev, and a
+        -- fingerprint of the last synced state (scope and payload), so an
+        -- echo is not pushed back.
         CREATE TABLE IF NOT EXISTS sync_record_revs (
             owner_id TEXT NOT NULL,
             collection TEXT NOT NULL,
             record_id TEXT NOT NULL,
             rev INTEGER NOT NULL,
             synced_hash TEXT,
-            synced_schema INTEGER,
+            PRIMARY KEY (owner_id, collection, record_id)
+        );
+        -- A local change that was not sent (a secret, too large, a bad id or
+        -- scope). No payload is kept. Its collection keeps its error until the
+        -- record is written cleanly, deleted, or replaced by a pulled version.
+        CREATE TABLE IF NOT EXISTS sync_local_refusals (
+            owner_id TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            reason TEXT NOT NULL,
             PRIMARY KEY (owner_id, collection, record_id)
         );",
     )?;
@@ -299,40 +308,57 @@ pub(crate) fn advance(db: &Connection, owner_id: &str, collection: &str, seq: u6
 pub(crate) struct RecordRev {
     pub rev: u64,
     pub synced_hash: Option<String>,
-    pub synced_schema: Option<u32>,
 }
 
 pub(crate) fn record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<RecordRev>, BridgeError> {
     Ok(db
         .query_row(
-            "SELECT rev, synced_hash, synced_schema FROM sync_record_revs WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+            "SELECT rev, synced_hash FROM sync_record_revs WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
             params![owner_id, collection, record_id],
-            |row| {
-                Ok(RecordRev {
-                    rev: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
-                    synced_hash: row.get(1)?,
-                    synced_schema: row.get(2)?,
-                })
-            },
+            |row| Ok(RecordRev { rev: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0), synced_hash: row.get(1)? }),
         )
         .optional()?)
 }
 
-/// What the cloud now has for a record: its rev, fingerprint and schema version.
-pub(crate) struct Synced<'a> {
-    pub rev: u64,
-    pub hash: &'a str,
-    pub schema: u32,
-}
-
-pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str, synced: &Synced<'_>) -> Result<(), BridgeError> {
+/// What the cloud now has for a record: its rev and fingerprint.
+pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str, rev: u64, hash: &str) -> Result<(), BridgeError> {
     db.execute(
-        "INSERT INTO sync_record_revs(owner_id, collection, record_id, rev, synced_hash, synced_schema) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET
-            rev = excluded.rev, synced_hash = excluded.synced_hash, synced_schema = excluded.synced_schema",
-        params![owner_id, collection, record_id, i64::try_from(synced.rev).unwrap_or(i64::MAX), synced.hash, synced.schema],
+        "INSERT INTO sync_record_revs(owner_id, collection, record_id, rev, synced_hash) VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET rev = excluded.rev, synced_hash = excluded.synced_hash",
+        params![owner_id, collection, record_id, i64::try_from(rev).unwrap_or(i64::MAX), hash],
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- local refusals
+
+pub(crate) fn refuse_locally(db: &Connection, owner_id: &str, collection: &str, record_id: &str, reason: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_local_refusals(owner_id, collection, record_id, reason) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET reason = excluded.reason",
+        params![owner_id, collection, record_id, reason],
+    )?;
+    Ok(())
+}
+
+/// The record was written cleanly, deleted or replaced: no longer refused.
+pub(crate) fn clear_refusal(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "DELETE FROM sync_local_refusals WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+        params![owner_id, collection, record_id],
+    )?;
+    Ok(())
+}
+
+/// Local changes still refused for one person's owners in one collection.
+pub(crate) fn refusal_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM sync_local_refusals
+         WHERE collection = ?2
+           AND owner_id IN (SELECT owner_id FROM sync_state WHERE person_id = ?1 AND collection = ?2)",
+        params![person_id, collection],
+        |row| row.get(0),
+    )?)
 }
 
 // ---------------------------------------------------------------- outbox

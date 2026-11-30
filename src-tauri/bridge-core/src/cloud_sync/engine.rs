@@ -283,7 +283,10 @@ impl Pass<'_> {
     }
 
     fn sync_owner(&mut self, owner: &Owner) -> Result<(), PassError> {
-        if !matches!(owner.kind.as_str(), "person" | "team" | "org") {
+        // Only the person's own owner in this slice: a collection cannot yet
+        // tell a team's records from the person's own, so pulling a team's
+        // would push them back into the personal owner.
+        if owner.kind != "person" {
             return Ok(());
         }
         let personal = owner.kind == "person";
@@ -311,11 +314,15 @@ impl Pass<'_> {
             }
             active.push(collection);
         }
-        if active.is_empty() || !self.pull(&owner.id, &active)? {
+        if active.is_empty() {
             return Ok(());
         }
+        let Some(caught_up) = self.pull(&owner.id, &active)? else { return Ok(()) };
         if personal {
-            for collection in &fresh {
+            // Only a collection that is still on and pulled everything gets its
+            // first gather. One turned off mid-pull, or cut off by the page
+            // limit, stays first-time, so the cloud still wins next time.
+            for collection in fresh.iter().filter(|collection| caught_up.contains(&collection.name())) {
                 self.gather(&owner.id, collection, None)?;
             }
         }
@@ -342,11 +349,13 @@ impl Pass<'_> {
         for change in &found.changes {
             if let Some(problem) = refusal(name, change) {
                 store::mark_error(tx, &self.person.id, name, &problem)?;
+                store::refuse_locally(tx, owner_id, name, &change.record_id, &problem)?;
                 self.errored.insert(name);
                 // A visible error appeared: clients need the hint.
                 self.changed = true;
                 continue;
             }
+            store::clear_refusal(tx, owner_id, name, &change.record_id)?;
             self.changed |= queue_change(tx, owner_id, collection.as_ref(), change, self.now)?;
         }
         // An empty watermark still marks this owner and collection as
@@ -364,12 +373,13 @@ impl Pass<'_> {
 
     // ------------------------------------------------------------ pull
 
-    /// Pull until caught up. False when the cloud no longer serves this owner.
-    fn pull(&mut self, owner_id: &str, active: &[Arc<dyn Collection>]) -> Result<bool, PassError> {
+    /// Pull until caught up. Answers the collections that caught up while
+    /// still on, or `None` when the cloud no longer serves this owner.
+    fn pull(&mut self, owner_id: &str, active: &[Arc<dyn Collection>]) -> Result<Option<Vec<&'static str>>, PassError> {
         for _ in 0..MAX_PAGES_PER_PASS {
             let active = self.still_on(active)?;
             if active.is_empty() {
-                break;
+                return Ok(Some(Vec::new()));
             }
             let after = {
                 let db = self.core.try_db()?;
@@ -381,20 +391,21 @@ impl Pass<'_> {
             };
             let page = match self.call(|client, token, device| client.pull(token, device, owner_id, after)) {
                 Ok(page) => page,
-                Err(CallError::NotFound) => return Ok(false),
+                Err(CallError::NotFound) => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
             self.same_person()?;
             let active = self.still_on(&active)?;
             if active.is_empty() {
-                break;
+                return Ok(Some(Vec::new()));
             }
             self.apply_page(owner_id, &active, &page)?;
             if !page.has_more || page.records.is_empty() {
-                break;
+                return Ok(Some(active.iter().map(|collection| collection.name()).collect()));
             }
         }
-        Ok(true)
+        // Stopped at the page limit: nothing counts as caught up.
+        Ok(Some(Vec::new()))
     }
 
     /// Every record on the page and every cursor move, in one transaction.
@@ -446,13 +457,16 @@ impl Pass<'_> {
             if rows.is_empty() {
                 break;
             }
-            let stale = self.push_rows(owner_id, &rows, false)?;
+            let stale = match self.push_rows(owner_id, &rows, false)? {
+                Pushed::Gone => return Ok(()),
+                Pushed::Stale(stale) => stale,
+            };
             if stale.is_empty() {
                 continue;
             }
             // Someone wrote these first. Catch up on the owner, then try once
             // more on top of what they wrote.
-            if !self.pull(owner_id, &active)? {
+            if self.pull(owner_id, &active)?.is_none() {
                 return Ok(());
             }
             let still: Vec<&str> = self.still_on(&active)?.iter().map(|collection| collection.name()).collect();
@@ -466,11 +480,12 @@ impl Pass<'_> {
 
     /// Push rows; answer the ones the cloud found stale. On the last try a
     /// stale row backs off instead.
-    fn push_rows(&mut self, owner_id: &str, rows: &[OutboxRow], last_try: bool) -> Result<Vec<(OutboxRow, u64)>, PassError> {
+    fn push_rows(&mut self, owner_id: &str, rows: &[OutboxRow], last_try: bool) -> Result<Pushed, PassError> {
         let changes: Vec<WireChange> = rows.iter().map(wire_change).collect();
         let results = match self.call(|client, token, device| client.push(token, device, owner_id, &changes)) {
             Ok(results) => results,
-            Err(CallError::NotFound) => return Ok(Vec::new()),
+            // The cloud no longer serves this owner: stop pushing to it.
+            Err(CallError::NotFound) => return Ok(Pushed::Gone),
             Err(error) => {
                 self.back_off(rows)?;
                 return Err(error.into());
@@ -488,7 +503,7 @@ impl Pass<'_> {
             }
         }
         tx.commit()?;
-        Ok(stale)
+        Ok(Pushed::Stale(stale))
     }
 
     fn settle(&mut self, tx: &Transaction<'_>, owner_id: &str, row: &OutboxRow, result: &PushResult) -> Result<Settled, PassError> {
@@ -496,8 +511,7 @@ impl Pass<'_> {
             "applied" => {
                 let rev = result.rev.ok_or(PassError::Malformed)?;
                 store::remove(tx, &row.id)?;
-                let hash = row.hash();
-                store::set_record_rev(tx, owner_id, &row.collection, &row.record_id, &store::Synced { rev, hash: &hash, schema: row.schema_version })?;
+                store::set_record_rev(tx, owner_id, &row.collection, &row.record_id, rev, &row.hash())?;
                 self.changed = true;
                 Ok(Settled::Done)
             }
@@ -548,8 +562,11 @@ impl Pass<'_> {
         let switches = store::switches(&db, &self.person.id)?;
         for collection in &on {
             let name = collection.name();
-            // A refused change still waiting keeps its explanation on screen.
-            let clear = !self.errored.contains(name) && store::parked_count(&db, &self.person.id, name)? == 0;
+            // A refused change still waiting, here or in the cloud, keeps its
+            // explanation on screen.
+            let clear = !self.errored.contains(name)
+                && store::parked_count(&db, &self.person.id, name)? == 0
+                && store::refusal_count(&db, &self.person.id, name)? == 0;
             if clear && switches.iter().any(|switch| switch.collection == name && switch.last_error.is_some()) {
                 // An error went away: clients need the hint too.
                 self.changed = true;
@@ -563,6 +580,13 @@ impl Pass<'_> {
 enum Settled {
     Done,
     Stale(u64),
+}
+
+enum Pushed {
+    /// The rows the cloud found stale (none when every row settled).
+    Stale(Vec<(OutboxRow, u64)>),
+    /// The owner is gone.
+    Gone,
 }
 
 fn row_delay(attempt: u32) -> chrono::Duration {
@@ -617,15 +641,15 @@ fn queue_change(db: &Connection, owner_id: &str, collection: &dyn Collection, ch
     let hash = store::fingerprint(&change.scope_key, change.payload.as_ref());
     let rev = store::record_rev(db, owner_id, name, &change.record_id)?;
     match store::queued(db, owner_id, name, &change.record_id)? {
-        Some(queued) if !queued.parked && queued.hash() == hash && queued.schema_version == schema => return Ok(false),
+        Some(queued) if !queued.parked && queued.hash() == hash => return Ok(false),
         Some(_) => {}
         None => {
-            // The same scope and payload is an echo unless this install's
-            // schema is newer than the synced one: a newer install upgrades
-            // a record once, and an older one never writes it back down.
-            let echo = rev.as_ref().is_some_and(|rev| {
-                rev.synced_hash.as_deref() == Some(hash.as_str()) && rev.synced_schema.is_none_or(|synced| schema <= synced)
-            });
+            // The same scope and payload as last synced is an echo, whatever
+            // the schema version: a record is never rewritten only to restamp
+            // its version, which would let an install overwrite a newer edit
+            // from one on another version. A newer install that really
+            // changes a payload changes its fingerprint too.
+            let echo = rev.as_ref().and_then(|rev| rev.synced_hash.as_deref()) == Some(hash.as_str());
             let never_synced_delete = rev.is_none() && change.payload.is_none();
             if echo || never_synced_delete {
                 return Ok(false);
@@ -680,19 +704,20 @@ fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collectio
     let name = collection.name();
     let payload = (!record.deleted).then_some(&record.payload);
     let hash = store::fingerprint(&record.scope_key, payload);
-    let synced = store::Synced { rev: record.rev, hash: &hash, schema: record.schema_version };
     if let Some(queued) = store::queued(tx, owner_id, name, &record.id)? {
-        // What the cloud has is what was queued (at the same or a newer
-        // schema): that push already landed.
-        let landed = queued.hash() == hash && queued.schema_version <= record.schema_version;
-        if landed {
+        // What the cloud has is what was queued: that push already landed.
+        let landed = queued.hash() == hash;
+        if landed || queued.parked {
+            // Landed, or a refused change the cloud's version now replaces.
             store::remove(tx, &queued.id)?;
         }
         if !queued.parked || landed {
-            store::set_record_rev(tx, owner_id, name, &record.id, &synced)?;
+            store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
             return Ok(false);
         }
     }
+    // The cloud's version replaces any local change that was refused here.
+    store::clear_refusal(tx, owner_id, name, &record.id)?;
     match payload {
         Some(payload) => collection.apply_record(
             tx,
@@ -706,6 +731,6 @@ fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collectio
         )?,
         None => collection.apply_tombstone(tx, &record.id)?,
     }
-    store::set_record_rev(tx, owner_id, name, &record.id, &synced)?;
+    store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
     Ok(true)
 }

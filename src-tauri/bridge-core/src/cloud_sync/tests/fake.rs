@@ -47,6 +47,12 @@ pub struct State {
     pub delay: Duration,
     /// Record ids every push of which is refused.
     pub refuse_ids: HashSet<String>,
+    /// Refuse any change whose payload contains this text.
+    pub refuse_marker: Option<String>,
+    /// Team owners every person belongs to, listed before their own owner.
+    pub team_owners: Vec<String>,
+    /// Answer 404 to every push, as if the owner were gone.
+    pub push_not_found: bool,
 }
 
 pub struct FakeCloud {
@@ -127,6 +133,18 @@ impl FakeCloud {
         out
     }
 
+    /// Put a record straight into an owner, as another member would have.
+    pub fn seed(&self, owner: &str, collection: &str, id: &str, payload: Value) {
+        let mut state = self.state.lock().unwrap();
+        let seq = {
+            let counter = state.seq.entry(owner.to_owned()).or_default();
+            *counter += 1;
+            *counter
+        };
+        let rec = Rec { rev: 1, seq, payload, deleted: false, scope_key: "account".into(), schema_version: 1 };
+        state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), id.to_owned()), rec);
+    }
+
     pub fn records(&self, owner: &str) -> BTreeMap<String, Rec> {
         let state = self.state.lock().unwrap();
         state
@@ -193,7 +211,10 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 200,
                 json!({
                     "person": { "id": person },
-                    "owners": [{ "id": owner_of(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" }],
+                    "owners": state.team_owners.iter()
+                        .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" }))
+                        .chain([json!({ "id": owner_of(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
+                        .collect::<Vec<_>>(),
                     "devices": devices,
                 }),
             )
@@ -213,7 +234,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
 fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(String, bool)>, path: &str, query: &str) -> (u16, Value) {
     let Some(rest) = path.strip_prefix("/v1/owners/") else { return (404, json!({ "error": "not_found" })) };
     let (owner, action) = rest.split_once('/').unwrap_or((rest, ""));
-    if owner != owner_of(person) {
+    if owner != owner_of(person) && !state.team_owners.iter().any(|team| team == owner) {
         return (404, json!({ "error": "not_found" }));
     }
     if device.is_none() {
@@ -250,6 +271,9 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
 }
 
 fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
+    if state.push_not_found {
+        return (404, json!({ "error": "not_found" }));
+    }
     if call.body["device_id"].as_str() != call.device.as_deref() {
         return (400, json!({ "error": "bad_request" }));
     }
@@ -258,7 +282,8 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
     for change in changes {
         let collection = change["collection"].as_str().unwrap_or_default().to_owned();
         let id = change["id"].as_str().unwrap_or_default().to_owned();
-        if state.refuse_ids.contains(&id) {
+        let marked = state.refuse_marker.as_ref().is_some_and(|marker| change["payload"].to_string().contains(marker.as_str()));
+        if state.refuse_ids.contains(&id) || marked {
             results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": "payload_too_large" }));
             continue;
         }

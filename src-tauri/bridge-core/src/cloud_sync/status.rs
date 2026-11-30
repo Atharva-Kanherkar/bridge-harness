@@ -41,11 +41,18 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
     for collection in collections {
         let name = collection.name();
         let switch = switches.iter().find(|switch| switch.collection == name);
-        let (pending, parked) = match &person {
-            Some(person) => (store::pending_count(&db, &person.id, name)?, store::parked_count(&db, &person.id, name)?),
-            None => (0, 0),
+        let (pending, parked, refused) = match &person {
+            Some(person) => (
+                store::pending_count(&db, &person.id, name)?,
+                store::parked_count(&db, &person.id, name)?,
+                store::refusal_count(&db, &person.id, name)?,
+            ),
+            None => (0, 0, 0),
         };
-        let last_error = switch.and_then(|switch| switch.last_error.clone()).or_else(|| (parked > 0).then(|| refused_summary(name, parked)));
+        let last_error = switch
+            .and_then(|switch| switch.last_error.clone())
+            .or_else(|| (parked > 0).then(|| refused_summary(name, parked)))
+            .or_else(|| (refused > 0).then(|| held_summary(name, refused)));
         out.push(SyncCollectionStatus {
             collection: name.into(),
             enabled: switch.is_some_and(|switch| switch.enabled),
@@ -63,6 +70,14 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
         last_error: worker.last_error.filter(|_| available),
         collections: out,
     })
+}
+
+fn held_summary(collection: &str, held: u32) -> String {
+    if held == 1 {
+        format!("1 {collection} change was not sent from this device.")
+    } else {
+        format!("{held} {collection} changes were not sent from this device.")
+    }
 }
 
 fn refused_summary(collection: &str, parked: u32) -> String {

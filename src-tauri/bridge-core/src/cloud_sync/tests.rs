@@ -57,8 +57,9 @@ fn migration_114_creates_the_sync_tables_with_no_token_columns() {
         columns("sync_outbox"),
         ["id", "owner_id", "collection", "record_id", "scope_key", "schema_version", "base_rev", "payload", "deleted", "status", "last_error", "attempt_count", "next_attempt_at", "created_at"]
     );
-    assert_eq!(columns("sync_record_revs"), ["owner_id", "collection", "record_id", "rev", "synced_hash", "synced_schema"]);
-    for table in ["sync_device", "sync_collections", "sync_state", "sync_outbox", "sync_record_revs"] {
+    assert_eq!(columns("sync_record_revs"), ["owner_id", "collection", "record_id", "rev", "synced_hash"]);
+    assert_eq!(columns("sync_local_refusals"), ["owner_id", "collection", "record_id", "reason"]);
+    for table in ["sync_device", "sync_collections", "sync_state", "sync_outbox", "sync_record_revs", "sync_local_refusals"] {
         assert!(columns(table).iter().all(|column| !column.contains("token") && !column.contains("secret")), "{table}");
     }
 }
@@ -993,7 +994,7 @@ fn a_collection_turned_off_mid_pass_gets_no_more_requests() {
 }
 
 #[test]
-fn a_scope_only_move_is_pushed_and_an_older_schema_never_downgrades() {
+fn a_scope_only_move_is_pushed_and_a_schema_version_alone_never_rewrites_a_record() {
     let cloud = cloud_with(&[("ana", "tok_old")]);
     cloud.sign_in("ana", "tok_new", "session_new");
     let old = Install::new(Some("ana"), "tok_old");
@@ -1006,19 +1007,131 @@ fn a_scope_only_move_is_pushed_and_an_older_schema_never_downgrades() {
     let record = cloud.records(&owner_of("ana"))["rule"].clone();
     assert_eq!((record.scope_key.as_str(), record.rev), ("project:acme/api", 2));
 
-    // A newer install upgrades the record once.
+    // A newer install with the same payload does not rewrite it to restamp
+    // its schema version, and the older one does not either.
     let new = Install::new(Some("ana"), "tok_new");
     new.items.newer_schema.store(true, Ordering::SeqCst);
     synced(new.sync(&cloud));
-    let record = cloud.records(&owner_of("ana"))["rule"].clone();
-    assert_eq!((record.schema_version, record.rev), (2, 3), "the newer install wrote it as schema 2");
-
-    // The older install takes it and never writes it back down.
+    synced(new.sync(&cloud));
     synced(old.sync(&cloud));
+    assert_eq!(cloud.records(&owner_of("ana"))["rule"].rev, 2, "no install rewrote it");
+}
+
+#[test]
+fn an_older_install_edit_is_not_overwritten_by_a_newer_one() {
+    let cloud = cloud_with(&[("ana", "tok_old")]);
+    cloud.sign_in("ana", "tok_new", "session_new");
+    let old = Install::new(Some("ana"), "tok_old");
+    let new = Install::new(Some("ana"), "tok_new");
+    new.items.newer_schema.store(true, Ordering::SeqCst);
+    old.put("rule", json!({ "text": "v0" }));
     synced(old.sync(&cloud));
     synced(new.sync(&cloud));
+    synced(new.sync(&cloud)); // established
+
+    old.put("rule", json!({ "text": "v1" }));
+    synced(old.sync(&cloud));
+    synced(new.sync(&cloud)); // takes v1, which the newer install now holds at schema 1
+    old.put("rule", json!({ "text": "v2" }));
+    synced(old.sync(&cloud));
+    synced(new.sync(&cloud)); // must take v2, not push its copy of v1
+
     let record = cloud.records(&owner_of("ana"))["rule"].clone();
-    assert_eq!((record.schema_version, record.rev), (2, 3), "no ping-pong between versions");
+    assert_eq!(record.payload, json!({ "text": "v2" }), "the older install's newer edit stands");
+    assert_eq!(record.rev, 3);
+    assert_eq!(new.items()["rule"], json!({ "text": "v2" }));
+}
+
+#[test]
+fn a_fresh_collection_turned_off_mid_pull_stays_fresh() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("theme", json!({ "value": "chosen on mac1" }));
+    synced(mac1.sync(&cloud));
+
+    let mac2 = Arc::new(Install::new(Some("ana"), "tok_mac2"));
+    mac2.put("theme", json!({ "value": "a new install's default" }));
+    cloud.with(|state| state.delay = std::time::Duration::from_millis(500));
+    let pulls_before = cloud.arrived_matching("/records?");
+    let running = pass_in_background(&mac2, &cloud);
+    wait_until("mac2's first pull is in flight", || cloud.arrived_matching("/records?") > pulls_before);
+    store::set_enabled(&mac2.core.db.lock().unwrap(), "ana", ITEMS, false).unwrap();
+    running.join().unwrap().ok();
+    cloud.with(|state| state.delay = std::time::Duration::ZERO);
+
+    assert!(mac2.outbox().is_empty(), "its default was not queued");
+    let cursor = store::cursor(&mac2.core.db.lock().unwrap(), &owner_of("ana"), ITEMS).unwrap().unwrap();
+    assert_eq!(cursor.watermark, None, "it is still a first sync");
+
+    mac2.turn_on("ana");
+    synced(mac2.sync(&cloud));
+    assert_eq!(mac2.items()["theme"], json!({ "value": "chosen on mac1" }), "the cloud still wins");
+    assert_eq!(cloud.records(&owner_of("ana"))["theme"].rev, 1);
+}
+
+#[test]
+fn a_pulled_record_clears_a_parked_change() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.sign_in("ana", "tok_mac2", "session_mac2");
+    cloud.with(|state| state.refuse_marker = Some("refuse_me".into()));
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    let mac2 = Install::new(Some("ana"), "tok_mac2");
+    mac1.put("theme", json!({ "value": "dark" }));
+    synced(mac1.sync(&cloud));
+    synced(mac2.sync(&cloud));
+
+    mac1.put("theme", json!({ "value": "refuse_me" }));
+    synced(mac1.sync(&cloud));
+    assert_eq!(mac1.outbox(), vec![(owner_of("ana"), "theme".into(), "parked".into())]);
+    mac2.put("theme", json!({ "value": "from mac2" }));
+    synced(mac2.sync(&cloud));
+
+    synced(mac1.sync(&cloud));
+    synced(mac1.sync(&cloud));
+    assert!(mac1.outbox().is_empty(), "the parked change was replaced and removed");
+    assert_eq!(mac1.collection_error("ana"), None, "and so was its error");
+    assert_eq!(mac1.items()["theme"], json!({ "value": "from mac2" }));
+    assert_eq!(cloud.records(&owner_of("ana"))["theme"].rev, 2, "mac1 pushed nothing back");
+}
+
+#[test]
+fn a_local_refusal_keeps_its_error_until_the_record_is_fixed() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("leaky", json!({ "note": format!("ghp_{}", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ") }));
+    synced(mac1.sync(&cloud));
+    assert!(mac1.collection_error("ana").is_some());
+    synced(mac1.sync_at(Some(&cloud), chrono::Utc::now() + chrono::Duration::hours(1)));
+    assert!(mac1.collection_error("ana").is_some(), "a later pass does not forget it");
+    mac1.put("leaky", json!({ "note": "nothing secret now" }));
+    synced(mac1.sync(&cloud));
+    assert_eq!(mac1.collection_error("ana"), None, "fixed, so it is gone");
+    assert_eq!(cloud.records(&owner_of("ana"))["leaky"].payload, json!({ "note": "nothing secret now" }));
+}
+
+#[test]
+fn team_owners_are_not_synced_in_this_slice() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    cloud.with(|state| state.team_owners.push("own_team_x".into()));
+    cloud.seed("own_team_x", ITEMS, "team_rule", json!({ "text": "the team's" }));
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("mine", json!({ "text": "ana's" }));
+    synced(mac1.sync(&cloud));
+    synced(mac1.sync(&cloud));
+    assert_eq!(cloud.requests_matching("/v1/owners/own_team_x/"), 0, "the team owner is left alone");
+    assert!(!cloud.records(&owner_of("ana")).contains_key("team_rule"), "nothing of the team's lands in Ana's owner");
+    assert!(cloud.records(&owner_of("ana")).contains_key("mine"));
+}
+
+#[test]
+fn a_404_on_push_sends_one_request() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac1 = Install::new(Some("ana"), "tok_mac1");
+    mac1.put("theme", json!({ "value": "dark" }));
+    cloud.with(|state| state.push_not_found = true);
+    synced(mac1.sync(&cloud));
+    assert_eq!(cloud.requests_matching("records:push"), 1, "not one per batch");
 }
 
 #[test]
