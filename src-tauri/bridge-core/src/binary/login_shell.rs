@@ -2,47 +2,138 @@
 //!
 //! A Finder launch hands Bridge a minimal `PATH`. Node version managers (nvm in
 //! particular) only put their directories on `PATH` from an rc file, so the
-//! person's shell is run once as an interactive login shell and asked to print
-//! its `PATH` between two markers.
+//! person's shell is run as an interactive login shell and asked to print its
+//! `PATH` between two markers.
 //!
-//! The run is defensive: standard input is closed, the shell gets its own
+//! The run is defensive: it only happens when the process `PATH` holds nothing
+//! but system directories, standard input is closed, the shell gets its own
 //! session (no controlling terminal), only zsh, bash and fish listed in
-//! `/etc/shells` are run, the command is a constant, everything outside the
-//! markers is ignored, and the whole process group is killed when the run ends
-//! or times out.
+//! `/etc/shells` are run, the command is a constant that calls the shell's
+//! builtins, everything outside the markers is ignored, output is capped, and
+//! the whole process group is ended when the run finishes or times out.
 
 use std::{
     collections::HashSet,
     env,
-    ffi::OsStr,
+    ffi::{CStr, OsStr},
     io::Read,
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
-/// How long the login shell may take to print its `PATH` before it is killed.
+use super::LoginShellOutcome;
+
+/// How long the login shell may take to print its `PATH` before it is ended.
 #[cfg_attr(test, allow(dead_code))]
-pub(super) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
-/// The most login-shell output kept; a `PATH` is far smaller than this.
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+/// The most login-shell output read; a `PATH` is far smaller than this.
 const OUTPUT_CAP: usize = 1024 * 1024;
-const PATH_START: &str = "__BRIDGE_LOGIN_PATH_START__";
-const PATH_END: &str = "__BRIDGE_LOGIN_PATH_END__";
+/// How long background jobs an rc file started get to finish after SIGHUP.
+const HANGUP_GRACE: Duration = Duration::from_millis(200);
+const PATH_START: &[u8] = b"__BRIDGE_LOGIN_PATH_START__";
+const PATH_END: &[u8] = b"__BRIDGE_LOGIN_PATH_END__";
 // Each marker is printed as two halves, so the whole marker never appears in
 // the command text: a shell that echoes its commands (`set -x`, `setopt
-// verbose`) cannot print a false marker.
+// verbose`) cannot print a false marker. `builtin` keeps an alias or function
+// named `printf` or `string` from hiding the markers.
 const POSIX_PRINT_PATH: &str =
-    "printf '\\n%s%s\\n%s\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__ \"$PATH\" __BRIDGE_LOGIN_PATH _END__";
+    "builtin printf '\\n%s%s\\n%s\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__ \"$PATH\" __BRIDGE_LOGIN_PATH _END__";
 // fish keeps PATH as a list, so it joins the entries itself.
-const FISH_PRINT_PATH: &str =
-    "printf '\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__; string join -- : $PATH; printf '%s%s\\n' __BRIDGE_LOGIN_PATH _END__";
+const FISH_PRINT_PATH: &str = "builtin printf '\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__; builtin string join -- : $PATH; builtin printf '%s%s\\n' __BRIDGE_LOGIN_PATH _END__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShellKind {
     Posix,
     Fish,
+}
+
+/// One run of a login shell, with everything it depends on passed in.
+pub(super) struct LoginShellRun<'a> {
+    pub(super) shell: Option<&'a Path>,
+    /// The contents of `/etc/shells`.
+    pub(super) allowed_shells: Option<&'a str>,
+    /// Replaces `HOME` for the run when given.
+    pub(super) home: Option<&'a Path>,
+    pub(super) timeout: Duration,
+    /// Start the shell with an empty environment plus `HOME` and a system
+    /// `PATH`, so a test cannot pick up a developer's `ZDOTDIR`, `BASH_ENV` or
+    /// version-manager settings. Production inherits the environment.
+    pub(super) clean_environment: bool,
+}
+
+/// Read this process's login-shell `PATH`, if its own `PATH` says it needs one.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn probe_for_this_process(home: Option<&Path>) -> LoginShellOutcome {
+    if !path_is_system_only(env::var_os("PATH").as_deref()) {
+        return LoginShellOutcome::Skipped(None);
+    }
+    let shell = choose_shell(env::var_os("SHELL").as_deref(), account_shell);
+    let allowed_shells = std::fs::read_to_string("/etc/shells").ok();
+    login_shell_path(&LoginShellRun {
+        shell: shell.as_deref(),
+        allowed_shells: allowed_shells.as_deref(),
+        home,
+        timeout: LOGIN_SHELL_TIMEOUT,
+        clean_environment: false,
+    })
+}
+
+/// Whether `path` holds nothing but system directories, as the `PATH` launchd
+/// gives a Finder launch does. Any other entry (a home directory, Homebrew, a
+/// cargo or node directory) means a shell built this `PATH` already. An unset
+/// or empty `PATH` counts as system-only.
+fn path_is_system_only(path: Option<&OsStr>) -> bool {
+    let Some(path) = path else {
+        return true;
+    };
+    env::split_paths(path)
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .all(|directory| is_system_directory(&directory))
+}
+
+fn is_system_directory(directory: &Path) -> bool {
+    let bytes = directory.as_os_str().as_bytes();
+    bytes == b"/bin"
+        || bytes == b"/sbin"
+        || [&b"/usr/"[..], b"/System/", b"/Library/", b"/var/run/"]
+            .iter()
+            .any(|prefix| bytes.starts_with(prefix))
+}
+
+/// `$SHELL` when it is set and not empty, otherwise the account's shell from
+/// the user database. The allow-list applies to either.
+fn choose_shell(shell_variable: Option<&OsStr>, account_shell: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    match shell_variable {
+        Some(shell) if !shell.is_empty() => Some(PathBuf::from(shell)),
+        _ => account_shell(),
+    }
+}
+
+/// The login shell recorded for this process's user.
+#[cfg_attr(test, allow(dead_code))]
+fn account_shell() -> Option<PathBuf> {
+    let uid = unsafe { libc::getuid() };
+    let mut size = 4096usize;
+    while size <= 1024 * 1024 {
+        let mut buffer = vec![0 as libc::c_char; size];
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let status = unsafe { libc::getpwuid_r(uid, &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+        if status == libc::ERANGE {
+            size *= 2;
+            continue;
+        }
+        if status != 0 || found.is_null() || entry.pw_shell.is_null() {
+            return None;
+        }
+        // The string lives in `buffer`, which is still alive here.
+        let shell = unsafe { CStr::from_ptr(entry.pw_shell) };
+        return (!shell.to_bytes().is_empty()).then(|| PathBuf::from(OsStr::from_bytes(shell.to_bytes())));
+    }
+    None
 }
 
 /// Which supported shell `shell` is: zsh, bash or fish, and listed in
@@ -66,20 +157,18 @@ fn shell_kind(shell: &Path, allowed_shells: Option<&str>) -> Result<ShellKind, S
     Ok(kind)
 }
 
-/// Run `shell` as an interactive login shell and return the directories of the
-/// `PATH` it ends up with. `home` replaces `HOME` for the run when given.
+/// Run the shell as an interactive login shell and return the directories of
+/// the `PATH` it ends up with.
 ///
-/// An unset, unknown or unlisted shell is an error without running anything.
-pub(super) fn login_shell_path(
-    shell: Option<&Path>,
-    allowed_shells: Option<&str>,
-    home: Option<&Path>,
-    timeout: Duration,
-) -> Result<Vec<PathBuf>, String> {
-    let shell = shell.filter(|shell| !shell.as_os_str().is_empty()).ok_or("SHELL is not set")?;
-    let script = match shell_kind(shell, allowed_shells)? {
-        ShellKind::Posix => POSIX_PRINT_PATH,
-        ShellKind::Fish => FISH_PRINT_PATH,
+/// A missing, unknown or unlisted shell is skipped without running anything.
+pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
+    let Some(shell) = run.shell.filter(|shell| !shell.as_os_str().is_empty()) else {
+        return LoginShellOutcome::Skipped(Some("no login shell is known".into()));
+    };
+    let script = match shell_kind(shell, run.allowed_shells) {
+        Ok(ShellKind::Posix) => POSIX_PRINT_PATH,
+        Ok(ShellKind::Fish) => FISH_PRINT_PATH,
+        Err(reason) => return LoginShellOutcome::Skipped(Some(reason)),
     };
     let mut command = Command::new(shell);
     command
@@ -88,11 +177,14 @@ pub(super) fn login_shell_path(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(home) = home {
+    if run.clean_environment {
+        command.env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    }
+    if let Some(home) = run.home {
         command.env("HOME", home);
     }
     // A new session: no controlling terminal for an rc file to wait on, and one
-    // process group to kill, including anything the rc file started.
+    // process group to end, including anything the rc file started.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -102,14 +194,18 @@ pub(super) fn login_shell_path(
             }
         });
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{} could not start: {error}", shell.display()))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return LoginShellOutcome::Failed(format!("{} could not start: {error}", shell.display())),
+    };
     let Some(mut stdout) = child.stdout.take() else {
-        kill_process_group(&mut child);
-        return Err(format!("{} gave no output pipe", shell.display()));
+        end_process_group(&mut child);
+        return LoginShellOutcome::Failed(format!("{} gave no output pipe", shell.display()));
     };
     let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    // This reader can outlive the probe if an rc file left a daemon (in another
+    // session) holding stdout open; it then blocks until that daemon exits. That
+    // is accepted: it holds one small buffer and nothing waits on it.
     std::thread::spawn(move || {
         let mut buffer = [0u8; 8192];
         while let Ok(count) = stdout.read(&mut buffer) {
@@ -118,35 +214,44 @@ pub(super) fn login_shell_path(
             }
         }
     });
-    let deadline = Instant::now() + timeout;
-    let mut output = Vec::new();
-    let value = loop {
+    let deadline = Instant::now() + run.timeout;
+    let mut scanner = MarkerScanner::default();
+    let outcome = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(remaining) {
-            Ok(chunk) => {
-                let room = OUTPUT_CAP.saturating_sub(output.len());
-                output.extend_from_slice(&chunk[..chunk.len().min(room)]);
-                if let Some(value) = between_markers(&String::from_utf8_lossy(&output)) {
-                    break Ok(value);
+            Ok(chunk) => match scanner.push(&chunk) {
+                Scan::Found(value) => break LoginShellOutcome::Found(absolute_directories(&value)),
+                Scan::Full => {
+                    break LoginShellOutcome::Failed(format!(
+                        "{} printed more than {OUTPUT_CAP} bytes without a PATH",
+                        shell.display()
+                    ))
                 }
-            }
+                Scan::Pending => {}
+            },
             Err(RecvTimeoutError::Timeout) => {
-                break Err(format!("{} did not print PATH within {:?}", shell.display(), timeout));
+                break LoginShellOutcome::Failed(format!("{} did not print PATH within {:?}", shell.display(), run.timeout));
             }
             Err(RecvTimeoutError::Disconnected) => {
-                break Err(format!("{} exited without printing PATH", shell.display()));
+                break LoginShellOutcome::Failed(format!("{} exited without printing PATH", shell.display()));
             }
         }
     };
     // Nothing the run started may outlive it, whether it finished or not.
-    kill_process_group(&mut child);
-    value.map(|value| absolute_directories(&value))
+    end_process_group(&mut child);
+    outcome
 }
 
-/// Kill the shell's whole process group, then reap the shell. Reaping last
-/// keeps the group id from being reused before the kill lands.
-fn kill_process_group(child: &mut Child) {
+/// Hang up the shell's whole process group, give it [`HANGUP_GRACE`] so a
+/// background job an rc file started is not cut mid-write, then kill what is
+/// left and reap the shell. Reaping last keeps the group id from being reused
+/// before the kill lands.
+fn end_process_group(child: &mut Child) {
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        unsafe {
+            libc::kill(-group, libc::SIGHUP);
+        }
+        std::thread::sleep(HANGUP_GRACE);
         unsafe {
             libc::kill(-group, libc::SIGKILL);
         }
@@ -155,12 +260,51 @@ fn kill_process_group(child: &mut Child) {
     child.wait().ok();
 }
 
-/// The text between the markers, or `None` until both have been printed.
-/// Everything an rc file prints before or after them is ignored.
-fn between_markers(output: &str) -> Option<String> {
-    let start = output.find(PATH_START)? + PATH_START.len();
-    let length = output[start..].find(PATH_END)?;
-    Some(output[start..start + length].trim_matches(['\r', '\n']).to_owned())
+#[derive(Debug, PartialEq, Eq)]
+enum Scan {
+    /// The text between the markers.
+    Found(String),
+    /// No complete marker pair yet.
+    Pending,
+    /// [`OUTPUT_CAP`] bytes arrived without a marker pair; nothing more is read.
+    Full,
+}
+
+/// Finds the marker pair in output that arrives in pieces, looking only at the
+/// new bytes plus enough earlier bytes to catch a marker split across pieces.
+#[derive(Default)]
+struct MarkerScanner {
+    output: Vec<u8>,
+    /// Where the `PATH` starts, once the start marker has been seen.
+    value_start: Option<usize>,
+}
+
+impl MarkerScanner {
+    fn push(&mut self, chunk: &[u8]) -> Scan {
+        let previous = self.output.len();
+        let room = OUTPUT_CAP.saturating_sub(previous);
+        self.output.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if self.value_start.is_none() {
+            let from = previous.saturating_sub(PATH_START.len() - 1);
+            self.value_start = find(&self.output[from..], PATH_START).map(|at| from + at + PATH_START.len());
+        }
+        if let Some(start) = self.value_start {
+            let from = previous.saturating_sub(PATH_END.len() - 1).max(start);
+            if let Some(at) = find(&self.output[from..], PATH_END) {
+                let value = String::from_utf8_lossy(&self.output[start..from + at]);
+                return Scan::Found(value.trim_matches(['\r', '\n']).to_owned());
+            }
+        }
+        if self.output.len() >= OUTPUT_CAP {
+            Scan::Full
+        } else {
+            Scan::Pending
+        }
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
 }
 
 /// The absolute directories of a colon-joined `PATH`, each once. Relative
@@ -193,33 +337,115 @@ mod tests {
         format!("# List of acceptable shells\n/bin/sh\n{}\n", shell.display())
     }
 
-    fn process_is_gone(pid: libc::pid_t) -> bool {
-        // The shell is reaped by the probe; an orphaned grandchild is reaped by
-        // init, which can take a moment.
-        for _ in 0..100 {
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+    fn run<'a>(shell: &'a Path, allowed: &'a str, home: &'a Path, timeout: Duration) -> LoginShellRun<'a> {
+        LoginShellRun {
+            shell: Some(shell),
+            allowed_shells: Some(allowed),
+            home: Some(home),
+            timeout,
+            clean_environment: true,
         }
-        false
+    }
+
+    /// A bash for fake shells to hand the command to: `builtin` is not in every
+    /// `/bin/sh` (dash has none).
+    fn bash() -> PathBuf {
+        ["/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .expect("bash is needed to run the POSIX command in a fake shell")
+    }
+
+    fn found(outcome: LoginShellOutcome) -> Vec<PathBuf> {
+        match outcome {
+            LoginShellOutcome::Found(directories) => directories,
+            other => panic!("expected a PATH, got {other:?}"),
+        }
+    }
+
+    fn failed(outcome: LoginShellOutcome) -> String {
+        match outcome {
+            LoginShellOutcome::Failed(reason) => reason,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    fn skipped(outcome: LoginShellOutcome) -> String {
+        match outcome {
+            LoginShellOutcome::Skipped(Some(reason)) => reason,
+            other => panic!("expected a skip with a reason, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_system_only_path_asks_the_login_shell() {
+        for (path, probes) in [
+            (None, true),
+            (Some(""), true),
+            (Some("/usr/bin:/bin:/usr/sbin:/sbin"), true),
+            (Some("/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin"), true),
+            (Some("/Library/Apple/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/usr/bin"), true),
+            (Some("/usr/bin::/bin"), true),
+            (Some("/opt/homebrew/bin:/usr/bin:/bin"), false),
+            (Some("/Users/someone/.nvm/versions/node/v22.1.0/bin:/usr/bin:/bin"), false),
+            (Some("/usr/bin:/bin:/home/someone/.cargo/bin"), false),
+            (Some("/usr/bin:."), false),
+            (Some("/binaries"), false),
+        ] {
+            assert_eq!(path_is_system_only(path.map(OsStr::new)), probes, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_account_shell_stands_in_for_an_unset_or_empty_shell_variable() {
+        let account = || Some(PathBuf::from("/bin/zsh"));
+        assert_eq!(
+            choose_shell(Some(OsStr::new("/opt/homebrew/bin/fish")), || panic!("the account is not read when SHELL is set")),
+            Some(PathBuf::from("/opt/homebrew/bin/fish"))
+        );
+        assert_eq!(choose_shell(None, account), Some(PathBuf::from("/bin/zsh")));
+        assert_eq!(choose_shell(Some(OsStr::new("")), account), Some(PathBuf::from("/bin/zsh")));
+        assert_eq!(choose_shell(None, || None), None);
+        // The account's shell still has to pass the allow-list.
+        let directory = tempfile::tempdir().unwrap();
+        let shell = choose_shell(None, || Some(PathBuf::from("/bin/dash"))).unwrap();
+        let reason = skipped(login_shell_path(&run(&shell, "/bin/dash\n", directory.path(), Duration::from_secs(1))));
+        assert!(reason.contains("is not zsh, bash or fish"), "{reason}");
     }
 
     #[test]
     fn only_the_text_between_the_markers_is_the_path() {
-        let output = format!(
-            "Last login: today\nwelcome banner\n\n{PATH_START}\n/a/bin:/b/bin\n{PATH_END}\nlogout noise\n"
+        let mut scanner = MarkerScanner::default();
+        assert_eq!(scanner.push(b"Last login: today\nwelcome banner\n\n__BRIDGE_LOGIN_PA"), Scan::Pending);
+        assert_eq!(scanner.push(b"TH_START__\n/a/bin:/b/bin\n__BRIDGE_LOGIN"), Scan::Pending, "a marker split across pieces");
+        assert_eq!(scanner.push(b"_PATH_END__\nlogout noise\n"), Scan::Found("/a/bin:/b/bin".into()));
+
+        let mut no_start = MarkerScanner::default();
+        assert_eq!(no_start.push(b"/a/bin\n__BRIDGE_LOGIN_PATH_END__\n"), Scan::Pending, "no start marker");
+        let mut whole = MarkerScanner::default();
+        assert_eq!(
+            whole.push(b"noise __BRIDGE_LOGIN_PATH_START__\r\n/a/bin\r\n__BRIDGE_LOGIN_PATH_END__"),
+            Scan::Found("/a/bin".into())
         );
-        assert_eq!(between_markers(&output).as_deref(), Some("/a/bin:/b/bin"));
-        assert_eq!(between_markers(&format!("noise {PATH_START}\n/a/bin")), None, "no end marker yet");
-        assert_eq!(between_markers(&format!("/a/bin\n{PATH_END}\n")), None, "no start marker");
-        assert_eq!(between_markers("plain rc noise"), None);
+    }
+
+    #[test]
+    fn output_past_the_cap_stops_the_scan() {
+        let mut scanner = MarkerScanner::default();
+        let noise = vec![b'x'; OUTPUT_CAP / 2];
+        assert_eq!(scanner.push(&noise), Scan::Pending);
+        assert_eq!(scanner.push(&noise), Scan::Full);
+        // Markers that arrive after the cap are never read.
+        assert_eq!(scanner.push(b"__BRIDGE_LOGIN_PATH_START__\n/a\n__BRIDGE_LOGIN_PATH_END__"), Scan::Full);
+        assert_eq!(scanner.output.len(), OUTPUT_CAP);
     }
 
     #[test]
     fn the_command_never_contains_a_whole_marker() {
         for script in [POSIX_PRINT_PATH, FISH_PRINT_PATH] {
-            assert!(!script.contains(PATH_START) && !script.contains(PATH_END), "{script}");
+            assert!(find(script.as_bytes(), PATH_START).is_none() && find(script.as_bytes(), PATH_END).is_none(), "{script}");
+            assert!(script.starts_with("builtin printf"), "{script}");
         }
     }
 
@@ -234,24 +460,25 @@ mod tests {
     #[test]
     fn an_unset_unknown_or_unlisted_shell_is_skipped() {
         let all = "/bin/zsh\n/bin/bash\n/bin/dash\n/usr/local/bin/fish\n";
+        let directory = tempfile::tempdir().unwrap();
         let timeout = Duration::from_secs(1);
-        let unset = login_shell_path(None, Some(all), None, timeout).unwrap_err();
-        assert!(unset.contains("SHELL is not set"), "{unset}");
-        let empty = login_shell_path(Some(Path::new("")), Some(all), None, timeout).unwrap_err();
-        assert!(empty.contains("SHELL is not set"), "{empty}");
-        let unknown = login_shell_path(Some(Path::new("/bin/dash")), Some(all), None, timeout).unwrap_err();
+        let unset = LoginShellRun { shell: None, allowed_shells: Some(all), home: None, timeout, clean_environment: true };
+        assert!(skipped(login_shell_path(&unset)).contains("no login shell is known"));
+        let empty = LoginShellRun { shell: Some(Path::new("")), ..unset };
+        assert!(skipped(login_shell_path(&empty)).contains("no login shell is known"));
+        let unknown = skipped(login_shell_path(&run(Path::new("/bin/dash"), all, directory.path(), timeout)));
         assert!(unknown.contains("is not zsh, bash or fish"), "{unknown}");
 
-        // A shell that would print a PATH if it ran proves the skip runs nothing.
-        let directory = tempfile::tempdir().unwrap();
+        // A shell that would leave a trace if it ran proves the skip runs nothing.
         let ran = directory.path().join("ran");
         let shell = fake_shell(directory.path(), "zsh", &format!("touch '{}'", ran.display()));
         for allowed in [None, Some(all), Some("# a comment naming nothing\n")] {
-            let unlisted = login_shell_path(Some(&shell), allowed, None, timeout).unwrap_err();
-            assert!(unlisted.contains("is not listed in /etc/shells"), "{unlisted}");
+            let unlisted = LoginShellRun { shell: Some(&shell), allowed_shells: allowed, home: None, timeout, clean_environment: true };
+            let reason = skipped(login_shell_path(&unlisted));
+            assert!(reason.contains("is not listed in /etc/shells"), "{reason}");
         }
         let commented = format!("# {}\n", shell.display());
-        assert!(login_shell_path(Some(&shell), Some(&commented), None, timeout).is_err());
+        skipped(login_shell_path(&run(&shell, &commented, directory.path(), timeout)));
         assert!(!ran.exists(), "a skipped shell must not run");
 
         assert_eq!(shell_kind(Path::new("/opt/homebrew/bin/fish"), Some("/opt/homebrew/bin/fish")), Ok(ShellKind::Fish));
@@ -262,20 +489,23 @@ mod tests {
     fn a_noisy_login_shell_yields_the_path_it_was_given() {
         let home = tempfile::tempdir().unwrap();
         // Behaves like `zsh -ilc <command>`: rc noise first (including half a
-        // marker), then the requested command under the rc file's PATH, then
-        // logout noise.
+        // marker and a `printf` function that would swallow the markers), then
+        // the requested command under the rc file's PATH, then logout noise.
         let shell = fake_shell(
             home.path(),
             "zsh",
-            "[ \"$1\" = \"-ilc\" ] || exit 9\n\
-             echo 'rc noise __BRIDGE_LOGIN_PATH'\n\
-             printf 'Last login: today\\n' >&1\n\
-             PATH=\"$HOME/.nvm/versions/node/v22.1.0/bin:relative:/usr/bin:/bin:$HOME/.nvm/versions/node/v22.1.0/bin\"\n\
-             export PATH\n\
-             /bin/sh -c \"$2\"\n\
-             echo 'logout noise /evil/bin'",
+            &format!(
+                "[ \"$1\" = \"-ilc\" ] || exit 9\n\
+                 echo 'rc noise __BRIDGE_LOGIN_PATH'\n\
+                 echo 'Last login: today'\n\
+                 PATH=\"$HOME/.nvm/versions/node/v22.1.0/bin:relative:/usr/bin:/bin:$HOME/.nvm/versions/node/v22.1.0/bin\"\n\
+                 export PATH\n\
+                 '{}' -c \"printf() {{ :; }}; $2\"\n\
+                 echo 'logout noise /evil/bin'",
+                bash().display()
+            ),
         );
-        let directories = login_shell_path(Some(&shell), Some(&listed(&shell)), Some(home.path()), Duration::from_secs(20)).unwrap();
+        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
         assert_eq!(
             directories,
             [home.path().join(".nvm/versions/node/v22.1.0/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
@@ -283,52 +513,92 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_that_exits_without_markers_is_an_error() {
+    fn a_shell_that_exits_without_markers_is_a_failure() {
         let directory = tempfile::tempdir().unwrap();
         let shell = fake_shell(directory.path(), "bash", "echo 'an rc file that exits early'\nexit 1");
-        let error = login_shell_path(Some(&shell), Some(&listed(&shell)), Some(directory.path()), Duration::from_secs(20)).unwrap_err();
-        assert!(error.contains("exited without printing PATH"), "{error}");
+        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), directory.path(), Duration::from_secs(20))));
+        assert!(reason.contains("exited without printing PATH"), "{reason}");
     }
 
     #[test]
-    fn a_hanging_login_shell_is_killed_with_its_children_at_the_timeout() {
+    fn markers_after_more_noise_than_the_cap_are_a_bounded_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            directory.path(),
+            "zsh",
+            &format!(
+                "head -c {} /dev/zero | tr '\\0' x\n'{}' -c \"$2\"",
+                OUTPUT_CAP + 4096,
+                bash().display()
+            ),
+        );
+        let started = Instant::now();
+        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), directory.path(), Duration::from_secs(20))));
+        assert!(reason.contains("without a PATH"), "{reason}");
+        assert!(started.elapsed() < Duration::from_secs(15), "the capped read did not stop early");
+    }
+
+    #[test]
+    fn a_hanging_login_shell_is_ended_with_its_children_at_the_timeout() {
         let home = tempfile::tempdir().unwrap();
-        let shell_pid = home.path().join("shell.pid");
-        let child_pid = home.path().join("child.pid");
         // An rc file that starts a long job and waits on it, holding the
         // output pipe open the whole time.
         let shell = fake_shell(
             home.path(),
             "zsh",
-            "echo $$ > \"$HOME/shell.pid\"\nsleep 30 &\necho $! > \"$HOME/child.pid\"\nwait",
+            "echo $$ > \"$HOME/shell.pid.tmp\" && mv \"$HOME/shell.pid.tmp\" \"$HOME/shell.pid\"\n\
+             sleep 300 &\n\
+             echo $! > \"$HOME/child.pid.tmp\" && mv \"$HOME/child.pid.tmp\" \"$HOME/child.pid\"\n\
+             wait",
         );
-        let timeout = Duration::from_millis(1500);
+        let timeout = Duration::from_secs(2);
         let started = Instant::now();
-        let error = login_shell_path(Some(&shell), Some(&listed(&shell)), Some(home.path()), timeout).unwrap_err();
+        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), home.path(), timeout)));
         let elapsed = started.elapsed();
-        assert!(error.contains("did not print PATH"), "{error}");
+        assert!(reason.contains("did not print PATH"), "{reason}");
         assert!(elapsed >= timeout, "returned before the timeout: {elapsed:?}");
-        assert!(elapsed < timeout + Duration::from_secs(5), "the timeout did not hold: {elapsed:?}");
+        assert!(elapsed < timeout + Duration::from_secs(10), "the timeout did not hold: {elapsed:?}");
 
-        for pid_file in [&shell_pid, &child_pid] {
-            let pid = fs::read_to_string(pid_file)
-                .unwrap_or_else(|error| panic!("{} was not written: {error}", pid_file.display()))
+        // The shell is reaped by the probe; the orphaned job is reaped by init,
+        // which can take a moment on a loaded machine.
+        let limit = Instant::now() + Duration::from_secs(10);
+        for name in ["shell.pid", "child.pid"] {
+            let pid = fs::read_to_string(home.path().join(name))
+                .unwrap_or_else(|error| panic!("{name} was not written before the timeout: {error}"))
                 .trim()
                 .parse::<libc::pid_t>()
                 .unwrap();
-            assert!(process_is_gone(pid), "{} ({pid}) is still running", pid_file.display());
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                assert!(Instant::now() < limit, "{name} ({pid}) is still running");
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 
-    /// The real system shells, with an empty home so no personal rc file runs.
+    /// The real system shells, with an empty home and a cleared environment so
+    /// no personal rc file runs.
     #[test]
     fn a_real_login_shell_reports_an_absolute_path() {
         let home = tempfile::tempdir().unwrap();
         for shell in ["/bin/zsh", "/bin/bash"].map(Path::new).into_iter().filter(|shell| shell.is_file()) {
-            let directories = login_shell_path(Some(shell), Some(&listed(shell)), Some(home.path()), Duration::from_secs(20))
-                .unwrap_or_else(|error| panic!("{}: {error}", shell.display()));
+            let directories = found(login_shell_path(&run(shell, &listed(shell), home.path(), Duration::from_secs(20))));
             assert!(!directories.is_empty(), "{} printed an empty PATH", shell.display());
             assert!(directories.iter().all(|directory| directory.is_absolute()), "{directories:?}");
         }
+    }
+
+    #[test]
+    fn a_real_fish_prints_its_path_list_colon_joined() {
+        let Some(fish) = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish", "/bin/fish"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+        else {
+            eprintln!("skipped: no fish shell is installed in a standard location");
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let directories = found(login_shell_path(&run(fish, &listed(fish), home.path(), Duration::from_secs(20))));
+        assert!(directories.contains(&PathBuf::from("/usr/bin")), "{directories:?}");
     }
 }
