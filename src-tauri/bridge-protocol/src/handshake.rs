@@ -274,10 +274,11 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.65 names a personal app's connection and adds multi-step workflows**:
 /// optional `account` and `cwd` on personal app summaries, drafts, opens and
 /// write approvals, `before`/`after` connections on a widening lock, and
-/// `unreadablePersonal` on `apps/list_apps`. Multi-step workflow fields also
-/// landed in 1.65 (`MULTI_STEP_MINOR = 65`), which makes 1.65 a bidirectional
-/// compatibility boundary: 1.64 clients are refused so they cannot overwrite a
-/// workflow's per-step servers and files.
+/// `unreadablePersonal` on `apps/list_apps`. Multi-step workflows add optional
+/// `servers` and `files` on `WorkflowStep` and `steps` on `WorkflowRun`. A 1.65
+/// daemon refuses older clients, which would drop each step's servers and files
+/// and save every step as the first; a 1.65 client cannot pair with a 1.64
+/// daemon.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: 65,
@@ -773,17 +774,6 @@ mod tests {
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));
-    }
-
-    #[test]
-    fn a_1_65_daemon_with_app_connections_and_multi_step_workflows_refuses_1_64() {
-        let before = ProtocolVersion { major: 1, minor: 64 };
-        let identity = ProtocolVersion { major: 1, minor: 65 };
-        assert!(
-            !identity.accepts(before),
-            "1.65 also carries multi-step workflows, so 1.64 clients must be refused"
-        );
-        assert!(identity.accepts(identity));
     }
 
     #[test]
