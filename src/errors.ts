@@ -576,6 +576,17 @@ function firstSentence(text: string): string {
 }
 
 /**
+ * Bridge's own daemon cannot be reached right now. The desktop host answers a call made
+ * during a reconnect with "...is not reachable; still reconnecting", and a call cut by a
+ * dropped link with "...connection was lost; reconnecting". One definition, shared by the
+ * error mapper and the connection banner.
+ */
+const DAEMON_UNREACHABLE = /(bridge daemon (?:connection was lost|is unreachable|is not reachable)|still reconnecting|broken pipe|daemon (?:is )?not running)/i;
+export function isDaemonUnreachable(error: unknown): boolean {
+  return DAEMON_UNREACHABLE.test(errorMessage(error ?? ""));
+}
+
+/**
  * The one short, plain sentence a person reads when something failed.
  *
  * Raw error text — a Rust error's Display, a JSON envelope, a provider's HTTP
@@ -592,7 +603,7 @@ export function friendlyError(value: unknown, fallback: string = GENERIC_FAILURE
   if (!raw) return fallback;
 
   // Bridge's own daemon, before the network check: "unreachable" is both.
-  if (/(bridge daemon (?:connection was lost|is unreachable)|broken pipe|daemon (?:is )?not running)/i.test(raw)) {
+  if (isDaemonUnreachable(raw)) {
     return "Bridge's background service isn't responding. Try again in a moment.";
   }
   for (const [pattern, message] of KNOWN_FAULTS) {
