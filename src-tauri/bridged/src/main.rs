@@ -131,7 +131,10 @@ fn keychain_read_helper(args: &[String]) -> ExitCode {
     let Some(service) = args.get(1) else {
         return ExitCode::from(2);
     };
-    if args.len() > 3 || !keychain_helper_serves(service) {
+    if args.len() > 3
+        || !keychain_helper_serves(service)
+        || !bridge_core::provider_usage::credentials::keychain_helper_caller_authorized()
+    {
         return ExitCode::from(2);
     }
     let interactive = args[0] == "--bridge-keychain-read-interactive";
@@ -318,5 +321,40 @@ mod tests {
             format!("{:?}", ExitCode::from(2))
         );
         assert!(keychain_helper_serves(bridge_core::api_keys::KEYCHAIN_SERVICE), "the services harnesses need still read");
+    }
+
+    #[test]
+    fn the_keychain_helper_refuses_sandboxed_and_non_bridge_callers() {
+        use bridge_core::provider_usage::credentials::keychain_helper_caller_allowed;
+        use std::path::Path;
+
+        let bundled_bridged = Path::new("/Applications/Bridge.app/Contents/MacOS/bridged");
+        let bundled_app = Path::new("/Applications/Bridge.app/Contents/MacOS/Bridge");
+        let dev_bridged = Path::new("/tmp/target/debug/bridged");
+        let dev_app = Path::new("/tmp/target/debug/bridge-deck");
+
+        assert!(keychain_helper_caller_allowed(false, Some(bundled_bridged), Some(bundled_bridged)));
+        assert!(keychain_helper_caller_allowed(false, Some(bundled_app), Some(bundled_bridged)));
+        assert!(keychain_helper_caller_allowed(false, Some(dev_app), Some(dev_bridged)));
+
+        assert!(
+            !keychain_helper_caller_allowed(true, Some(bundled_bridged), Some(bundled_bridged)),
+            "sandboxed processes are always refused"
+        );
+        assert!(!keychain_helper_caller_allowed(false, None, Some(bundled_bridged)));
+        assert!(!keychain_helper_caller_allowed(false, Some(Path::new("/bin/sh")), Some(bundled_bridged)));
+        assert!(!keychain_helper_caller_allowed(false, Some(Path::new("/usr/bin/python3")), Some(bundled_bridged)));
+        assert!(
+            !keychain_helper_caller_allowed(false, Some(dev_bridged), Some(bundled_bridged)),
+            "a binary in another directory cannot impersonate the sibling host"
+        );
+        assert!(
+            !keychain_helper_caller_allowed(
+                false,
+                Some(Path::new("/Applications/Bridge.app/Contents/MacOS/bridge-voice-helper")),
+                Some(bundled_bridged)
+            ),
+            "unrelated bundled helpers are not authorized keychain callers"
+        );
     }
 }
