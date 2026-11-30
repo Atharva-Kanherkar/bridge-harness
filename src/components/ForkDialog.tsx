@@ -76,6 +76,8 @@ export function ForkDialog({
       <p className="text-ui leading-5 text-muted-foreground">
         The parent chat stays exactly as it is. The fork starts with this
         conversation's history up to this message and continues on its own.
+        Forking copies the conversation only. Files stay as they are now, not
+        as they were at this message.
       </p>
 
       <label className="mt-4 block">

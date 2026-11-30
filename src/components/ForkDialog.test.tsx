@@ -30,6 +30,12 @@ async function renderFork(props: Partial<Parameters<typeof ForkDialog>[0]> = {})
 }
 
 describe("ForkDialog", () => {
+  it("says forking copies the conversation and that files stay as they are now", async () => {
+    const { container } = await renderFork();
+    const text = container.textContent?.replace(/\s+/g, " ") ?? "";
+    expect(text).toContain("Forking copies the conversation only. Files stay as they are now, not as they were at this message.");
+  });
+
   it("pre-seeds the fork point and defaults to the shared worktree", async () => {
     const { container, onFork, click } = await renderFork();
     expect(container.textContent).toContain("New branch of Orchestrator from this message");
