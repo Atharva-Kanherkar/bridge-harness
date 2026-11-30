@@ -211,14 +211,22 @@ pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, Brid
         provenance: String,
         pinned: bool,
         created_at: String,
+        last_confirmed_at: Option<String>,
     }
     let rows: Vec<Row> = {
         let mut statement = db.prepare(
-            "SELECT id, status, provenance, pinned, created_at FROM memory_records
+            "SELECT id, status, provenance, pinned, created_at, last_confirmed_at FROM memory_records
              WHERE layer='taste' AND status IN ('active','paused')",
         )?;
         let rows = statement.query_map([], |row| {
-            Ok(Row { id: row.get(0)?, status: row.get(1)?, provenance: row.get(2)?, pinned: row.get(3)?, created_at: row.get(4)? })
+            Ok(Row {
+                id: row.get(0)?,
+                status: row.get(1)?,
+                provenance: row.get(2)?,
+                pinned: row.get(3)?,
+                created_at: row.get(4)?,
+                last_confirmed_at: row.get(5)?,
+            })
         })?;
         rows.collect::<Result<_, _>>()?
     };
@@ -227,10 +235,18 @@ pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, Brid
     for row in rows {
         let events = by_rule.get(row.id.as_str()).cloned().unwrap_or_default();
         let value = score(&events, now);
-        let confirmed = events.iter().filter(|event| event.delta > 0.0).map(|event| event.at).max();
-        let confirmed_text = confirmed.map(|at| super::signals::instant(&at.to_rfc3339()));
+        // The last confirmation only moves forward: it may have come from
+        // another Mac (through sync) or from resuming the rule, neither of
+        // which this Mac's own events show.
+        let stored = row.last_confirmed_at.as_deref().and_then(instant);
+        let local = events.iter().filter(|event| event.delta > 0.0).map(|event| event.at).max();
+        let confirmed = stored.max(local);
+        let confirmed_text = match (local, stored) {
+            (Some(local), stored) if stored.is_none_or(|stored| local > stored) => Some(super::signals::instant(&local.to_rfc3339())),
+            _ => row.last_confirmed_at.clone(),
+        };
         db.execute(
-            "UPDATE memory_records SET outcome_score=?2, last_confirmed_at=COALESCE(?3, last_confirmed_at) WHERE id=?1",
+            "UPDATE memory_records SET outcome_score=?2, last_confirmed_at=?3 WHERE id=?1",
             params![row.id, (value * 100.0).round() / 100.0, confirmed_text],
         )?;
         done.scored += 1;
