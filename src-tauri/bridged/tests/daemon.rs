@@ -1173,6 +1173,14 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         assert_eq!(status["syncing"], json!(false), "{method}");
         let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
         assert!(keys.iter().all(|key| ["available", "reason", "syncing", "lastError", "collections"].contains(key)), "{method} answered {keys:?}");
+        // The daemon registers this build's collections, all off.
+        let collections: Vec<(&str, bool)> = status["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|collection| (collection["collection"].as_str().unwrap(), collection["enabled"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(collections, [("settings", false), ("taste_rule", false)], "{method}");
     }
     let (turned_on, _) = client.call(5, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true})));
     assert!(turned_on.get("error").is_some(), "nothing syncs while nobody is signed in: {turned_on}");

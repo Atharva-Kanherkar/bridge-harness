@@ -2701,6 +2701,7 @@ pub fn import_taste_rules(
     };
     if params.apply {
         core.events.publish(CoreEvent::MemoryChanged { scope_key: scope });
+        crate::cloud_sync::notify_local_change(core);
     }
     Ok(bridge_protocol::messages::ImportTasteRulesResult {
         checkouts,
@@ -2750,6 +2751,7 @@ pub fn set_taste_rule_state(
             .ok_or_else(|| BridgeError::Invalid("The rule vanished.".into()))?
     };
     core.events.publish(CoreEvent::MemoryChanged { scope_key: record.scope_key.clone() });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -2770,6 +2772,7 @@ pub fn add_taste_rule(
         memory_ledger::save_taste_rule(&db, &params.scope_key, &params.kind, &params.body, params.path_globs.as_deref())?
     };
     core.events.publish(CoreEvent::MemoryChanged { scope_key: record.scope_key.clone() });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -2784,6 +2787,7 @@ pub fn delete_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -2800,6 +2804,7 @@ pub fn supersede_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -2814,6 +2819,7 @@ pub fn approve_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -2847,6 +2853,7 @@ pub fn review_memory_records(
         core.events.publish(CoreEvent::MemoryChanged {
             scope_key: result.scope_key.clone(),
         });
+        crate::cloud_sync::notify_local_change(core);
     }
     Ok(result)
 }
@@ -2947,6 +2954,7 @@ pub fn restore_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -9819,6 +9827,7 @@ pub fn get_chat_defaults(core: &Arc<BridgeCore>, project_id: Option<&str>) -> Re
 pub fn save_chat_defaults(core: &Arc<BridgeCore>, params: &wire::SaveChatDefaultsParams) -> Result<wire::ChatDefaultsView, BridgeError> {
     let result = crate::chat_defaults::save(&core.db.lock().unwrap(), &core.adapter_registry.descriptors(), params)?;
     core.events.publish(CoreEvent::StateChanged);
+    crate::cloud_sync::notify_local_change(core);
     publish_memory_model_inputs_changed(core);
     Ok(result)
 }
@@ -9862,6 +9871,7 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
     if changed {
         core.events.publish(CoreEvent::AppPreferencesChanged);
+        crate::cloud_sync::notify_local_change(core);
     }
     Ok(record)
 }

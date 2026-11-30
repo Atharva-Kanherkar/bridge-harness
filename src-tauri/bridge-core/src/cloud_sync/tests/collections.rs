@@ -603,3 +603,41 @@ fn a_pull_never_moves_a_rules_last_confirmation_back() {
     let on_a: String = a.db().query_row("SELECT last_confirmed_at FROM memory_records WHERE id=?1", params![rule.id], |row| row.get(0)).unwrap();
     assert_eq!(on_a, "2099-01-01T00:00:00.000Z", "both end at the later one");
 }
+
+#[test]
+fn the_worker_wakes_when_a_synced_setting_or_rule_is_saved() {
+    use bridge_protocol::messages::{AddTasteRuleParams, SaveAppPreferencesParams};
+    let (cloud, a, _b) = two_macs();
+    for collection in a.collections() {
+        register_collection(&a.core, collection).unwrap();
+    }
+    let config = cloud.config.clone();
+    worker::start_with(a.core.clone(), Arc::new(move || Some(config.clone())), Arc::new(FakeAuth::with("tok_a")));
+    wait_until("the first pass", || a.core.sync.passes() >= 1);
+
+    // The next timed pass is minutes away: only the save can wake it.
+    crate::api::save_app_preferences(&a.core, &SaveAppPreferencesParams { values: AppPreferenceValues { theme: Some(ThemePreference::Dark), ..Default::default() } }).unwrap();
+    wait_until("the setting reaches the cloud", || cloud.records(&owner_of("ana")).contains_key("app.theme"));
+    let rule = crate::api::add_taste_rule(
+        &a.core,
+        &AddTasteRuleParams { scope_key: SCOPE.into(), kind: "review_prefer".into(), body: "Prefer early returns".into(), path_globs: None },
+    )
+    .unwrap();
+    wait_until("the rule reaches the cloud", || cloud.records(&owner_of("ana")).contains_key(&rule.id));
+}
+
+#[test]
+fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
+    let names: Vec<&str> = worker::builtin_collections().iter().map(|collection| collection.name()).collect();
+    assert_eq!(names, ["settings", "taste_rule"]);
+    let mac = Mac::new("ana", "tok_a");
+    store::set_enabled(&mac.db(), "ana", "settings", false).unwrap();
+    store::set_enabled(&mac.db(), "ana", "taste_rule", false).unwrap();
+    for collection in worker::builtin_collections() {
+        register_collection(&mac.core, collection).unwrap();
+    }
+    let config = Config::parse("http://127.0.0.1:9").unwrap();
+    let status = status::status_with(&mac.core, Some(&config), true).unwrap();
+    let listed: Vec<(String, bool)> = status.collections.iter().map(|collection| (collection.collection.clone(), collection.enabled)).collect();
+    assert_eq!(listed, [("settings".to_owned(), false), ("taste_rule".to_owned(), false)]);
+}
