@@ -21,6 +21,42 @@ Without a link the tab runs on mock data, exactly as `bun run dev` always has.
 
 One daemon owns a data directory. To share data with the desktop app, start the app's own `bridged` (the one next to the app executable, `Bridge.app/Contents/MacOS/bridged`) with `--listen` on the desktop's data directory before opening the app. The desktop then attaches to it instead of starting its own. It attaches only to a daemon of its own build: a different build is refused and left running, so a `bridged` built from a checkout won't do. Letting the desktop start its daemon with the listener on is a follow-up.
 
+## From your phone
+
+The phone never talks to a public address. The daemon and the app both stay on loopback on your Mac, and a private tunnel makes them appear on loopback on the phone. Two things must be reachable from the phone's browser: the app (port 1420, from `bun run dev`) and the daemon (port 4319).
+
+**1. Start the daemon on loopback.** This is the same command as above. `--listen 127.0.0.1:4319` binds loopback only, and the daemon refuses any other address unless you also pass `--allow-remote-bind`. Do not pass it.
+
+```bash
+bridged --data-dir ~/bridge-web --listen 127.0.0.1:4319 --allowed-origin http://127.0.0.1:1420
+bun run dev
+```
+
+**2. Print the link.** The default link already names `http://127.0.0.1:1420` and `ws://127.0.0.1:4319`, which is exactly what the phone's browser will see through the tunnel, so the allowed origin above is the right one and no other origin is needed.
+
+```bash
+bun run web:link -- --data-dir ~/bridge-web
+```
+
+**3. Forward both ports to the phone with SSH.** Turn on Remote Login on the Mac (System Settings, General, Sharing), then use an SSH app on the phone that supports local port forwarding. Forward phone port 1420 to `127.0.0.1:1420` and phone port 4319 to `127.0.0.1:4319` on the Mac. The equivalent command, which you can run from any computer to check the setup, is:
+
+```bash
+ssh -N -L 127.0.0.1:1420:127.0.0.1:1420 -L 127.0.0.1:4319:127.0.0.1:4319 you@your-mac
+```
+
+Keep the forwards bound to the phone's own loopback (`127.0.0.1`). Then open the link from step 2 in the phone's browser, which sends the origin `http://127.0.0.1:1420`. If you chose other ports or a different app address, pass `--app` and `--daemon` to `web:link` and give the daemon the matching `--allowed-origin`; the origin must match exactly.
+
+**Reaching the Mac from outside your home network.** SSH needs a route to the Mac. A private-network product such as Tailscale provides one without opening a port on your router. Install it on both devices and sign in to the same tailnet, then use the Mac's tailnet name or address as `your-mac` above (`ssh you@100.64.0.1`, or the MagicDNS name). Tailscale's own documentation also describes `tailscale set --ssh`, which has Tailscale run the SSH server for you and lets `ssh device` work from another device on the tailnet; it needs the open source `tailscale` and `tailscaled` variant. Not run here: these Tailscale commands are quoted from its documentation and were not run while writing this page.
+
+Do not use a tailnet web proxy (such as `tailscale serve`) to publish port 1420 as an HTTPS site. The dev server accepts only loopback host names unless it is configured otherwise, and a page served over HTTPS cannot open the plaintext `ws://` daemon connection. The SSH forward avoids both problems because the browser only ever sees loopback.
+
+**Warnings.**
+
+- Never bind the daemon to a public address, and never give the app or the daemon a public URL.
+- The link is a password. It holds the token for as long as it sits in your clipboard, notes or message history. Do not post it or paste it into a chat.
+- Whoever holds the token can do everything the desktop app can: run agents, write files, open terminals. The origin check is not a second lock. A request with no `Origin` header, which is what any non-browser client sends, is allowed, and only the token stops it.
+- To revoke, stop `bridged`, delete `<data-dir>/daemon.token`, and start it again. The daemon makes a new token on start, so every old link stops working. Closing the phone's tab also forgets its copy. Then run `web:link` again for a fresh link.
+
 ## How it works
 
 `src/api.ts` has three transports and picks one per window:
