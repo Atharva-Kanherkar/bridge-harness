@@ -203,10 +203,10 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const unnamed = !session.title?.trim() && PLACEHOLDER_LABELS.has(session.label.trim().toLowerCase());
   const title = unnamed && ask ? ask : displayTitle(stored, project);
   const subtitle = !unnamed && ask ? ask : [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
-  // a worker's own tile says only what its runtime recorded: the waiting reason, then the progress summary.
-  // any other tile has no runtime, so it has no note.
+  // a worker's own tile says only what its runtime recorded: the waiting reason (while the live
+  // session is waiting too), then the progress summary. any other tile has no runtime, so no note.
   const runtime = actions.runtimeOf(id);
-  const note = isWorker ? [attention ? status.detail : undefined, runtime?.progressSummary?.trim()].filter(Boolean).join(" · ") || undefined : undefined;
+  const note = isWorker ? [attention && session.status === "waiting" ? status.detail : undefined, runtime?.progressSummary?.trim()].filter(Boolean).join(" · ") || undefined : undefined;
 
   const resolve = (eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(session.id, eventId, decision, optionId);
   const answer = (eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(session.id, eventId, action, answers);
@@ -378,7 +378,7 @@ function QueueCard({ id, actions, strip, onPromote }: QueueCardProps) {
       <HarnessMark harness={session.harness} size={11} />
       <span className="min-w-0 truncate text-meta font-medium text-foreground">{title}</span>
       {pill}
-      {workerLine && <span data-queue-workers className="min-w-0 shrink-0 truncate text-micro text-muted-foreground">{workerLine}</span>}
+      {workerLine && <span data-queue-workers className="min-w-0 truncate text-micro text-muted-foreground">{workerLine}</span>}
     </> : <>
       <span className="flex min-w-0 items-center gap-1.5">
         {project && <span className="max-w-[45%] shrink-0 truncate rounded bg-accent px-1.5 py-px text-micro font-medium leading-4 text-muted-foreground">{project}</span>}
@@ -420,7 +420,8 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const onForest = useCallback((sessionId: string, forest: SessionForestSnapshot) => setForests(prev => ({ ...prev, [sessionId]: forest })), []);
   const runtimes = useMemo(() => {
     const map = new Map<string, WorkerRuntimeRecord>();
-    for (const forest of Object.values(forests)) for (const runtime of forest.workerRuntimes) map.set(runtime.sessionId, runtime);
+    // two forests can hold the same runtime; the one updated last is the truer.
+    for (const forest of Object.values(forests)) for (const runtime of forest.workerRuntimes) { const held = map.get(runtime.sessionId); if (!held || newer(runtime, held)) map.set(runtime.sessionId, runtime); }
     return map;
   }, [forests]);
   const sessionMap = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
@@ -428,7 +429,6 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const projectMap = useMemo(() => new Map(sessions.map(session => [session.id, projectLabel(session, session.workspaceId ? workspaceMap.get(session.workspaceId) : undefined, projects)])), [sessions, workspaceMap, projects]);
   const projectOf = useCallback((id: string) => projectMap.get(id) ?? null, [projectMap]);
   const [showWorkerChats, setShowWorkerChats] = useShowWorkerChatsInMissionControl();
-  const runtimeList = useMemo(() => [...runtimes.values()], [runtimes]);
   const runtimeOf = useCallback((id: string) => runtimes.get(id), [runtimes]);
   const isActive = useCallback((id: string) => { const session = sessionMap.get(id); return !!session && isActiveSession(session); }, [sessionMap]);
   // a closed chat only needs remembering while it would otherwise come back by
@@ -463,13 +463,9 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   useEffect(() => { setStored(prev => sameLayout(prev, layout) ? prev : layout); writeLayout(layout); }, [layout]);
 
   // the active workers under each chat on the board, worked out once per change and per chat.
-  const entriesByChat = useMemo(() => {
-    const pinned = new Set(pinnedSessionIds);
-    return new Map(order.map(id => [id, workerEntriesFor(id, sessions, runtimeList, pinned)] as const));
-  }, [order, sessions, runtimeList, pinnedSessionIds]);
+  const entriesByChat = useMemo(() => new Map(order.map(id => [id, workerEntriesFor(id, sessions, runtimes)] as const)), [order, sessions, runtimes]);
   const workerEntriesOf = useCallback((id: string) => entriesByChat.get(id) ?? NO_ENTRIES, [entriesByChat]);
-  const offBoard = useMemo(() => offBoardWorkers(sessions, runtimeList, new Set(pinnedSessionIds), new Set(order)), [sessions, runtimeList, pinnedSessionIds, order]);
-  const offBoardEntries = useMemo(() => offBoard.flatMap(group => group.entries), [offBoard]);
+  const offBoardEntries = useMemo(() => offBoardWorkers(sessions, runtimes, new Set(order)), [sessions, runtimes, order]);
   const hasActiveWorkers = useMemo(() => sessions.some(session => session.parentSessionId && isActiveSession(session)), [sessions]);
 
   const statuses = useMemo(() => new Map(order.flatMap(id => { const session = sessionMap.get(id); return session ? [[id, tileStatus(session, runtimes.get(id))] as const] : []; })), [order, sessionMap, runtimes]);
@@ -499,14 +495,32 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   useEffect(() => { onStageChangeRef.current?.(stageKey ? stageKey.split("\u0000") : []); }, [stageKey, onStageChangeRef]);
   useEffect(() => () => onStageChangeRef.current?.([]), [onStageChangeRef]);
   // a tile loads its own forest; a chat with active workers but no tile has none,
-  // so its workers' waiting reasons would be missing. Load those, and reload when
-  // one of the workers changes status.
+  // so its workers' waiting reasons would be missing. Load those, each chat on its
+  // own: only a chat whose own workers changed status is fetched again, after the
+  // same pause a tile takes, and a chat nothing needs any more is forgotten.
   const offStage = useMemo(() => forestRootsFor(sessions, new Set(stageIds)), [sessions, stageKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const offStageKey = useMemo(() => [...offStage].map(([id, part]) => `${id}=${part}`).join("|"), [offStage]);
+  const requested = useRef(new Map<string, string>());
   useEffect(() => {
-    let cancelled = false;
-    for (const id of offStage.roots) bridgeApi.sessionForest(id).then(next => { if (!cancelled) onForest(id, next); }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [offStage.key, onForest]); // eslint-disable-line react-hooks/exhaustive-deps
+    const held = requested.current;
+    const gone = [...held.keys()].filter(id => !offStage.has(id));
+    for (const id of gone) held.delete(id);
+    // a chat that came onto the stage keeps its forest: its tile loads and owns it now.
+    const dropped = gone.filter(id => !stageIds.includes(id));
+    // oxlint-disable-next-line react/set-state-in-effect -- forgets the forests this effect loaded once nothing needs them
+    if (dropped.length) setForests(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !dropped.includes(id))));
+    const load = (id: string, part: string) => {
+      held.set(id, part);
+      bridgeApi.sessionForest(id).then(next => { if (held.get(id) === part) onForest(id, next); }).catch(() => undefined);
+    };
+    const changed = [...offStage].filter(([id, part]) => held.get(id) !== part);
+    // a chat seen for the first time loads at once, as a tile does; a change waits out the pause.
+    for (const [id, part] of changed) if (!held.has(id)) load(id, part);
+    const later = changed.filter(([id]) => held.get(id) !== offStage.get(id));
+    if (!later.length) return;
+    const timer = setTimeout(() => { for (const [id, part] of later) load(id, part); }, FOREST_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [offStageKey, onForest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const update = (change: (prev: MissionLayout) => Partial<MissionLayout>) => setStored(prev => ({ ...prev, order, pinnedSessionIds, dismissedSessionIds, expandedId, ...change({ ...prev, order, pinnedSessionIds, dismissedSessionIds, expandedId }) }));
 
@@ -634,7 +648,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
       </>}
     </div>}
     {/* active workers whose chat has no tile or card: nothing else on the board shows them. */}
-    {hasBoard && <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers of other chats" className="border-b border-border bg-background" />}
+    {hasBoard && <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers in other chats" className="border-b border-border bg-background" />}
     <div className="flex min-h-0 min-w-0 flex-1 p-2">
       <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
         {hasBoard ? <>
@@ -645,20 +659,19 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
             {stageIds.map(id => <Tile key={id} id={id} actions={actions} />)}
           </div>
           {plan.queue === "rail" && queue}
-        </> : <div role="status" className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+        </> : <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
           <LayoutGrid size={28} strokeWidth={1.2} className="text-muted-foreground" aria-hidden="true" />
-          {offBoardEntries.length > 0 || hasActiveWorkers
-            ? <>
-              <h2 className="text-lg font-medium">Workers are running</h2>
-              <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers of other chats" className="max-w-full justify-center" />
-            </>
-            : <h2 className="text-lg font-medium">Nothing running</h2>}
+          {/* only the heading is announced; the strip's entries come and go too often to speak. */}
+          <div role="status"><h2 className="text-lg font-medium">{offBoardEntries.length > 0 ? "Workers are running" : "Nothing running"}</h2></div>
+          <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers" className="max-w-full justify-center" />
         </div>}
       </div>
     </div>
   </main>;
 }
 
+// the runtime record updated last; a record with no readable time never beats one that has.
+const newer = (a: WorkerRuntimeRecord, b: WorkerRuntimeRecord) => (Date.parse(a.updatedAt) || 0) > (Date.parse(b.updatedAt) || 0);
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, index) => id === b[index]);
 function sameLayout(a: MissionLayout, b: MissionLayout) {
   return sameList(a.order, b.order) && sameList(a.pinnedSessionIds, b.pinnedSessionIds) && sameList(a.dismissedSessionIds, b.dismissedSessionIds) && a.expandedId === b.expandedId && a.stageLimit === b.stageLimit;
