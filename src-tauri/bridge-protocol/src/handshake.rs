@@ -292,9 +292,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// client read them from app state); `state/get_state` stays unchanged.
 /// Additive: a 1.66 client still pairs with a 1.67 daemon; a 1.66 daemon
 /// refuses a 1.67 client, which needs the new session read methods.
+///
+/// **1.68 adds sync devices and cloud data deletion**:
+/// `sync/list_sync_devices`, `sync/revoke_sync_device` and
+/// `sync/delete_cloud_data`. None carries a token, an owner id or a record
+/// payload. Additive: a 1.67 client still pairs with a 1.68 daemon; a 1.67
+/// daemon refuses a 1.68 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 67,
+    minor: 68,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -720,7 +726,6 @@ mod tests {
     fn on_demand_session_reads_are_additive_over_1_66() {
         let before = ProtocolVersion { major: 1, minor: 66 };
         let on_demand = ProtocolVersion { major: 1, minor: 67 };
-        assert_eq!(PROTOCOL_VERSION, on_demand);
         assert!(
             on_demand.accepts(before),
             "a 1.66 client never calls sessions/get_session or sessions/list_sessions"
@@ -733,6 +738,23 @@ mod tests {
         assert!(
             !on_demand.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.67 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
+    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_67() {
+        let before = ProtocolVersion { major: 1, minor: 67 };
+        let devices = ProtocolVersion { major: 1, minor: 68 };
+        assert_eq!(PROTOCOL_VERSION, devices);
+        assert!(devices.accepts(before), "a 1.67 client never calls the device or delete methods");
+        assert!(
+            !before.accepts(devices),
+            "a 1.68 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
+        );
+        assert!(devices.accepts(devices));
+        assert!(
+            !devices.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.68 preserves the 1.65 multi-step workflow boundary"
         );
     }
 

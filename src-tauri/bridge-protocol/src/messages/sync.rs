@@ -46,6 +46,35 @@ pub struct SetSyncCollectionParams {
     pub enabled: bool,
 }
 
+/// The signed-in person's devices that can still sync. The current device
+/// comes first, the rest by most recent `lastSeenAt`; a revoked one is left
+/// out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDevices {
+    pub devices: Vec<SyncDevice>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDevice {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<String>,
+    /// This install's device for the signed-in person.
+    pub current: bool,
+}
+
+/// Remove one of the person's other devices from sync. The current device is
+/// refused.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeSyncDeviceParams {
+    pub device_id: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +112,25 @@ mod tests {
         assert!(ok.enabled);
         assert!(serde_json::from_value::<SetSyncCollectionParams>(json!({ "collection": "settings", "enabled": true, "ownerId": "own_x" })).is_err());
         assert!(serde_json::from_value::<SetSyncCollectionParams>(json!({ "collection": "settings" })).is_err());
+    }
+
+    #[test]
+    fn revoke_sync_device_params_deny_unknown_fields() {
+        let ok: RevokeSyncDeviceParams = serde_json::from_value(json!({ "deviceId": "dev_x" })).unwrap();
+        assert_eq!(ok.device_id, "dev_x");
+        assert!(serde_json::from_value::<RevokeSyncDeviceParams>(json!({ "deviceId": "dev_x", "ownerId": "own_x" })).is_err());
+        assert!(serde_json::from_value::<RevokeSyncDeviceParams>(json!({})).is_err());
+        assert!(serde_json::from_value::<RevokeSyncDeviceParams>(json!({ "device_id": "dev_x" })).is_err());
+    }
+
+    #[test]
+    fn a_device_is_camel_case_and_leaves_out_an_unknown_last_seen() {
+        let devices = SyncDevices {
+            devices: vec![SyncDevice { id: "dev_a".into(), name: "Mac".into(), platform: "macos".into(), last_seen_at: None, current: true }],
+        };
+        assert_eq!(
+            serde_json::to_value(&devices).unwrap(),
+            json!({ "devices": [{ "id": "dev_a", "name": "Mac", "platform": "macos", "current": true }] })
+        );
     }
 }

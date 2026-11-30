@@ -13,6 +13,7 @@
 mod client;
 pub mod collection;
 mod config;
+mod devices;
 pub(crate) mod engine;
 pub(crate) mod settings;
 mod status;
@@ -22,6 +23,7 @@ mod worker;
 
 pub use collection::{Applied, Collection, LocalChange, LocalChanges, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};
+pub use devices::{delete_cloud_data, list_devices, revoke_device};
 pub use status::{run_now, set_collection, status};
 pub use worker::{notify_local_change, register_collection, start_cloud_sync, wake, SyncRuntime};
 
