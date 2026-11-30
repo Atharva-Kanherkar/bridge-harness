@@ -144,7 +144,9 @@ Against staging, with a debug build signed in on two Macs:
 
 1. Turn on both collections on Mac A. Mac B lists two devices, A and B, with
    "This Mac" on B.
-2. On B, remove A. A's next sync registers as a new device.
+2. On B, remove A. A's next sync is refused, since the cloud also ends the
+   session A last used; once A signs in to Bridge again, it registers as a
+   new device.
 3. On B, delete cloud data with the word typed. Both switches go off and the
    appearance and taste rules on B are unchanged.
 4. Turn `settings` on again on B. The pending count drains to zero.

@@ -140,7 +140,7 @@ pub fn notify_local_change(core: &BridgeCore) {
 }
 
 /// The Bridge account as the token source.
-struct AccountAuth(Arc<BridgeCore>);
+pub(crate) struct AccountAuth(pub(crate) Arc<BridgeCore>);
 
 impl Auth for AccountAuth {
     fn token(&self, person_id: &str) -> Option<Zeroizing<String>> {

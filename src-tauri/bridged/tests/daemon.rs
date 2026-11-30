@@ -1188,6 +1188,31 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
     assert_eq!(extra["error"]["code"], -32602, "unknown fields are refused");
     let (params, _) = client.call(7, "sync/sync_status", Some(json!({"token": "x"})));
     assert_eq!(params["error"]["code"], -32602, "the status takes no parameters");
+
+    // The device and delete methods answer the status's reason and call nothing.
+    let (status, _) = client.call(8, "sync/sync_status", None);
+    let reason = status["result"]["reason"].as_str().unwrap().to_owned();
+    let calls = [
+        ("sync/list_sync_devices", None),
+        ("sync/revoke_sync_device", Some(json!({"deviceId": "dev_other"}))),
+        ("sync/delete_cloud_data", None),
+    ];
+    for (offset, (method, params)) in calls.into_iter().enumerate() {
+        let (answer, _) = client.call(9 + offset as i64, method, params);
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(&reason), "{method} answers the unavailable reason: {answer}");
+        assert_ne!(answer["error"]["code"], -32602, "{method}");
+    }
+    let refused = [
+        ("sync/list_sync_devices", json!({"ownerId": "own_x"})),
+        ("sync/delete_cloud_data", json!({"ownerId": "own_x"})),
+        ("sync/revoke_sync_device", json!({"deviceId": "dev_other", "ownerId": "own_x"})),
+        ("sync/revoke_sync_device", json!({})),
+    ];
+    for (offset, (method, params)) in refused.into_iter().enumerate() {
+        let (answer, _) = client.call(20 + offset as i64, method, Some(params.clone()));
+        assert_eq!(answer["error"]["code"], -32602, "{method} refuses {params}");
+    }
     drop(client);
     running.stop();
 }

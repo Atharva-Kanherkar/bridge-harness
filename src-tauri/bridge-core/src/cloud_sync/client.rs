@@ -60,6 +60,29 @@ pub(crate) struct MeDevice {
     pub revoked_at: Option<String>,
 }
 
+/// One of the person's devices as `GET /v1/devices` lists it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CloudDevice {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DevicesAnswer {
+    devices: Vec<CloudDevice>,
+}
+
+#[derive(Deserialize)]
+struct DeletedAnswer {
+    deleted: bool,
+    owner_id: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct WireChange {
     pub collection: String,
@@ -158,6 +181,32 @@ impl Client {
         self.send(self.http.post(format!("{}/v1/devices", self.base)).json(&body), token, &device.id).map(drop)
     }
 
+    /// The person's devices, revoked ones included.
+    pub fn list_devices(&self, token: &str, device_id: &str) -> Result<Vec<CloudDevice>, CallError> {
+        let answer: DevicesAnswer = Self::parse(self.send(self.http.get(format!("{}/v1/devices", self.base)), token, device_id)?)?;
+        Ok(answer.devices)
+    }
+
+    /// Revoke one of the person's devices. `NotFound` when it is not theirs;
+    /// an already revoked one answers as a success.
+    pub fn revoke_device(&self, token: &str, device_id: &str, revoke: &str) -> Result<(), CallError> {
+        let url = format!("{}/v1/devices/{}", self.base, path_segment(revoke)?);
+        self.send(self.http.delete(url), token, device_id).map(drop)
+    }
+
+    /// Delete everything the cloud holds under one owner, and the owner. The
+    /// cloud takes it only for the person's own owner, from a registered
+    /// device.
+    pub fn delete_owner(&self, token: &str, device_id: &str, owner_id: &str) -> Result<(), CallError> {
+        let url = format!("{}/v1/owners/{}", self.base, path_segment(owner_id)?);
+        let answer: DeletedAnswer = Self::parse(self.send(self.http.delete(url), token, device_id)?)?;
+        if answer.deleted && answer.owner_id == owner_id {
+            Ok(())
+        } else {
+            Err(CallError::Malformed)
+        }
+    }
+
     pub fn push(&self, token: &str, device_id: &str, owner_id: &str, changes: &[WireChange]) -> Result<Vec<PushResult>, CallError> {
         let body = serde_json::json!({ "device_id": device_id, "changes": changes });
         let url = format!("{}/v1/owners/{}/records:push", self.base, path_segment(owner_id)?);
@@ -175,7 +224,7 @@ impl Client {
     }
 }
 
-/// An owner id from the cloud goes into a path only if it is plainly an id.
+/// An owner or device id goes into a path only if it is plainly an id.
 fn path_segment(id: &str) -> Result<&str, CallError> {
     let plain = !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
     if plain {
