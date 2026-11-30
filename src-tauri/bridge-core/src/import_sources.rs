@@ -209,7 +209,12 @@ pub fn detect_with(
 fn codex(home: &Path, codex_home: Option<&Path>, accounts: &[PathBuf]) -> wire::DetectedImportSource {
     let own = codex_home.map(Path::to_path_buf).unwrap_or_else(|| home.join(".codex"));
     let roots = crate::codex_import::existing_folders(std::iter::once(own).chain(accounts.iter().cloned()), |root| {
-        root.join("sessions").is_dir() || root.join("archived_sessions").is_dir()
+        root.join("sessions").is_dir()
+            || root.join("archived_sessions").is_dir()
+            || root.join("config.toml").is_file()
+            || root.join("AGENTS.md").is_file()
+            || root.join(crate::codex_import::memories::MEMORIES_DB_FILE).is_file()
+            || root.join("memories").is_dir()
     });
     let installed = !roots.is_empty();
     let mut counts = wire::ImportSourceCounts::default();
@@ -225,6 +230,9 @@ fn codex(home: &Path, codex_home: Option<&Path>, accounts: &[PathBuf]) -> wire::
                 folders.insert(cwd);
             }
         }
+        let (setup, memories) = crate::codex_import::count_non_chat_items(root);
+        counts.setup += setup;
+        counts.memories += memories;
     }
     counts.projects = folders.len() as u64;
     wire::DetectedImportSource {
@@ -234,7 +242,7 @@ fn codex(home: &Path, codex_home: Option<&Path>, accounts: &[PathBuf]) -> wire::
         supported: true,
         roots: roots.iter().map(|root| root.to_string_lossy().into_owned()).collect(),
         counts,
-        note: Some("Chats with their commands, edits and MCP calls. Codex keeps using its own memory.".into()),
+        note: Some("Chats with their commands, edits and MCP calls, plus setup. Codex keeps using its own memory.".into()),
     }
 }
 
@@ -474,11 +482,21 @@ mod tests {
         rollout("sessions/2026/11/01/rollout-c.jsonl", "/work/app", Some("a"));
         rollout("sessions/2026/11/02/rollout-d.jsonl", "/private/var/folders/xy/T/probe", None);
         rollout("archived_sessions/rollout-e.jsonl", "/work/app", None);
+        touch(&codex.join("AGENTS.md"));
+        touch(&codex.join("config.toml"));
+        touch(&codex.join("rules/default.rules"));
+        touch(&codex.join("prompts/review.md"));
+        touch(&codex.join("skills/deploy/SKILL.md"));
+        touch(&codex.join("memories/note.md"));
+        touch(&codex.join("memories_1.sqlite"));
 
         let codex = detect(home.path(), None, &[]).into_iter().find(|source| source.tool == "codex").unwrap();
 
         assert!(codex.installed && codex.supported);
-        assert_eq!((codex.counts.chats, codex.counts.projects, codex.counts.background), (3, 2, 1));
+        assert_eq!(
+            (codex.counts.chats, codex.counts.projects, codex.counts.background, codex.counts.setup, codex.counts.memories),
+            (3, 2, 1, 5, 2)
+        );
     }
 
     #[test]

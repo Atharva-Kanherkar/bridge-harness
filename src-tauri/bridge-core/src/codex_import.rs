@@ -1,23 +1,27 @@
-//! Codex chats into Bridge (#1054): the rollouts under a Codex home
-//! (`CODEX_HOME`, else `~/.codex`), read by [`rollout`] into the transfer
-//! bundle and written by the same pipeline as Claude Code's.
+//! Codex chats, memories and setup into Bridge: rollouts, memories
+//! (`memories/`, `memories_1.sqlite`) and setup (`AGENTS.md`, `rules/`,
+//! `prompts/`, `skills/`, `config.toml`) under a Codex home (`CODEX_HOME`,
+//! else `~/.codex`), emitted into the shared transfer bundle.
 //!
-//! Only rollouts are read. `auth.json`, `logs_*.sqlite`, `mcp-oauth-locks/`
-//! and the other private stores never are. Memories stay with Codex, which
-//! reads its own.
+//! `auth.json`, `logs_*.sqlite`, `mcp-oauth-locks/` and other secret-bearing
+//! private stores are never read.
 
+pub mod memories;
 pub mod rollout;
+pub mod setup;
 
 use crate::external_import::{
-    canonicalize_approved_path, content_hash, deterministic_identity, source_now, validate_schema_version,
-    CandidateKind, DiscoveredArtifact, DiscoveryRequest, DiscoveryResult, DiscoverySelection,
-    ExternalHarnessImporter, FixtureFormat, FixtureManifest, ImportCandidate, ImportDiagnostic,
-    NormalizedImportCandidate, RedactionSummary, SchemaGate, SourceClassification, Stability, ValidationResult,
+    canonicalize_approved_path, content_hash, deterministic_identity, source_now,
+    validate_schema_version, CandidateKind, DiscoveredArtifact, DiscoveryRequest, DiscoveryResult,
+    DiscoverySelection, ExternalHarnessImporter, FixtureFormat, FixtureManifest, ImportCandidate,
+    ImportDiagnostic, NormalizedImportCandidate, RedactionSummary, SchemaGate,
+    SourceClassification, Stability, ValidationResult,
 };
+use crate::import_bundle::{self, BundleSource, TransferBundle};
 use crate::BridgeError;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,13 +29,19 @@ use std::path::{Path, PathBuf};
 pub const PROVIDER: &str = "codex";
 pub const ADAPTER_VERSION: &str = "1";
 pub const ROLLOUT_GATE: &str = "codex-rollout-v1";
+pub use memories::MEMORY_GATE;
+pub use setup::CONFIG_GATE;
 const MAX_DISCOVERY_DEPTH: usize = 6;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CodexImporter;
 
-fn supported_format_versions() -> std::collections::BTreeMap<String, String> {
-    std::collections::BTreeMap::from([(ROLLOUT_GATE.to_owned(), ROLLOUT_GATE.to_owned())])
+fn supported_format_versions() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (ROLLOUT_GATE.to_owned(), ROLLOUT_GATE.to_owned()),
+        (MEMORY_GATE.to_owned(), MEMORY_GATE.to_owned()),
+        (CONFIG_GATE.to_owned(), CONFIG_GATE.to_owned()),
+    ])
 }
 
 /// The Codex home this daemon's Codex uses: `CODEX_HOME`, else `~/.codex`.
@@ -44,7 +54,10 @@ pub fn machine_codex_homes() -> Vec<PathBuf> {
 }
 
 /// Each folder that exists and passes `keep`, by its real path, once.
-pub(crate) fn existing_folders(candidates: impl Iterator<Item = PathBuf>, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+pub(crate) fn existing_folders(
+    candidates: impl Iterator<Item = PathBuf>,
+    keep: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for candidate in candidates {
         if let Ok(real) = candidate.canonicalize() {
@@ -58,23 +71,52 @@ pub(crate) fn existing_folders(candidates: impl Iterator<Item = PathBuf>, keep: 
 
 /// A Codex home: one this machine uses, or a folder laid out like one.
 fn is_codex_home(root: &Path, known: &[PathBuf]) -> bool {
-    known.iter().any(|home| home == root) || root.join("sessions").is_dir() || root.join("archived_sessions").is_dir()
+    known.iter().any(|home| home == root)
+        || root.file_name().and_then(|name| name.to_str()) == Some(".codex")
+        || root.join("sessions").is_dir()
+        || root.join("archived_sessions").is_dir()
+        || root.join(memories::MEMORIES_DB_FILE).is_file()
+        || root.join("memories").is_dir()
 }
 
 fn is_rollout(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-        && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("rollout-"))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("rollout-"))
 }
 
 fn is_archived(path: &Path) -> bool {
-    path.components().any(|part| part.as_os_str() == "archived_sessions")
+    path.components()
+        .any(|part| part.as_os_str() == "archived_sessions")
+}
+
+fn is_rule_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("rules" | "md")
+    )
+}
+
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()) == Some("md")
+}
+
+fn is_skill_file(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md")
 }
 
 /// The home a rollout belongs to: the folder above `sessions` or
 /// `archived_sessions`.
 fn home_of(path: &Path) -> Option<PathBuf> {
     path.ancestors()
-        .find(|ancestor| matches!(ancestor.file_name().and_then(|name| name.to_str()), Some("sessions" | "archived_sessions")))
+        .find(|ancestor| {
+            matches!(
+                ancestor.file_name().and_then(|name| name.to_str()),
+                Some("sessions" | "archived_sessions")
+            )
+        })
         .and_then(Path::parent)
         .map(Path::to_path_buf)
 }
@@ -83,10 +125,14 @@ fn collect_rollouts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_DISCOVERY_DEPTH {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             collect_rollouts(&path, depth + 1, out);
         } else if kind.is_file() && is_rollout(&path) {
@@ -95,31 +141,112 @@ fn collect_rollouts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn push_artifact(path: &Path, approved: &[PathBuf], artifacts: &mut Vec<DiscoveredArtifact>) -> Result<(), BridgeError> {
+fn collect_matching_files(
+    dir: &Path,
+    approved: &[PathBuf],
+    include: fn(&Path) -> bool,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+) {
+    if depth > MAX_DISCOVERY_DEPTH || !dir.exists() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    children.sort();
+    for path in children {
+        let canonical = match canonicalize_approved_path(approved, &path) {
+            Ok(canonical) => canonical,
+            Err(_) => {
+                diagnostics.push(unsupported_diagnostic(
+                    "source_outside_approved_root",
+                    "A symlink or nested source resolved outside the approved Codex folders",
+                    safe_label(&path, approved),
+                ));
+                continue;
+            }
+        };
+        if canonical.is_dir() {
+            collect_matching_files(&canonical, approved, include, depth + 1, out, diagnostics);
+        } else if canonical.is_file() && include(&canonical) {
+            out.push(canonical);
+        }
+    }
+}
+
+fn safe_label(path: &Path, approved: &[PathBuf]) -> Option<String> {
+    for root in approved {
+        if let Ok(relative) = path.strip_prefix(root) {
+            let text = relative.to_string_lossy().replace('\\', "/");
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_typed_artifact(
+    path: &Path,
+    approved: &[PathBuf],
+    label: String,
+    kind: CandidateKind,
+    classification: SourceClassification,
+    stability: Stability,
+    required_schema_gate: Option<&str>,
+    artifacts: &mut Vec<DiscoveredArtifact>,
+) -> Result<(), BridgeError> {
     let canonical = canonicalize_approved_path(approved, path)?;
     let metadata = fs::metadata(&canonical)?;
-    let label = label_for(&canonical);
     artifacts.push(DiscoveredArtifact {
         artifact_id: deterministic_identity(
             PROVIDER,
             &canonical.to_string_lossy(),
             Some(&label),
             &metadata.len().to_string(),
-            &CandidateKind::Conversation,
+            &kind,
         ),
         canonical_source_ref: canonical.to_string_lossy().into_owned(),
         source_label: label,
-        kind: CandidateKind::Conversation,
-        classification: SourceClassification::VersionGatedPrivate,
-        stability: Stability::VersionGated,
+        kind,
+        classification,
+        stability,
         estimated_bytes: metadata.len(),
-        modified_at: metadata.modified().ok().map(|time| DateTime::<Utc>::from(time).to_rfc3339()),
-        required_schema_gate: Some(ROLLOUT_GATE.into()),
+        modified_at: metadata
+            .modified()
+            .ok()
+            .map(|time| DateTime::<Utc>::from(time).to_rfc3339()),
+        required_schema_gate: required_schema_gate.map(str::to_owned),
         title: None,
         project_path: None,
         started_at: None,
     });
     Ok(())
+}
+
+fn push_artifact(
+    path: &Path,
+    approved: &[PathBuf],
+    artifacts: &mut Vec<DiscoveredArtifact>,
+) -> Result<(), BridgeError> {
+    let canonical = canonicalize_approved_path(approved, path)?;
+    let label = label_for(&canonical);
+    push_typed_artifact(
+        &canonical,
+        approved,
+        label,
+        CandidateKind::Conversation,
+        SourceClassification::VersionGatedPrivate,
+        Stability::VersionGated,
+        Some(ROLLOUT_GATE),
+        artifacts,
+    )
 }
 
 /// `sessions/2026/11/17/rollout-….jsonl`, never a full path.
@@ -130,7 +257,9 @@ fn label_for(path: &Path) -> String {
         .take(5)
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let start = parts.iter().position(|part| part == "sessions" || part == "archived_sessions");
+    let start = parts
+        .iter()
+        .position(|part| part == "sessions" || part == "archived_sessions");
     let keep = start.map_or(1, |index| index + 1);
     parts.into_iter().take(keep).rev().collect::<Vec<_>>().join("/")
 }
@@ -147,31 +276,201 @@ fn rollouts_under(roots: &[PathBuf], known: &[PathBuf]) -> Vec<PathBuf> {
     paths
 }
 
+fn has_goals_or_automations(root: &Path) -> bool {
+    if root.join("automations").exists() {
+        return true;
+    }
+    fs::read_dir(root).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with("goals_") && name.ends_with(".sqlite")
+            })
+        })
+    })
+}
+
+fn discover_setup_under(
+    root: &Path,
+    is_home: bool,
+    approved: &[PathBuf],
+    artifacts: &mut Vec<DiscoveredArtifact>,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+) -> Result<(), BridgeError> {
+    let agents_md = root.join("AGENTS.md");
+    if agents_md.is_file() {
+        let label = safe_label(&agents_md, approved).unwrap_or_else(|| "AGENTS.md".into());
+        push_typed_artifact(
+            &agents_md,
+            approved,
+            label,
+            CandidateKind::Instruction,
+            SourceClassification::Documented,
+            Stability::Stable,
+            None,
+            artifacts,
+        )?;
+    }
+    if !is_home {
+        return Ok(());
+    }
+    let config_toml = root.join("config.toml");
+    if config_toml.is_file() {
+        let label = safe_label(&config_toml, approved).unwrap_or_else(|| "config.toml".into());
+        push_typed_artifact(
+            &config_toml,
+            approved,
+            label,
+            CandidateKind::Preference,
+            SourceClassification::Documented,
+            Stability::Stable,
+            Some(CONFIG_GATE),
+            artifacts,
+        )?;
+    }
+    type SetupFolder = (&'static str, CandidateKind, fn(&Path) -> bool);
+    let folders: [SetupFolder; 3] = [
+        ("rules", CandidateKind::Rule, is_rule_file),
+        ("prompts", CandidateKind::Prompt, is_markdown_file),
+        ("skills", CandidateKind::Skill, is_skill_file),
+    ];
+    for (folder, kind, predicate) in folders {
+        let mut files = Vec::new();
+        collect_matching_files(
+            &root.join(folder),
+            approved,
+            predicate,
+            0,
+            &mut files,
+            diagnostics,
+        );
+        for file in files {
+            let label = safe_label(&file, approved).unwrap_or_else(|| folder.to_owned());
+            push_typed_artifact(
+                &file,
+                approved,
+                label,
+                kind.clone(),
+                SourceClassification::Documented,
+                Stability::Stable,
+                None,
+                artifacts,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn discover_memories_under(
+    root: &Path,
+    approved: &[PathBuf],
+    artifacts: &mut Vec<DiscoveredArtifact>,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+) -> Result<(), BridgeError> {
+    let mut markdown = Vec::new();
+    collect_matching_files(
+        &root.join("memories"),
+        approved,
+        is_markdown_file,
+        0,
+        &mut markdown,
+        diagnostics,
+    );
+    for file in markdown {
+        let label = safe_label(&file, approved).unwrap_or_else(|| "memories".into());
+        push_typed_artifact(
+            &file,
+            approved,
+            label,
+            CandidateKind::Memory,
+            SourceClassification::VersionGatedPrivate,
+            Stability::VersionGated,
+            Some(MEMORY_GATE),
+            artifacts,
+        )?;
+    }
+    let sqlite = root.join(memories::MEMORIES_DB_FILE);
+    if sqlite.is_file() {
+        let label = safe_label(&sqlite, approved)
+            .unwrap_or_else(|| memories::MEMORIES_DB_FILE.to_owned());
+        push_typed_artifact(
+            &sqlite,
+            approved,
+            label,
+            CandidateKind::Memory,
+            SourceClassification::VersionGatedPrivate,
+            Stability::VersionGated,
+            Some(MEMORY_GATE),
+            artifacts,
+        )?;
+    }
+    Ok(())
+}
+
 impl CodexImporter {
-    pub fn discover_with_homes(&self, request: &DiscoveryRequest, known: &[PathBuf]) -> Result<DiscoveryResult, BridgeError> {
+    pub fn discover_with_homes(
+        &self,
+        request: &DiscoveryRequest,
+        known: &[PathBuf],
+    ) -> Result<DiscoveryResult, BridgeError> {
         if request.provider != PROVIDER {
-            return Err(BridgeError::Invalid(format!("Codex importer cannot discover provider '{}'", request.provider)));
+            return Err(BridgeError::Invalid(format!(
+                "Codex importer cannot discover provider '{}'",
+                request.provider
+            )));
         }
         let roots = canonical_roots(&request.approved_roots)?;
         if roots.is_empty() {
-            return Err(BridgeError::Invalid("Choose a Codex folder before discovery".into()));
+            return Err(BridgeError::Invalid(
+                "Choose a Codex folder before discovery".into(),
+            ));
         }
         let mut artifacts = Vec::new();
+        let mut diagnostics = Vec::new();
         for path in rollouts_under(&roots, known) {
             push_artifact(&path, &roots, &mut artifacts)?;
         }
-        Ok(discovery(&roots, artifacts, request.source_version.clone()))
+        for root in &roots {
+            let is_home = is_codex_home(root, known);
+            discover_setup_under(root, is_home, &roots, &mut artifacts, &mut diagnostics)?;
+            if is_home {
+                discover_memories_under(root, &roots, &mut artifacts, &mut diagnostics)?;
+                if has_goals_or_automations(root) {
+                    diagnostics.push(ImportDiagnostic {
+                        code: "codex_automations_not_imported".into(),
+                        severity: "info".into(),
+                        classification: SourceClassification::Documented,
+                        message: "Codex automations and goals are not imported".into(),
+                        recovery: None,
+                        source_label: None,
+                    });
+                }
+            }
+        }
+        artifacts.sort_by(|left, right| {
+            left.kind
+                .as_str()
+                .cmp(right.kind.as_str())
+                .then_with(|| left.canonical_source_ref.cmp(&right.canonical_source_ref))
+        });
+        artifacts.dedup_by(|left, right| {
+            left.canonical_source_ref == right.canonical_source_ref && left.kind == right.kind
+        });
+        let mut result = discovery(&roots, artifacts, request.source_version.clone());
+        result.diagnostics = diagnostics;
+        Ok(result)
     }
 }
 
 fn canonical_roots(roots: &[String]) -> Result<Vec<PathBuf>, BridgeError> {
     let mut out = Vec::new();
     for root in roots {
-        let path = Path::new(root)
-            .canonicalize()
-            .map_err(|error| BridgeError::Invalid(format!("Approved Codex folder is unavailable: {error}")))?;
+        let path = Path::new(root).canonicalize().map_err(|error| {
+            BridgeError::Invalid(format!("Approved Codex folder is unavailable: {error}"))
+        })?;
         if !path.is_dir() {
-            return Err(BridgeError::Invalid("Approved Codex folders must be directories".into()));
+            return Err(BridgeError::Invalid(
+                "Approved Codex folders must be directories".into(),
+            ));
         }
         out.push(path);
     }
@@ -180,11 +479,18 @@ fn canonical_roots(roots: &[String]) -> Result<Vec<PathBuf>, BridgeError> {
     Ok(out)
 }
 
-fn discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>, source_version: Option<String>) -> DiscoveryResult {
+fn discovery(
+    roots: &[PathBuf],
+    artifacts: Vec<DiscoveredArtifact>,
+    source_version: Option<String>,
+) -> DiscoveryResult {
     DiscoveryResult {
         discovery_id: format!("disc_{}", uuid::Uuid::new_v4().simple()),
         provider: PROVIDER.into(),
-        approved_roots: roots.iter().map(|root| root.to_string_lossy().into_owned()).collect(),
+        approved_roots: roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect(),
         source_version,
         format_versions: supported_format_versions(),
         artifacts,
@@ -193,48 +499,98 @@ fn discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>, source_versi
     }
 }
 
+fn check_gate(discovery: &DiscoveryResult, gate_name: &str) -> Result<(), BridgeError> {
+    let gate = validate_schema_version(
+        &SchemaGate {
+            format: gate_name.into(),
+            allowed_versions: vec![gate_name.into()],
+        },
+        discovery.format_versions.get(gate_name).map(String::as_str),
+    );
+    if !gate.accepted {
+        return Err(BridgeError::Invalid(gate.diagnostics[0].message.clone()));
+    }
+    Ok(())
+}
+
 impl ExternalHarnessImporter for CodexImporter {
     fn discover(&self, request: &DiscoveryRequest) -> Result<DiscoveryResult, BridgeError> {
         self.discover_with_homes(request, &machine_codex_homes())
     }
 
-    fn preview(&self, discovery: &DiscoveryResult, selection: &DiscoverySelection) -> Result<Vec<ImportCandidate>, BridgeError> {
+    fn preview(
+        &self,
+        discovery: &DiscoveryResult,
+        selection: &DiscoverySelection,
+    ) -> Result<Vec<ImportCandidate>, BridgeError> {
         if discovery.provider != PROVIDER {
-            return Err(BridgeError::Invalid("Discovery result belongs to another provider".into()));
-        }
-        let gate = validate_schema_version(
-            &SchemaGate { format: ROLLOUT_GATE.into(), allowed_versions: vec![ROLLOUT_GATE.into()] },
-            discovery.format_versions.get(ROLLOUT_GATE).map(String::as_str),
-        );
-        if !gate.accepted {
-            return Err(BridgeError::Invalid(gate.diagnostics[0].message.clone()));
+            return Err(BridgeError::Invalid(
+                "Discovery result belongs to another provider".into(),
+            ));
         }
         let approved: Vec<PathBuf> = discovery.approved_roots.iter().map(PathBuf::from).collect();
         let selected: HashSet<&str> = selection.artifact_ids.iter().map(String::as_str).collect();
-        let artifacts: Vec<&DiscoveredArtifact> = discovery
+        let mut conversations = Vec::new();
+        let mut memory_artifacts = Vec::new();
+        let mut setup_artifacts = Vec::new();
+        for artifact in discovery
             .artifacts
             .iter()
-            .filter(|artifact| selected.contains(artifact.artifact_id.as_str()) && artifact.kind == CandidateKind::Conversation)
-            .collect();
-        preview_rollouts(&approved, &artifacts, discovery)
+            .filter(|artifact| selected.contains(artifact.artifact_id.as_str()))
+        {
+            match artifact.kind {
+                CandidateKind::Conversation => conversations.push(artifact),
+                CandidateKind::Memory => memory_artifacts.push(artifact),
+                CandidateKind::Instruction
+                | CandidateKind::Rule
+                | CandidateKind::Prompt
+                | CandidateKind::Skill
+                | CandidateKind::Preference => setup_artifacts.push(artifact),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        if !conversations.is_empty() {
+            check_gate(discovery, ROLLOUT_GATE)?;
+            out.extend(preview_rollouts(&approved, &conversations, discovery)?);
+        }
+        if !memory_artifacts.is_empty() {
+            check_gate(discovery, MEMORY_GATE)?;
+            out.extend(preview_memories(&approved, &memory_artifacts, discovery)?);
+        }
+        if !setup_artifacts.is_empty() {
+            out.extend(preview_setup(&approved, &setup_artifacts, discovery)?);
+        }
+        Ok(out)
     }
 
     fn validate(&self, candidate: &ImportCandidate, schema_gate: &SchemaGate) -> ValidationResult {
         if candidate.source.provider != PROVIDER {
             return ValidationResult {
                 accepted: false,
-                diagnostics: vec![unsupported_diagnostic("provider_mismatch", "Candidate does not belong to Codex", None)],
+                diagnostics: vec![unsupported_diagnostic(
+                    "provider_mismatch",
+                    "Candidate does not belong to Codex",
+                    None,
+                )],
             };
         }
         if matches!(candidate.stability, Stability::VersionGated) {
             return validate_schema_version(schema_gate, candidate.source.schema_version.as_deref());
         }
-        ValidationResult { accepted: candidate.redaction_summary.safely_representable, diagnostics: candidate.diagnostics.clone() }
+        ValidationResult {
+            accepted: candidate.redaction_summary.safely_representable,
+            diagnostics: candidate.diagnostics.clone(),
+        }
     }
 
     fn normalize(&self, candidate: ImportCandidate) -> Result<NormalizedImportCandidate, BridgeError> {
-        if candidate.source.provider != PROVIDER || !candidate.redaction_summary.safely_representable {
-            return Err(BridgeError::Invalid("Codex candidate is not safe to normalize".into()));
+        if candidate.source.provider != PROVIDER
+            || !candidate.redaction_summary.safely_representable
+        {
+            return Err(BridgeError::Invalid(
+                "Codex candidate is not safe to normalize".into(),
+            ));
         }
         let deterministic_bridge_id = deterministic_identity(
             PROVIDER,
@@ -243,18 +599,33 @@ impl ExternalHarnessImporter for CodexImporter {
             &candidate.content_hash,
             &candidate.kind,
         );
-        Ok(NormalizedImportCandidate { candidate, deterministic_bridge_id })
+        Ok(NormalizedImportCandidate {
+            candidate,
+            deterministic_bridge_id,
+        })
     }
 
     fn fixture_manifest(&self) -> FixtureManifest {
         FixtureManifest {
             provider: PROVIDER.into(),
             adapter_version: ADAPTER_VERSION.into(),
-            formats: vec![FixtureFormat {
-                source: "Codex rollout JSONL (sessions/, archived_sessions/)".into(),
-                classification: SourceClassification::VersionGatedPrivate,
-                versions: vec![ROLLOUT_GATE.into()],
-            }],
+            formats: vec![
+                FixtureFormat {
+                    source: "Codex rollout JSONL (sessions/, archived_sessions/)".into(),
+                    classification: SourceClassification::VersionGatedPrivate,
+                    versions: vec![ROLLOUT_GATE.into()],
+                },
+                FixtureFormat {
+                    source: "Codex memories (memories/, memories_1.sqlite)".into(),
+                    classification: SourceClassification::VersionGatedPrivate,
+                    versions: vec![MEMORY_GATE.into()],
+                },
+                FixtureFormat {
+                    source: "Codex setup (AGENTS.md, rules/, prompts/, skills/, config.toml)".into(),
+                    classification: SourceClassification::Documented,
+                    versions: vec!["markdown".into(), CONFIG_GATE.into()],
+                },
+            ],
         }
     }
 }
@@ -285,6 +656,17 @@ fn external_imports(home: &Path) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+fn bundle_source(discovery: &DiscoveryResult, schema_version: Option<&str>) -> BundleSource {
+    BundleSource {
+        tool: PROVIDER.into(),
+        tool_version: discovery.source_version.clone(),
+        schema_version: schema_version.map(str::to_owned),
+        adapter_version: ADAPTER_VERSION.into(),
+        roots: discovery.approved_roots.clone(),
+        detected_at: discovery.discovered_at.clone(),
+    }
+}
+
 /// Read every selected rollout into one bundle and lower it to candidates.
 /// A rollout that cannot be read becomes a diagnostic-only candidate.
 fn preview_rollouts(
@@ -292,57 +674,65 @@ fn preview_rollouts(
     artifacts: &[&DiscoveredArtifact],
     discovery: &DiscoveryResult,
 ) -> Result<Vec<ImportCandidate>, BridgeError> {
-    use crate::import_bundle::{self, BundleSource, TransferBundle};
     let mut out = Vec::new();
     if artifacts.is_empty() {
         return Ok(out);
     }
-    let mut bundle = TransferBundle::new(BundleSource {
-        tool: PROVIDER.into(),
-        tool_version: discovery.source_version.clone(),
-        schema_version: Some(ROLLOUT_GATE.into()),
-        adapter_version: ADAPTER_VERSION.into(),
-        roots: discovery.approved_roots.clone(),
-        detected_at: discovery.discovered_at.clone(),
-    });
+    let mut bundle = TransferBundle::new(bundle_source(discovery, Some(ROLLOUT_GATE)));
     let mut titles: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
     let mut imports: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
     let mut skipped: HashMap<String, Vec<ImportDiagnostic>> = HashMap::new();
     let mut copies = 0u32;
     for artifact in artifacts {
-        let read = canonicalize_approved_path(approved, Path::new(&artifact.canonical_source_ref)).and_then(|path| {
-            let home = home_of(&path).unwrap_or_else(|| path.clone());
-            let titles = titles.entry(home.clone()).or_insert_with(|| rollout::read_titles(&home));
-            let parsed = rollout::read_rollout(&rollout::RolloutSource {
-                path: &path,
-                home: &home,
-                titles,
-                archived: is_archived(&path),
-                label: artifact.source_label.clone(),
-            })
-            .map_err(|error| BridgeError::Invalid(format!("Rollout could not be read: {error}")))?;
-            Ok((home, parsed))
-        });
-        let (home, parsed) = match read {
+        let read = canonicalize_approved_path(approved, Path::new(&artifact.canonical_source_ref))
+            .and_then(|path| {
+                let home = home_of(&path).unwrap_or_else(|| path.clone());
+                let titles = titles
+                    .entry(home.clone())
+                    .or_insert_with(|| rollout::read_titles(&home));
+                let parsed = rollout::read_rollout(&rollout::RolloutSource {
+                    path: &path,
+                    home: &home,
+                    titles,
+                    archived: is_archived(&path),
+                    label: artifact.source_label.clone(),
+                })
+                .map_err(|error| BridgeError::Invalid(format!("Rollout could not be read: {error}")))?;
+                Ok((home, parsed))
+            });
+        let (home, mut parsed) = match read {
             Ok(read) => read,
             Err(error) => {
                 out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
                 continue;
             }
         };
+        let copied_from = parsed.meta.thread_id.as_ref().and_then(|id| {
+            imports
+                .entry(home.clone())
+                .or_insert_with(|| external_imports(&home))
+                .get(id)
+                .cloned()
+        });
         // A copy of another agent's session that nobody typed into here: the
         // conversation comes over from its own tool.
-        let copied_from = parsed
-            .meta
-            .thread_id
-            .as_ref()
-            .and_then(|id| imports.entry(home.clone()).or_insert_with(|| external_imports(&home)).get(id).cloned());
-        if parsed.typed_messages == 0 && copied_from.is_some_and(|source| Path::new(&source).is_file()) {
+        if parsed.typed_messages == 0
+            && copied_from
+                .as_deref()
+                .is_some_and(|source| Path::new(source).is_file())
+        {
             copies += 1;
             continue;
         }
+        if let Some(source) = copied_from {
+            parsed.chat.imported_from_source_ref = Some(source);
+        }
         if parsed.chat.entries.is_empty() {
-            out.push(unsupported_candidate(artifact, discovery, "1 chat: no messages Bridge can show"));
+            out.push(unsupported_candidate(
+                artifact,
+                discovery,
+                "1 chat: no messages Bridge can show",
+            ));
             continue;
         }
         skipped.insert(parsed.chat.source_ref.clone(), skipped_diagnostics(&parsed));
@@ -356,16 +746,108 @@ fn preview_rollouts(
         out.push(candidate);
     }
     if copies > 0 {
-        if let Some(first) = out.iter_mut().find(|candidate| candidate.kind != CandidateKind::Unsupported) {
+        if let Some(first) = out
+            .iter_mut()
+            .find(|candidate| candidate.kind != CandidateKind::Unsupported)
+        {
             first.diagnostics.push(ImportDiagnostic {
                 code: "excluded_copies".into(),
                 severity: "info".into(),
                 classification: SourceClassification::Documented,
-                message: format!("{copies} Codex copies of another tool's chat, which come over from that tool"),
+                message: format!(
+                    "{copies} Codex copies of another tool's chat, which come over from that tool"
+                ),
                 recovery: None,
                 source_label: None,
             });
         }
+    }
+    Ok(out)
+}
+
+fn preview_memories(
+    approved: &[PathBuf],
+    artifacts: &[&DiscoveredArtifact],
+    discovery: &DiscoveryResult,
+) -> Result<Vec<ImportCandidate>, BridgeError> {
+    let mut out = Vec::new();
+    let mut bundle = TransferBundle::new(bundle_source(discovery, Some(MEMORY_GATE)));
+    for artifact in artifacts {
+        let path =
+            match canonicalize_approved_path(approved, Path::new(&artifact.canonical_source_ref)) {
+                Ok(path) => path,
+                Err(error) => {
+                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                    continue;
+                }
+            };
+        let is_sqlite = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == memories::MEMORIES_DB_FILE);
+        if is_sqlite {
+            match memories::read_sqlite_memories(&path) {
+                Ok(read) => bundle.memories.extend(read.memories),
+                Err(error) => {
+                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                }
+            }
+        } else {
+            match memories::read_markdown_memory(&path, &artifact.source_label) {
+                Ok(memory) => bundle.memories.push(memory),
+                Err(error) => {
+                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                }
+            }
+        }
+    }
+    if !bundle.memories.is_empty() {
+        let lowered = import_bundle::lower(&import_bundle::resolve(vec![bundle])?);
+        out.extend(lowered.candidates);
+    }
+    Ok(out)
+}
+
+fn preview_setup(
+    approved: &[PathBuf],
+    artifacts: &[&DiscoveredArtifact],
+    discovery: &DiscoveryResult,
+) -> Result<Vec<ImportCandidate>, BridgeError> {
+    let mut out = Vec::new();
+    let mut bundle = TransferBundle::new(bundle_source(discovery, Some(CONFIG_GATE)));
+    for artifact in artifacts {
+        let path =
+            match canonicalize_approved_path(approved, Path::new(&artifact.canonical_source_ref)) {
+                Ok(path) => path,
+                Err(error) => {
+                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                    continue;
+                }
+            };
+        if artifact.kind == CandidateKind::Preference {
+            check_gate(discovery, CONFIG_GATE)?;
+            match setup::read_config(&path) {
+                Ok(parsed) => {
+                    bundle.setup.extend(parsed.setup);
+                    bundle.preferences.extend(parsed.preferences);
+                }
+                Err(error) => {
+                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                }
+            }
+        } else {
+            match setup::read_text_setup(&path, artifact.kind.clone(), "global", &artifact.source_label)
+            {
+                Ok(item) => bundle.setup.push(item),
+                Err(error) => {
+                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                }
+            }
+        }
+    }
+    if !bundle.setup.is_empty() || !bundle.preferences.is_empty() {
+        let lowered = import_bundle::lower(&import_bundle::resolve(vec![bundle])?);
+        out.extend(lowered.candidates);
     }
     Ok(out)
 }
@@ -385,24 +867,38 @@ fn skipped_diagnostics(parsed: &rollout::ParsedRollout) -> Vec<ImportDiagnostic>
         .collect()
 }
 
-fn unsupported_diagnostic(code: &str, message: &str, source_label: impl Into<Option<String>>) -> ImportDiagnostic {
+fn unsupported_diagnostic(
+    code: &str,
+    message: &str,
+    source_label: impl Into<Option<String>>,
+) -> ImportDiagnostic {
     ImportDiagnostic {
         code: code.into(),
         severity: "warning".into(),
         classification: SourceClassification::UnsupportedPrivate,
         message: message.into(),
-        recovery: Some("Choose a supported Codex rollout".into()),
+        recovery: Some("Choose a supported Codex source".into()),
         source_label: source_label.into(),
     }
 }
 
-fn unsupported_candidate(artifact: &DiscoveredArtifact, discovery: &DiscoveryResult, reason: &str) -> ImportCandidate {
+fn unsupported_candidate(
+    artifact: &DiscoveredArtifact,
+    discovery: &DiscoveryResult,
+    reason: &str,
+) -> ImportCandidate {
+    let schema_version = artifact
+        .required_schema_gate
+        .as_deref()
+        .and_then(|gate| discovery.format_versions.get(gate))
+        .cloned()
+        .or_else(|| discovery.format_versions.get(ROLLOUT_GATE).cloned());
     let source = source_now(
         PROVIDER,
         ADAPTER_VERSION,
         Path::new(&artifact.canonical_source_ref),
         discovery.source_version.clone(),
-        discovery.format_versions.get(ROLLOUT_GATE).cloned(),
+        schema_version,
     );
     ImportCandidate {
         candidate_id: deterministic_identity(
@@ -423,17 +919,30 @@ fn unsupported_candidate(artifact: &DiscoveredArtifact, discovery: &DiscoveryRes
         stability: Stability::Unavailable,
         confidence_bps: 0,
         selected_by_default: false,
-        redaction_summary: RedactionSummary { safely_representable: false, ..RedactionSummary::default() },
-        diagnostics: vec![unsupported_diagnostic("artifact_preview_failed", reason, Some(artifact.source_label.clone()))],
+        redaction_summary: RedactionSummary {
+            safely_representable: false,
+            ..RedactionSummary::default()
+        },
+        diagnostics: vec![unsupported_diagnostic(
+            "artifact_preview_failed",
+            reason,
+            Some(artifact.source_label.clone()),
+        )],
         normalized_payload: Value::Object(Map::new()),
     }
 }
 
-/// What the background import reads from Codex homes: every rollout, in a
-/// fixed order, from listings and first lines only. Threads that ran in the
-/// OS temp folder are background runs: counted, and left out.
+/// What the background import reads from Codex homes: setup first, then every
+/// rollout in a fixed order, from listings and first lines only. Threads that
+/// ran in the OS temp folder are background runs: counted, and left out.
+/// Codex's memories are excluded from the scope-less background job, as with
+/// Claude Code; they import when an explicit memory scope is chosen.
 pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, BridgeError> {
     let mut artifacts = Vec::new();
+    let mut diagnostics = Vec::new();
+    for root in roots {
+        discover_setup_under(root, true, roots, &mut artifacts, &mut diagnostics)?;
+    }
     let mut left_out = 0u64;
     for path in rollouts_under(roots, roots) {
         let background = rollout::read_meta(&path)
@@ -446,7 +955,14 @@ pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, Brid
         push_artifact(&path, roots, &mut artifacts)?;
     }
     artifacts.sort_by_cached_key(job_key);
-    Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out })
+    artifacts.dedup_by(|left, right| {
+        left.canonical_source_ref == right.canonical_source_ref && left.kind == right.kind
+    });
+    Ok(crate::claude_import::JobWork {
+        roots: roots.to_vec(),
+        artifacts,
+        left_out,
+    })
 }
 
 /// The OS temp folder, where Bridge runs probes and background work.
@@ -454,10 +970,11 @@ pub fn is_temp_folder(cwd: &str) -> bool {
     ["/private/var/folders/", "/var/folders/", "/private/tmp/", "/tmp/"]
         .iter()
         .any(|prefix| format!("{cwd}/").starts_with(prefix))
-        || std::env::temp_dir().to_str().is_some_and(|temp| cwd.starts_with(temp.trim_end_matches('/')))
+        || std::env::temp_dir()
+            .to_str()
+            .is_some_and(|temp| cwd.starts_with(temp.trim_end_matches('/')))
 }
 
-/// The order a job reads in, and its resume cursor: by path, which is by date.
 /// The id at the end of a rollout's file name, `rollout-<time>-<uuid>.jsonl`.
 pub fn rollout_thread_id(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
@@ -470,25 +987,38 @@ pub fn rollout_thread_id(path: &Path) -> Option<String> {
 /// The job's work for named threads only (T3 Code knows its threads' Codex
 /// ids): the rollouts whose file name ends with one of them. Only those are
 /// opened. Background runs are left out as in [`job_work`].
-pub fn job_work_for_threads(roots: &[PathBuf], threads: &HashSet<&str>) -> Result<crate::claude_import::JobWork, BridgeError> {
+pub fn job_work_for_threads(
+    roots: &[PathBuf],
+    threads: &HashSet<&str>,
+) -> Result<crate::claude_import::JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     let mut left_out = 0u64;
     for path in rollouts_under(roots, roots) {
         if !rollout_thread_id(&path).is_some_and(|id| threads.contains(id.as_str())) {
             continue;
         }
-        if rollout::read_meta(&path).and_then(|meta| meta.cwd).is_some_and(|cwd| is_temp_folder(&cwd)) {
+        if rollout::read_meta(&path)
+            .and_then(|meta| meta.cwd)
+            .is_some_and(|cwd| is_temp_folder(&cwd))
+        {
             left_out += 1;
             continue;
         }
         push_artifact(&path, roots, &mut artifacts)?;
     }
     artifacts.sort_by_cached_key(job_key);
-    Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out })
+    Ok(crate::claude_import::JobWork {
+        roots: roots.to_vec(),
+        artifacts,
+        left_out,
+    })
 }
 
+/// The order a job reads in, and its resume cursor: setup first (`0:...`),
+/// then rollouts by path (`1:...`, which is by date).
 pub fn job_key(artifact: &DiscoveredArtifact) -> String {
-    format!("1:{}", artifact.canonical_source_ref)
+    let rank = u8::from(artifact.kind == CandidateKind::Conversation);
+    format!("{rank}:{}", artifact.canonical_source_ref)
 }
 
 pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> DiscoveryResult {
@@ -505,13 +1035,53 @@ pub(crate) fn list_rollouts(home: &Path) -> Vec<PathBuf> {
     rollouts_under(&[home.to_path_buf()], &[home.to_path_buf()])
 }
 
+/// Count setup files and memory files under a Codex home from listings only.
+pub(crate) fn count_non_chat_items(root: &Path) -> (u64, u64) {
+    let mut setup_count = ["AGENTS.md", "config.toml"]
+        .iter()
+        .filter(|name| root.join(name).is_file())
+        .count() as u64;
+    setup_count += count_files_matching(&root.join("rules"), is_rule_file, 0);
+    setup_count += count_files_matching(&root.join("prompts"), is_markdown_file, 0);
+    setup_count += count_files_matching(&root.join("skills"), is_skill_file, 0);
+    let mut memories_count = count_files_matching(&root.join("memories"), is_markdown_file, 0);
+    if root.join(memories::MEMORIES_DB_FILE).is_file() {
+        memories_count += 1;
+    }
+    (setup_count, memories_count)
+}
+
+fn count_files_matching(dir: &Path, predicate: fn(&Path) -> bool, depth: usize) -> u64 {
+    if depth > MAX_DISCOVERY_DEPTH {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            count += count_files_matching(&path, predicate, depth + 1);
+        } else if kind.is_file() && predicate(&path) {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Where Codex keeps a thread's rollout under a home, if it still does.
 pub fn find_rollout(home: &Path, thread_id: &str) -> Option<PathBuf> {
     let mut paths = Vec::new();
     collect_rollouts(&home.join("sessions"), 0, &mut paths);
     collect_rollouts(&home.join("archived_sessions"), 0, &mut paths);
     paths.into_iter().find(|path| {
-        path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem.ends_with(thread_id))
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.ends_with(thread_id))
     })
 }
 

@@ -62,6 +62,8 @@ pub struct RolloutMeta {
     pub started_at: Option<String>,
     /// The thread that spawned this one, for a subagent.
     pub parent_thread_id: Option<String>,
+    /// The thread this one forked from (top-level conversation fork, not a subagent).
+    pub forked_from_id: Option<String>,
     pub agent_nickname: Option<String>,
     pub originator: Option<String>,
 }
@@ -81,12 +83,20 @@ fn meta_from(payload: &Value) -> RolloutMeta {
     let spawned_by = payload
         .pointer("/source/subagent/thread_spawn/parent_thread_id")
         .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let parent_thread_id = spawned_by.or_else(|| text("parent_thread_id"));
+    let forked_from_id = if parent_thread_id.is_none() {
+        text("forked_from_id")
+    } else {
+        None
+    };
     RolloutMeta {
         thread_id: text("id"),
         cwd: text("cwd"),
         started_at: text("timestamp"),
-        parent_thread_id: spawned_by.or_else(|| text("parent_thread_id")),
+        parent_thread_id,
+        forked_from_id,
         agent_nickname: text("agent_nickname"),
         originator: text("originator"),
     }
@@ -213,6 +223,9 @@ pub fn read_rollout(source: &RolloutSource<'_>) -> std::io::Result<ParsedRollout
         }),
         parent_chat_key: meta.parent_thread_id.as_ref().map(|parent| format!("codex:{parent}")),
         parent_native_key: meta.parent_thread_id.as_ref().map(|parent| format!("codex:{parent}")),
+        fork_parent_chat_key: meta.forked_from_id.as_ref().map(|parent| format!("codex:{parent}")),
+        fork_parent_native_key: meta.forked_from_id.as_ref().map(|parent| format!("codex:{parent}")),
+        imported_from_source_ref: None,
         agent_role: is_subagent.then_some(AgentRole::Subagent),
         entries_source: EntriesSource::Native,
         source_ref: source.path.to_string_lossy().into_owned(),

@@ -98,8 +98,27 @@ fn codex_titles_archive_and_subagents_carry_over() {
     assert!(parsed.chat.archived);
     assert_eq!(parsed.chat.parent_chat_key.as_deref(), Some("codex:t0"));
     assert_eq!(parsed.chat.parent_native_key.as_deref(), Some("codex:t0"), "found in the store when the parent was read in another batch");
+    assert_eq!(parsed.chat.fork_parent_chat_key, None);
     assert_eq!(parsed.chat.agent_role, Some(AgentRole::Subagent));
     assert_eq!(parsed.typed_messages, 0);
+}
+
+#[test]
+fn top_level_fork_links_as_a_branch_not_a_subagent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_rollout(dir.path(), &[
+        record("session_meta", json!({ "id": "t-fork", "cwd": "/work/app", "timestamp": "2026-11-17T10:05:00Z", "originator": "codex_cli_rs", "source": "cli", "forked_from_id": "t-root" })),
+        completed(json!({ "type": "UserMessage", "id": "u1", "content": [{ "type": "text", "text": "try another approach" }] })),
+    ]);
+
+    let parsed = read(&path, &HashMap::new(), false);
+
+    assert_eq!(parsed.meta.forked_from_id.as_deref(), Some("t-root"));
+    assert_eq!(parsed.meta.parent_thread_id, None);
+    assert_eq!(parsed.chat.fork_parent_chat_key.as_deref(), Some("codex:t-root"));
+    assert_eq!(parsed.chat.fork_parent_native_key.as_deref(), Some("codex:t-root"));
+    assert_eq!(parsed.chat.parent_chat_key, None);
+    assert_eq!(parsed.chat.agent_role, None);
 }
 
 #[test]

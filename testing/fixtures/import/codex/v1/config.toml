@@ -1,0 +1,28 @@
+model = "gpt-5.4"
+model_reasoning_effort = "high"
+
+[profiles.fast]
+model = "gpt-5.3-mini"
+model_reasoning_effort = "low"
+approval_policy = "on-request"
+api_key = "SENTINEL_PROFILE_API_KEY_VALUE"
+
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+enabled = true
+
+[mcp_servers.github.env]
+GITHUB_TOKEN = "SENTINEL_GITHUB_ENV_VALUE"
+GITHUB_ORG = "SENTINEL_GITHUB_ORG_VALUE"
+
+[mcp_servers.remote_api]
+url = "https://alice:SENTINEL_URL_PASS@api.example.test/mcp?token=SENTINEL_URL_QUERY_TOKEN"
+bearer_token_env_var = "REMOTE_API_BEARER"
+
+[mcp_servers.remote_api.http_headers]
+Authorization = "Bearer SENTINEL_HTTP_HEADER_VALUE"
+X-Custom-Header = "SENTINEL_CUSTOM_HEADER_VALUE"
+
+[mcp_servers.remote_api.env_http_headers]
+X-Env-Auth = "SENTINEL_ENV_HEADER_REF"
