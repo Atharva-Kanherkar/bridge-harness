@@ -97,7 +97,7 @@ interface ErrorContext {
 /// `TranscriptRow` wrapper: a CSS animation replays on every remount and cannot
 /// be told "only the row that just arrived", which is exactly what a transcript
 /// needs.
-const BUBBLE = "ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-2xl border border-border bg-accent/70 px-4 py-2.5 text-message text-foreground";
+const BUBBLE = "ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-bubble border border-border bg-bubble px-4 py-2.5 text-message text-foreground";
 /// Transcript-level notice: a quiet card that reads as a margin note.
 const NOTICE = "mb-4 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground";
 /// A decision the user has to make — approvals, adoptions, stale bases.
