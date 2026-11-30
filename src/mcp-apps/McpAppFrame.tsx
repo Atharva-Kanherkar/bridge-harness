@@ -34,10 +34,12 @@ export interface FrameActions {
   open?: (url: string) => void;
 }
 
-/** Bridge's tokens under the MCP Apps standard variable names. */
-function styleVariables(): Record<string, string> {
+/** Bridge's tokens under the MCP Apps standard variable names, read where the
+ *  frame sits: a scope such as Mission Control's classic look re-declares
+ *  them below <html>. */
+export function styleVariables(anchor?: Element | null): Record<string, string> {
   if (typeof document === "undefined") return {};
-  const css = getComputedStyle(document.documentElement);
+  const css = getComputedStyle(anchor ?? document.documentElement);
   const read = (name: string) => css.getPropertyValue(name).trim();
   const entries: [string, string][] = [
     ["--color-background-primary", read("--card")],
@@ -52,7 +54,7 @@ function styleVariables(): Record<string, string> {
   return Object.fromEntries(entries.filter(([, value]) => value));
 }
 
-function hostContext(theme: "light" | "dark", displayMode: DisplayMode): McpUiHostContext {
+function hostContext(theme: "light" | "dark", displayMode: DisplayMode, anchor?: Element | null): McpUiHostContext {
   return {
     theme,
     displayMode,
@@ -61,7 +63,7 @@ function hostContext(theme: "light" | "dark", displayMode: DisplayMode): McpUiHo
     locale: typeof navigator === "undefined" ? "en-US" : navigator.language,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     // Only the variables Bridge has a token for; the rest stay unset.
-    styles: { variables: styleVariables() as NonNullable<McpUiHostContext["styles"]>["variables"] },
+    styles: { variables: styleVariables(anchor) as NonNullable<McpUiHostContext["styles"]>["variables"] },
   };
 }
 
@@ -158,7 +160,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
         null,
         { name: "bridge", version: "1" },
         personal ? { serverTools: {} } : { openLinks: {}, message: { text: {} } },
-        { hostContext: hostContext(latest.current.theme, latest.current.displayMode) },
+        { hostContext: hostContext(latest.current.theme, latest.current.displayMode, node) },
       );
       partial = app as unknown as Bridge;
       app.oninitialized = () => {
@@ -199,7 +201,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
       setLoadFailures(0);
       bridge.current = app as unknown as Bridge;
       // Only now that the bridge listens does the view get its document.
-      const initial = { theme: latest.current.theme, variables: styleVariables() };
+      const initial = { theme: latest.current.theme, variables: styleVariables(node) };
       node.srcdoc = personal ? personalViewDocument(viewHtml, initial) : viewDocument(viewHtml, initial);
     })().catch(fail);
     return () => {
@@ -212,7 +214,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", actions, cla
   }, [personal, personalHtml, personalUri, latest, attempt]);
 
   useEffect(() => {
-    bridge.current?.setHostContext(hostContext(theme, displayMode));
+    bridge.current?.setHostContext(hostContext(theme, displayMode, frame.current));
   }, [theme, displayMode]);
 
   if (failure !== null) {

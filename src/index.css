@@ -558,6 +558,34 @@ html[data-skin="omarchy"],
     --sidebar-ring: #8b91f0;
 }
 
+/* Custom CSS reads the `--color-*` aliases, and an alias resolves where it
+   is declared: on <html>. Re-declared here, they resolve against the classic
+   values above instead of carrying the new ones in. */
+[data-look="classic"] {
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar: var(--sidebar);
+    --color-code-ink: var(--code-ink);
+    --color-composer: var(--composer);
+    --color-composer-border: var(--composer-border);
+    --color-bubble: var(--bubble);
+    --color-pr-merged: var(--pr-merged);
+    --color-pr-closed: var(--pr-closed);
+    --color-ring: var(--ring);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-input: var(--input);
+    --color-card: var(--card);
+    --color-border: var(--border);
+    --color-background: var(--background);
+    --color-info: var(--info);
+}
+
 /* The opt-in dark material restores the original near-black surfaces, in
    the classic scope too: it comes after that block so it wins there. */
 .dark[data-skin="vibrancy"],

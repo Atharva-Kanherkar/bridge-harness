@@ -304,6 +304,19 @@ describe("theme tokens", () => {
     expect(tokenValue(":root {", "radius")).toBe("0.5rem");
   });
 
+  it("re-resolves the colour aliases of every retuned token inside the classic scope", () => {
+    // Custom CSS reads `var(--color-x)`, which resolves on <html> unless the
+    // scope declares the alias again.
+    const aliases = Object.entries(declarations("@theme inline {"))
+      .filter(([, value]) => /^var\(--[a-z0-9-]+\)$/.test(value))
+      .filter(([, value]) => value.slice(4, -1) in PRE_PASS_DARK);
+    // The alias block is the classic block that opens with an alias.
+    const start = css.indexOf('[data-look="classic"] {\n    --color-');
+    const classicAliases = Object.fromEntries([...css.slice(start, css.indexOf("\n}", start)).matchAll(/(--color-[a-z0-9-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
+    expect(aliases.length).toBeGreaterThan(0);
+    for (const [alias, value] of aliases) expect(classicAliases[alias], alias).toBe(value);
+  });
+
   it("keeps the vibrancy skin's surfaces inside the classic scope", () => {
     // Same specificity as the classic block, so it must come after it.
     const classic = css.indexOf('.dark:not([data-skin="omarchy"]) [data-look="classic"] {');

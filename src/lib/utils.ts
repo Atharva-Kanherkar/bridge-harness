@@ -5,7 +5,11 @@ import { extendTailwindMerge } from "tailwind-merge";
  * font sizes, not colours, and never drops one next to `text-foreground`. */
 export const TYPE_SCALE = ["micro", "caption", "meta", "ui", "body", "message", "heading", "title"] as const;
 
-const twMerge = extendTailwindMerge({ extend: { theme: { text: [...TYPE_SCALE] } } });
+/** The role radii (src/index.css). Registered so `cn` knows `rounded-chip`
+ * replaces `rounded-control`, as it knew `rounded-md` replaced `rounded-lg`. */
+export const RADIUS_ROLES = ["control", "chip", "badge", "composer", "bubble", "code-block"] as const;
+
+const twMerge = extendTailwindMerge({ extend: { theme: { text: [...TYPE_SCALE], radius: [...RADIUS_ROLES] } } });
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
