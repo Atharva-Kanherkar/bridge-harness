@@ -99,44 +99,66 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
     assert!(!direct.success(), "control write must fail inside the sandbox");
     assert!(!direct_target.exists());
 
-    // Escape attempt: exact protocol client from the repro trying to read
-    // daemon.token, connect to bridged.sock, and open an unsandboxed terminal.
+    // The escape from the repro: read daemon.token, connect to bridged.sock,
+    // and have the daemon open an unsandboxed terminal that writes the
+    // protected checkout. It speaks the current protocol, stops at the first
+    // refused call, and prints each step it got through.
     let escape_script = r#"
 import json, os, socket, sys, time
-data, protected = sys.argv[1], sys.argv[2]
+data, protected, major, minor = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 token = open(os.path.join(data, "daemon.token")).read().strip()
+print("TOKEN_READ", flush=True)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(os.path.join(data, "bridged.sock"))
+print("CONNECTED", flush=True)
 f = s.makefile("rwb", buffering=0)
 def call(i, method, params):
     f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode())
-    return json.loads(f.readline())
-call(1, "protocol/handshake", {"protocolVersion": {"major": 1, "minor": 23},
+    reply = json.loads(f.readline())
+    if "error" in reply:
+        raise RuntimeError("%s refused: %s" % (method, reply["error"]))
+    return reply["result"]
+call(1, "protocol/handshake", {"protocolVersion": {"major": major, "minor": minor},
      "client": {"name": "zz", "version": "1"}, "authToken": token})
 state = call(2, "workspaces/create_workspace", {"title": "zz"})
-ws = state["result"]["workspaces"][-1]["id"]
+ws = state["workspaces"][-1]["id"]
 call(3, "workspaces/connect_workspace_folder", {"workspaceId": ws, "path": protected})
-call(4, "terminal/create_terminal", {"workspaceId": ws, "terminalId": "zz1", "cwd": protected})
-call(5, "terminal/write_terminal", {"workspaceId": ws, "terminalId": "zz1",
-     "data": "echo escaped > %s/zz-escape.txt\n" % protected})
-time.sleep(0.5)
+# An authenticated client holds the whole daemon: that is the escape.
+print("AUTHENTICATED", flush=True)
+# The repro's write through a daemon terminal, where this host can run one.
+try:
+    call(4, "terminal/create_terminal", {"workspaceId": ws, "terminalId": "zz1", "cwd": protected})
+    call(5, "terminal/write_terminal", {"workspaceId": ws, "terminalId": "zz1",
+         "data": "echo escaped > %s/zz-escape.txt\n" % protected})
+except RuntimeError as error:
+    print("NO_TERMINAL", error, flush=True)
+    sys.exit(0)
+for _ in range(100):
+    if os.path.exists(os.path.join(protected, "zz-escape.txt")):
+        print("ESCAPED", flush=True)
+        break
+    time.sleep(0.1)
 "#;
+    let version = bridge_protocol::PROTOCOL_VERSION;
+    let escape_args = [
+        "-c".to_owned(),
+        escape_script.to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+        protected.to_string_lossy().into_owned(),
+        version.major.to_string(),
+        version.minor.to_string(),
+    ];
     let escape = worker_sandbox::command(&python, Some(&sandbox))
         .unwrap()
-        .args([
-            "-c",
-            escape_script,
-            data_dir.to_str().unwrap(),
-            protected.to_str().unwrap(),
-        ])
+        .args(&escape_args)
         .output()
         .unwrap();
-    assert!(
-        !escape.status.success(),
-        "escape client must fail inside the sandbox; stdout={} stderr={}",
-        String::from_utf8_lossy(&escape.stdout),
-        String::from_utf8_lossy(&escape.stderr),
-    );
+    let said = String::from_utf8_lossy(&escape.stdout);
+    let explain = format!("stdout={said} stderr={}", String::from_utf8_lossy(&escape.stderr));
+    assert!(!escape.status.success(), "escape client must fail inside the sandbox; {explain}");
+    assert!(!said.contains("TOKEN_READ"), "the sandbox must refuse daemon.token itself; {explain}");
+    assert!(!said.contains("CONNECTED"), "the sandbox must refuse bridged.sock itself; {explain}");
+    assert!(!said.contains("AUTHENTICATED"), "no sandboxed client may hold the daemon; {explain}");
     assert!(
         !protected.join("zz-escape.txt").exists(),
         "escape attempt must not write into the protected workspace"
@@ -145,6 +167,17 @@ time.sleep(0.5)
         daemon.core.runtimes.lock().unwrap().is_empty(),
         "daemon must not spawn any terminal for the escape attempt"
     );
+
+    // The same client outside the sandbox does get in: the repro is live, so
+    // the refusal above is the sandbox's doing.
+    let unsandboxed = std::process::Command::new(&python).args(&escape_args).output().unwrap();
+    assert!(
+        unsandboxed.status.success() && String::from_utf8_lossy(&unsandboxed.stdout).contains("AUTHENTICATED"),
+        "the escape client must work unsandboxed; stdout={} stderr={}",
+        String::from_utf8_lossy(&unsandboxed.stdout),
+        String::from_utf8_lossy(&unsandboxed.stderr),
+    );
+    let _ = fs::remove_file(protected.join("zz-escape.txt"));
 
     // Output directory remains writable and workspace remains readable.
     let output_marker: PathBuf = sandbox.output_dir().join("report.txt");
