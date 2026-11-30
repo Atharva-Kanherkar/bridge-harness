@@ -115,12 +115,41 @@ const RESULT_TONE: Record<string, { dot: string; text: string }> = {
   failed: { dot: "bg-destructive", text: "text-destructive" },
 };
 
+const NEXT_ACTION_WORDS: Record<string, string> = {
+  finish: "Finish",
+  retry: "Retry",
+  follow_up: "Follow up",
+  request_approval: "Ask for approval",
+};
+
+/// The worker's own suggestion, in words: the action and the role it proposes
+/// for it, then the task. Nothing to say renders nothing.
+function suggestedNextStep(result: ReportedResult): { headline: string; task?: string } | undefined {
+  const action = result.suggestedNextAction ? NEXT_ACTION_WORDS[result.suggestedNextAction] ?? result.suggestedNextAction.replaceAll("_", " ") : undefined;
+  const role = result.suggestedRole ? `${result.suggestedRole.replaceAll("_", " ")} worker` : undefined;
+  // A bare "Finish" says nothing the status does not: only a suggestion that
+  // points somewhere else is worth a row.
+  if (!role && !result.suggestedTask && result.suggestedNextAction === "finish") return undefined;
+  const headline = [action, role].filter(Boolean).join(" · ");
+  return headline || result.suggestedTask ? { headline, task: result.suggestedTask } : undefined;
+}
+
+/// A list of short statements from the worker. No items, no heading.
+function ResultList({ title, items }: { title: string; items: string[] }) {
+  if (items.length === 0) return null;
+  return <div className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
+    <b className="block font-medium text-foreground">{title}</b>
+    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/85">{items.map((item, index) => <li key={`${index}:${item}`}>{item}</li>)}</ul>
+  </div>;
+}
+
 /// The worker's typed result, as the last thing in its chat: status, summary,
 /// and the files and checks it reports. Lists stay folded so a long run does
 /// not bury the summary.
 function ResultCard({ result }: { result: ReportedResult }) {
   const tone = RESULT_TONE[result.status ?? ""] ?? { dot: "bg-warning", text: "text-warning" };
   const failing = result.tests.filter(test => test.status === "failed").length;
+  const nextStep = suggestedNextStep(result);
   return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card">
     <header className="flex items-center gap-2 px-3.5 pb-2 pt-2.5">
       <span className={cn("size-[7px] flex-none rounded-full", tone.dot)} aria-hidden="true" />
@@ -128,6 +157,14 @@ function ResultCard({ result }: { result: ReportedResult }) {
       {result.status && <span className={cn("text-caption font-semibold", tone.text)}>{result.status.replaceAll("_", " ")}</span>}
     </header>
     {result.summary && <div className="border-t border-border px-3.5 py-2.5 text-meta leading-relaxed text-foreground/85"><Markdown text={result.summary} /></div>}
+    <ResultList title="Risks" items={result.risks} />
+    <ResultList title="Remaining work" items={result.remainingWork} />
+    <ResultList title="Decisions" items={result.decisions} />
+    {nextStep && <div className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
+      <b className="block font-medium text-foreground">Suggested next step</b>
+      {nextStep.headline && <p className="mt-1 leading-relaxed text-foreground/85">{nextStep.headline}</p>}
+      {nextStep.task && <p className="mt-0.5 leading-relaxed text-foreground/85">{nextStep.task}</p>}
+    </div>}
     {result.filesChanged.length > 0 && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
       <summary className="cursor-pointer">{result.filesChanged.length} file{result.filesChanged.length === 1 ? "" : "s"} changed</summary>
       <ul className="mt-1.5 space-y-0.5">{result.filesChanged.map(path => <li key={path} className="truncate font-mono text-foreground/80">{path}</li>)}</ul>

@@ -11,7 +11,19 @@ export type ReportedResult = {
   summary?: string;
   filesChanged: string[];
   tests: { command: string; status: string }[];
+  /** What the worker chose, what could go wrong, and what it left undone. */
+  decisions: string[];
+  risks: string[];
+  remainingWork: string[];
+  /** The worker's own suggestion for what happens next, as the wire names it. */
+  suggestedNextAction?: string;
+  suggestedRole?: string;
+  suggestedTask?: string;
 };
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
@@ -33,9 +45,15 @@ export function reportedResult(resultStatus: string | undefined, lastResult: Wor
   if (!last) return undefined;
   return {
     status: typeof last.status === "string" ? last.status : undefined,
-    summary: typeof last.summary === "string" && last.summary.trim() ? last.summary.trim() : undefined,
+    summary: text(last.summary),
     filesChanged: stringList(last.filesChanged),
     tests: testList(last.tests),
+    decisions: stringList(last.decisions),
+    risks: stringList(last.risks),
+    remainingWork: stringList(last.remainingWork),
+    suggestedNextAction: text(last.suggestedNextAction),
+    suggestedRole: text(last.suggestedRole),
+    suggestedTask: text(last.suggestedTask),
   };
 }
 
