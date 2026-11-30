@@ -3831,8 +3831,19 @@ fn handle_agent_value_timed(
                         // branches on depth or lifecycle: a rate-limited turn
                         // produces no assistant message and no typed result,
                         // so every downstream detector that reads those sees
-                        // nothing at all.
-                        let limit = record_provider_limit(&db, session_id, event.text.as_deref());
+                        // nothing at all. Never run limit cooldown or recovery
+                        // on a provider safety block: Bridge must never retry
+                        // or reroute one on its own.
+                        let is_safety_block = event
+                            .data
+                            .pointer("/failure/category")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("safety_block");
+                        let limit = if is_safety_block {
+                            None
+                        } else {
+                            record_provider_limit(&db, session_id, event.text.as_deref())
+                        };
                         // A root chat the person asked Bridge to carry past
                         // a limit: schedule the resume or the switch. Only a
                         // row is written here; the recovery loop acts later,
@@ -21701,6 +21712,30 @@ mod retry_settlement_tests {
             cooldown_until < Utc::now() + chrono::Duration::minutes(90),
             "{cooldown_until}"
         );
+    }
+
+    #[test]
+    fn a_safety_block_never_cools_the_harness_down_or_schedules_recovery() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        let frame = serde_json::json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "t", "status": "failed", "error": {
+                "codexErrorInfo": "cyberPolicy",
+                "message": "This content was flagged for possible cybersecurity risk (quota / rate limit mention)."
+            }}}
+        });
+        let turn = Arc::new(Mutex::new(Some("t".into())));
+        handle_agent_value(&core, "parent", &turn, &frame);
+
+        let db = core.db.lock().unwrap();
+        let cooldowns: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM harness_quota_cooldowns WHERE workspace_id='w'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cooldowns, 0, "a provider safety block must never cool down or auto-reroute");
     }
 
     /// An expired warm worker on an exhausted provider cannot write a
