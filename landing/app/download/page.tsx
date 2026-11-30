@@ -2,21 +2,22 @@ import type { Metadata } from "next";
 import { pageMetadata } from "../content/seo";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
-import { changelogPath, latestReleaseUrl, linuxDownloadPath, macAdhocBuild, macDownloadPath, releasesUrl, signingIdentity } from "../content/site";
+import { platformStatement } from "../content/platform";
+import { changelogPath, latestReleaseUrl, macAdhocBuild, macDownloadPath, releasesUrl } from "../content/site";
 
 export const metadata: Metadata = pageMetadata("/download");
 
 const requirements = [
   ["macOS", "12 or later, Apple Silicon"],
-  ["Linux", "x86_64; see release notes for supported distributions and limitations"],
-  ["macOS signing", "Developer ID, notarized and stapled"],
+  ["Linux", "No download is published yet"],
+  ["Windows", "No build"],
   ["Node.js", "18 or newer on PATH, for Claude models"],
   ["Provider CLIs", "Codex, Claude Code, and OpenCode are optional"],
 ];
 
 const steps = [
   "Open the disk image and drag Bridge into Applications.",
-  "Launch it. A notarized build opens without Gatekeeper blocking it.",
+  "Launch it. If macOS blocks the first launch, follow the steps below.",
   "Connect a local Git repository, then start a task.",
 ];
 
@@ -33,20 +34,25 @@ export default function Download() {
         <div className="mt-8 grid gap-4 sm:grid-cols-2">
           {[
             { name: "macOS", detail: "Apple Silicon · DMG", href: macDownloadPath },
-            { name: "Linux", detail: "x86_64 · AppImage", href: linuxDownloadPath },
+            { name: "Linux", detail: "Not published yet", href: undefined },
           ].map((platform) => (
             <div key={platform.name} className="rounded-xl border border-border-card p-5">
               <h2 className="font-display text-xl font-semibold">{platform.name}</h2>
               <p className="mt-2 text-sm text-muted-foreground">{platform.detail}</p>
-              <a href={platform.href} className="mt-5 block rounded-md bg-foreground px-5 py-3 text-center text-sm font-medium text-background hover:bg-foreground/90">
-                Download for {platform.name}
-              </a>
+              {platform.href ? (
+                <a href={platform.href} className="mt-5 block rounded-md bg-foreground px-5 py-3 text-center text-sm font-medium text-background hover:bg-foreground/90">
+                  Download for {platform.name}
+                </a>
+              ) : (
+                <p className="mt-5 rounded-md border border-border-card px-5 py-3 text-center text-sm text-muted-foreground">
+                  No download yet
+                </p>
+              )}
             </div>
           ))}
         </div>
         <p className="mt-4 text-[13px] leading-6 text-muted-foreground">
-          If a platform package is not published yet, its button opens the release page.
-          Linux packages, including Debian and Arch formats when available, and checksums are listed with each release.
+          {platformStatement}
         </p>
         <div className="mt-4 flex flex-wrap gap-6 text-[13px]">
           <a href={latestReleaseUrl} className="underline underline-offset-4 hover:no-underline">Latest stable release</a>
@@ -90,26 +96,15 @@ export default function Download() {
           </div>
         )}
 
-        <h2 className="mt-12 font-display text-2xl font-semibold tracking-[-0.03em]">Install on Linux</h2>
-        <p className="mt-4 text-[14px] leading-6 text-muted-foreground">
-          Make the downloaded AppImage executable in your file manager, then open it.
-          For Debian or Arch packages, use your distribution&rsquo;s package manager.
-          Check the release notes for required dependencies and platform limitations before installing.
-        </p>
-
         <h2 className="mt-12 font-display text-2xl font-semibold tracking-[-0.03em]">Verify the download</h2>
         <p className="mt-4 text-[14px] leading-6 text-muted-foreground">
-          Download the matching checksum file from the release page. On macOS, from the folder holding both files:
+          Download the matching checksum file from the release page. From the folder holding both files:
         </p>
         <pre className="mt-4 overflow-x-auto rounded-lg border border-border-card bg-code p-4 font-mono text-[12.5px] text-code-foreground">
           shasum -a 256 -c Bridge_*.dmg.sha256
         </pre>
-        <p className="mt-4 text-[14px] leading-6 text-muted-foreground">
-          On Linux, run <code className="font-mono text-[12.5px]">sha256sum -c</code> with the checksum filename supplied in the release.
-        </p>
         <p className="mt-4 text-[13px] leading-6 text-muted-foreground">
-          The macOS build is signed as {signingIdentity}. If you built from source yourself the binary is ad-hoc signed instead, and
-          macOS will ask you to confirm before opening it.
+          If you built from source yourself the binary is ad-hoc signed, and macOS will ask you to confirm before opening it.
         </p>
 
         <p className="mt-12 text-[13px] text-muted-foreground">

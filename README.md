@@ -2,7 +2,8 @@
 
 <p align="center">
   <strong>The last coding agent you'll ever need.</strong><br/>
-  Claude Code, Codex, Cursor, OpenCode, and Grok, running as one team in one window, on your own subscriptions.
+  Claude Code, Codex, Cursor, OpenCode, and Grok, running as one team in one window, on your own subscriptions.<br/>
+  Your rules gate every write, every worker returns a structured result, and every result is checked before it ships.
 </p>
 
 <p align="center">
@@ -132,7 +133,7 @@ Approvals, history, and usage tracking are on from the start.
 
 - **Release builds:** [GitHub Releases](https://github.com/Atharva-Kanherkar/bridge-harness/releases) — look for `Bridge_*.dmg`, signed with a Developer ID, notarized, and stapled
 - **Requirements:** macOS 12 or later (Apple Silicon), Git, and Node.js 18+ (only needed for Claude sessions)
-- **Linux:** Debian, AppImage, and Arch packages build in CI as release candidates. They are not published downloads yet — see [docs/linux-release.md](docs/linux-release.md). On [Omarchy](https://omarchy.org), Bridge follows your theme and adds a bar widget, notifications with actions, and a quick prompt. See [docs/omarchy.md](docs/omarchy.md).
+- **Platforms:** Bridge runs on macOS 12 or later, on Apple Silicon. The release workflow builds Debian, AppImage and Arch packages for x86_64 Linux as release candidates, but no Linux download is published. There is no Windows build. See [docs/linux-release.md](docs/linux-release.md). On [Omarchy](https://omarchy.org), Bridge follows your theme and adds a bar widget, notifications with actions, and a quick prompt. See [docs/omarchy.md](docs/omarchy.md).
 - **Updates:** signed macOS builds check GitHub Releases on launch and offer to download, install, and restart when a newer signed update is available. You can always install a DMG manually; see the [CHANGELOG](CHANGELOG.md) for what's new.
 
 > [!NOTE]
