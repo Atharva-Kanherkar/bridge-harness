@@ -105,15 +105,13 @@ production already run it.
   overwritten by a pull: the local change shadows it and goes out on top
   (the engine's rule, tested with a real rule).
 
-### Fixes the collections need
+### A fix the collections need
 
-1. An edit through `memory_ledger::supersede` (used by taste import) and
-   `memory_retention::restore` keep the successor on the predecessor's layer
-   with its `path_globs`. Today both write `layer = memory`, so an edited
-   taste rule silently becomes a memory.
-2. Score recompute only moves `last_confirmed_at` forward, and a learned rule
-   expires 90 days after its last confirmation (stored), not after its
-   creation, so a rule another Mac confirmed recently is not expired here.
+- Score recompute only moves `last_confirmed_at` forward, and a learned rule
+  expires 90 days after its last confirmation (stored), not after its
+  creation, so a rule another Mac confirmed recently is not expired here.
+  (An edited or restored taste rule already stays a taste rule:
+  `inherit_from` carries the layer and globs; a test pins that for sync.)
 
 ### Engine changes
 
@@ -164,10 +162,8 @@ collections):
 - `the_first_sync_of_a_second_mac_keeps_the_cloud_and_adds_its_own`
 - `applied_records_tell_clients`
 
-`memory_ledger`, `memory_retention`, `taste::score`:
+`taste::score`:
 
-- `editing_a_taste_rule_keeps_it_a_taste_rule`
-- `restoring_a_retired_taste_rule_keeps_it_a_taste_rule`
 - `recompute_never_moves_last_confirmed_back`
 - `a_rule_confirmed_recently_elsewhere_is_not_expired`
 - existing ledger, retention, taste and C2 sync tests stay green.
