@@ -204,7 +204,9 @@ describe("SessionToolbar", () => {
     expect(onOpenNav).toHaveBeenCalledTimes(1);
   });
 
-  it("folds dock panes into the overflow menu and leaves GitHub on the strip", () => {
+  // Issue #1252: the panes moved to the Overview card, so the strip keeps no
+  // pane buttons of its own.
+  it("folds dock panes into the overflow menu and leaves no pane buttons on the strip", () => {
     const onOpenPane = vi.fn();
     const dockPanes: DockPaneDescriptor[] = [
       { id: "changes", label: "Changes", icon: FileCode2, available: true, badge: 4 },
@@ -222,7 +224,8 @@ describe("SessionToolbar", () => {
     const search = container.querySelector<HTMLButtonElement>('button[aria-label="Search this chat"]')!;
     expect(container.querySelector('button[aria-label="Changes"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Code"]')).toBeNull();
-    expect(search.nextElementSibling?.getAttribute("aria-label")).toBe("GitHub");
+    expect(container.querySelector('button[aria-label="GitHub"]')).toBeNull();
+    expect(search.nextElementSibling?.getAttribute("aria-label")).toBe("Session actions");
     expect(container.querySelector('[data-testid="dock-alert-overflow"]')).not.toBeNull();
     click(overflow());
     expect(menu()!.textContent).toContain("Changes");
@@ -231,6 +234,19 @@ describe("SessionToolbar", () => {
     expect(menu()!.querySelector('[data-testid="dock-alert-rail-terminal"]')).not.toBeNull();
     click([...menu()!.querySelectorAll("button")].find(button => button.textContent?.includes("Code"))!);
     expect(onOpenPane).toHaveBeenCalledWith("code");
+  });
+
+  it("marks the dock toggle while a pane needs you and neither card nor dock shows it", () => {
+    const dockPanes: DockPaneDescriptor[] = [
+      { id: "github", label: "GitHub", icon: GitPullRequest, available: true, alert: true },
+    ];
+    mount({ dockPanes, dockOpen: false });
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Toggle dock"]')!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector('[data-testid="dock-alert-toggle"]')).not.toBeNull();
+    // The open card already shows the alert on the pane's own row.
+    mount({ dockPanes, dockOpen: false, overviewOpen: true });
+    expect(container.querySelector('[data-testid="dock-alert-toggle"]')).toBeNull();
   });
 
   // Contract: testing/feat-dock-clone.md §3.

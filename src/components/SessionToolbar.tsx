@@ -56,6 +56,8 @@ export type SessionToolbarProps = {
   navOpen?: boolean;
   onOpenNav?: () => void;
   dockOpen: boolean;
+  /** The Overview card is on screen. */
+  overviewOpen?: boolean;
   onToggleDock: () => void;
   /** The dock's own pane list, so the strip and its menu stay one switcher
    * instead of a second source of truth about what a session can open. */
@@ -98,6 +100,7 @@ export function SessionToolbar({
   navOpen = false,
   onOpenNav,
   dockOpen,
+  overviewOpen = false,
   onToggleDock,
   dockPanes,
   activePane,
@@ -114,7 +117,7 @@ export function SessionToolbar({
 }: SessionToolbarProps) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_HEIGHT_ESTIMATE });
   const overflowPanes = dockPanes?.filter(pane => OVERFLOW_PANE_IDS.includes(pane.id)) ?? [];
-  const toolbarPanes = dockPanes?.filter(pane => !OVERFLOW_PANE_IDS.includes(pane.id)) ?? [];
+  const paneAlert = dockPanes?.some(pane => !OVERFLOW_PANE_IDS.includes(pane.id) && pane.available && pane.alert) ?? false;
   const overflowAlert = overflowPanes.some(pane => pane.available && pane.alert);
   const overflowBadge = overflowPanes.some(pane => pane.available && !!pane.badge && !pane.alert);
 
@@ -193,6 +196,9 @@ export function SessionToolbar({
       <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
 
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
+        {/* The panes live on the Overview card now; this swaps the card for
+            the dock and back. A pane that needs you marks it while neither
+            the card nor the dock is showing. */}
         <Tip label="Dock" shortcut={formatShortcut({ meta: true, alt: true }, "0")} side="bottom"><Button
           variant="quiet"
           size="icon-xs"
@@ -201,6 +207,9 @@ export function SessionToolbar({
           aria-label="Toggle dock"
         >
           <PanelRight size={15} strokeWidth={1.8} aria-hidden="true" />
+          {paneAlert && !dockOpen && !overviewOpen && (
+            <span data-testid="dock-alert-toggle" className="mission-live-accent pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-warning" />
+          )}
         </Button></Tip>
 
         {onToggleRecall && (
@@ -216,29 +225,6 @@ export function SessionToolbar({
             <Search size={15} strokeWidth={1.8} aria-hidden="true" />
           </Button>
         )}
-
-        {toolbarPanes.map((pane, index) => {
-          const Icon = pane.icon;
-          const chordIndex = (dockPanes?.findIndex(item => item.id === pane.id) ?? index) + 1;
-          const active = pane.id === activePane;
-          return (
-            <Tip key={pane.id} label={`${pane.label}${pane.available ? "" : ` — ${pane.unavailableReason ?? "unavailable"}`}`} shortcut={formatShortcut({ meta: true, alt: true }, String(chordIndex))} side="bottom"><Button
-              variant="quiet"
-              size="icon-xs"
-              onClick={() => onOpenPane?.(pane.id)}
-              aria-pressed={dockOpen && active}
-              aria-label={pane.label}
-            >
-              <Icon size={15} strokeWidth={1.7} className={cn(!pane.available && "opacity-40")} aria-hidden="true" />
-              {!!pane.badge && pane.available && !pane.alert && (
-                <span className="pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-muted-foreground/70" />
-              )}
-              {pane.alert && pane.available && (
-                <span data-testid={`dock-alert-rail-${pane.id}`} className="mission-live-accent pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-warning" />
-              )}
-            </Button></Tip>
-          );
-        })}
 
         <Button
           ref={menu.triggerRef}

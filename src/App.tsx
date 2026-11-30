@@ -157,6 +157,7 @@ import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook } from "./classicLook";
+import { useOverviewPreference } from "./components/DockOverview";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
 import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } from "./lastWorkspace";
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
@@ -1114,6 +1115,8 @@ function AppContent() {
   const dockRef = useRef(dock);
   dockRef.current = dock;
   const dockSheet = dockSectionWidth < DOCK_SHEET_THRESHOLD;
+  // The Overview card stands in for the shut dock beside a wide conversation.
+  const [overviewPreferred, setOverviewPreferred] = useOverviewPreference();
   // A callback ref, so the observer is keyed to the element itself: the
   // section unmounts and remounts on view and paradigm switches while the
   // session id stays put, and an effect keyed on the id would keep watching
@@ -4128,7 +4131,13 @@ function AppContent() {
           navOpen={navOpen}
           onOpenNav={() => setNavOpen(true)}
           dockOpen={dock.open}
-          onToggleDock={() => dispatchDock({ type: "toggle" })}
+          overviewOpen={overviewPreferred && !dock.open && !dockSheet && !fullscreen}
+          onToggleDock={() => {
+            // The toggle swaps the Overview card for the dock and back; only a
+            // card the reader hid comes back first.
+            if (!dock.open && !dockSheet && !overviewPreferred) setOverviewPreferred(true);
+            else dispatchDock({ type: "toggle" });
+          }}
           dockPanes={dockPanes}
           activePane={dock.pane}
           onOpenPane={pane => dispatchDock({ type: "open-pane", pane })}
@@ -4480,6 +4489,10 @@ function AppContent() {
             sheet={dockSheet}
             concealed={fullscreen}
             onAction={dispatchDock}
+            overview={overviewPreferred}
+            onHideOverview={() => setOverviewPreferred(false)}
+            pullRequests={chatPrs.prs}
+            onOpenPullRequest={showWorkInDock}
             onConnectFolder={workspace && !hasRepo ? () => void connectFolder(workspace.id) : undefined}
           >
             {pane => {

@@ -12,12 +12,16 @@ import {
   MIN_DOCK_WIDTH,
   MAX_DOCK_WIDTH,
   clampDockWidth,
+  DOCK_BADGE_MAX,
+  dockBadgeText,
   dockPaneChord,
   type DockAction,
   type DockPaneId,
   type DockState,
 } from "../dockLayout";
 import { formatShortcut } from "@/lib/platform";
+import type { SessionPullRequest } from "../protocol/generated/protocol";
+import { DockOverview } from "./DockOverview";
 
 // The trailing dock: a resizable pane that sits beside the conversation and
 // never on top of it. This component is presentational — layout state comes in
@@ -57,6 +61,13 @@ export type SessionDockProps = {
   hiddenPanes?: DockPaneDescriptor[];
   /** Add a hidden pane to this chat and open it. */
   onAddPane?: (pane: DockPaneId) => void;
+  /** Show the Overview card while the dock is shut. It never shows over a
+   *  narrow window, where the dock is a sheet. */
+  overview?: boolean;
+  onHideOverview?: () => void;
+  /** This chat's pull requests, listed on the Overview card. */
+  pullRequests?: SessionPullRequest[];
+  onOpenPullRequest?: (number: number) => void;
   children: (pane: DockPaneId) => React.ReactNode;
 };
 
@@ -77,15 +88,11 @@ const RESIZE_STEP = 16;
  */
 export const DOCK_TAB_LABEL_MIN_WIDTH = 400;
 
-/** Largest count a tab badge spells out; past it the badge reads "99+" and
- *  the tooltip carries the exact number. */
-export const DOCK_BADGE_MAX = 99;
+// The badge helpers live with the layout so the Overview card can share them
+// without importing this module back.
+export { DOCK_BADGE_MAX, dockBadgeText } from "../dockLayout";
 
-export function dockBadgeText(count: number): string {
-  return count > DOCK_BADGE_MAX ? `${DOCK_BADGE_MAX}+` : String(count);
-}
-
-export function SessionDock({ state, panes, availableWidth, sheet, concealed = false, onAction, onConnectFolder, hiddenPanes = [], onAddPane, children }: SessionDockProps) {
+export function SessionDock({ state, panes, availableWidth, sheet, concealed = false, onAction, onConnectFolder, hiddenPanes = [], onAddPane, overview = false, onHideOverview, pullRequests, onOpenPullRequest, children }: SessionDockProps) {
   // `panes` is every pane, so a body never unmounts because its tab was
   // hidden; the strip draws only the ones this chat shows.
   const hiddenIds = new Set(hiddenPanes.map(pane => pane.id));
@@ -100,6 +107,7 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
   // overlays instead, bounded by `max-w-full`.
   const width = sheet ? state.width : clampDockWidth(state.width, availableWidth);
   const showActiveLabel = state.expanded || width >= DOCK_TAB_LABEL_MIN_WIDTH;
+  const overviewShown = overview && !state.open && !sheet && !concealed;
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -143,7 +151,8 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
           title="Drag to resize · double-click to reset"
           className="group relative z-20 -mr-1.5 w-3 shrink-0 cursor-col-resize"
         >
-          <span className="absolute inset-y-0 left-1.5 w-px bg-border transition-colors group-hover:bg-ring/60 group-focus-visible:bg-ring" />
+          {/* The card's own edge marks the split; the line shows while resizing. */}
+          <span className="absolute inset-y-2 left-1.5 w-px bg-transparent transition-colors group-hover:bg-ring/60 group-focus-visible:bg-ring" />
         </div>
       )}
 
@@ -157,10 +166,24 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
         />
       )}
 
+      {overviewShown && (
+        <div className="flex shrink-0 items-start p-2 pl-0">
+          <DockOverview
+            panes={panes}
+            onOpenPane={pane => onAction({ type: "open-pane", pane })}
+            pullRequests={pullRequests}
+            onOpenPullRequest={onOpenPullRequest}
+            onHide={() => onHideOverview?.()}
+          />
+        </div>
+      )}
+
       <aside
         aria-label="Dock"
         className={cn(
-          "flex min-w-0 max-w-full flex-col border-l border-border bg-background",
+          // An inset card beside the conversation; flush to the edge as a sheet.
+          "flex min-w-0 max-w-full flex-col bg-background",
+          sheet ? "border-l border-border" : state.expanded ? "p-2" : "p-2 pl-0",
           (concealed || !state.open) && "hidden",
           !concealed && state.open && state.expanded && "flex-1",
           !concealed && state.open && !state.expanded && sheet && "absolute inset-y-0 right-0 z-30 shadow-2xl",
@@ -168,9 +191,11 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
         )}
         style={!concealed && state.open && !state.expanded ? { width } : undefined}
       >
+        <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", !sheet && "rounded-lg border border-border")}>
         {state.open && !concealed && (
-          <div className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-2 py-1">
-            <div role="tablist" aria-label="Dock panes" className="flex min-h-8 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-lg p-0.5">
+          <div className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
+            {/* A segmented pill: the strip's track, the active pane filled. */}
+            <div role="tablist" aria-label="Dock panes" className="flex min-h-8 min-w-0 items-center gap-0.5 overflow-x-auto rounded-control border border-border bg-muted p-0.5">
               {strip.map((pane, index) => {
                 const active = pane.id === state.pane;
                 const Icon = pane.icon;
@@ -264,6 +289,7 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
               </div>
             ) : null,
           )}
+        </div>
         </div>
       </aside>
     </>
