@@ -279,9 +279,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// daemon refuses older clients, which would drop each step's servers and files
 /// and save every step as the first; a 1.65 client cannot pair with a 1.64
 /// daemon.
+///
+/// **1.66 adds the sync domain**: `sync/sync_status`,
+/// `sync/set_sync_collection`, `sync/run_sync_now` and the `sync/changed`
+/// hint. No method carries a token or a record payload. A 1.65 client still
+/// pairs: it never calls `sync/*` and ignores the hint.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 65,
+    minor: 66,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -697,7 +702,6 @@ mod tests {
     fn multi_step_workflows_pair_only_with_a_matching_daemon_and_client() {
         let before = ProtocolVersion { major: 1, minor: 64 };
         let steps = ProtocolVersion { major: 1, minor: 65 };
-        assert_eq!(PROTOCOL_VERSION, steps);
         assert!(!steps.accepts(before), "a 1.64 client would save every step's servers and files away");
         assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 56 }));
         assert!(!before.accepts(steps), "a 1.65 client's steps would be refused by a 1.64 daemon");
@@ -765,6 +769,16 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: 62 };
         let dreaming = ProtocolVersion { major: 1, minor: 63 };
         assert!(dreaming.accepts(before), "a 1.62 client never asks for a dream and reads its fields as absent");
+    }
+
+    #[test]
+    fn a_1_65_client_pairs_with_a_daemon_that_syncs() {
+        let before = ProtocolVersion { major: 1, minor: 65 };
+        let sync = ProtocolVersion { major: 1, minor: 66 };
+        assert_eq!(PROTOCOL_VERSION, sync);
+        assert!(sync.accepts(before), "a 1.65 client never calls sync/* and ignores the hint");
+        assert!(!before.accepts(sync), "a 1.66 client needs the sync domain");
+        assert!(MethodName::domains().contains(&"sync"));
     }
 
     #[test]

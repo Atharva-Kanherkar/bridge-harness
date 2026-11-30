@@ -367,6 +367,10 @@ methods![
     (BeginAccountSignIn, "account", "begin_account_sign_in"),
     (CancelAccountSignIn, "account", "cancel_account_sign_in"),
     (SignOutAccount, "account", "sign_out_account"),
+    // sync — Bridge Cloud sync; no method carries a token or a record payload
+    (SyncStatus, "sync", "sync_status"),
+    (SetSyncCollection, "sync", "set_sync_collection"),
+    (RunSyncNow, "sync", "run_sync_now"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),

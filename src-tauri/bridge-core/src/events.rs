@@ -133,6 +133,8 @@ pub enum CoreEvent {
     /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
     /// or ended. Carries nothing, so it can never carry a token.
     AccountChanged,
+    /// Refetch hint: what `sync/sync_status` reports moved. Carries nothing.
+    SyncChanged,
     /// Refetch hint: one workflow was saved, approved, enabled, disabled or
     /// deleted.
     WorkflowsChanged { workflow_id: String },
@@ -179,6 +181,7 @@ impl CoreEvent {
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
             CoreEvent::AccountChanged => NotificationName::AccountChanged,
+            CoreEvent::SyncChanged => NotificationName::SyncChanged,
             CoreEvent::WorkflowsChanged { .. } => NotificationName::WorkflowsChanged,
             CoreEvent::WorkflowRunChanged { .. } => NotificationName::WorkflowRunChanged,
             CoreEvent::ReviewJobUpdated { .. } => NotificationName::ReviewJobUpdated,
@@ -189,7 +192,7 @@ impl CoreEvent {
     /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
-            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged => Value::Null,
+            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
             // The scope only. Rebuilding a record from the hint would leave a
@@ -289,6 +292,7 @@ struct ReconciliationState {
     apps_changed: bool,
     app_preferences_changed: bool,
     account_changed: bool,
+    sync_changed: bool,
     /// Which workflows changed while a subscriber was lagging. Same shape, for
     /// the same reason: the hint names its workflow.
     workflows_changed: std::collections::BTreeSet<String>,
@@ -367,6 +371,9 @@ impl EventReceiver {
         }
         if state.account_changed {
             events.push(CoreEvent::AccountChanged);
+        }
+        if state.sync_changed {
+            events.push(CoreEvent::SyncChanged);
         }
         events
     }
@@ -497,6 +504,7 @@ impl EventBus {
                 CoreEvent::AppsChanged => state.apps_changed = true,
                 CoreEvent::AppPreferencesChanged => state.app_preferences_changed = true,
                 CoreEvent::AccountChanged => state.account_changed = true,
+                CoreEvent::SyncChanged => state.sync_changed = true,
                 CoreEvent::WorkflowsChanged { workflow_id } => {
                     state.workflows_changed.insert(workflow_id.clone());
                 }
@@ -780,6 +788,7 @@ mod tests {
             CoreEvent::AppsChanged,
             CoreEvent::AppPreferencesChanged,
             CoreEvent::AccountChanged,
+            CoreEvent::SyncChanged,
             CoreEvent::WorkflowsChanged { workflow_id: "w1".into() },
             CoreEvent::WorkflowRunChanged { run: run_fixture() },
             CoreEvent::ReviewJobUpdated { job: review_job_fixture() },

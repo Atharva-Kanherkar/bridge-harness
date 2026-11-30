@@ -431,6 +431,10 @@ fn revoke(config: &Config, session_id: &str) {
 #[derive(Default)]
 pub struct AccountRuntime {
     inner: Mutex<Inner>,
+    /// One refresh at a time. WorkOS refresh tokens are single-use, so two
+    /// refreshes racing with the same token can end with the slower one
+    /// rejected, and a rejected refresh signs the person out.
+    refreshing: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -452,6 +456,17 @@ impl AccountRuntime {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn refresh_turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.refreshing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Who is signed in changed: tell clients, and wake Bridge Cloud sync, which
+/// starts or stops with the account.
+fn announce(core: &BridgeCore) {
+    core.events.publish(CoreEvent::AccountChanged);
+    crate::cloud_sync::wake(core);
 }
 
 fn available(config: Option<&Config>) -> bool {
@@ -485,6 +500,35 @@ fn status_with(core: &BridgeCore, config: Option<&Config>) -> Result<AccountStat
 /// run. For host code only: no protocol method returns it.
 pub fn access_token(core: &BridgeCore) -> Option<Zeroizing<String>> {
     core.account.lock().access_token.clone()
+}
+
+/// The access token, but only while `person_id` is the one signed in. The
+/// token is read before the profile: a sign-in stores the profile first, so
+/// a token read in the middle of someone else signing in is refused here.
+pub fn access_token_for_person(core: &BridgeCore, person_id: &str) -> Option<Zeroizing<String>> {
+    let token = access_token(core)?;
+    let user = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok().flatten()?;
+    (user.id == person_id).then_some(token)
+}
+
+/// What a Bridge Cloud call gets from a refresh.
+pub enum CloudToken {
+    /// A token for the person asked about, never the one the cloud refused.
+    Token(Zeroizing<String>),
+    /// WorkOS could not be reached. Says nothing about the session: try
+    /// again later, and do not tell the person to sign in again.
+    Unreachable,
+    /// Nobody, or someone else, is signed in, or WorkOS ended the session.
+    SignedOut,
+}
+
+/// How a refresh ended.
+enum Refresh {
+    Refreshed,
+    Unreachable,
+    SignedOut,
+    /// Nothing to refresh, or a sign-in or sign-out overtook it.
+    Superseded,
 }
 
 /// Start a sign-in: bind the loopback listener and hand back the page to open.
@@ -521,7 +565,7 @@ fn begin_sign_in_with(core: &Arc<BridgeCore>, config: Config, timeout: Duration)
         inner.pending = Some(Pending { epoch: inner.epoch, cancelled: cancelled.clone() });
         inner.epoch
     };
-    core.events.publish(CoreEvent::AccountChanged);
+    announce(core);
 
     let worker = core.clone();
     let spawned = std::thread::Builder::new().name("bridge-account-sign-in".into()).spawn(move || {
@@ -556,7 +600,7 @@ fn finish_sign_in(core: &BridgeCore, epoch: u64, outcome: Result<Session, &'stat
             Err(reason) => inner.error = (!reason.is_empty()).then(|| reason.to_owned()),
         }
     }
-    core.events.publish(CoreEvent::AccountChanged);
+    announce(core);
 }
 
 /// Make `session` the signed-in one: token to the keychain first, so a profile
@@ -586,7 +630,7 @@ pub fn cancel_sign_in(core: &BridgeCore) -> Result<AccountStatus, BridgeError> {
         pending.is_some()
     };
     if cancelled {
-        core.events.publish(CoreEvent::AccountChanged);
+        announce(core);
     }
     status(core)
 }
@@ -609,7 +653,7 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
     let removed = keychain::delete();
     clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))?;
     core.notes.set_person(None);
-    core.events.publish(CoreEvent::AccountChanged);
+    announce(core);
     if let (Some(config), Some(session_id)) = (config.clone(), access_token.as_deref().and_then(|token| session_id(token))) {
         std::thread::Builder::new()
             .name("bridge-account-sign-out".into())
@@ -625,13 +669,45 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
 /// signs the person out.
 pub fn refresh(core: &BridgeCore) {
     if let Some(config) = Config::resolve() {
-        refresh_with(core, &config);
+        let _turn = core.account.refresh_turn();
+        // Startup's refresh: whatever happened is in the status already.
+        drop(refresh_with(core, &config));
     }
 }
 
-fn refresh_with(core: &BridgeCore, config: &Config) {
+/// A fresh access token for a Bridge Cloud call that found none, or was
+/// refused `rejected`. Waits its turn behind any refresh already running and
+/// reuses what that one got rather than spending the refresh token again.
+pub fn refresh_for_cloud(core: &BridgeCore, person_id: &str, rejected: Option<&str>) -> CloudToken {
+    match Config::resolve() {
+        Some(config) => refresh_for_cloud_with(core, &config, person_id, rejected),
+        None => CloudToken::SignedOut,
+    }
+}
+
+fn refresh_for_cloud_with(core: &BridgeCore, config: &Config, person_id: &str, rejected: Option<&str>) -> CloudToken {
+    let _turn = core.account.refresh_turn();
+    let fresh = |core: &BridgeCore| access_token_for_person(core, person_id).filter(|token| Some(token.as_str()) != rejected);
+    if let Some(current) = fresh(core) {
+        return CloudToken::Token(current);
+    }
+    let still_them = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        .ok()
+        .flatten()
+        .is_some_and(|user| user.id == person_id);
+    if !still_them {
+        return CloudToken::SignedOut;
+    }
+    match refresh_with(core, config) {
+        Refresh::Unreachable => CloudToken::Unreachable,
+        Refresh::SignedOut => CloudToken::SignedOut,
+        Refresh::Refreshed | Refresh::Superseded => fresh(core).map_or(CloudToken::SignedOut, CloudToken::Token),
+    }
+}
+
+fn refresh_with(core: &BridgeCore, config: &Config) -> Refresh {
     let Ok(Some(_)) = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) else {
-        return;
+        return Refresh::Superseded;
     };
     let epoch = core.account.lock().epoch;
     // The keychain read and the request both run without the runtime lock.
@@ -641,19 +717,20 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
         // one the person removed. Nothing to refresh with.
         None => Err(AuthError::Rejected),
     };
-    {
+    let signed_out = {
         let mut inner = core.account.lock();
         if inner.epoch != epoch || inner.pending.is_some() {
-            return;
+            return Refresh::Superseded;
         }
         match outcome {
             Ok(session) => {
                 if let Err(error) = adopt(core, &mut inner, session) {
                     eprintln!("bridge account: could not keep the refreshed session: {error}");
-                    return;
+                    return Refresh::Unreachable;
                 }
+                false
             }
-            Err(AuthError::Unreachable) => return,
+            Err(AuthError::Unreachable) => return Refresh::Unreachable,
             Err(AuthError::Rejected) => {
                 inner.epoch += 1;
                 inner.access_token = None;
@@ -661,10 +738,20 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
                 keychain::delete().ok();
                 clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
                 core.notes.set_person(None);
+                true
             }
         }
+    };
+    if signed_out {
+        announce(core);
+        Refresh::SignedOut
+    } else {
+        // The same person, with a fresh token. Clients may reread, but sync
+        // is not woken: a sync pass that asked for this refresh would
+        // otherwise wake itself straight away, and never back off.
+        core.events.publish(CoreEvent::AccountChanged);
+        Refresh::Refreshed
     }
-    core.events.publish(CoreEvent::AccountChanged);
 }
 
 /// Refresh once, off the boot path. Startup never waits on WorkOS.

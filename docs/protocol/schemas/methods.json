@@ -2018,6 +2018,27 @@
       "resultSchema": "account-status.json"
     },
     {
+      "command": "sync_status",
+      "domain": "sync",
+      "method": "sync/sync_status",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
+      "command": "set_sync_collection",
+      "domain": "sync",
+      "method": "sync/set_sync_collection",
+      "paramsSchema": "set-sync-collection-params.json",
+      "resultSchema": "sync-status.json"
+    },
+    {
+      "command": "run_sync_now",
+      "domain": "sync",
+      "method": "sync/run_sync_now",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2755,7 +2776,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 65
+    "minor": 66
   },
   "reserved": {
     "cancel": "$/cancel",

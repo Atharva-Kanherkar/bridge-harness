@@ -9611,6 +9611,17 @@ pub fn cancel_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::AccountSta
 pub fn sign_out_account(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
     crate::bridge_account::sign_out(core)
 }
+/// Bridge Cloud sync. See `cloud_sync`; each answers from local state at once
+/// and none returns a token or a record payload.
+pub fn sync_status(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::status(core)
+}
+pub fn set_sync_collection(core: &Arc<BridgeCore>, params: &wire::SetSyncCollectionParams) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::set_collection(core, params)
+}
+pub fn run_sync_now(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::run_now(core)
+}
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())
 }
