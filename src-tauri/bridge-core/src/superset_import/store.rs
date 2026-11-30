@@ -461,11 +461,24 @@ pub fn items(conn: &Connection, chat: &str, epoch: &str) -> Result<Vec<Item>, St
 }
 
 /// Setup, run and archive scripts from a repository's project config:
-/// `.paradev/` (or the older `.superset/`), `config.toml` over `config.json`.
+/// `.paradev/` (or the older `.superset/`), `config.toml` over `config.json`,
+/// with `config.local.json` overlaying `config.json` when present.
 pub fn project_scripts(repo: &Path) -> Option<Scripts> {
-    let dir = [".paradev", ".superset"].iter().map(|name| repo.join(name)).find(|dir| dir.join("config.toml").is_file() || dir.join("config.json").is_file())?;
+    let dir = [".paradev", ".superset"]
+        .iter()
+        .map(|name| repo.join(name))
+        .find(|dir| {
+            dir.join("config.toml").is_file()
+                || dir.join("config.json").is_file()
+                || dir.join("config.local.json").is_file()
+        })?;
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok().filter(|raw| raw.len() <= 256 * 1024);
-    read("config.toml").and_then(|raw| toml_scripts(&raw)).or_else(|| read("config.json").and_then(|raw| json_scripts(&raw)))
+    if let Some(toml) = read("config.toml").and_then(|raw| toml_scripts(&raw)) {
+        return Some(toml);
+    }
+    let base = read("config.json").and_then(|raw| json_scripts(&raw));
+    let local = read("config.local.json").and_then(|raw| json_scripts(&raw));
+    crate::import_worktrees::scripts::merge_scripts(base, local)
 }
 
 fn joined(value: Option<&Value>) -> Option<String> {

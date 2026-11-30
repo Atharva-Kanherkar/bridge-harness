@@ -87,6 +87,13 @@
         "updatedAt": {
           "type": "string"
         },
+        "warnings": {
+          "description": "One-time notices emitted during this import (for example, warning that archiving an adopted workspace in the other app deletes the directory).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "workspaces": {
           "default": 0,
           "description": "Workspaces adopted in place from the tool's worktrees (T3 Code).",

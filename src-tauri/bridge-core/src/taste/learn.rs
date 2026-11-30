@@ -356,9 +356,10 @@ fn grown(groups: Vec<Group>, last: Option<&str>) -> Vec<Group> {
 
 /// Learn `scope`'s taste once. `lock` gives the database for each short step;
 /// the model runs between them without it.
-pub fn run<'a, L>(lock: L, model: &mut dyn ConsolidationModel, scope: &str, now: DateTime<Utc>) -> Result<LearnReport, BridgeError>
+pub fn run<'a, L, G>(lock: L, model: &mut dyn ConsolidationModel, scope: &str, now: DateTime<Utc>) -> Result<LearnReport, BridgeError>
 where
-    L: Fn() -> std::sync::MutexGuard<'a, Connection>,
+    L: Fn() -> G,
+    G: std::ops::Deref<Target = Connection> + 'a,
 {
     let (offered, existing, allowance) = {
         let db = lock();

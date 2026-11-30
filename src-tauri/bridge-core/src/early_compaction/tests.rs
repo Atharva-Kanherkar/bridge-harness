@@ -735,7 +735,7 @@ impl Store {
         Ok(store)
     }
 
-    fn db(&self) -> MutexGuard<'_, rusqlite::Connection> {
+    fn db(&self) -> crate::runtime::DbGuard<'_> {
         self.core.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

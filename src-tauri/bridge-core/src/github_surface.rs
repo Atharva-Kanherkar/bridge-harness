@@ -3555,6 +3555,7 @@ fn pr_list_args(repository: &GithubRepository, fields: &str, limit: &str) -> Vec
 fn run_with_timeout(mut command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
     use std::io::Read;
     use std::process::Stdio;
+    crate::runtime::assert_not_holding_db_for_process("gh");
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3689,6 +3690,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
+    crate::runtime::assert_not_holding_db_for_process("git");
     Ok(Command::new("git")
         .current_dir(workspace)
         .args(args)

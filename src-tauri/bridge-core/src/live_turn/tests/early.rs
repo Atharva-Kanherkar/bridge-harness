@@ -56,6 +56,10 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(super) fn lock_db(db: &crate::runtime::DbLock) -> crate::runtime::DbGuard<'_> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Levers on the adapter calls, shared by each runtime of one world.
 #[derive(Clone, Default)]
 pub(super) struct Levers {
@@ -257,7 +261,7 @@ pub(super) type ReadingRow = (i64, Option<String>, i64);
 
 /// The attempt rows of `chat`, oldest first.
 pub(super) fn attempts_in(core: &BridgeCore, chat: &str) -> rusqlite::Result<Vec<Attempt>> {
-    let db = lock(&core.db);
+    let db = lock_db(&core.db);
     let mut statement = db.prepare(
         "SELECT id,outcome,dispatched_at IS NOT NULL,boundary_pre_tokens,boundary_post_tokens,compaction_turn_id,
                 trigger_turn_id,trigger_reading_id,trigger_used_tokens,next_reading_id,next_used_tokens,error,
@@ -287,7 +291,7 @@ pub(super) fn attempts_in(core: &BridgeCore, chat: &str) -> rusqlite::Result<Vec
 }
 
 pub(super) fn status_in(core: &BridgeCore, chat: &str) -> rusqlite::Result<String> {
-    lock(&core.db).query_row("SELECT status FROM sessions WHERE id=?1", params![chat], |row| row.get(0))
+    lock_db(&core.db).query_row("SELECT status FROM sessions WHERE id=?1", params![chat], |row| row.get(0))
 }
 
 /// What a hook needs to feed frames from inside an adapter call.
@@ -424,9 +428,9 @@ impl World {
     /// chat.
     pub(super) fn restart(&self) -> Outcome<Self> {
         let restarted = Self::new()?;
-        let store = std::mem::replace(&mut *lock(&self.core.db), rusqlite::Connection::open_in_memory()?);
+        let store = std::mem::replace(&mut *lock_db(&self.core.db), rusqlite::Connection::open_in_memory()?);
         let switch = crate::early_compaction_settings::stored_switch(&store);
-        *lock(&restarted.core.db) = store;
+        *lock_db(&restarted.core.db) = store;
         restarted.core.early_compaction.set_enabled(switch);
         Ok(restarted)
     }
@@ -443,16 +447,16 @@ impl World {
     }
 
     pub(super) fn sql(&self, sql: &str, values: impl rusqlite::Params) -> rusqlite::Result<usize> {
-        lock(&self.core.db).execute(sql, values)
+        lock_db(&self.core.db).execute(sql, values)
     }
 
     pub(super) fn count(&self, sql: &str, values: impl rusqlite::Params) -> rusqlite::Result<i64> {
-        lock(&self.core.db).query_row(sql, values, |row| row.get(0))
+        lock_db(&self.core.db).query_row(sql, values, |row| row.get(0))
     }
 
     /// The current launch of `chat`: `started_at` and `provider_session_id`.
     pub(super) fn launch(&self, chat: &str) -> rusqlite::Result<(String, String)> {
-        lock(&self.core.db).query_row(
+        lock_db(&self.core.db).query_row(
             "SELECT started_at,provider_session_id FROM sessions WHERE id=?1",
             params![chat],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -628,7 +632,7 @@ impl World {
                 && call["args"].as_array().is_some_and(|args| args.iter().any(|arg| arg.as_str().is_some_and(|arg| arg.contains(text))))
         };
         let mut routes: Vec<String> = calls.iter().filter(carries).map(|call| call["call"].to_string()).collect();
-        let db = lock(&self.core.db);
+        let db = lock_db(&self.core.db);
         let mut statement = db.prepare(
             "SELECT state FROM queued_session_input WHERE session_id=?1 AND instr(provider_text,?2)>0 ORDER BY sequence",
         )?;
@@ -653,7 +657,7 @@ impl World {
     }
 
     pub(super) fn readings(&self, chat: &str) -> rusqlite::Result<Vec<ReadingRow>> {
-        let db = lock(&self.core.db);
+        let db = lock_db(&self.core.db);
         let mut statement = db.prepare("SELECT id,turn_id,used_tokens FROM context_readings WHERE session_id=?1 ORDER BY id")?;
         let rows = statement.query_map(params![chat], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
@@ -674,7 +678,7 @@ fn seed(core: &BridgeCore, session: &str, harness: &str, provider: &str, started
         "codex" => CODEX_MODEL,
         _ => "opencode-model",
     };
-    lock(&core.db).execute(
+    lock_db(&core.db).execute(
         "INSERT INTO sessions(id,workspace_id,harness,model,label,title,status,metric_source,kind,depth,provider_session_id,started_at)
          VALUES(?1,NULL,?2,?3,'Chat','Notes chat','ready','reported','direct',0,?4,?5)",
         params![session, harness, model, provider, started_at],
@@ -857,9 +861,9 @@ fn trace_into(statement: &str) {
 /// The statements that `work` runs on the database of `core` from this
 /// thread.
 pub(super) fn statements<T>(core: &BridgeCore, work: impl FnOnce() -> T) -> (T, Vec<String>) {
-    lock(&core.db).trace(Some(trace_into));
+    lock_db(&core.db).trace(Some(trace_into));
     let result = work();
-    lock(&core.db).trace(None);
+    lock_db(&core.db).trace(None);
     let me = std::thread::current().id();
     let mut traced = lock(&TRACE);
     let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *traced).into_iter().partition(|(thread, _)| *thread == me);

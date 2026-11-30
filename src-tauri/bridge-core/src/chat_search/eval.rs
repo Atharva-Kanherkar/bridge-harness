@@ -343,7 +343,7 @@ fn live() {
     let scratch = tempfile::tempdir().unwrap();
     let mut core = crate::runtime::BridgeCore::for_tests(scratch.path());
     let opened = Instant::now();
-    core.db = std::sync::Mutex::new(crate::store::open(std::path::Path::new(&path)).unwrap());
+    core.db = crate::runtime::DbLock::new(crate::store::open(std::path::Path::new(&path)).unwrap());
     println!("open + migrate: {:.1} s", opened.elapsed().as_secs_f64());
     let harness = std::env::var("BRIDGE_CHAT_SEARCH_LIVE_HARNESS").unwrap_or_else(|_| "claude".into());
     assert!(matches!(harness.as_str(), "claude" | "codex"), "live harness must be claude or codex");
@@ -417,7 +417,7 @@ fn live_fixture() {
     let (_dir, db) = load(&corpus, 1);
     let scratch = tempfile::tempdir().unwrap();
     let mut core = crate::runtime::BridgeCore::for_tests(scratch.path());
-    core.db = std::sync::Mutex::new(db);
+    core.db = crate::runtime::DbLock::new(db);
     let harness = std::env::var("BRIDGE_CHAT_SEARCH_LIVE_HARNESS").unwrap_or_else(|_| "claude".into());
     assert!(matches!(harness.as_str(), "claude" | "codex"), "live harness must be claude or codex");
     if harness == "claude" {

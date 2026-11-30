@@ -2171,7 +2171,7 @@ fn an_early_compaction_never_starts_a_bridge_checkpoint() -> TestResult {
         world.compaction(chat)?;
         assert_eq!(world.status(chat)?, "ready", "{chat}");
         assert_eq!(world.count(checkpoint, params![chat])?, 0, "{chat}");
-        let pending = compaction_controller::CompactionController::pending(&lock(&world.core.db), chat)?;
+        let pending = compaction_controller::CompactionController::pending(&early::lock_db(&world.core.db), chat)?;
         assert!(pending.is_none(), "{chat}");
     }
     Ok(())
@@ -2188,7 +2188,7 @@ fn an_early_dispatch_that_finds_no_support_writes_no_checkpoint() -> TestResult 
         world.fire();
         assert_eq!(world.attempt(chat)?.outcome.as_deref(), Some("unsupported"), "{chat}");
         assert_eq!(world.count(checkpoint, params![chat])?, 0, "{chat}: a checkpoint entry");
-        let pending = compaction_controller::CompactionController::pending(&lock(&world.core.db), chat)?;
+        let pending = compaction_controller::CompactionController::pending(&early::lock_db(&world.core.db), chat)?;
         assert!(pending.is_none(), "{chat}: a pending checkpoint");
         let calls = world.take_calls();
         assert!(calls.is_empty(), "{chat}: a turn went to the runtime: {calls:?}");

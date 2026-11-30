@@ -20,10 +20,10 @@
 use crate::server::{
     admit, handle_connection, overloaded_response, spawn_connection, Frame, FrameSink, FrameSource,
 };
-use crate::{Daemon, StartupError, MAX_FRAME_BYTES};
+use crate::{Daemon, DaemonState, StartupError, MAX_FRAME_BYTES};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -31,12 +31,13 @@ use tungstenite::http::{header, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error as WsError, Message, WebSocket};
 
-/// How often a blocked read wakes so shutdown and writers are observed.
+/// How often a blocked read or write wakes so shutdown and close flags are
+/// observed.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// A bounded write: a peer that stops reading cannot hold the writer lock
-/// (and with it the event forwarder) forever.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Tight bound for a best-effort WebSocket Close frame when tearing down an
+/// uncontended connection.
+const CLOSE_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// What the operator asked for with `--listen`, validated.
 #[derive(Debug, Clone)]
@@ -140,16 +141,35 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
                     // The upgrade runs here, not in the accept loop, so a slow
                     // peer cannot stall other connections.
                     let deadline = accepted_at + state.handshake_timeout;
-                    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-                    let stream = DeadlineStream { stream, deadline: Some(deadline) };
+                    let control = stream.try_clone()?;
+                    let closed = Arc::new(AtomicBool::new(false));
+                    let initial_write_timeout = state
+                        .write_timeout()
+                        .min(POLL_INTERVAL)
+                        .max(Duration::from_millis(1));
+                    stream.set_write_timeout(Some(initial_write_timeout))?;
+                    let stream = DeadlineStream {
+                        stream,
+                        read_deadline: Some(deadline),
+                        write_deadline: Some(deadline),
+                        current_write_timeout: initial_write_timeout,
+                        closed: closed.clone(),
+                        state: state.clone(),
+                    };
                     let Some(mut socket) = upgrade(stream, &origins) else {
                         return Ok(());
                     };
                     // Past the upgrade, reads poll; the handshake deadline is
                     // then enforced by `expect_handshake` against `deadline`.
-                    socket.get_mut().deadline = None;
+                    socket.get_mut().read_deadline = None;
+                    socket.get_mut().write_deadline = None;
                     socket.get_ref().stream.set_read_timeout(Some(POLL_INTERVAL))?;
-                    let link = Arc::new(WsLink { socket: Mutex::new(socket) });
+                    let link = Arc::new(WsLink {
+                        socket: Mutex::new(socket),
+                        control,
+                        closed,
+                        state: state.clone(),
+                    });
                     handle_connection(core, state, events, WsSource { link: link.clone(), deadline }, link)
                 });
             }
@@ -166,6 +186,7 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
 /// the same `overloaded` error body.
 fn refuse_overloaded(mut stream: TcpStream) {
     use std::io::Write;
+    drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
     let body = serde_json::to_string(&overloaded_response()).unwrap_or_default();
     let _ = write!(
         stream,
@@ -175,8 +196,11 @@ fn refuse_overloaded(mut stream: TcpStream) {
     );
 }
 
-/// A `TcpStream` whose reads cannot outlive an absolute deadline. A per-read
-/// socket timeout alone lets a peer reset the clock with every byte it drips.
+/// A `TcpStream` whose blocked operations wake on close or daemon shutdown.
+/// With a deadline set (the upgrade, the closing frame) reads and writes
+/// cannot outlive it: a per-call socket timeout alone lets a peer reset the
+/// clock with every byte it drips. Without one, a write fails once the peer
+/// has accepted nothing for the daemon's write timeout.
 ///
 /// Reads and writes a signal interrupted are retried. On Linux a socket read
 /// with a timeout is never restarted: it fails with EINTR even with no handler
@@ -184,21 +208,44 @@ fn refuse_overloaded(mut stream: TcpStream) {
 /// would otherwise drop every connected client.
 struct DeadlineStream {
     stream: TcpStream,
-    deadline: Option<Instant>,
+    read_deadline: Option<Instant>,
+    write_deadline: Option<Instant>,
+    current_write_timeout: Duration,
+    closed: Arc<AtomicBool>,
+    state: Arc<DaemonState>,
 }
 
 impl Read for DeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            if let Some(deadline) = self.deadline {
+            if self.closed.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            if let Some(deadline) = self.read_deadline {
+                if self.state.shutting_down.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        "daemon shutting down",
+                    ));
+                }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err(std::io::Error::new(ErrorKind::TimedOut, "handshake deadline passed"));
+                    return Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        "handshake deadline passed",
+                    ));
                 }
-                self.stream.set_read_timeout(Some(remaining))?;
+                let step = remaining.min(POLL_INTERVAL).max(Duration::from_millis(1));
+                self.stream.set_read_timeout(Some(step))?;
             }
             match self.stream.read(buf) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error)
+                    if self.read_deadline.is_some()
+                        && matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    continue;
+                }
                 other => return other,
             }
         }
@@ -207,9 +254,43 @@ impl Read for DeadlineStream {
 
 impl Write for DeadlineStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let deadline = self
+            .write_deadline
+            .unwrap_or_else(|| Instant::now() + self.state.write_timeout());
         loop {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "socket write timed out"));
+            }
+            let step = remaining.min(POLL_INTERVAL).max(Duration::from_millis(1));
+            if self.current_write_timeout != step {
+                self.stream.set_write_timeout(Some(step))?;
+                self.current_write_timeout = step;
+            }
             match self.stream.write(buf) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    if self.closed.load(Ordering::SeqCst) {
+                        return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+                    }
+                    if self.state.shutting_down.load(Ordering::SeqCst) {
+                        return Err(std::io::Error::new(
+                            ErrorKind::TimedOut,
+                            "socket write interrupted by daemon shutdown",
+                        ));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(std::io::Error::new(
+                            ErrorKind::TimedOut,
+                            "socket write timed out",
+                        ));
+                    }
+                }
                 other => return other,
             }
         }
@@ -256,9 +337,13 @@ fn origin_verdict(
 
 /// One `WebSocket` shared by the reader and the event forwarder. The reader
 /// holds the lock only for one short, timed read at a time, so writes interleave
-/// between polls.
+/// between polls. `control` and `closed` sit outside the mutex so `close()` can
+/// interrupt a blocked write immediately without acquiring `socket`.
 struct WsLink {
     socket: Mutex<WebSocket<DeadlineStream>>,
+    control: TcpStream,
+    closed: Arc<AtomicBool>,
+    state: Arc<DaemonState>,
 }
 
 struct WsSource {
@@ -272,61 +357,97 @@ impl FrameSource for WsSource {
     }
 
     fn next(&mut self) -> std::io::Result<Frame> {
-        let message = self.link.socket.lock().unwrap().read();
-        match message {
-            Ok(Message::Text(text)) => return Ok(Frame::Line(text.as_bytes().to_vec())),
-            Ok(Message::Binary(_)) => {
-                return Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "binary WebSocket messages are not part of the protocol",
-                ))
+        if self.link.closed.load(Ordering::SeqCst) {
+            return Ok(Frame::Eof);
+        }
+        let message = {
+            let mut socket = self
+                .link
+                .socket
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.link.closed.load(Ordering::SeqCst) {
+                return Ok(Frame::Eof);
             }
+            socket.read()
+        };
+        match message {
+            Ok(Message::Text(text)) => Ok(Frame::Line(text.as_bytes().to_vec())),
+            Ok(Message::Binary(_)) => Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "binary WebSocket messages are not part of the protocol",
+            )),
             // Control frames: tungstenite queues the pong itself. Return
             // to the caller instead of looping, so a peer flooding pings
             // cannot keep this read from ever checking the handshake
             // deadline or shutdown.
-            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {
-                return Ok(Frame::Idle)
-            }
-            Ok(Message::Close(_)) => return Ok(Frame::Eof),
-            Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => return Ok(Frame::Eof),
-            Err(WsError::Capacity(_)) => return Ok(Frame::TooLong),
+            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => Ok(Frame::Idle),
+            Ok(Message::Close(_)) => Ok(Frame::Eof),
+            Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(Frame::Eof),
+            Err(WsError::Capacity(_)) => Ok(Frame::TooLong),
             Err(WsError::Io(error))
                 if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
                 // Lock released: give a waiting writer the chance to take
                 // it before this reader polls again.
                 std::thread::sleep(Duration::from_millis(2));
-                return Ok(Frame::Idle);
+                Ok(Frame::Idle)
             }
-            Err(WsError::Io(error)) => return Err(error),
-            Err(other) => return Err(std::io::Error::new(ErrorKind::InvalidData, other)),
+            Err(WsError::Io(error)) => Err(error),
+            Err(other) => Err(std::io::Error::new(ErrorKind::InvalidData, other)),
         }
     }
 }
 
 impl FrameSink for WsLink {
     fn send(&self, frame: &[u8]) -> std::io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+        }
         let text = std::str::from_utf8(frame)
             .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
-        match self.socket.lock().unwrap().send(Message::text(text)) {
-            Ok(()) => Ok(()),
-            // A full socket buffer: tungstenite keeps the frame queued and
-            // flushes it on the next read or write.
-            Err(WsError::Io(error)) if error.kind() == ErrorKind::WouldBlock => Ok(()),
-            Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
-                Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"))
+        let result = {
+            let mut socket = self
+                .socket
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
             }
-            Err(WsError::Io(error)) => Err(error),
-            Err(other) => Err(std::io::Error::new(ErrorKind::Other, other)),
+            // No absolute deadline: each write the frame needs gets the stall
+            // timeout afresh, so a peer that keeps reading a large frame over
+            // a slow link finishes it.
+            socket.send(Message::text(text))
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.closed.store(true, Ordering::SeqCst);
+                self.close();
+                match error {
+                    WsError::ConnectionClosed | WsError::AlreadyClosed => {
+                        Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"))
+                    }
+                    WsError::Io(io_error) => Err(io_error),
+                    other => Err(std::io::Error::other(other)),
+                }
+            }
         }
     }
 
     fn close(&self) {
-        let mut socket = self.socket.lock().unwrap();
-        let _ = socket.close(None);
-        let _ = socket.flush();
-        let _ = socket.get_ref().stream.shutdown(std::net::Shutdown::Both);
+        if !self.closed.load(Ordering::SeqCst) {
+            if let Ok(mut socket) = self.socket.try_lock() {
+                if !self.closed.load(Ordering::SeqCst) {
+                    socket.get_mut().write_deadline = Some(Instant::now() + CLOSE_FRAME_TIMEOUT);
+                    drop(socket.close(None));
+                    drop(socket.flush());
+                    socket.get_mut().write_deadline = None;
+                }
+            }
+        }
+        self.closed.store(true, Ordering::SeqCst);
+        drop(self.control.shutdown(std::net::Shutdown::Both));
     }
 }
 

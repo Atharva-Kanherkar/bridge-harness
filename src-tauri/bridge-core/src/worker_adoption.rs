@@ -26,7 +26,6 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::Mutex;
 
 /// Worker writes directly into the task worktree; there is nothing to adopt.
 pub const STATE_IN_PLACE: &str = "in_place";
@@ -909,7 +908,8 @@ fn worker_is_reusable(db: &Connection, session_id: &str) -> Result<bool, BridgeE
         .unwrap_or(true))
 }
 
-fn lock_db(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
+#[track_caller]
+fn lock_db(db: &crate::runtime::DbLock) -> crate::runtime::DbGuard<'_> {
     db.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -1023,7 +1023,7 @@ fn finish_spent_empty_candidate(
 /// Collect child worktrees whose binding is terminal (or stopped with zero
 /// changes) and whose worker can no longer be resumed, running every filesystem
 /// check and Git command outside the shared database mutex.
-pub fn release_terminal_worktrees_unlocked(db: &Mutex<Connection>) -> Result<usize, BridgeError> {
+pub fn release_terminal_worktrees_unlocked(db: &crate::runtime::DbLock) -> Result<usize, BridgeError> {
     let terminal = {
         let guard = lock_db(db);
         list_terminal_isolated_bindings(&guard)?
@@ -1055,7 +1055,7 @@ pub fn release_terminal_worktrees_unlocked(db: &Mutex<Connection>) -> Result<usi
     Ok(released)
 }
 
-fn settle_spent_empty_workers_unlocked(db: &Mutex<Connection>) -> Result<usize, BridgeError> {
+fn settle_spent_empty_workers_unlocked(db: &crate::runtime::DbLock) -> Result<usize, BridgeError> {
     let pending = {
         let guard = lock_db(db);
         list_pending_isolated_bindings(&guard)?
@@ -2464,7 +2464,7 @@ mod tests {
             git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "periodic", "status");
         let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
 
-        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let db = std::sync::Arc::new(crate::runtime::DbLock::new(fixture.db));
         let collector_db = db.clone();
         let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
 
@@ -2537,7 +2537,7 @@ mod tests {
             git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "launch", "rev-parse");
         let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
 
-        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let db = std::sync::Arc::new(crate::runtime::DbLock::new(fixture.db));
         let launch_db = db.clone();
         let worker_path = worker.path.clone();
         let worker_branch = worker.branch.clone();
@@ -2592,7 +2592,7 @@ mod tests {
             git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "race-cas", "rev-list");
         let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
 
-        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let db = std::sync::Arc::new(crate::runtime::DbLock::new(fixture.db));
         let collector_db = db.clone();
         let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
 
@@ -2650,7 +2650,7 @@ mod tests {
         );
         let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
 
-        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let db = std::sync::Arc::new(crate::runtime::DbLock::new(fixture.db));
         let collector_db = db.clone();
         let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
 

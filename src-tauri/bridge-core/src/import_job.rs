@@ -413,6 +413,7 @@ fn run_conductor(core: &Arc<BridgeCore>, job: &mut wire::ImportJob, roots: &[Pat
     job.processed = job.total;
     job.imported = report.adopted.len() as u64;
     job.already_in_bridge = report.already_in_bridge as u64;
+    job.warnings.extend(report.warnings.iter().cloned());
     for (reason, count) in &report.left_out {
         if *reason == crate::import_worktrees::Reason::ArchivedInTool {
             job.left_out += *count as u64;
@@ -469,6 +470,7 @@ fn run_t3code(
     let (store, store_path) = t3code_import::read(&paths).map_err(BridgeError::Invalid)?;
     let report = crate::import_worktrees::adopt(&core.db, t3code_import::worktree_candidates(&store))?;
     job.workspaces = report.adopted.len() as u64;
+    job.warnings.extend(report.warnings.iter().cloned());
     for (reason, count) in &report.left_out {
         let text = match reason {
             crate::import_worktrees::Reason::ArchivedInTool => "worktrees whose threads are all archived in T3 Code",
@@ -586,6 +588,7 @@ fn run_orca(
     let (store, chat_path) = orca_import::read(&paths).map_err(BridgeError::Invalid)?;
     let report = crate::import_worktrees::adopt(&core.db, orca_import::worktree_candidates(&store))?;
     job.workspaces = report.adopted.len() as u64;
+    job.warnings.extend(report.warnings.iter().cloned());
     for (reason, count) in &report.left_out {
         let text = match reason {
             crate::import_worktrees::Reason::ArchivedInTool => "worktrees archived in Orca",
@@ -688,6 +691,7 @@ fn run_superset(
     let store = superset_import::read(&paths).map_err(BridgeError::Invalid)?;
     let report = crate::import_worktrees::adopt(&core.db, superset_import::worktree_candidates(&store))?;
     job.workspaces = report.adopted.len() as u64;
+    job.warnings.extend(report.warnings.iter().cloned());
     for (reason, count) in &report.left_out {
         let text = match reason {
             crate::import_worktrees::Reason::ArchivedInTool => "workspaces archived in Superset",

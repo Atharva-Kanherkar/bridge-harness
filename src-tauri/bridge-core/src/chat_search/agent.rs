@@ -12,7 +12,6 @@
 //! An answer may only name chats the model was shown. Anything else is
 //! dropped, so a model cannot invent a chat.
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -237,7 +236,7 @@ pub fn first_turn(db: &Connection, shown: &mut Shown, input: &SearchInput<'_>) -
 }
 
 pub fn run(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     model: &mut dyn SearchModel,
     input: &SearchInput<'_>,
     budget: &Budget,
@@ -420,7 +419,7 @@ mod tests {
         DateTime::parse_from_rfc3339("2026-09-30T15:00:00Z").unwrap().with_timezone(&Utc)
     }
 
-    fn corpus() -> (tempfile::TempDir, Mutex<Connection>) {
+    fn corpus() -> (tempfile::TempDir, crate::runtime::DbLock) {
         let dir = tempfile::tempdir().unwrap();
         let db = store::open(&dir.path().join("bridge.db")).unwrap();
         for (id, title, text) in [
@@ -438,10 +437,10 @@ mod tests {
                 append_session_entry(&db, id, None, "user.message", &json!({"text": text}), None, "eligible", None).unwrap();
             }
         }
-        (dir, Mutex::new(db))
+        (dir, crate::runtime::DbLock::new(db))
     }
 
-    fn go(db: &Mutex<Connection>, model: &mut Scripted, query: &str, budget: &Budget) -> AgentRun {
+    fn go(db: &crate::runtime::DbLock, model: &mut Scripted, query: &str, budget: &Budget) -> AgentRun {
         let (parsed, words, seed) = {
             let db = db.lock().unwrap();
             let parsed = parse(query, now());
@@ -659,7 +658,7 @@ mod tests {
         )
         .unwrap();
         append_session_entry(&db, "leaky", None, "user.message", &json!({"text": format!("rotate key {secret} now")}), None, "eligible", None).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let mut model = Scripted::new(&[
             "{\"tool\":\"peek_chat\",\"id\":\"leaky\",\"term\":\"rotate\"}",
             "{\"tool\":\"chat_outline\",\"id\":\"leaky\"}",
