@@ -14,7 +14,10 @@ production already run it.
 - `sync_local_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, collection,
   record_id, UNIQUE(collection, record_id))`, written only by triggers:
   - any insert, update or delete of a `memory_records` row whose layer is
-    `taste` (before or after the write) logs `('taste_rule', id)`;
+    `taste` (before or after the write) logs `('taste_rule', id)`; an update
+    logs only when a synced column changed (score recompute rewrites
+    `outcome_score` on every rule and that stays local);
+  - a new `memory_evidence` link to a taste rule logs the rule;
   - any insert or update of the `configuration_entries` row
     `('app_preferences_v1', 'application')` or
     `('chat_defaults_v1', 'application')` logs `('settings', kind)`.
@@ -65,19 +68,25 @@ production already run it.
 
 ### `taste_rule` collection (schema 1)
 
-- Record id = the rule's `memory_records.id`. Scope `account:local` is sent
-  as `account`, `project:{owner}/{repo}` as it is; a `workspace:` rule is
-  never queued.
+- Each rule is two records, both in the rule's scope:
+  - `{id}` (the rule's `memory_records.id`): what the person decided;
+  - `{id}:trust`: `last_confirmed_at` and `evidence_count`, which reviews
+    move on their own. It merges by keeping the later confirmation and the
+    larger count, so a review confirming a rule on one Mac never shadows or
+    overwrites a pause or pin made on another.
+- Scope `account:local` is sent as `account`, `project:{owner}/{repo}` as it
+  is; a `workspace:` rule is never queued.
 - Synced: `active` and `paused` rules, and a rule that held and then ended
   (`superseded`, or `expired`, which is also what retiring writes) when its
   validity interval is not empty. A forgotten (`deleted`) rule is a
   tombstone. Never synced: `proposed`, `rejected`, and proposals that
   expired or were merged without being approved (empty interval).
-- Payload: `kind`, `body`, `status`, `path_globs`, `provenance`, `pinned`,
-  `paused_reason`, `last_confirmed_at`, `supersedes`, `superseded_by`,
-  `valid_from`, `valid_to`, `created_at`, `evidence_count`. Never: evidence
-  rows or signal ids, `rationale`, `source_session_id`, `confidence_bps`,
-  `conflict_group`, finding text, paths outside `path_globs`.
+- Rule payload: `kind`, `body`, `status`, `path_globs`, `provenance`,
+  `pinned`, `paused_reason`, `supersedes`, `superseded_by`, `valid_from`,
+  `valid_to`, `created_at`. Trust payload: `last_confirmed_at`,
+  `evidence_count`. Never: evidence rows or signal ids, `rationale`,
+  `source_session_id`, `confidence_bps`, `conflict_group`, finding text,
+  paths outside `path_globs`.
 - `outcome_score` stays local (a change from the issue): each Mac recomputes
   it from its own review history on every recompute, so syncing it would
   make two Macs overwrite each other each time.
@@ -86,10 +95,11 @@ production already run it.
   - a pulled rule keeps its id; it is inserted or updated as a `taste` row;
   - a row with that id on the `memory` layer is never touched (not applied,
     collection error);
-  - `last_confirmed_at` becomes the later of the local and pulled values;
-  - `synced_evidence_count` takes the pulled `evidence_count`; no evidence
+  - a trust record sets `last_confirmed_at` to the later of the local and
+    pulled values and `synced_evidence_count` to the larger; no evidence
     rows are created, so a pulled rule's evidence list is empty and its
-    count is the one given;
+    count is the one given; a trust record for a rule this Mac does not
+    have changes nothing;
   - a tombstone marks the rule `deleted` and closes its interval, as forget
     does; the row stays.
 - A pulled active rule whose scope and body (trimmed, case-insensitive) match
@@ -103,7 +113,10 @@ production already run it.
   `memory` layer), so a pull adds rules without evicting anything.
 - A pinned or person-written rule with a local change still queued is not
   overwritten by a pull: the local change shadows it and goes out on top
-  (the engine's rule, tested with a real rule).
+  (the engine's rule, tested with a real rule). Two Macs changing the same
+  rule's decisions between syncs: the later push wins, as for any record.
+- The outbox sends rows queued in the same instant in the order they were
+  queued, so a rule reaches other Macs before its trust record.
 
 ### A fix the collections need
 
@@ -116,9 +129,11 @@ production already run it.
 ### Engine changes
 
 - `Collection::apply_record` answers `Applied::Done` or
-  `Applied::Refused(reason)`. A refused record is not written, its rev is
-  recorded so it is not fetched again, the reason is the collection's error,
-  and the rest of the page still applies.
+  `Applied::Refused(reason)`. A refused record is not written and the rest of
+  the page still applies; the reason is the collection's error until a later
+  clean pass. The cursor moves past it, so only its next version is fetched,
+  and its rev is not recorded, so this Mac's own unset value is never sent
+  as a delete over it.
 - `Collection::applied(core)` runs after a page that wrote records for that
   collection commits: settings publish `AppPreferencesChanged` and
   `StateChanged`; taste rules publish `MemoryChanged` for each scope written.
@@ -159,6 +174,8 @@ collections):
 - `an_invalid_pulled_rule_is_refused_and_the_rest_of_the_page_applies`
 - `a_pull_into_a_full_memory_scope_evicts_nothing`
 - `a_pinned_rule_with_a_queued_edit_is_not_overwritten_by_a_pull`
+- `a_pull_never_moves_a_rules_last_confirmation_back` (a confirmation on one
+  Mac and a pause on another both survive)
 - `the_first_sync_of_a_second_mac_keeps_the_cloud_and_adds_its_own`
 - `applied_records_tell_clients`
 
