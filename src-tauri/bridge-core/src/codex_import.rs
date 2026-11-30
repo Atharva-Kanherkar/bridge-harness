@@ -103,6 +103,12 @@ fn is_markdown_file(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("md")
 }
 
+/// A file with something in it: an empty `AGENTS.md` is nothing to import,
+/// not a failed import.
+fn has_content(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
 fn is_hidden(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|name| name.starts_with('.'))
 }
@@ -181,7 +187,7 @@ fn collect_matching_files(
         };
         if canonical.is_dir() {
             collect_matching_files(&canonical, approved, include, depth + 1, out, diagnostics);
-        } else if canonical.is_file() && include(&canonical) {
+        } else if has_content(&canonical) && include(&canonical) {
             out.push(canonical);
         }
     }
@@ -308,7 +314,7 @@ fn discover_setup_under(
     diagnostics: &mut Vec<ImportDiagnostic>,
 ) -> Result<(), BridgeError> {
     let agents_md = root.join("AGENTS.md");
-    if agents_md.is_file() {
+    if has_content(&agents_md) {
         let label = safe_label(&agents_md, approved).unwrap_or_else(|| "AGENTS.md".into());
         push_typed_artifact(
             &agents_md,
@@ -322,7 +328,7 @@ fn discover_setup_under(
         )?;
     }
     let config_toml = root.join("config.toml");
-    if config_toml.is_file() {
+    if has_content(&config_toml) {
         let label = safe_label(&config_toml, approved).unwrap_or_else(|| "config.toml".into());
         push_typed_artifact(
             &config_toml,
@@ -804,45 +810,83 @@ fn preview_rollouts(
     Ok(out)
 }
 
+/// Each memory once, from where Codex keeps it: `MEMORY.md` for what Codex
+/// has merged, `memories_1.sqlite` for what it has not yet, and neither of the
+/// views Codex derives from them (its queue files, `memory_summary.md`) when
+/// their source comes over too. Read sources first so a source that fails
+/// leaves its views in.
 fn preview_memories(
     approved: &[PathBuf],
     artifacts: &[&DiscoveredArtifact],
     discovery: &DiscoveryResult,
 ) -> Result<Vec<ImportCandidate>, BridgeError> {
+    use memories::MemoryFile;
     let mut out = Vec::new();
     let mut bundle = TransferBundle::new(bundle_source(discovery, Some(MEMORY_GATE)));
+    let mut files = Vec::new();
     for artifact in artifacts {
-        let path =
-            match canonicalize_approved_path(approved, Path::new(&artifact.canonical_source_ref)) {
-                Ok(path) => path,
-                Err(error) => {
-                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+        match canonicalize_approved_path(approved, Path::new(&artifact.canonical_source_ref)) {
+            Ok(path) => files.push((artifact, path)),
+            Err(error) => out.push(unsupported_candidate(artifact, discovery, &error.to_string())),
+        }
+    }
+    let is_database = |path: &Path| path.file_name().and_then(|name| name.to_str()) == Some(memories::MEMORIES_DB_FILE);
+    // MEMORY.md, then the database, then every other file.
+    files.sort_by_key(|(_, path)| match memories::memory_file(path) {
+        Some((_, MemoryFile::Merged)) => 0,
+        _ if is_database(path) => 1,
+        _ => 2,
+    });
+    let mut merged_homes: HashSet<PathBuf> = HashSet::new();
+    let mut row_homes: HashSet<PathBuf> = HashSet::new();
+    let mut left_out = 0u32;
+    for (artifact, path) in files {
+        let read = if is_database(&path) {
+            let home = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            memories::read_sqlite_memories(&path, merged_homes.contains(&home)).map(|read| {
+                left_out += read.merged;
+                row_homes.insert(home);
+                read.memories
+            })
+        } else {
+            match memories::memory_file(&path) {
+                Some((home, MemoryFile::Digest)) if merged_homes.contains(&home) => {
+                    left_out += 1;
                     continue;
                 }
-            };
-        let is_sqlite = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name == memories::MEMORIES_DB_FILE);
-        if is_sqlite {
-            match memories::read_sqlite_memories(&path) {
-                Ok(read) => bundle.memories.extend(read.memories),
-                Err(error) => {
-                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
+                Some((home, MemoryFile::Queue)) if row_homes.contains(&home) => {
+                    left_out += 1;
+                    continue;
                 }
+                place => memories::read_markdown_memory(&path, &artifact.source_label).inspect(|_| {
+                    if let Some((home, MemoryFile::Merged)) = place {
+                        merged_homes.insert(home);
+                    }
+                }),
             }
-        } else {
-            match memories::read_markdown_memory(&path, &artifact.source_label) {
-                Ok(memory) => bundle.memories.push(memory),
-                Err(error) => {
-                    out.push(unsupported_candidate(artifact, discovery, &error.to_string()));
-                }
-            }
+        };
+        match read {
+            Ok(memories) => bundle.memories.extend(memories),
+            Err(error) => out.push(unsupported_candidate(artifact, discovery, &error.to_string())),
         }
     }
     if !bundle.memories.is_empty() {
         let lowered = import_bundle::lower(&import_bundle::resolve(vec![bundle])?);
         out.extend(lowered.candidates);
+    }
+    if left_out > 0 {
+        if let Some(first) = out.iter_mut().find(|candidate| candidate.kind == CandidateKind::Memory) {
+            first.diagnostics.push(ImportDiagnostic {
+                code: "codex_memory_copies_left_out".into(),
+                severity: "info".into(),
+                classification: SourceClassification::Documented,
+                message: format!(
+                    "{left_out} Codex memory copies left out: MEMORY.md or memories_1.sqlite already holds them"
+                ),
+                recovery: None,
+                source_label: None,
+            });
+        }
     }
     Ok(out)
 }
@@ -1078,14 +1122,21 @@ pub(crate) fn list_rollouts(home: &Path) -> Vec<PathBuf> {
 pub(crate) fn count_non_chat_items(root: &Path) -> (u64, u64) {
     let mut setup_count = ["AGENTS.md", "config.toml"]
         .iter()
-        .filter(|name| root.join(name).is_file())
+        .filter(|name| has_content(&root.join(name)))
         .count() as u64;
     setup_count += count_files_matching(&root.join("rules"), is_rule_file, 0);
     setup_count += count_files_matching(&root.join("prompts"), is_markdown_file, 0);
     setup_count += count_files_matching(&root.join("skills"), is_skill_file, 0);
-    let mut memories_count = count_files_matching(&root.join("memories"), is_markdown_file, 0);
+    let folder = root.join("memories");
+    let mut memories_count = count_files_matching(&folder, is_markdown_file, 0);
+    // The views Codex derives from another memory source it keeps.
+    if folder.join("MEMORY.md").is_file() && folder.join("memory_summary.md").is_file() {
+        memories_count -= 1;
+    }
     if root.join(memories::MEMORIES_DB_FILE).is_file() {
         memories_count += 1;
+        memories_count -= u64::from(folder.join("raw_memories.md").is_file());
+        memories_count -= count_files_matching(&folder.join("rollout_summaries"), is_markdown_file, 0);
     }
     (setup_count, memories_count)
 }
@@ -1105,7 +1156,7 @@ fn count_files_matching(dir: &Path, predicate: fn(&Path) -> bool, depth: usize) 
         };
         if kind.is_dir() {
             count += count_files_matching(&path, predicate, depth + 1);
-        } else if kind.is_file() && predicate(&path) {
+        } else if kind.is_file() && has_content(&path) && predicate(&path) {
             count += 1;
         }
     }

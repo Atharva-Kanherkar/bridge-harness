@@ -3,6 +3,7 @@ use crate::claude_import::ClaudeCodeImporter;
 use crate::external_import::{commit_import, ConflictPolicy, ImportPlan, SetupActivationPolicy};
 use rusqlite::{params, Connection};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 fn fixture_v1() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/import/codex/v1")
@@ -581,8 +582,8 @@ fn a_removed_chat_does_not_block_its_copy_or_original() {
     assert_eq!(commit(&db, &claude_chats(&claude_dir), ConflictPolicy::Skip).imported, 1);
 }
 
-/// Codex's own skills (`skills/.system`) and a project's `AGENTS.md` are not
-/// the person's global setup.
+/// Codex's own skills (`skills/.system`), a project's `AGENTS.md` and an
+/// empty one are not the person's global setup.
 #[test]
 fn codex_own_skills_and_a_projects_agents_md_stay_out() {
     let tmp = tempfile::tempdir().unwrap();
@@ -591,6 +592,8 @@ fn codex_own_skills_and_a_projects_agents_md_stay_out() {
     fs::write(home.join("skills/.system/imagegen/SKILL.md"), "# Codex's own").unwrap();
     fs::create_dir_all(home.join("skills/deploy")).unwrap();
     fs::write(home.join("skills/deploy/SKILL.md"), "# Deploy").unwrap();
+    // Empty, as Codex leaves it: nothing to import, not a failure.
+    fs::write(home.join("AGENTS.md"), "").unwrap();
     let project = tmp.path().join("app");
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("AGENTS.md"), "Project rules").unwrap();
@@ -607,6 +610,125 @@ fn codex_own_skills_and_a_projects_agents_md_stay_out() {
         .collect();
     assert_eq!(labels, ["skills/deploy/SKILL.md"]);
     assert_eq!(count_non_chat_items(&home), (1, 0));
+}
+
+/// A Codex memory folder as Codex keeps one: `MEMORY.md` merged from the
+/// `stage1_outputs` rows, its `memory_summary.md` digest, the rows again in
+/// the ingestion queue, and a note of the person's own. Row `merged` is in
+/// `MEMORY.md`; `pending` is not; `changed` was merged, then changed.
+fn write_codex_memories(home: &Path, with_memory_md: bool) {
+    let folder = home.join("memories");
+    fs::create_dir_all(folder.join("rollout_summaries")).unwrap();
+    if with_memory_md {
+        let groups: Vec<String> = (1..=6)
+            .map(|group| format!("# Task Group {group}\n\n{}", format!("Fact {group} about the billing service. ").repeat(40)))
+            .collect();
+        fs::write(folder.join("MEMORY.md"), groups.join("\n\n")).unwrap();
+        fs::write(folder.join("memory_summary.md"), "v1\nWorks on billing; prefers half-up rounding.").unwrap();
+    }
+    fs::write(folder.join("raw_memories.md"), "merged raw memory\n\npending raw memory").unwrap();
+    fs::write(folder.join("rollout_summaries/invoice-rounding.md"), "Fixed invoice rounding").unwrap();
+    fs::write(folder.join("notes.md"), "Deploys go out on Tuesdays.").unwrap();
+    let db = create_memories_sqlite(home, false);
+    let conn = Connection::open(db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO stage1_outputs(thread_id,source_updated_at,raw_memory,rollout_summary,generated_at,selected_for_phase2,selected_for_phase2_source_updated_at)
+         VALUES('merged',100,'merged raw memory','s',1,1,100),
+               ('pending',200,'pending raw memory','s',1,0,NULL),
+               ('changed',300,'changed raw memory','s',1,1,250);",
+    )
+    .unwrap();
+}
+
+fn preview_memories_of(home: &Path) -> Vec<ImportCandidate> {
+    let discovery = CodexImporter
+        .discover_with_homes(&request(home), &[home.to_path_buf()])
+        .unwrap();
+    let artifact_ids = discovery
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == CandidateKind::Memory)
+        .map(|artifact| artifact.artifact_id.clone())
+        .collect();
+    CodexImporter
+        .preview(&discovery, &DiscoverySelection { artifact_ids })
+        .unwrap()
+}
+
+fn bodies(candidates: &[ImportCandidate]) -> Vec<String> {
+    candidates
+        .iter()
+        .filter_map(|candidate| candidate.normalized_payload["body"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Each Codex memory comes over once, from where Codex keeps it, in pieces
+/// Bridge can hold, and Bridge writes every one.
+#[test]
+fn codex_memories_come_over_once_in_pieces_bridge_can_hold() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join(".codex");
+    write_codex_memories(&home, true);
+
+    let preview = preview_memories_of(&home);
+    assert!(preview.iter().all(|candidate| candidate.kind == CandidateKind::Memory), "{preview:#?}");
+    let bodies = bodies(&preview);
+    let limit = bridge_protocol::messages::MAX_MEMORY_BODY_CHARS;
+    assert!(bodies.iter().all(|body| body.chars().count() <= limit));
+    let memory_md: Vec<&String> = bodies.iter().filter(|body| body.contains("billing service")).collect();
+    assert!(memory_md.len() > 1, "MEMORY.md is longer than one memory");
+    assert!(memory_md.iter().all(|piece| piece.starts_with("# Task Group")), "cut at its headings");
+    for kept in ["pending raw memory", "changed raw memory", "Deploys go out on Tuesdays."] {
+        assert_eq!(bodies.iter().filter(|body| body.as_str() == kept).count(), 1, "{kept}");
+    }
+    for left_out in ["merged raw memory", "Fixed invoice rounding", "prefers half-up rounding"] {
+        assert!(!bodies.iter().any(|body| body.contains(left_out)), "{left_out} came over twice");
+    }
+    let note = preview
+        .iter()
+        .flat_map(|candidate| &candidate.diagnostics)
+        .find(|diagnostic| diagnostic.code == "codex_memory_copies_left_out")
+        .unwrap();
+    assert!(note.message.starts_with("4 "), "{}", note.message);
+    assert_eq!(count_non_chat_items(&home).1, 3, "MEMORY.md, notes.md and the database");
+
+    let normalized: Vec<_> = preview
+        .into_iter()
+        .map(|candidate| CodexImporter.normalize(candidate).unwrap())
+        .collect();
+    let db = crate::store::open(Path::new(":memory:")).unwrap();
+    let commit = commit_import(&db, &normalized, &plan_for(&normalized, ConflictPolicy::ImportAlongside, Some("account:local"))).unwrap();
+    assert_eq!(commit.imported as usize, normalized.len(), "{commit:?}");
+}
+
+/// Without `MEMORY.md`, what Codex merged into it is only in the database
+/// and the digest: both come over.
+#[test]
+fn without_memory_md_every_row_comes_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join(".codex");
+    write_codex_memories(&home, false);
+    let bodies = bodies(&preview_memories_of(&home));
+    for kept in ["merged raw memory", "pending raw memory", "changed raw memory"] {
+        assert_eq!(bodies.iter().filter(|body| body.as_str() == kept).count(), 1, "{kept}");
+    }
+    assert!(!bodies.iter().any(|body| body == "Fixed invoice rounding"), "the queue stays out");
+}
+
+/// A memory longer than Bridge holds is cut at headings, then blank lines,
+/// then lines, then characters, never losing text.
+#[test]
+fn long_memories_are_cut_without_losing_text() {
+    let limit = bridge_protocol::messages::MAX_MEMORY_BODY_CHARS;
+    let paragraph = "word ".repeat(300);
+    let long_line = "x".repeat(limit * 2 + 10);
+    let text = format!("# One\n\n{paragraph}\n\n{paragraph}\n\n{paragraph}\n\n## Two\n```\n# not a heading\n```\n{long_line}");
+    let pieces = memories::pieces(&text);
+    assert!(pieces.iter().all(|piece| !piece.is_empty() && piece.chars().count() <= limit));
+    let squash = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert_eq!(squash(&pieces.concat()), squash(&text));
+    assert!(!pieces.iter().any(|piece| piece.starts_with("# not a heading")), "fenced lines are not headings");
+    assert_eq!(memories::pieces("short"), ["short"]);
 }
 
 /// Memory schema gate fails closed on both an unknown `MEMORY_GATE` version
@@ -645,7 +767,7 @@ fn memory_gate_rejects_unknown_schema_versions() {
     let conn = Connection::open(&bad_db).unwrap();
     conn.execute_batch("CREATE TABLE mystery(id TEXT);").unwrap();
     drop(conn);
-    let err = memories::read_sqlite_memories(&bad_db).unwrap_err();
+    let err = memories::read_sqlite_memories(&bad_db, false).unwrap_err();
     assert!(err.to_string().contains("unrecognized"), "{err}");
 
     // 3. memories_1.sqlite at a newer version that renamed a required column is rejected.
@@ -688,7 +810,7 @@ fn memories_sqlite_reader_only_queries_allowlisted_tables_and_columns() {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = create_memories_sqlite(tmp.path(), true);
     crate::import_sqlite::STATEMENTS.with(|s| s.borrow_mut().clear());
-    let read = memories::read_sqlite_memories(&db_path).unwrap();
+    let read = memories::read_sqlite_memories(&db_path, false).unwrap();
     assert_eq!(read.memories.len(), 1);
     assert_eq!(read.schema_version, 2);
     assert_eq!(read.consolidation_max_thread_count, Some(12));
@@ -795,4 +917,170 @@ fn measure_one_rollout() {
         std::fs::metadata(&path).unwrap().len(),
         parsed.chat.entries.len()
     );
+}
+
+/// Secret-looking values in a real Codex home, by where they sit: every
+/// string under an env, header, token, key, secret or auth name in
+/// `config.toml`, the credential parts of its URLs, and `auth.json`.
+fn real_home_secrets(home: &Path) -> Vec<(String, String)> {
+    fn walk_toml(path: &str, value: &toml::Value, secret: bool, out: &mut Vec<(String, String)>) {
+        let named = |key: &str| {
+            let key = key.to_ascii_lowercase();
+            ["env", "header", "token", "key", "secret", "password", "auth", "cookie"]
+                .iter()
+                .any(|word| key.contains(word))
+        };
+        match value {
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    walk_toml(&format!("{path}.{key}"), value, secret || named(key), out);
+                }
+            }
+            toml::Value::Array(items) => {
+                for item in items {
+                    walk_toml(path, item, secret, out);
+                }
+            }
+            toml::Value::String(text) if path.ends_with(".url") => {
+                let rest = text.split_once("://").map_or(text.as_str(), |(_, rest)| rest);
+                let userinfo = rest.split('/').next().and_then(|host| host.rsplit_once('@')).map(|(user, _)| user);
+                let tail = text.split_once(['?', '#']).map(|(_, tail)| tail);
+                for part in userinfo.into_iter().chain(tail) {
+                    out.push((format!("{path} (credential part)"), part.to_owned()));
+                }
+            }
+            // `env_vars` and `bearer_token_env_var` name variables, by design.
+            toml::Value::String(_) if path.ends_with(".env_vars") || path.ends_with("_env_var") => {}
+            toml::Value::String(text) if secret => out.push((path.to_owned(), text.clone())),
+            _ => {}
+        }
+    }
+    fn walk_json(path: &str, value: &Value, out: &mut Vec<(String, String)>) {
+        match value {
+            Value::Object(map) => map.iter().for_each(|(key, value)| walk_json(&format!("{path}.{key}"), value, out)),
+            Value::Array(items) => items.iter().for_each(|item| walk_json(path, item, out)),
+            Value::String(text) => out.push((path.to_owned(), text.clone())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(text) = fs::read_to_string(home.join("config.toml")) {
+        walk_toml("config", &toml::from_str::<toml::Value>(&text).unwrap(), false, &mut out);
+    }
+    if let Ok(text) = fs::read_to_string(home.join("auth.json")) {
+        walk_json("auth.json", &serde_json::from_str(&text).unwrap_or(Value::Null), &mut out);
+    }
+    // Long enough to be a credential, and not a path or a plain word.
+    out.retain(|(_, value)| value.len() >= 12 && !value.starts_with('/') && !value.starts_with('~') && !value.contains(' '));
+    out
+}
+
+/// A whole real Codex home (`CODEX_AUDIT_HOME`, a copy of one), imported
+/// into a throwaway database. Prints counts and secret-check results only,
+/// never content.
+#[test]
+#[ignore = "reads a real Codex home; run by hand to audit"]
+fn audit_a_real_codex_home() {
+    let home = PathBuf::from(std::env::var("CODEX_AUDIT_HOME").expect("set CODEX_AUDIT_HOME"));
+    let discovery = CodexImporter
+        .discover_with_homes(&request(&home), std::slice::from_ref(&home))
+        .unwrap();
+    let tally = |kinds: Vec<String>| {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        kinds.into_iter().for_each(|kind| *counts.entry(kind).or_default() += 1);
+        counts
+    };
+    println!("AUDIT artifacts {:?}", tally(discovery.artifacts.iter().map(|a| a.kind.as_str().to_owned()).collect()));
+    println!("AUDIT discovery diagnostics {:?}", tally(discovery.diagnostics.iter().map(|d| d.code.clone()).collect()));
+    let selection = DiscoverySelection {
+        artifact_ids: discovery.artifacts.iter().map(|a| a.artifact_id.clone()).collect(),
+    };
+    let preview = CodexImporter.preview(&discovery, &selection).unwrap();
+    println!("AUDIT candidates {:?}", tally(preview.iter().map(|c| c.kind.as_str().to_owned()).collect()));
+    println!(
+        "AUDIT candidate diagnostics {:?}",
+        tally(preview.iter().flat_map(|c| &c.diagnostics).map(|d| d.code.clone()).collect())
+    );
+    for candidate in preview.iter().filter(|c| c.kind == CandidateKind::Unsupported) {
+        let reason = candidate.diagnostics.first().map_or("", |d| d.message.as_str());
+        println!("AUDIT unsupported {}: {}", candidate.title, reason.chars().take(160).collect::<String>());
+    }
+    for diagnostic in preview.iter().flat_map(|c| &c.diagnostics).filter(|d| d.code == "excluded_copies" || d.code == "codex_memory_copies_left_out") {
+        println!("AUDIT note {}: {}", diagnostic.code, diagnostic.message);
+    }
+    let copies: Vec<bool> = preview
+        .iter()
+        .filter(|c| c.normalized_payload.get("externalSourceFingerprint").is_some())
+        .map(|c| c.normalized_payload["externalCopyContinued"].as_bool().unwrap_or(true))
+        .collect();
+    println!(
+        "AUDIT codex copies of other tools' chats imported: {} continued, {} untouched with original gone",
+        copies.iter().filter(|c| **c).count(),
+        copies.iter().filter(|c| !**c).count()
+    );
+    let limit = bridge_protocol::messages::MAX_MEMORY_BODY_CHARS;
+    println!(
+        "AUDIT memories over {limit} chars: {}",
+        preview
+            .iter()
+            .filter(|c| c.kind == CandidateKind::Memory)
+            .filter(|c| c.normalized_payload["body"].as_str().is_some_and(|b| b.trim().chars().count() > limit))
+            .count()
+    );
+
+    let normalized: Vec<_> = preview
+        .iter()
+        .filter(|c| c.kind != CandidateKind::Unsupported)
+        .cloned()
+        .map(|c| CodexImporter.normalize(c).unwrap())
+        .collect();
+    let db = crate::store::open(Path::new(":memory:")).unwrap();
+    let ids: HashSet<&str> = normalized.iter().map(|c| c.candidate.candidate_id.as_str()).collect();
+    let mut totals = (0u32, 0u32, 0u32);
+    let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
+    for family in crate::api::import_families(&normalized, &ids) {
+        let plan = ImportPlan {
+            selected_candidate_ids: family,
+            ..plan_for(&normalized, ConflictPolicy::ImportAlongside, Some("account:local"))
+        };
+        match commit_import(&db, &normalized, &plan) {
+            Ok(commit) => {
+                totals.0 += commit.imported;
+                totals.1 += commit.skipped;
+                totals.2 += commit.changed;
+            }
+            Err(error) => *refusals.entry(error.to_string().chars().take(100).collect()).or_default() += 1,
+        }
+    }
+    println!("AUDIT commit imported={} skipped={} changed={} refused_families={refusals:?}", totals.0, totals.1, totals.2);
+    let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    println!(
+        "AUDIT chats={} archived={} subagents={} forks={} copy_aliases={} memories={} setup={}",
+        count("SELECT COUNT(*) FROM sessions WHERE kind='imported'"),
+        count("SELECT COUNT(*) FROM sessions WHERE kind='imported' AND archived_at IS NOT NULL"),
+        count("SELECT COUNT(*) FROM sessions WHERE kind='imported' AND parent_session_id IS NOT NULL"),
+        count("SELECT COUNT(*) FROM sessions WHERE kind='imported' AND fork_parent_session_id IS NOT NULL"),
+        count("SELECT COUNT(*) FROM import_session_sources WHERE tool='external_import_alias'"),
+        count("SELECT COUNT(*) FROM memory_records"),
+        count("SELECT COUNT(*) FROM import_setup_candidates"),
+    );
+
+    let secrets = real_home_secrets(&home);
+    let setup_preview = serde_json::to_string(
+        &preview.iter().filter(|c| c.kind != CandidateKind::Conversation).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let setup_rows: String = db
+        .prepare("SELECT payload FROM import_setup_candidates")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let everything = db_dump(&db);
+    let leaked = |haystack: &str| secrets.iter().filter(|(_, value)| haystack.contains(value.as_str())).map(|(name, _)| name.clone()).collect::<BTreeSet<_>>();
+    println!("AUDIT secrets checked={}", secrets.len());
+    println!("AUDIT secrets in setup/memory preview: {:?}", leaked(&setup_preview));
+    println!("AUDIT secrets in setup rows: {:?}", leaked(&setup_rows));
+    println!("AUDIT secrets anywhere in the database (chats included): {:?}", leaked(&everything));
 }
