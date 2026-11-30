@@ -23,7 +23,7 @@ use bridge_protocol::{
     ResponseId, RpcError, RpcRequest, RpcResponse, CANCEL_METHOD, HANDSHAKE_METHOD,
 };
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -129,6 +129,7 @@ where
 /// One `overloaded` frame, then close — the defined refusal beyond the
 /// connection cap.
 fn refuse_overloaded(mut stream: UnixStream) {
+    drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
     let _ = write_line(&mut stream, &overloaded_response());
 }
 
@@ -147,10 +148,12 @@ fn write_line<T: serde::Serialize>(writer: &mut impl Write, frame: &T) -> std::i
 }
 
 /// Where a connection's frames are written. One implementation per transport;
-/// every write is one whole frame, serialised against concurrent writers.
+/// every write is one whole frame, serialised against concurrent writers and
+/// bounded by the daemon's write timeout.
 pub(crate) trait FrameSink: Send + Sync {
     fn send(&self, frame: &[u8]) -> std::io::Result<()>;
-    /// Tear the connection down; the paired source then reads EOF.
+    /// Tear the connection down without acquiring the writer mutex, so
+    /// shutdown can interrupt a blocked write; the paired source then reads EOF.
     fn close(&self);
 }
 
@@ -170,20 +173,109 @@ fn write_frame<T: serde::Serialize>(sink: &dyn FrameSink, frame: &T) -> std::io:
     sink.send(&serde_json::to_vec(frame)?)
 }
 
-struct UnixSink(Mutex<UnixStream>);
+struct UnixWriter {
+    stream: UnixStream,
+    current_timeout: Duration,
+}
+
+struct UnixSink {
+    writer: Mutex<UnixWriter>,
+    /// Independent descriptor for the same socket so `close()` can interrupt a
+    /// blocked write without acquiring the writer mutex.
+    control: UnixStream,
+    closed: AtomicBool,
+    state: Arc<DaemonState>,
+}
+
+impl UnixSink {
+    fn new(stream: UnixStream, state: Arc<DaemonState>) -> std::io::Result<UnixSink> {
+        let initial_timeout = state
+            .write_timeout()
+            .min(POLL_INTERVAL)
+            .max(Duration::from_millis(1));
+        stream.set_write_timeout(Some(initial_timeout))?;
+        let control = stream.try_clone()?;
+        Ok(UnixSink {
+            writer: Mutex::new(UnixWriter { stream, current_timeout: initial_timeout }),
+            control,
+            closed: AtomicBool::new(false),
+            state,
+        })
+    }
+
+    fn write_all_bounded(&self, writer: &mut UnixWriter, bytes: &[u8]) -> std::io::Result<()> {
+        let deadline = Instant::now() + self.state.write_timeout();
+        let mut written = 0;
+        while written < bytes.len() {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "socket write timed out"));
+            }
+            let step = remaining.min(POLL_INTERVAL).max(Duration::from_millis(1));
+            if writer.current_timeout != step {
+                writer.stream.set_write_timeout(Some(step))?;
+                writer.current_timeout = step;
+            }
+            match writer.stream.write(&bytes[written..]) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::WriteZero,
+                        "failed to write whole frame",
+                    ));
+                }
+                Ok(count) => written += count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    if self.closed.load(Ordering::SeqCst) {
+                        return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+                    }
+                    if self.state.shutting_down.load(Ordering::SeqCst) {
+                        return Err(std::io::Error::new(
+                            ErrorKind::TimedOut,
+                            "socket write interrupted by daemon shutdown",
+                        ));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(std::io::Error::new(
+                            ErrorKind::TimedOut,
+                            "socket write timed out",
+                        ));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        writer.stream.flush()
+    }
+}
 
 impl FrameSink for UnixSink {
     fn send(&self, frame: &[u8]) -> std::io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+        }
         let mut line = Vec::with_capacity(frame.len() + 1);
         line.extend_from_slice(frame);
         line.push(b'\n');
-        let mut stream = self.0.lock().unwrap();
-        stream.write_all(&line)?;
-        stream.flush()
+        let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
+        }
+        let result = self.write_all_bounded(&mut writer, &line);
+        if result.is_err() {
+            self.close();
+        }
+        result
     }
 
     fn close(&self) {
-        let _ = self.0.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        self.closed.store(true, Ordering::SeqCst);
+        drop(self.control.shutdown(std::net::Shutdown::Both));
     }
 }
 
@@ -257,7 +349,7 @@ fn handle_unix(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
     let reader = FrameReader::new(stream.try_clone()?);
-    let sink: Arc<dyn FrameSink> = Arc::new(UnixSink(Mutex::new(stream)));
+    let sink: Arc<dyn FrameSink> = Arc::new(UnixSink::new(stream, state.clone())?);
     handle_connection(core, state, events, reader, sink)
 }
 
@@ -283,12 +375,15 @@ pub(crate) fn handle_connection(
     // published the instant after the response is sent must reach this
     // connection.
     let subscription = events.register();
-    write_frame(&*writer, &response)?;
+    if let Err(error) = write_frame(&*writer, &response) {
+        writer.close();
+        return Err(error);
+    }
 
     // --- event forwarding ------------------------------------------------
-    // The `closed` flag bounds the forwarder's lifetime: it polls between
-    // queue reads and exits within one interval of the request loop ending,
-    // so joining it cannot stall the connection slot.
+    // The `closed` flag and mutex-free `close()` bound the forwarder's
+    // lifetime: if the request loop ends (or a notification write fails/times
+    // out), both sides tear down promptly so joining cannot stall the slot.
     let closed = Arc::new(AtomicBool::new(false));
     let forward_writer = writer.clone();
     let forward_closed = closed.clone();
@@ -296,18 +391,22 @@ pub(crate) fn handle_connection(
         .name("bridged-events".into())
         .spawn(move || {
             loop {
+                if forward_closed.load(Ordering::SeqCst) {
+                    break;
+                }
                 match subscription.recv_timeout(POLL_INTERVAL) {
                     Ok(notification) => {
-                        let Some(wire) = notification.wire() else { break };
-                        if forward_writer.send(wire).is_err() {
-                            break;
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         if forward_closed.load(Ordering::SeqCst) {
                             break;
                         }
+                        let Some(wire) = notification.wire() else { break };
+                        if forward_writer.send(wire).is_err() {
+                            forward_closed.store(true, Ordering::SeqCst);
+                            forward_writer.close();
+                            break;
+                        }
                     }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
@@ -315,7 +414,7 @@ pub(crate) fn handle_connection(
         .expect("event forwarder spawns");
 
     // --- request loop ------------------------------------------------------
-    let result = request_loop(core, state, &mut reader, &*writer);
+    let result = request_loop(core, state, &mut reader, &*writer, &closed);
     closed.store(true, Ordering::SeqCst);
     writer.close();
     let _ = forwarder.join();
@@ -421,19 +520,24 @@ fn expect_handshake(
     }
 }
 
-/// Handle requests sequentially until EOF or shutdown. Idle polls let an open
-/// but quiet connection observe shutdown within one interval.
+/// Handle requests sequentially until EOF, write-triggered close, or shutdown.
+/// Idle polls let an open but quiet connection observe shutdown within one
+/// interval.
 fn request_loop(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
     reader: &mut impl FrameSource,
     writer: &dyn FrameSink,
+    closed: &AtomicBool,
 ) -> std::io::Result<()> {
     loop {
+        if closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let line = match reader.next()? {
             Frame::Eof => return Ok(()),
             Frame::Idle => {
-                if state.shutting_down.load(Ordering::SeqCst) {
+                if closed.load(Ordering::SeqCst) || state.shutting_down.load(Ordering::SeqCst) {
                     return Ok(());
                 }
                 continue;
@@ -739,5 +843,82 @@ mod tests {
             assert_eq!(admitted, 1);
             assert_eq!(count.load(Ordering::SeqCst), cap);
         }
+    }
+
+    #[test]
+    fn unix_sink_close_interrupts_a_blocked_write_without_waiting_for_the_mutex() {
+        let (server_end, peer_end) = UnixStream::pair().unwrap();
+        let state = DaemonState::for_tests(Duration::from_secs(30));
+        let sink = Arc::new(UnixSink::new(server_end, state).unwrap());
+
+        let writes = Arc::new(AtomicUsize::new(0));
+        let writer_sink = sink.clone();
+        let writer_count = writes.clone();
+        let writer = std::thread::spawn(move || {
+            let payload = vec![b'x'; 64 * 1024];
+            loop {
+                match writer_sink.send(&payload) {
+                    Ok(()) => {
+                        writer_count.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(error) => return error,
+                }
+            }
+        });
+
+        // Wait until the socket buffer is full and the writer is actively
+        // blocked inside `send()` while holding the writer mutex.
+        let blocked_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let before = writes.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+            if writes.load(Ordering::SeqCst) == before && sink.writer.try_lock().is_err() {
+                break;
+            }
+            assert!(
+                Instant::now() < blocked_deadline,
+                "writer never blocked on a full socket buffer"
+            );
+        }
+
+        // `close()` must interrupt the blocked write without acquiring the
+        // writer mutex, and the blocked writer must exit far sooner than the
+        // 30-second write timeout.
+        let close_started = Instant::now();
+        sink.close();
+        assert!(
+            close_started.elapsed() < Duration::from_millis(200),
+            "close() waited on the writer mutex: {:?}",
+            close_started.elapsed()
+        );
+        let error = writer.join().unwrap();
+        assert!(
+            close_started.elapsed() < Duration::from_secs(2),
+            "blocked write did not wake promptly after close(): {:?} ({error})",
+            close_started.elapsed()
+        );
+        drop(peer_end);
+    }
+
+    #[test]
+    fn unix_sink_send_times_out_and_closes_when_peer_stops_reading() {
+        let (server_end, peer_end) = UnixStream::pair().unwrap();
+        let state = DaemonState::for_tests(Duration::from_millis(250));
+        let sink = UnixSink::new(server_end, state).unwrap();
+        let payload = vec![b'y'; 64 * 1024];
+
+        let started = Instant::now();
+        let error = loop {
+            match sink.send(&payload) {
+                Ok(()) => assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "socket buffer never filled"
+                ),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.kind(), ErrorKind::TimedOut, "unexpected write error: {error}");
+        assert!(sink.closed.load(Ordering::SeqCst), "a timed-out sink must close itself");
+        drop(peer_end);
     }
 }
