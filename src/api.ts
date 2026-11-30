@@ -23,6 +23,7 @@ import { LAUNCH_EVENT, LAUNCH_REQUEST_EVENT, parseLaunch, type LaunchRequest } f
 import { normalizeAgentToken } from "./agentMention";
 import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
+import { getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
@@ -229,7 +230,43 @@ function call<M extends BridgeMethod>(
   const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
   const web = webDaemon();
   if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
-  return enqueue(() => invoke(COMMAND_BY_METHOD[method], params[0] as Record<string, unknown> | undefined));
+  // The one place the desktop learns whether the daemon is reachable: an
+  // "unreachable" failure raises the banner, the next answered call clears it.
+  return enqueue(async () => {
+    try {
+      const result = await invoke(COMMAND_BY_METHOD[method], params[0] as Record<string, unknown> | undefined);
+      reportDaemonCallSuccess();
+      return result;
+    } catch (error) {
+      reportDaemonCallFailure(error);
+      throw error;
+    }
+  }) as Promise<BridgeMethodResults[M]>;
+}
+
+/** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
+const RECONNECT_PROBE_MS = 5_000;
+
+/**
+ * Keeps the daemon connection state current for the banner; returns the stop function.
+ * Browser tab: follows the client's own status. Desktop: the host sends reconciliation
+ * events once it re-attaches (`daemon_host.rs` `emit_reconciliation`), and while the state
+ * is "reconnecting" a health read every few seconds clears it even when the person does
+ * nothing. Mock mode has no daemon and stays connected.
+ */
+export function watchDaemonConnection(): () => void {
+  const web = webDaemon();
+  if (web) return web.onStatus(reportWebDaemonStatus);
+  if (!isTauri()) return () => undefined;
+  const offs = (["state-changed", "adapters-changed", "stream-lagged"] as const)
+    .map(name => subscribe(name, reportDaemonReattached));
+  const timer = window.setInterval(() => {
+    if (getDaemonConnection() === "reconnecting") void call("health/health").catch(() => undefined);
+  }, RECONNECT_PROBE_MS);
+  return () => {
+    window.clearInterval(timer);
+    for (const off of offs) void off.then(unlisten => unlisten());
+  };
 }
 
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
