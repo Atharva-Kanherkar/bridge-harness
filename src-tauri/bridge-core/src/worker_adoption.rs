@@ -835,6 +835,11 @@ pub fn execute_worktree_release(ticket: &WorktreeReleaseTicket) -> WorktreeRelea
         Ok(()) => WorktreeReleaseOutcome::Removed {
             branch: delete_worker_branch(&ticket.binding),
         },
+        // With the lock released, an adopt or discard and the periodic
+        // collector can release the same worktree at once. The release that
+        // finds it already gone has nothing to record; the other one records
+        // the removal and the branch.
+        Err(_) if !worker.exists() => WorktreeReleaseOutcome::NotApplicable,
         Err(error) => WorktreeReleaseOutcome::Retained(error.to_string()),
     }
 }
@@ -2606,6 +2611,30 @@ mod tests {
         let row = binding(&guard, "child").unwrap().unwrap();
         assert_eq!(row.state, STATE_DISCARDED);
         assert_eq!(row.detail.as_deref(), Some("user decided"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_worktree_removed_by_a_concurrent_release_is_not_reported_retained() {
+        let fixture = fixture();
+        let worker = isolated_worker(&fixture);
+        let ticket = WorktreeReleaseTicket {
+            binding: binding(&fixture.db, "child").unwrap().unwrap(),
+            worker_active: false,
+            live_borrowers: Vec::new(),
+        };
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) =
+            git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "concurrent", "status");
+        let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
+        let handle = std::thread::spawn(move || execute_worktree_release(&ticket));
+
+        // This release is past its existence check and inside `git status`
+        // when the other one removes the worktree.
+        git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
+        git_cmd(&fixture.task, &["worktree", "remove", &worker.to_string_lossy()]);
+        release.release();
+        assert_eq!(handle.join().unwrap(), WorktreeReleaseOutcome::NotApplicable);
     }
 
     #[test]

@@ -1246,13 +1246,13 @@ pub fn integrate_worker_changes(
     }
     match command_output_deadline(
         git_command(task_worktree).args(["merge", "--no-ff", "--no-edit", worker_commit.as_str()]),
-        git_deadline(task_worktree),
+        git_deadline_or(task_worktree, MERGE_DEADLINE),
     ) {
         Ok(output) if output.status.success() => Ok(IntegrationResult::Integrated),
         other => {
             let _ = command_output_deadline(
                 git_command(task_worktree).args(["merge", "--abort"]),
-                git_deadline(task_worktree),
+                git_deadline_or(task_worktree, MERGE_DEADLINE),
             );
             match other {
                 Ok(output) => Err(BridgeError::Git(format!(
@@ -2024,165 +2024,38 @@ thread_local! {
 }
 
 const DEFAULT_GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// `git merge` into the task worktree runs the repository's own hooks and may
+/// sign the merge commit, and it already runs with no database lock held. The
+/// 30-second observation bound would SIGKILL a legitimate merge mid-checkout and
+/// leave a stale `index.lock` in the person's checkout that `merge --abort`
+/// cannot clear, so the merge gets the fetch-length bound instead.
+const MERGE_DEADLINE: std::time::Duration = FETCH_DEADLINE;
 const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_UNTRACKED_INSPECT_BYTES: usize = 16 * 1024 * 1024;
 
-#[cfg(test)]
-pub(crate) mod test_overrides {
+/// Production has no Git overrides. The test build's version of this module
+/// sits below the production code, with the other test-only items, so the
+/// source scans in `tests`, which stop at the first test-only attribute, still
+/// cover `git_command` and the deadline runners.
+#[cfg(not(test))]
+mod test_overrides {
     use std::path::{Path, PathBuf};
-    use std::sync::{LazyLock, Mutex};
-    use std::time::Duration;
 
-    struct Entry {
-        id: u64,
-        root: PathBuf,
-        binary: Option<PathBuf>,
-        deadline: Option<Duration>,
+    pub(super) fn binary_for(_cwd: &Path) -> Option<PathBuf> {
+        None
     }
 
-    struct State {
-        next_id: u64,
-        entries: Vec<Entry>,
-    }
-
-    static OVERRIDES: LazyLock<Mutex<State>> = LazyLock::new(|| {
-        Mutex::new(State {
-            next_id: 1,
-            entries: Vec::new(),
-        })
-    });
-
-    pub(crate) struct Guard {
-        id: u64,
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let mut state = OVERRIDES
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.entries.retain(|entry| entry.id != self.id);
-        }
-    }
-
-    fn normalize(path: &Path) -> PathBuf {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-    }
-
-    pub(crate) fn install(
-        root: &Path,
-        binary: Option<PathBuf>,
-        deadline: Option<Duration>,
-    ) -> Guard {
-        let mut state = OVERRIDES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let id = state.next_id;
-        state.next_id += 1;
-        state.entries.push(Entry {
-            id,
-            root: normalize(root),
-            binary,
-            deadline,
-        });
-        Guard { id }
-    }
-
-    pub(crate) fn binary_for(cwd: &Path) -> Option<PathBuf> {
-        let normalized = normalize(cwd);
-        let state = OVERRIDES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
-            .entries
-            .iter()
-            .rev()
-            .find(|entry| normalized.starts_with(&entry.root) && entry.binary.is_some())
-            .and_then(|entry| entry.binary.clone())
-    }
-
-    pub(crate) fn deadline_for(cwd: &Path) -> Option<Duration> {
-        let normalized = normalize(cwd);
-        let state = OVERRIDES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
-            .entries
-            .iter()
-            .rev()
-            .find(|entry| normalized.starts_with(&entry.root) && entry.deadline.is_some())
-            .and_then(|entry| entry.deadline)
-    }
-
-    /// RAII helper that creates the release trigger file on drop so a panicking
-    /// test never leaves a background thread blocked inside a slow-Git wrapper.
-    #[cfg(unix)]
-    pub(crate) struct GateRelease {
-        path: PathBuf,
-    }
-
-    #[cfg(unix)]
-    impl GateRelease {
-        pub(crate) fn release(&self) {
-            if std::fs::write(&self.path, b"go\n").is_err() {}
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for GateRelease {
-        fn drop(&mut self) {
-            self.release();
-        }
-    }
-
-    /// Create an executable Git wrapper script in `script_dir` that signals
-    /// `entered` and blocks until `release` exists whenever any argument equals
-    /// `match_arg`, then execs the real `git`.
-    #[cfg(unix)]
-    pub(crate) fn write_gated_git_wrapper(
-        script_dir: &Path,
-        name: &str,
-        match_arg: &str,
-    ) -> (PathBuf, PathBuf, GateRelease) {
-        use std::os::unix::fs::PermissionsExt;
-        let script = script_dir.join(format!("slow-git-{name}.sh"));
-        let entered = script_dir.join(format!("slow-git-{name}.entered"));
-        let release = script_dir.join(format!("slow-git-{name}.release"));
-        let body = format!(
-            "#!/bin/sh\nmatched=0\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"{match_arg}\" ]; then\n    matched=1\n    break\n  fi\ndone\nif [ \"$matched\" = \"1\" ] && [ ! -f \"{release}\" ]; then\n  : > \"{entered}\"\n  while [ ! -f \"{release}\" ]; do\n    sleep 0.01\n  done\nfi\nexec git \"$@\"\n",
-            match_arg = match_arg,
-            entered = entered.display(),
-            release = release.display(),
-        );
-        std::fs::write(&script, body).unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
-        (script, entered, GateRelease { path: release })
-    }
-
-    /// Poll until `path` exists or fail after `timeout`.
-    #[cfg(unix)]
-    pub(crate) fn wait_for_marker(path: &Path, timeout: Duration) {
-        let deadline = std::time::Instant::now() + timeout;
-        while !path.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for slow-Git marker {}",
-                path.display()
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    pub(super) fn deadline_for(_cwd: &Path) -> Option<std::time::Duration> {
+        None
     }
 }
 
 fn git_deadline(cwd: &Path) -> std::time::Duration {
-    #[cfg(test)]
-    if let Some(deadline) = test_overrides::deadline_for(cwd) {
-        return deadline;
-    }
-    let _ = cwd;
-    DEFAULT_GIT_DEADLINE
+    git_deadline_or(cwd, DEFAULT_GIT_DEADLINE)
+}
+
+fn git_deadline_or(cwd: &Path, deadline: std::time::Duration) -> std::time::Duration {
+    test_overrides::deadline_for(cwd).unwrap_or(deadline)
 }
 
 /// Every `git` process Bridge starts goes through here, so "this code path runs
@@ -2190,7 +2063,6 @@ fn git_deadline(cwd: &Path) -> std::time::Duration {
 /// See `work::tests` for the read path that depends on it.
 pub(crate) fn git_command(cwd: &Path) -> Command {
     GIT_PROCESSES.with(|count| count.set(count.get() + 1));
-    #[cfg(test)]
     if let Some(binary) = test_overrides::binary_for(cwd) {
         let mut command = Command::new(binary);
         command.current_dir(cwd);
@@ -2340,6 +2212,155 @@ fn command_output_prefix_deadline(command: &mut Command, timeout: std::time::Dur
 }
 pub fn workspace_path(base: &Path, project: &str, city: &str) -> PathBuf {
     base.join(slug(project)).join(city)
+}
+
+#[cfg(test)]
+pub(crate) mod test_overrides {
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
+
+    struct Entry {
+        id: u64,
+        root: PathBuf,
+        binary: Option<PathBuf>,
+        deadline: Option<Duration>,
+    }
+
+    struct State {
+        next_id: u64,
+        entries: Vec<Entry>,
+    }
+
+    static OVERRIDES: LazyLock<Mutex<State>> = LazyLock::new(|| {
+        Mutex::new(State {
+            next_id: 1,
+            entries: Vec::new(),
+        })
+    });
+
+    pub(crate) struct Guard {
+        id: u64,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut state = OVERRIDES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.entries.retain(|entry| entry.id != self.id);
+        }
+    }
+
+    fn normalize(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn install(
+        root: &Path,
+        binary: Option<PathBuf>,
+        deadline: Option<Duration>,
+    ) -> Guard {
+        let mut state = OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = state.next_id;
+        state.next_id += 1;
+        state.entries.push(Entry {
+            id,
+            root: normalize(root),
+            binary,
+            deadline,
+        });
+        Guard { id }
+    }
+
+    pub(crate) fn binary_for(cwd: &Path) -> Option<PathBuf> {
+        let normalized = normalize(cwd);
+        let state = OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| normalized.starts_with(&entry.root) && entry.binary.is_some())
+            .and_then(|entry| entry.binary.clone())
+    }
+
+    pub(crate) fn deadline_for(cwd: &Path) -> Option<Duration> {
+        let normalized = normalize(cwd);
+        let state = OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| normalized.starts_with(&entry.root) && entry.deadline.is_some())
+            .and_then(|entry| entry.deadline)
+    }
+
+    /// RAII helper that creates the release trigger file on drop so a panicking
+    /// test never leaves a background thread blocked inside a slow-Git wrapper.
+    #[cfg(unix)]
+    pub(crate) struct GateRelease {
+        path: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl GateRelease {
+        pub(crate) fn release(&self) {
+            if std::fs::write(&self.path, b"go\n").is_err() {}
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    /// Create an executable Git wrapper script in `script_dir` that signals
+    /// `entered` and blocks until `release` exists whenever any argument equals
+    /// `match_arg`, then execs the real `git`.
+    #[cfg(unix)]
+    pub(crate) fn write_gated_git_wrapper(
+        script_dir: &Path,
+        name: &str,
+        match_arg: &str,
+    ) -> (PathBuf, PathBuf, GateRelease) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = script_dir.join(format!("slow-git-{name}.sh"));
+        let entered = script_dir.join(format!("slow-git-{name}.entered"));
+        let release = script_dir.join(format!("slow-git-{name}.release"));
+        let body = format!(
+            "#!/bin/sh\nmatched=0\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"{match_arg}\" ]; then\n    matched=1\n    break\n  fi\ndone\nif [ \"$matched\" = \"1\" ] && [ ! -f \"{release}\" ]; then\n  : > \"{entered}\"\n  while [ ! -f \"{release}\" ]; do\n    sleep 0.01\n  done\nfi\nexec git \"$@\"\n",
+            match_arg = match_arg,
+            entered = entered.display(),
+            release = release.display(),
+        );
+        std::fs::write(&script, body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        (script, entered, GateRelease { path: release })
+    }
+
+    /// Poll until `path` exists or fail after `timeout`.
+    #[cfg(unix)]
+    pub(crate) fn wait_for_marker(path: &Path, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !path.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for slow-Git marker {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3447,6 +3468,10 @@ mod tests {
         )
         .expect("git.rs is readable");
         let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        assert!(
+            production.contains("fn command_output_prefix_deadline"),
+            "a #[cfg(test)] item above the runners cut this scan short; keep test-only code below the production code"
+        );
         let mut offenders = Vec::new();
         for (number, line) in production.lines().enumerate() {
             let trimmed = line.trim();
