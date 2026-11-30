@@ -143,12 +143,12 @@ pub fn notify_local_change(core: &BridgeCore) {
 struct AccountAuth(Arc<BridgeCore>);
 
 impl Auth for AccountAuth {
-    fn token(&self) -> Option<Zeroizing<String>> {
-        crate::bridge_account::access_token(&self.0)
+    fn token(&self, person_id: &str) -> Option<Zeroizing<String>> {
+        crate::bridge_account::access_token_for_person(&self.0, person_id)
     }
 
-    fn refresh(&self, rejected: Option<&str>) -> Option<Zeroizing<String>> {
-        crate::bridge_account::refresh_for_cloud(&self.0, rejected)
+    fn refresh(&self, person_id: &str, rejected: Option<&str>) -> super::engine::CloudToken {
+        crate::bridge_account::refresh_for_cloud(&self.0, person_id, rejected)
     }
 }
 

@@ -23,12 +23,15 @@ const MAX_PUSH_BATCHES: usize = 20;
 const ROW_BACKOFF_BASE: Duration = Duration::from_secs(30);
 const ROW_BACKOFF_CAP: Duration = Duration::from_secs(30 * 60);
 
+pub(crate) use crate::bridge_account::CloudToken;
+
 /// Where a pass gets its access token. In the app this is the Bridge account.
+/// Both only ever answer with a token belonging to `person_id`.
 pub(crate) trait Auth: Send + Sync {
-    fn token(&self) -> Option<Zeroizing<String>>;
+    fn token(&self, person_id: &str) -> Option<Zeroizing<String>>;
     /// Refresh once. `rejected` is the token the cloud just refused; a caller
     /// that finds someone else already replaced it gets the new one for free.
-    fn refresh(&self, rejected: Option<&str>) -> Option<Zeroizing<String>>;
+    fn refresh(&self, person_id: &str, rejected: Option<&str>) -> CloudToken;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +88,7 @@ impl From<CallError> for PassError {
             CallError::Unreachable => Self::Unreachable,
             CallError::Server(status) => Self::Server(status),
             CallError::Rejected(status) => Self::Rejected(status),
+            CallError::PersonChanged => Self::PersonChanged,
         }
     }
 }
@@ -148,9 +152,15 @@ pub(crate) fn run(
         let db = core.try_db()?;
         store::device(&db, &person.id)?
     };
-    let token = match auth.token() {
+    let token = match auth.token(&person.id) {
         Some(token) => token,
-        None => auth.refresh(None).ok_or(PassError::SignInAgain)?,
+        // No token yet (startup, or offline at startup): one refresh, and
+        // an unreachable WorkOS is a failure to retry, not a refused sign-in.
+        None => match auth.refresh(&person.id, None) {
+            CloudToken::Token(token) => token,
+            CloudToken::Unreachable => return Err(PassError::Unreachable),
+            CloudToken::SignedOut => return Err(PassError::SignInAgain),
+        },
     };
     let mut pass = Pass {
         core,
@@ -166,6 +176,7 @@ pub(crate) fn run(
         errored: BTreeSet::new(),
         personal: false,
     };
+    pass.same_person()?;
     let me = pass.who_am_i()?;
     pass.register(&me)?;
     for owner in &me.owners {
@@ -193,16 +204,28 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    /// A request, refreshing the token once on a 401 and trying again.
+    /// A request, refreshing the token once on a 401 and trying again. The
+    /// person is checked before and after refreshing: a retry never pairs
+    /// this pass's device and owner with someone else's token.
     fn call<T>(&mut self, request: impl Fn(&Client, &str, &str) -> Result<T, CallError>) -> Result<T, CallError> {
         match request(&self.client, &self.token, &self.device.id) {
             Err(CallError::Unauthorized) if !self.refreshed => {
                 self.refreshed = true;
-                self.token = self.auth.refresh(Some(&self.token)).ok_or(CallError::Unauthorized)?;
+                self.still_them()?;
+                self.token = match self.auth.refresh(&self.person.id, Some(&self.token)) {
+                    CloudToken::Token(token) => token,
+                    CloudToken::Unreachable => return Err(CallError::Unreachable),
+                    CloudToken::SignedOut => return Err(CallError::Unauthorized),
+                };
+                self.still_them()?;
                 request(&self.client, &self.token, &self.device.id)
             }
             other => other,
         }
+    }
+
+    fn still_them(&self) -> Result<(), CallError> {
+        self.same_person().map_err(|_| CallError::PersonChanged)
     }
 
     /// Stop before writing anything for a person who is no longer signed in.
@@ -236,6 +259,7 @@ impl Pass<'_> {
     /// new device. The cloud also blocks a revoked device's session, so this
     /// only succeeds once the person has signed in again.
     fn as_a_new_device(&mut self) -> Result<Me, PassError> {
+        self.same_person()?;
         let candidate = Device { id: store::new_device_id(), name: self.device.name.clone() };
         let me = self.client.me(&self.token, &candidate.id, &self.person).map_err(PassError::from)?;
         let me = self.check(me)?;
@@ -252,6 +276,8 @@ impl Pass<'_> {
         if me.devices.iter().any(|device| device.id == self.device.id && device.revoked_at.is_none()) {
             return Ok(());
         }
+        // A device id is bound to the first person who registers it.
+        self.same_person()?;
         let device = self.device.clone();
         self.call(|client, token, _| client.register_device(token, &device)).map_err(PassError::from)
     }

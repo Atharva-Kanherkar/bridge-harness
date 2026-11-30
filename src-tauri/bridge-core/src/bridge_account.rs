@@ -502,6 +502,35 @@ pub fn access_token(core: &BridgeCore) -> Option<Zeroizing<String>> {
     core.account.lock().access_token.clone()
 }
 
+/// The access token, but only while `person_id` is the one signed in. The
+/// token is read before the profile: a sign-in stores the profile first, so
+/// a token read in the middle of someone else signing in is refused here.
+pub fn access_token_for_person(core: &BridgeCore, person_id: &str) -> Option<Zeroizing<String>> {
+    let token = access_token(core)?;
+    let user = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok().flatten()?;
+    (user.id == person_id).then_some(token)
+}
+
+/// What a Bridge Cloud call gets from a refresh.
+pub enum CloudToken {
+    /// A token for the person asked about, never the one the cloud refused.
+    Token(Zeroizing<String>),
+    /// WorkOS could not be reached. Says nothing about the session: try
+    /// again later, and do not tell the person to sign in again.
+    Unreachable,
+    /// Nobody, or someone else, is signed in, or WorkOS ended the session.
+    SignedOut,
+}
+
+/// How a refresh ended.
+enum Refresh {
+    Refreshed,
+    Unreachable,
+    SignedOut,
+    /// Nothing to refresh, or a sign-in or sign-out overtook it.
+    Superseded,
+}
+
 /// Start a sign-in: bind the loopback listener and hand back the page to open.
 /// A sign-in already under way is abandoned for the new one.
 pub fn begin_sign_in(core: &Arc<BridgeCore>) -> Result<BeginAccountSignIn, BridgeError> {
@@ -641,32 +670,44 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
 pub fn refresh(core: &BridgeCore) {
     if let Some(config) = Config::resolve() {
         let _turn = core.account.refresh_turn();
-        refresh_with(core, &config);
+        // Startup's refresh: whatever happened is in the status already.
+        drop(refresh_with(core, &config));
     }
 }
 
 /// A fresh access token for a Bridge Cloud call that found none, or was
 /// refused `rejected`. Waits its turn behind any refresh already running and
 /// reuses what that one got rather than spending the refresh token again.
-pub fn refresh_for_cloud(core: &BridgeCore, rejected: Option<&str>) -> Option<Zeroizing<String>> {
-    let config = Config::resolve()?;
-    refresh_for_cloud_with(core, &config, rejected)
-}
-
-fn refresh_for_cloud_with(core: &BridgeCore, config: &Config, rejected: Option<&str>) -> Option<Zeroizing<String>> {
-    let _turn = core.account.refresh_turn();
-    if let Some(current) = access_token(core) {
-        if Some(current.as_str()) != rejected {
-            return Some(current);
-        }
+pub fn refresh_for_cloud(core: &BridgeCore, person_id: &str, rejected: Option<&str>) -> CloudToken {
+    match Config::resolve() {
+        Some(config) => refresh_for_cloud_with(core, &config, person_id, rejected),
+        None => CloudToken::SignedOut,
     }
-    refresh_with(core, config);
-    access_token(core)
 }
 
-fn refresh_with(core: &BridgeCore, config: &Config) {
+fn refresh_for_cloud_with(core: &BridgeCore, config: &Config, person_id: &str, rejected: Option<&str>) -> CloudToken {
+    let _turn = core.account.refresh_turn();
+    let fresh = |core: &BridgeCore| access_token_for_person(core, person_id).filter(|token| Some(token.as_str()) != rejected);
+    if let Some(current) = fresh(core) {
+        return CloudToken::Token(current);
+    }
+    let still_them = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        .ok()
+        .flatten()
+        .is_some_and(|user| user.id == person_id);
+    if !still_them {
+        return CloudToken::SignedOut;
+    }
+    match refresh_with(core, config) {
+        Refresh::Unreachable => CloudToken::Unreachable,
+        Refresh::SignedOut => CloudToken::SignedOut,
+        Refresh::Refreshed | Refresh::Superseded => fresh(core).map_or(CloudToken::SignedOut, CloudToken::Token),
+    }
+}
+
+fn refresh_with(core: &BridgeCore, config: &Config) -> Refresh {
     let Ok(Some(_)) = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) else {
-        return;
+        return Refresh::Superseded;
     };
     let epoch = core.account.lock().epoch;
     // The keychain read and the request both run without the runtime lock.
@@ -679,17 +720,17 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
     let signed_out = {
         let mut inner = core.account.lock();
         if inner.epoch != epoch || inner.pending.is_some() {
-            return;
+            return Refresh::Superseded;
         }
         match outcome {
             Ok(session) => {
                 if let Err(error) = adopt(core, &mut inner, session) {
                     eprintln!("bridge account: could not keep the refreshed session: {error}");
-                    return;
+                    return Refresh::Unreachable;
                 }
                 false
             }
-            Err(AuthError::Unreachable) => return,
+            Err(AuthError::Unreachable) => return Refresh::Unreachable,
             Err(AuthError::Rejected) => {
                 inner.epoch += 1;
                 inner.access_token = None;
@@ -703,11 +744,13 @@ fn refresh_with(core: &BridgeCore, config: &Config) {
     };
     if signed_out {
         announce(core);
+        Refresh::SignedOut
     } else {
         // The same person, with a fresh token. Clients may reread, but sync
         // is not woken: a sync pass that asked for this refresh would
         // otherwise wake itself straight away, and never back off.
         core.events.publish(CoreEvent::AccountChanged);
+        Refresh::Refreshed
     }
 }
 

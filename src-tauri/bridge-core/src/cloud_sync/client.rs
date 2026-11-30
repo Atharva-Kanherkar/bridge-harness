@@ -28,6 +28,9 @@ pub(crate) enum CallError {
     Rejected(u16),
     /// An answer that is not the contract.
     Malformed,
+    /// Not from the cloud: someone else signed in while the call was out, so
+    /// it was not retried with their token.
+    PersonChanged,
 }
 
 #[derive(Debug, Clone, Deserialize)]

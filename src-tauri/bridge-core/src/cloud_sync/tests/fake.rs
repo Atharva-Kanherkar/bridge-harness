@@ -38,6 +38,8 @@ pub struct State {
     /// Requests as they arrive, before any delay: a test can act while one
     /// is in flight.
     pub arrived: Vec<String>,
+    /// The token and device id each request carried, with its path.
+    pub credentials: Vec<(Option<String>, Option<String>, String)>,
     /// Answer every request with this status.
     pub fail_with: Option<u16>,
     /// Apply pushes, then answer 500 as if the process died before the ack.
@@ -161,6 +163,7 @@ struct Call {
 
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     state.requests.push(format!("{} {}", call.method, call.url));
+    state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
     if let Some(status) = state.fail_with {
         return (status, json!({ "error": "fake_failure" }));
     }

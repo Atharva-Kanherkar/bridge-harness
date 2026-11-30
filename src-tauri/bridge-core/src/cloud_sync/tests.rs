@@ -244,29 +244,40 @@ impl Collection for TestItems {
 }
 
 /// Hands out a token and counts refreshes. `refreshed` is what a refresh
-/// returns.
+/// returns (`None`: signed out); `unreachable` makes it fail as if WorkOS were
+/// offline. It ignores which person is asked about, like the worst-behaved
+/// token source, so the engine's own person checks are what is tested.
 struct FakeAuth {
     token: Mutex<Option<String>>,
     refreshed: Mutex<Option<String>>,
+    unreachable: std::sync::atomic::AtomicBool,
     refreshes: AtomicUsize,
 }
 
 impl FakeAuth {
     fn with(token: &str) -> Self {
-        Self { token: Mutex::new(Some(token.into())), refreshed: Mutex::new(Some(token.into())), refreshes: AtomicUsize::new(0) }
+        Self {
+            token: Mutex::new(Some(token.into())),
+            refreshed: Mutex::new(Some(token.into())),
+            unreachable: std::sync::atomic::AtomicBool::new(false),
+            refreshes: AtomicUsize::new(0),
+        }
     }
 }
 
 impl Auth for FakeAuth {
-    fn token(&self) -> Option<zeroize::Zeroizing<String>> {
+    fn token(&self, _person_id: &str) -> Option<zeroize::Zeroizing<String>> {
         self.token.lock().unwrap().clone().map(zeroize::Zeroizing::new)
     }
 
-    fn refresh(&self, _rejected: Option<&str>) -> Option<zeroize::Zeroizing<String>> {
+    fn refresh(&self, _person_id: &str, _rejected: Option<&str>) -> engine::CloudToken {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
+        if self.unreachable.load(Ordering::SeqCst) {
+            return engine::CloudToken::Unreachable;
+        }
         let fresh = self.refreshed.lock().unwrap().clone();
         *self.token.lock().unwrap() = fresh.clone();
-        fresh.map(zeroize::Zeroizing::new)
+        fresh.map_or(engine::CloudToken::SignedOut, |token| engine::CloudToken::Token(zeroize::Zeroizing::new(token)))
     }
 }
 
@@ -692,10 +703,13 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 impl Install {
     /// Start the worker against `cloud`, with this install's auth.
     fn start_worker(&self, cloud: &FakeCloud) {
+        self.start_worker_with_auth(cloud, FakeAuth::with(&self.auth.token.lock().unwrap().clone().unwrap_or_default()));
+    }
+
+    fn start_worker_with_auth(&self, cloud: &FakeCloud, auth: FakeAuth) {
         let config = cloud.config.clone();
-        let auth = Arc::new(FakeAuth::with(&self.auth.token.lock().unwrap().clone().unwrap_or_default()));
         register_collection(&self.core, self.items.clone()).unwrap();
-        worker::start_with(self.core.clone(), Arc::new(move || Some(config.clone())), auth);
+        worker::start_with(self.core.clone(), Arc::new(move || Some(config.clone())), Arc::new(auth));
     }
 }
 
@@ -1040,6 +1054,55 @@ fn after_sign_in_again_local_changes_do_not_start_passes() {
     assert_eq!(cloud.request_count(), requests);
     wake(&mac1.core);
     wait_until("an account change or sync now still runs a pass", || mac1.core.sync.passes() >= 2);
+}
+
+// ---------------------------------------------------------------- second review
+
+#[test]
+fn workos_unreachable_is_a_transient_failure_not_sign_in_again() {
+    let cloud = cloud_with(&[("ana", "tok_good")]);
+    // Offline at startup: no token, and the refresh cannot reach WorkOS.
+    let cold = Install::new(Some("ana"), "unused");
+    *cold.auth.token.lock().unwrap() = None;
+    cold.auth.unreachable.store(true, Ordering::SeqCst);
+    assert_eq!(cold.sync(&cloud), Err(PassError::Unreachable));
+    assert!(PassError::Unreachable.transient(), "it backs off and retries");
+
+    // An expired token the cloud refuses, while WorkOS is unreachable.
+    let expired = Install::new(Some("ana"), "tok_expired");
+    expired.auth.unreachable.store(true, Ordering::SeqCst);
+    assert_eq!(expired.sync(&cloud), Err(PassError::Unreachable));
+
+    // And the worker still wakes on a local change afterwards.
+    cold.start_worker_with_auth(&cloud, {
+        let auth = FakeAuth::with("unused");
+        *auth.token.lock().unwrap() = None;
+        auth.unreachable.store(true, Ordering::SeqCst);
+        auth
+    });
+    wake(&cold.core);
+    wait_until("the first pass ran", || cold.core.sync.passes() >= 1);
+    notify_local_change(&cold.core);
+    wait_until("a local change still runs a pass", || cold.core.sync.passes() >= 2);
+    assert_eq!(cold.core.sync.state().last_error.as_deref(), Some(PassError::Unreachable.message().as_str()));
+}
+
+#[test]
+fn a_person_change_during_a_401_never_mixes_tokens_and_devices() {
+    let cloud = cloud_with(&[("ben", "tok_ben")]);
+    let mac = Arc::new(Install::new(Some("ana"), "tok_ana_unknown_to_the_cloud"));
+    *mac.auth.refreshed.lock().unwrap() = Some("tok_ben".into());
+    let anas_device = store::device(&mac.core.db.lock().unwrap(), "ana").unwrap().id;
+    cloud.with(|state| state.delay = std::time::Duration::from_millis(500));
+    let running = pass_in_background(&mac, &cloud);
+    wait_until("ana's /me is in flight", || cloud.arrived_matching("/v1/me") > 0);
+    mac.sign_in("ben");
+    assert_eq!(running.join().unwrap(), Err(PassError::PersonChanged));
+    let mixed = cloud.with(|state| {
+        state.credentials.iter().filter(|(token, device, _)| token.as_deref() == Some("tok_ben") && device.as_deref() == Some(anas_device.as_str())).count()
+    });
+    assert_eq!(mixed, 0, "Ben's token never went out with Ana's device");
+    assert_eq!(mac.auth.refreshes.load(Ordering::SeqCst), 0, "no refresh once the person had changed");
 }
 
 /// Against the real staging API, so it is not part of the normal run:

@@ -488,7 +488,10 @@ fn concurrent_refreshes_spend_the_refresh_token_once() {
         .map(|_| {
             let core = core.clone();
             let config = config.clone();
-            std::thread::spawn(move || refresh_for_cloud_with(&core, &config, None).map(|token| token.to_string()))
+            std::thread::spawn(move || match refresh_for_cloud_with(&core, &config, "user_1", None) {
+                CloudToken::Token(token) => Some(token.to_string()),
+                _ => None,
+            })
         })
         .collect();
     let tokens: Vec<Option<String>> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
@@ -499,9 +502,13 @@ fn concurrent_refreshes_spend_the_refresh_token_once() {
 
     // Refused by the cloud: that exact token is replaced, once.
     let current = access_token(&core).unwrap().to_string();
-    let (config, seen) = fake_workos(|_| (200, session_body(REFRESH_1)));
+    let (config, seen) = fake_workos(|_| {
+        let mut body = session_body(REFRESH_1);
+        body["access_token"] = access_token_for("session_2").into();
+        (200, body)
+    });
     keychain::save(REFRESH_2).unwrap();
-    assert!(refresh_for_cloud_with(&core, &config, Some(&current)).is_some());
+    assert!(matches!(refresh_for_cloud_with(&core, &config, "user_1", Some(&current)), CloudToken::Token(token) if *token != current));
     assert_eq!(seen.try_iter().count(), 1);
 }
 
@@ -544,4 +551,19 @@ fn a_refresh_that_keeps_the_person_does_not_wake_sync() {
     let (expired, _seen) = fake_workos(|_| (400, serde_json::json!({ "error": "invalid_grant" })));
     refresh_with(&core, &expired);
     assert!(core.sync.take_woken(), "being signed out is");
+}
+
+#[test]
+fn a_cloud_refresh_is_unreachable_offline_and_never_hands_over_another_persons_token() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    assert!(matches!(refresh_for_cloud_with(&core, &dead_endpoint(), "user_1", None), CloudToken::Unreachable), "offline is not signed out");
+    assert_eq!(status(&core).unwrap().state, AccountState::SignedIn, "and it signs nobody out");
+
+    let (config, _seen) = fake_workos(|_| (200, session_body(REFRESH_2)));
+    assert!(matches!(refresh_for_cloud_with(&core, &config, "user_1", None), CloudToken::Token(_)));
+    assert!(access_token_for_person(&core, "user_1").is_some());
+    assert!(access_token_for_person(&core, "user_2").is_none(), "a token is only for the person it belongs to");
+    assert!(matches!(refresh_for_cloud_with(&core, &config, "user_2", None), CloudToken::SignedOut));
 }
