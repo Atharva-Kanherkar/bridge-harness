@@ -33,10 +33,14 @@ knowing what a record means. Real collections are C3; the UI is C4.
   attempt_count, next_attempt_at, created_at)`: at most one row per owner,
   collection and record (a newer local change replaces the queued one).
   Status `pending` or `parked`.
-- `sync_record_revs(owner_id, collection, record_id, rev, synced_hash,
-  synced_schema)`: the last rev seen, a hash of the last synced state (scope
-  and payload) and its schema version, so the next push knows its `base_rev`
-  and an echo is not pushed back.
+- `sync_record_revs(owner_id, collection, record_id, rev, synced_hash)`: the
+  last rev seen and a fingerprint of the last synced state (scope and
+  payload), so the next push knows its `base_rev` and an echo is not pushed
+  back.
+- `sync_local_refusals(owner_id, collection, record_id, reason)`: a local
+  change that was refused (a secret, too large, a bad id or scope), with no
+  payload. Its collection keeps its error until the record is next written
+  cleanly, deleted, or replaced by a pulled version.
 - Existing tables are untouched; no token column anywhere.
 
 ### Collection trait
@@ -56,32 +60,44 @@ knowing what a record means. Real collections are C3; the UI is C4.
    `X-Bridge-Profile`. Register this device (`POST /v1/devices`, id equal to
    the header) when `/me` does not list it. A revoked device stops sync with a
    plain error.
-4. For each owner `/me` lists, and each collection on:
+4. For each `person` owner `/me` lists, and each collection on:
    - an owner and collection seen before: gather local changes since the
      watermark, then pull, then push;
    - first time: pull first, then gather everything local (the cloud wins over
-     a new install's defaults), then push.
+     a new install's defaults), then push. The first gather runs only for a
+     collection that is still on and whose pull caught up; one turned off
+     mid-pull, or cut off by the page limit, stays first-time.
 5. Gathering a change: the payload passes `secret_interception::sanitize`;
    if that changes it, the change is refused locally, recorded as the
    collection's error, and never queued. A change equal to the last synced
-   state is not queued (no echo): equal means the same scope and payload,
-   and a schema version no newer than the synced one, so an older install
-   never rewrites a record a newer one upgraded, and a scope-only move still
-   goes out. Only the personal owner gets local changes in this slice.
+   state (the same scope and payload, whatever the schema version) is not
+   queued: no echo, and no install rewrites a record only to restamp its
+   schema. A scope-only move still goes out. Only the personal owner gets
+   local changes in this slice, and only `person` owners are synced at all:
+   a collection cannot tell a team's records from the person's own yet.
 6. Pull: `after = min(last_seq)` over the collections on, pages of 500. Each
    page is applied and every cursor advanced in **one transaction**, which
    first gathers local changes again for the personal owner's established
    collections, so an edit made while the request was in flight is queued
-   and shadows the pulled record instead of being overwritten. A record
+   and shadows the pulled record instead of being overwritten. A pulled
+   record that replaces a parked (refused) change removes it, and clears a
+   local refusal for that record. A record
    with a pending local change is not applied (the local change shadows it)
    but its rev is recorded; if the pulled state equals the pending one, the
    pending row is dropped (it already landed).
 7. Push: due pending rows, up to 100 per request, `base_rev` from the row.
+   A 404 ends pushing to that owner for the pass.
    `applied` → row removed, rev and hash recorded. `stale` → pull that owner,
    then retry once with the latest rev; stale again → backoff. `refused` →
    row parked with the reason, never retried. Network error or 5xx → rows back
    off with `attempt_count` and `next_attempt_at`.
-8. A 401 refreshes once and retries the call once. A second 401 on `/me`
+8. A refresh answers a token, "unreachable" or "signed out". Unreachable
+   ends the pass as a transient failure (backoff from 30 s; local changes
+   still wake it), never as "sign in again". A refresh only ever hands back
+   the token of the person the pass is for, and the pass checks the person
+   is unchanged before and after refreshing, after taking its first token,
+   and before registering the device. A 401 refreshes once and retries the
+   call once. A second 401 on `/me`
    tries `/me` once more under a new device id: if that answers, the old id
    was revoked (the person has since signed in again, or the cloud would still
    refuse the session), so this person's device row is replaced and sync
@@ -160,10 +176,19 @@ requests):
 - `backoff_grows_with_jitter_and_is_capped`
 - `an_edit_made_while_a_pull_is_in_flight_survives_and_goes_out`
 - `a_collection_turned_off_mid_pass_gets_no_more_requests`
-- `a_scope_only_move_is_pushed_and_an_older_schema_never_downgrades`
+- `a_scope_only_move_is_pushed`
 - `a_locally_refused_change_publishes_a_sync_hint`
 - `after_sign_in_again_local_changes_do_not_start_passes`
 - `a_refresh_that_keeps_the_person_does_not_wake_sync` (`bridge_account`)
+- `an_older_install_edit_is_not_overwritten_by_a_newer_one`
+- `a_fresh_collection_turned_off_mid_pull_stays_fresh`
+- `workos_unreachable_is_a_transient_failure_not_sign_in_again`
+- `a_person_change_during_a_401_never_mixes_tokens_and_devices`
+- `a_pulled_record_clears_a_parked_change`
+- `a_local_refusal_keeps_its_error_until_the_record_is_fixed`
+- `team_owners_are_not_synced_in_this_slice`
+- `a_404_on_push_sends_one_request`
+- `profile_hints_always_fit_the_cloud_limits`
 
 `bridge_account`:
 
