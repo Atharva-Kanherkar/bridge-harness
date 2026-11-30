@@ -2,9 +2,9 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AccountStatus } from "../../protocol/generated/protocol";
+import type { AccountStatus, SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
 import { AccountPage } from "./AccountPage";
-import { filterSettingsRows, PAGE_ROWS, SETTINGS_ROWS } from "./settingsSearch";
+import { filterSettingsRows, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS } from "./settingsSearch";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -23,24 +23,51 @@ afterEach(() => {
 
 const ADA = { id: "user_1", email: "ada@example.com", name: "Ada Lovelace" };
 
+const SYNC_OFF: SyncStatus = {
+  available: true,
+  syncing: false,
+  collections: [{ collection: "settings", enabled: false, pending: 0 }, { collection: "taste_rule", enabled: false, pending: 0 }],
+};
+const DEVICES: SyncDevices = {
+  devices: [
+    { id: "d1", name: "MacBook Pro", platform: "macos", lastSeenAt: new Date().toISOString(), current: true },
+    { id: "d2", name: "Mac Studio", platform: "macos", lastSeenAt: new Date(Date.now() - 3 * 3_600_000).toISOString(), current: false },
+  ],
+};
+
 /** A host whose status the test moves, the way `account/changed` would. */
-function host(initial: AccountStatus) {
+function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: SyncDevices = DEVICES) {
   let status = initial;
-  let changed = () => {};
+  let syncState = sync;
+  let deviceState = devices;
+  const account = new Set<() => void>();
+  const syncHints = new Set<() => void>();
   const api = {
     accountStatus: vi.fn(async () => status),
     beginAccountSignIn: vi.fn(async () => { status = { state: "signing_in", available: true }; return { authorizationUrl: "https://api.workos.com/user_management/authorize?state=s1" }; }),
     cancelAccountSignIn: vi.fn(async () => (status = { state: "signed_out", available: true })),
     signOutAccount: vi.fn(async () => (status = { state: "signed_out", available: true })),
-    onAccountChanged: vi.fn(async (handler: () => void) => { changed = handler; return () => { changed = () => {}; }; }),
+    onAccountChanged: vi.fn(async (handler: () => void) => { account.add(handler); return () => { account.delete(handler); }; }),
+    syncStatus: vi.fn(async () => syncState),
+    setSyncCollection: vi.fn(async (collection: string, enabled: boolean) => (syncState = { ...syncState, collections: syncState.collections.map(item => item.collection === collection ? { ...item, enabled } : item) })),
+    listSyncDevices: vi.fn(async () => deviceState),
+    revokeSyncDevice: vi.fn(async (id: string) => (deviceState = { devices: deviceState.devices.filter(device => device.id !== id) })),
+    deleteCloudData: vi.fn(async () => (syncState = { ...syncState, collections: syncState.collections.map(item => ({ ...item, enabled: false })) })),
+    onSyncChanged: vi.fn(async (handler: () => void) => { syncHints.add(handler); return () => { syncHints.delete(handler); }; }),
   };
-  return { api, move: async (next: AccountStatus) => { status = next; await act(async () => changed()); } };
+  return {
+    api,
+    move: async (next: AccountStatus) => { status = next; await act(async () => account.forEach(handler => handler())); },
+    setSync: (next: SyncStatus) => { syncState = next; },
+    hintSync: async () => act(async () => syncHints.forEach(handler => handler())),
+    hintAccount: async () => act(async () => account.forEach(handler => handler())),
+  };
 }
 
-const button = (label: string) => [...container.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
+const button = (label: string) => [...document.body.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
 
-async function mount(initial: AccountStatus, openUrl = vi.fn(async () => {})) {
-  const fake = host(initial);
+async function mount(initial: AccountStatus, openUrl = vi.fn(async () => {}), sync?: SyncStatus, devices?: SyncDevices) {
+  const fake = host(initial, sync, devices);
   await act(async () => root.render(<AccountPage api={fake.api} openUrl={openUrl} />));
   return { ...fake, openUrl };
 }
@@ -120,4 +147,171 @@ it("is found by settings search", () => {
   const rows = [...PAGE_ROWS, ...SETTINGS_ROWS];
   expect(filterSettingsRows("account", rows).map(group => group.page)).toContain("account");
   expect(filterSettingsRows("sign in", rows).map(group => group.page)).toContain("account");
+});
+
+const SIGNED_IN: AccountStatus = { state: "signed_in", user: ADA, available: true };
+const switchFor = (name: string) => container.querySelector<HTMLElement>(`[role=switch][aria-label="${name}"]`);
+const checked = (name: string) => switchFor(name)?.getAttribute("aria-checked");
+const GROUPS = ["Sync", "Devices", "Delete my cloud data"];
+const hasGroup = (name: string) => [...container.querySelectorAll("h3")].some(node => node.textContent === name);
+const allOn = (): SyncStatus => ({ ...SYNC_OFF, collections: SYNC_OFF.collections.map(item => ({ ...item, enabled: true })) });
+
+it("shows none of the sync groups when signed out", async () => {
+  await mount({ state: "signed_out", available: true });
+  GROUPS.forEach(name => expect(hasGroup(name)).toBe(false));
+});
+
+it("shows none of the sync groups when sync is not available", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, { available: false, collections: [], syncing: false, reason: "No cloud." });
+  expect(api.syncStatus).toHaveBeenCalled();
+  GROUPS.forEach(name => expect(hasGroup(name)).toBe(false));
+});
+
+it("shows a skeleton on the first load", async () => {
+  const fake = host(SIGNED_IN);
+  let release = (_: SyncStatus) => {};
+  fake.api.syncStatus.mockImplementationOnce(() => new Promise<SyncStatus>(resolve => { release = resolve; }));
+  await act(async () => root.render(<AccountPage api={fake.api} />));
+  expect(container.querySelector("[aria-label='Loading your sync settings']")).toBeTruthy();
+  expect(container.querySelector("[role=switch]")).toBeNull();
+  await act(async () => release(SYNC_OFF));
+  expect(container.querySelector("[aria-label='Loading your sync settings']")).toBeNull();
+  expect(switchFor("Sync settings")).toBeTruthy();
+});
+
+it("describes each collection and its switch", async () => {
+  await mount(SIGNED_IN);
+  expect(container.textContent).toContain("Appearance and chat defaults. Provider logins and tokens stay on this Mac.");
+  expect(container.textContent).toContain("The rules Bridge learned from your reviews. The findings behind them stay on this Mac.");
+  expect(checked("Sync settings")).toBe("false");
+});
+
+it("calls setSyncCollection once on a toggle and shows the answer", async () => {
+  const { api } = await mount(SIGNED_IN);
+  await act(async () => switchFor("Sync settings")?.click());
+  expect(api.setSyncCollection).toHaveBeenCalledTimes(1);
+  expect(api.setSyncCollection).toHaveBeenCalledWith("settings", true);
+  expect(checked("Sync settings")).toBe("true");
+  expect(checked("Sync taste rules")).toBe("false");
+});
+
+it("shows the sentence for a refused toggle and leaves the switch as it was", async () => {
+  const { api } = await mount(SIGNED_IN);
+  api.setSyncCollection.mockRejectedValueOnce("Sync could not reach Bridge Cloud.");
+  await act(async () => switchFor("Sync settings")?.click());
+  expect(container.querySelector("[role=alert]")?.textContent).toBe("Sync could not reach Bridge Cloud.");
+  expect(checked("Sync settings")).toBe("false");
+});
+
+it("shows a pending count only above zero", async () => {
+  const sync: SyncStatus = { ...SYNC_OFF, collections: [{ collection: "settings", enabled: true, pending: 3, lastSyncedAt: new Date().toISOString() }, { collection: "taste_rule", enabled: true, pending: 0 }] };
+  await mount(SIGNED_IN, undefined, sync);
+  expect(container.textContent).toContain("3 waiting to sync");
+  expect(container.textContent?.match(/waiting to sync/g)).toHaveLength(1);
+});
+
+it("keeps a row for a collection it has no copy for", async () => {
+  await mount(SIGNED_IN, undefined, { ...SYNC_OFF, collections: [{ collection: "snippets", enabled: false, pending: 0 }] });
+  expect(container.textContent).toContain("snippets");
+  expect(switchFor("Sync snippets")).toBeTruthy();
+});
+
+it("says This Mac on the current device and offers no Remove for it", async () => {
+  await mount(SIGNED_IN);
+  expect(container.textContent).toContain("This Mac");
+  expect(container.querySelector("[aria-label='Remove MacBook Pro']")).toBeNull();
+  expect(container.querySelector("[aria-label='Remove Mac Studio']")).toBeTruthy();
+  expect(container.textContent).toContain("macOS");
+  expect(container.textContent).toContain("Last seen 3h ago");
+});
+
+it("removes a device with one call and drops it from the list", async () => {
+  const { api } = await mount(SIGNED_IN);
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Remove Mac Studio']")?.click());
+  expect(api.revokeSyncDevice).toHaveBeenCalledTimes(1);
+  expect(api.revokeSyncDevice).toHaveBeenCalledWith("d2");
+  expect(container.textContent).not.toContain("Mac Studio");
+  expect(container.textContent).toContain("MacBook Pro");
+});
+
+it("keeps the Sync group when the device list cannot be read", async () => {
+  const fake = host(SIGNED_IN);
+  fake.api.listSyncDevices.mockRejectedValue("The device list is unavailable.");
+  await act(async () => root.render(<AccountPage api={fake.api} />));
+  expect(switchFor("Sync settings")).toBeTruthy();
+  expect(container.textContent).toContain("The device list is unavailable.");
+});
+
+const typeWord = async (word: string) => {
+  const input = document.body.querySelector<HTMLInputElement>("#delete-cloud-data-word")!;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => { set.call(input, word); input.dispatchEvent(new Event("input", { bubbles: true })); });
+};
+
+it("keeps the delete button disabled until the word is typed", async () => {
+  await mount(SIGNED_IN);
+  await act(async () => button("Delete cloud data")?.click());
+  expect(document.body.querySelector("label[for=delete-cloud-data-word]")?.textContent).toBe("Type delete to confirm");
+  expect(button("Delete permanently")?.disabled).toBe(true);
+  await typeWord("remove");
+  expect(button("Delete permanently")?.disabled).toBe(true);
+  await typeWord(" delete ");
+  expect(button("Delete permanently")?.disabled).toBe(false);
+});
+
+it("deletes cloud data once with the word typed, turns the toggles off and says the Mac was not changed", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn());
+  expect(checked("Sync settings")).toBe("true");
+  await act(async () => button("Delete cloud data")?.click());
+  await typeWord("delete");
+  await act(async () => button("Delete permanently")?.click());
+  expect(api.deleteCloudData).toHaveBeenCalledTimes(1);
+  expect(checked("Sync settings")).toBe("false");
+  expect(checked("Sync taste rules")).toBe("false");
+  expect(container.textContent).toContain("This Mac was not changed.");
+  expect(button("Delete permanently")).toBeUndefined();
+});
+
+it("keeps the dialog open and the toggles as they were when the delete fails", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn());
+  api.deleteCloudData.mockRejectedValueOnce("Bridge Cloud could not be reached.");
+  await act(async () => button("Delete cloud data")?.click());
+  await typeWord("delete");
+  await act(async () => button("Delete permanently")?.click());
+  expect(document.body.textContent).toContain("Bridge Cloud could not be reached.");
+  expect(button("Delete permanently")).toBeTruthy();
+  expect(checked("Sync settings")).toBe("true");
+  expect(container.textContent).not.toContain("This Mac was not changed.");
+});
+
+it("refetches on sync/changed and on account/changed", async () => {
+  const { api, hintSync, hintAccount, setSync } = await mount(SIGNED_IN);
+  const reads = api.syncStatus.mock.calls.length;
+  setSync(allOn());
+  await hintSync();
+  expect(api.syncStatus).toHaveBeenCalledTimes(reads + 1);
+  expect(api.listSyncDevices.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(checked("Sync settings")).toBe("true");
+  await hintAccount();
+  expect(api.syncStatus).toHaveBeenCalledTimes(reads + 2);
+});
+
+it("drops a late answer to an older read", async () => {
+  const { api, hintSync } = await mount(SIGNED_IN);
+  const answers: ((status: SyncStatus) => void)[] = [];
+  api.syncStatus.mockImplementation(() => new Promise<SyncStatus>(resolve => { answers.push(resolve); }));
+  await hintSync();
+  await hintSync();
+  await act(async () => answers[1](allOn()));
+  await act(async () => answers[0](SYNC_OFF));
+  expect(checked("Sync settings")).toBe("true");
+});
+
+it("is found by settings search for sync, devices and delete cloud data", () => {
+  const rows = [...PAGE_ROWS, ...SETTINGS_ROWS, ...SYNC_ROWS];
+  for (const query of ["sync", "devices", "delete cloud data"]) {
+    expect(filterSettingsRows(query, rows).map(group => group.page), query).toContain("account");
+  }
+  const ids = SYNC_ROWS.map(row => row.id);
+  expect(ids).toEqual(expect.arrayContaining(["account-sync", "account-devices", "account-delete-cloud-data"]));
 });
