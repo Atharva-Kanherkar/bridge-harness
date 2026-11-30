@@ -176,6 +176,44 @@ fn a_secret_in_an_edit_is_stored_redacted() {
 }
 
 #[test]
+fn upgrading_pre_taste_reviews_backfills_signals_before_reopening() {
+    let (scratch, db) = open();
+    let (job, ids) = drafted(
+        &db, 11, "sha1",
+        vec![draft("src/a.rs", "Off-by-one in get", "b"), draft("src/b.rs", "t2", "b"), draft("src/c.rs", "t3", "b")],
+        vec![],
+    );
+    db.execute("UPDATE review_findings SET decision='kept', decided_at='2026-11-20T00:00:00Z', fixed_in_sha='sha9' WHERE id=?1", params![ids[0]]).unwrap();
+    db.execute("UPDATE review_findings SET decision='edited', edited_body='better' WHERE id=?1", params![ids[1]]).unwrap();
+    db.execute("UPDATE review_findings SET decision='dropped' WHERE id=?1", params![ids[2]]).unwrap();
+    // Restore the pre-taste shape, including the absent columns from schema 107.
+    // Empty databases never exercised finding_facts during migration 106.
+    db.execute_batch(
+        "DROP TABLE taste_signals;
+         ALTER TABLE review_findings DROP COLUMN category;
+         ALTER TABLE review_findings DROP COLUMN hidden_reason;
+         ALTER TABLE review_findings DROP COLUMN hidden_by_signals;
+         DELETE FROM schema_version WHERE version >= 106;",
+    ).unwrap();
+    drop(db);
+
+    let path = scratch.path().join("bridge.db");
+    let db = crate::store::open(&path).unwrap();
+    assert_eq!(count(&db), 4, "three historical decisions and one fix survive the upgrade");
+    let kept = history(&db, SOURCE_REVIEW_DECISION, &ids[0]).unwrap();
+    assert_eq!(kept[0].at, "2026-11-20T00:00:00.000Z");
+    assert_eq!(kept[0].category.as_deref(), Some("correctness"));
+    assert_eq!(history(&db, SOURCE_REVIEW_DECISION, &ids[1]).unwrap()[0].edited_body.as_deref(), Some("better"));
+    assert_eq!(history(&db, SOURCE_REVIEW_DECISION, &ids[2]).unwrap()[0].verdict, "dropped");
+    assert_eq!(history(&db, SOURCE_REVIEW_FIXED, &ids[0]).unwrap()[0].detail, Some(serde_json::json!({"fixedInSha": "sha9"})));
+    assert_eq!(store::findings(&db, &job).unwrap().len(), 3);
+    drop(db);
+
+    let db = crate::store::open(&path).unwrap();
+    assert_eq!(count(&db), 4, "reopening does not duplicate the backfill");
+}
+
+#[test]
 fn backfill_copies_what_was_decided_before_the_log_once() {
     let (_scratch, db) = open();
     let (job, ids) = drafted(&db, 11, "sha1", vec![draft("src/a.rs", "t1", "b"), draft("src/b.rs", "t2", "b")], vec![]);
