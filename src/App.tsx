@@ -174,7 +174,7 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError, isThrottleKind } from "./errors";
+import { describeError, errorMessage, friendlyError } from "./errors";
 import { isCodexVersionError, isOlderCodexVersion, latestCodexVersion, withCodexRefreshDeadline } from "./codexUpdate";
 import { CodexUpdateDialog, type CodexUpdatePhase } from "./components/CodexUpdateDialog";
 import { mergeForestSnapshot } from "./forest";
@@ -914,10 +914,14 @@ function AppContent() {
   useEffect(() => {
     if (selectedSessionId && view === "workspace") void bridgeApi.markAttentionSeen(selectedSessionId).catch(() => undefined);
   }, [selectedSessionId, view]);
+  // Everything a human may meet. Filtered once, here, because the rail, Agent Fleet
+  // and default selection disagreeing about what exists is how a briefing run ends up
+  // on a grid nobody can focus.
+  const visibleSessions = useMemo(() => state.sessions.filter(s => !isHiddenSession(s)), [state.sessions]);
   // What is still unread: the sidebar dots and the dock badge. Keyed on the
-  // session ids too, because archiving a chat changes the count without
-  // moving the ledger.
-  const sessionIdsKey = useMemo(() => state.sessions.map(item => item.id).sort().join(","), [state.sessions]);
+  // visible session ids too, because archiving a chat changes the count without
+  // moving the ledger, while background runs must not re-trigger unread polls.
+  const sessionIdsKey = useMemo(() => visibleSessions.map(item => item.id).sort().join(","), [visibleSessions]);
   const unread = useUnreadSummary(sessionIdsKey);
   // Keyed on needsYou too: the native menu bar wakes on this event and words
   // its row from it, so a finished chat that starts waiting at the same total
@@ -1057,10 +1061,6 @@ function AppContent() {
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
   const adaptersReady = adapters.some(adapter => adapter.available);
-  // Everything a human may meet. Filtered once, here, because the rail, Agent Fleet
-  // and default selection disagreeing about what exists is how a briefing run ends up
-  // on a grid nobody can focus.
-  const visibleSessions = useMemo(() => state.sessions.filter(s => !isHiddenSession(s)), [state.sessions]);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
   // Resolve across every session, not just top-level ones: a worker can be
   // opened directly (from Agent Fleet or a blocked-approval link) so its own
@@ -1413,7 +1413,7 @@ function AppContent() {
    *  workspace's chats first so the pane reads the right repo. */
   function openWorkspacePullRequest(workspaceId: string, number: number, missing: string) {
     if (workspace?.id !== workspaceId) {
-      const target = state.sessions.find(candidate => candidate.workspaceId === workspaceId && !candidate.parentSessionId);
+      const target = visibleSessions.find(candidate => candidate.workspaceId === workspaceId && !candidate.parentSessionId);
       if (!target) {
         setError(missing);
         return;
@@ -1661,7 +1661,7 @@ function AppContent() {
   const turnActive = !!session?.activeTurnId || session?.status === "working" || pendingForSession.length > 0;
   // Agents still running under each chat. The sidebar reads the whole map; the
   // composer reads this chat's slice to stay stoppable after the turn ends.
-  const liveAgents = useMemo(() => liveAgentSessions(state.sessions), [state.sessions]);
+  const liveAgents = useMemo(() => liveAgentSessions(visibleSessions), [visibleSessions]);
   const subagents = useMemo(() => importedSubagents(visibleSessions), [visibleSessions]);
   const chatAgents = useMemo(() => (session ? liveAgents.get(session.id) ?? [] : []), [liveAgents, session]);
   useAgentSpawns(session?.id, chatAgents, showAgentInDock);
@@ -2554,7 +2554,7 @@ function AppContent() {
     try {
       const { harness, model, effort } = await sideChatModel();
       let next = await bridgeApi.createChat(harness, model, STORAGE_CHAT_TITLE, STORAGE_CHAT_PURPOSE);
-      const created = [...next.sessions].reverse().find(item => !item.parentSessionId && !item.workspaceId);
+      const created = [...next.sessions].reverse().find(item => !item.parentSessionId && !item.workspaceId && !isHiddenSession(item));
       if (!created) throw new Error("Bridge created the storage chat but did not return its session");
       if (effort) next = await bridgeApi.updateChatModel(created.id, harness, model, effort).catch(() => next);
       setState(next);
@@ -2643,7 +2643,7 @@ function AppContent() {
     try {
       const { harness, model, effort } = await sideChatModel();
       let next = await bridgeApi.createChat(harness, model, NOTES_CHAT_TITLE, NOTES_CHAT_PURPOSE);
-      const created = [...next.sessions].reverse().find(item => !item.parentSessionId && !item.workspaceId);
+      const created = [...next.sessions].reverse().find(item => !item.parentSessionId && !item.workspaceId && !isHiddenSession(item));
       if (!created) throw new Error("Bridge created the notes chat but did not return its session");
       if (effort) next = await bridgeApi.updateChatModel(created.id, harness, model, effort).catch(() => next);
       setState(next);
@@ -3817,7 +3817,7 @@ function AppContent() {
   launchRef.current = launch => {
     if (launch.kind === "open") openSession(launch.sessionId);
     else if (launch.kind === "approvals") {
-      const waiting = approvalTarget(state.sessions);
+      const waiting = approvalTarget(visibleSessions);
       if (waiting) openSession(waiting);
       else { setView("mission-control"); setParadigm("single"); }
     } else if (launch.kind === "mission-control") { setView("mission-control"); setParadigm("single"); }
@@ -3882,7 +3882,7 @@ function AppContent() {
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground"><div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <AppShellSkeleton />;
-  const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || state.sessions.length > 0;
+  const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
     onHealthChange={invalidateHealth}
@@ -4613,7 +4613,7 @@ function AppContent() {
       return <TransientAlert
         title={described.title}
         message={described.message}
-        variant={isThrottleKind(described.kind) ? "warning" : "error"}
+        variant={described.tone === "wait" ? "warning" : "error"}
         action={isCodexVersionError(error) || error.startsWith("Codex update failed:") ? { label: "Update Codex", onClick: startCodexUpdate } : undefined}
         onDismiss={() => setError(undefined)}
       />;

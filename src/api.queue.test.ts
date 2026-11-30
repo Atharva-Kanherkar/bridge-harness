@@ -63,4 +63,24 @@ describe("native invoke scheduling", () => {
       expect(params).toEqual({ policy });
     }
   });
+
+  it("routes state(), getSession() and listSessions() to the lean app-state and on-demand session commands", async () => {
+    invoke
+      .mockResolvedValueOnce({ projects: [], workspaces: [], sessions: [], events: [] })
+      .mockResolvedValueOnce({ session: { id: "wf-1", kind: "workflow" } })
+      .mockResolvedValueOnce({ sessions: [{ id: "wf-1", kind: "workflow" }], total: 1 });
+
+    await bridgeApi.state();
+    await expect(bridgeApi.getSession("wf-1")).resolves.toEqual({ id: "wf-1", kind: "workflow" });
+    await expect(bridgeApi.listSessions({ kind: "workflow", limit: 20 })).resolves.toEqual({
+      sessions: [{ id: "wf-1", kind: "workflow" }],
+      total: 1,
+    });
+
+    expect(invoke.mock.calls).toEqual([
+      ["get_app_state", undefined],
+      ["get_session", { sessionId: "wf-1" }],
+      ["list_sessions", { kind: "workflow", limit: 20 }],
+    ]);
+  });
 });

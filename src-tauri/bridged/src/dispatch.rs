@@ -345,6 +345,20 @@ pub fn dispatch(
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
         }
 
+        MethodName::GetSession => {
+            let p: wire::GetSessionParams = decode(method, params)?;
+            reply(api::get_session(core, &p.session_id))
+        }
+        MethodName::ListSessions => {
+            let p: wire::ListSessionsParams = decode(method, params)?;
+            reply(api::list_sessions(
+                core,
+                p.kind.as_deref(),
+                p.cursor.as_deref(),
+                p.limit,
+                p.include_archived.unwrap_or(false),
+            ))
+        }
         MethodName::GetSessionForest => {
             let p: wire::GetSessionForestParams = decode(method, params)?;
             reply(api::get_session_forest(core, &p.session_id, p.limit))
@@ -929,6 +943,9 @@ pub fn dispatch(
         MethodName::BeginAccountSignIn => reply(api::begin_account_sign_in(core)),
         MethodName::CancelAccountSignIn => reply(api::cancel_account_sign_in(core)),
         MethodName::SignOutAccount => reply(api::sign_out_account(core)),
+        MethodName::SyncStatus => reply(api::sync_status(core)),
+        MethodName::SetSyncCollection => { let p:wire::SetSyncCollectionParams=decode(method,params)?; reply(api::set_sync_collection(core,&p)) },
+        MethodName::RunSyncNow => reply(api::run_sync_now(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },

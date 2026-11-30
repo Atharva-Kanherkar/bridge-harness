@@ -281,6 +281,24 @@ describe("MoveToBridge", () => {
     expect(container.textContent).toContain("40 of 50");
   });
 
+  it("shows one-time adoption warnings on a finished workspace import", async () => {
+    vi.spyOn(bridgeApi, "importStatus").mockResolvedValue({ jobs: [
+      job({
+        jobId: "cond-1",
+        tool: "conductor",
+        status: "done",
+        total: 1,
+        processed: 1,
+        imported: 1,
+        warnings: ["Archiving a workspace in Conductor deletes the directory Bridge now uses. Archive it in Bridge instead to only forget it."],
+        finishedAt: "2026-11-20T10:00:00Z",
+      }),
+    ] });
+    await render();
+    const warnings = section("conductor").querySelector("[data-import-warnings]");
+    expect(warnings?.textContent).toContain("Archiving a workspace in Conductor deletes the directory Bridge now uses");
+  });
+
   it("stops listening when the page closes", async () => {
     await render();
     await act(async () => root.unmount());

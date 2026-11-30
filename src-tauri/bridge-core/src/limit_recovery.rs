@@ -34,7 +34,7 @@ use bridge_protocol::messages::{
 };
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::PoisonError;
 
 const SETTINGS_KIND: &str = "limit_recovery_settings";
 const SETTINGS_ID: &str = "global";
@@ -652,7 +652,8 @@ pub fn recover_interrupted(db: &Connection, now: DateTime<Utc>) -> Result<usize,
 
 /// The store lock, through a poisoned mutex too: a panic elsewhere must not
 /// stop recoveries for the rest of the process.
-fn lock(db: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+#[track_caller]
+fn lock(db: &crate::runtime::DbLock) -> crate::runtime::DbGuard<'_> {
     db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -732,7 +733,7 @@ fn chat_facts(db: &Connection, session_id: &str) -> Result<ChatFacts, BridgeErro
 /// rows between states, never across an action: switching a model and
 /// starting a turn both take the lock themselves.
 pub fn tick(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     actions: &dyn Actions,
     now: DateTime<Utc>,
 ) -> Result<TickReport, BridgeError> {
@@ -1286,7 +1287,7 @@ mod tests {
         set(&db, &resume());
         let reset = now() + Duration::hours(1);
         observe(&db, "chat", LimitKind::Usage, "usage limit", Some(reset), now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         let early = tick(&db, &actions, reset).unwrap();
         assert!(!early.changed(), "the reset itself is inside the grace");
@@ -1306,7 +1307,7 @@ mod tests {
         let db = db();
         set(&db, &backup("codex", "gpt-5.5"));
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         let report = tick(&db, &actions, now()).unwrap();
         assert_eq!(report.acted, vec!["chat".to_owned()]);
@@ -1322,7 +1323,7 @@ mod tests {
         set(&db, &resume());
         let reset = now() + Duration::hours(1);
         observe(&db, "chat", LimitKind::Usage, "usage limit", Some(reset), now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder { busy_sends: 1.into(), ..Recorder::default() };
         let due = reset + RESET_GRACE;
         let first = tick(&db, &actions, due).unwrap();
@@ -1341,7 +1342,7 @@ mod tests {
         let db = db();
         set(&db, &backup("codex", "gpt-5.5"));
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder { busy_switches: 1.into(), ..Recorder::default() };
         tick(&db, &actions, now()).unwrap();
         assert_eq!(get(&db.lock().unwrap(), "chat").unwrap().unwrap().state, LimitRecoveryState::Pending);
@@ -1358,7 +1359,7 @@ mod tests {
         set(&db, &resume());
         let reset = now() + Duration::hours(1);
         observe(&db, "chat", LimitKind::Usage, "usage limit", Some(reset), now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder { busy_sends: 100.into(), ..Recorder::default() };
         let due = reset + RESET_GRACE;
         tick(&db, &actions, due).unwrap();
@@ -1377,7 +1378,7 @@ mod tests {
         set(&db, &resume());
         let reset = now() + Duration::hours(1);
         observe(&db, "chat", LimitKind::Usage, "usage limit", Some(reset), now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder { busy_sends: 1.into(), ..Recorder::default() };
         let due = reset + RESET_GRACE;
         tick(&db, &actions, due).unwrap();
@@ -1393,7 +1394,7 @@ mod tests {
         set(&db, &backup("codex", "gpt-5.5"));
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
         db.execute("UPDATE sessions SET harness='codex',model='gpt-5.5' WHERE id='chat'", []).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         tick(&db, &actions, now()).unwrap();
         assert_eq!(*actions.calls.lock().unwrap(), vec!["send chat continue-on-backup".to_owned()]);
@@ -1406,7 +1407,7 @@ mod tests {
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
         assert!(cancel_for_user_input(&db, "chat", now()).unwrap());
         assert!(!cancel_for_user_input(&db, "chat", now()).unwrap(), "only once");
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         assert!(!tick(&db, &actions, now() + Duration::days(1)).unwrap().changed());
         assert!(actions.calls.lock().unwrap().is_empty());
@@ -1420,7 +1421,7 @@ mod tests {
         set(&db, &resume());
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
         db.execute("UPDATE sessions SET model='sonnet' WHERE id='chat'", []).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         let report = tick(&db, &actions, now() + Duration::hours(1)).unwrap();
         assert_eq!(report.cancelled, vec![("chat".to_owned(), "the chat's model was changed")]);
@@ -1433,7 +1434,7 @@ mod tests {
         let db = db();
         set(&db, &resume());
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         tick(&db, &actions, now() + FIRST_PROBE + CATCH_UP + Duration::minutes(1)).unwrap();
         assert!(actions.calls.lock().unwrap().is_empty());
@@ -1445,7 +1446,7 @@ mod tests {
         let db = db();
         set(&db, &resume());
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder { fail_send: true, ..Recorder::default() };
         let report = tick(&db, &actions, now() + Duration::hours(1)).unwrap();
         assert_eq!(report.failed.len(), 1);
@@ -1471,7 +1472,7 @@ mod tests {
             set(&db, &resume());
             observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
             db.execute("UPDATE sessions SET status=?1,active_turn_id=?2 WHERE id='chat'", params![status, turn]).unwrap();
-            let db = Mutex::new(db);
+            let db = crate::runtime::DbLock::new(db);
             let actions = Recorder::default();
             let report = tick(&db, &actions, now() + Duration::hours(1)).unwrap();
             assert_eq!(report.acted.is_empty(), preempted, "{status} {turn:?}");
@@ -1496,7 +1497,7 @@ mod tests {
         set(&db, &resume());
         observe(&db, "chat", LimitKind::Usage, "usage limit", Some(now() + Duration::hours(4)), now()).unwrap();
         assert!(make_due_now(&db, "chat", now()).unwrap());
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         let actions = Recorder::default();
         assert_eq!(tick(&db, &actions, now()).unwrap().acted.len(), 1);
         assert!(!make_due_now(&db.lock().unwrap(), "chat", now()).unwrap());
@@ -1507,7 +1508,7 @@ mod tests {
         let db = db();
         set(&db, &resume());
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         tick(&db, &Recorder::default(), now() + FIRST_PROBE).unwrap();
         let later = now() + FIRST_PROBE + Duration::minutes(1);
         let decision = observe(&db.lock().unwrap(), "chat", LimitKind::Usage, "usage limit", None, later).unwrap();
@@ -1529,7 +1530,7 @@ mod tests {
         let db = db();
         set(&db, &resume());
         observe(&db, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
-        let db = std::sync::Arc::new(Mutex::new(db));
+        let db = std::sync::Arc::new(crate::runtime::DbLock::new(db));
         let actions = std::sync::Arc::new(Recorder::default());
         let handles: Vec<_> = (0..8)
             .map(|_| {
@@ -1665,7 +1666,7 @@ mod tests {
             ) {
                 let db = db();
                 set(&db, &LimitRecoverySettings { mode, backup: Some(LimitRecoveryTarget { harness: "codex".into(), model: Some("gpt".into()), effort: None }) });
-                let db = Mutex::new(db);
+                let db = crate::runtime::DbLock::new(db);
                 let actions = Recorder::default();
                 let mut clock = now();
                 let mut scheduled = 0usize;

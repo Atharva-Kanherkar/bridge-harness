@@ -616,7 +616,7 @@ pub fn store_batch(db: &mut Connection, from: i64, pairs: &BTreeSet<(String, i64
 
 /// Runs the backfill to completion: reads through `reader` with no lock held,
 /// and takes `writer` only to read the cursor and to store each batch.
-pub fn run_backfill(reader: &Connection, writer: &Mutex<Connection>, limit: i64, pause: Duration) -> Result<(), BridgeError> {
+pub fn run_backfill(reader: &Connection, writer: &crate::runtime::DbLock, limit: i64, pause: Duration) -> Result<(), BridgeError> {
     let lock = || writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
         let (cursor, end) = read_state(&lock())?;
@@ -929,7 +929,7 @@ mod tests {
         assert_eq!(read_state(&old).unwrap().0, next);
         assert_eq!(ask(&old, "2026-11-20", "2026-11-20", None).agent_history, wire::ScreenTimeAgentHistory::Counting);
 
-        let writer = Mutex::new(old);
+        let writer = crate::runtime::DbLock::new(old);
         run_backfill(&reader, &writer, 3, Duration::ZERO).unwrap();
         let old = writer.into_inner().unwrap();
         assert_eq!(pairs(&old), pairs(&live));

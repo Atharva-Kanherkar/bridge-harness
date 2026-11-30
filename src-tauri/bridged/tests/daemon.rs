@@ -1160,6 +1160,31 @@ fn a_daemon_nobody_signed_in_to_answers_signed_out_and_never_a_token() {
 }
 
 #[test]
+fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameters() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    let mut client = Client::connect(&running.socket_path);
+    assert!(client.handshake(&running.token).get("result").is_some());
+    for (id, method) in ["sync/sync_status", "sync/run_sync_now"].into_iter().enumerate() {
+        let (answer, _) = client.call(id as i64 + 1, method, None);
+        let status = &answer["result"];
+        assert_eq!(status["available"], json!(false), "{method}");
+        assert!(status["reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{method} gives a reason");
+        assert_eq!(status["syncing"], json!(false), "{method}");
+        let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(keys.iter().all(|key| ["available", "reason", "syncing", "lastError", "collections"].contains(key)), "{method} answered {keys:?}");
+    }
+    let (turned_on, _) = client.call(5, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true})));
+    assert!(turned_on.get("error").is_some(), "nothing syncs while nobody is signed in: {turned_on}");
+    let (extra, _) = client.call(6, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true, "ownerId": "own_x"})));
+    assert_eq!(extra["error"]["code"], -32602, "unknown fields are refused");
+    let (params, _) = client.call(7, "sync/sync_status", Some(json!({"token": "x"})));
+    assert_eq!(params["error"]["code"], -32602, "the status takes no parameters");
+    drop(client);
+    running.stop();
+}
+
+#[test]
 fn app_preferences_merge_announce_and_survive_daemon_restart() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
@@ -1290,4 +1315,154 @@ fn chat_tools_methods_answer_over_the_socket() {
     assert!(neither.get("error").is_some(), "{neither}");
     drop(client);
     running.stop();
+}
+
+#[test]
+fn a_non_reading_authenticated_client_times_out_and_releases_its_slot() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    running.daemon.state.set_write_timeout(Duration::from_millis(400));
+
+    let mut slow = Client::connect(&running.socket_path);
+    assert!(slow.handshake(&running.token).get("result").is_some());
+    assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
+
+    // Stop reading completely while keeping the socket open, then saturate the
+    // socket send buffer with notifications.
+    let chunk = "n".repeat(64 * 1024);
+    for index in 0..128 {
+        running.daemon.core.events.publish(bridge_core::events::CoreEvent::SessionOutput {
+            session_id: "slow-notifications".into(),
+            terminal_id: format!("t-{index}"),
+            data: chunk.clone(),
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.daemon.state.connections.load(Ordering::SeqCst) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "non-reading client never timed out and released its connection slot"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // A healthy client can still connect and work while the stale socket is
+    // still held open by the non-reading peer.
+    let mut healthy = Client::connect(&running.socket_path);
+    assert!(healthy.handshake(&running.token).get("result").is_some());
+    let (health, _) = healthy.call(1, "health/health", None);
+    assert_eq!(health["result"]["ok"], json!(true));
+
+    drop(healthy);
+    drop(slow);
+    running.stop();
+}
+
+#[test]
+fn a_non_reading_authenticated_client_stalled_on_responses_releases_its_slot() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    running.daemon.state.set_write_timeout(Duration::from_millis(400));
+
+    let mut slow = Client::connect(&running.socket_path);
+    assert!(slow.handshake(&running.token).get("result").is_some());
+    let (created, _) = slow.call(1, "sessions/create_chat", Some(json!({"harness": "shell"})));
+    let session_id = created["result"]["sessions"][0]["id"].as_str().unwrap().to_owned();
+
+    {
+        let db = running.daemon.core.db.lock().unwrap();
+        let payload = "r".repeat(64 * 1024);
+        for index in 0..16 {
+            bridge_core::store::session_event(
+                &db,
+                &session_id,
+                &bridge_core::agent::NormalizedEvent {
+                    kind: "message.completed".into(),
+                    item_id: Some(format!("msg-{index}")),
+                    role: Some("assistant".into()),
+                    status: Some("completed".into()),
+                    title: None,
+                    text: Some(payload.clone()),
+                    data: json!({}),
+                },
+                &json!({"adapter": "shell"}),
+            )
+            .unwrap();
+        }
+    }
+
+    // Pipeline large response-producing requests without reading any reply.
+    for id in 2..=10 {
+        let mut line = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "sessions/replay_session_events",
+            "params": {"sessionId": session_id, "afterSequence": 0},
+        }))
+        .unwrap();
+        line.push(b'\n');
+        if slow.writer.write_all(&line).is_err() {
+            break;
+        }
+    }
+    drop(slow.writer.flush());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.daemon.state.connections.load(Ordering::SeqCst) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "non-reading client stalled on responses never released its slot"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    drop(slow);
+    running.stop();
+}
+
+#[test]
+fn daemon_shutdown_unblocks_a_non_reading_client_without_waiting_for_write_timeout() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    // Long write timeout so only shutdown interruption can release the slot
+    // within the test budget.
+    running.daemon.state.set_write_timeout(Duration::from_secs(30));
+
+    let mut slow = Client::connect(&running.socket_path);
+    assert!(slow.handshake(&running.token).get("result").is_some());
+    assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
+
+    let chunk = "s".repeat(64 * 1024);
+    for index in 0..128 {
+        running.daemon.core.events.publish(bridge_core::events::CoreEvent::SessionOutput {
+            session_id: "slow-shutdown".into(),
+            terminal_id: format!("t-{index}"),
+            data: chunk.clone(),
+        });
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        running.daemon.state.connections.load(Ordering::SeqCst),
+        1,
+        "client should still be connected and stalled before shutdown"
+    );
+
+    let daemon = running.daemon.clone();
+    let socket_path = running.socket_path.clone();
+    let started = Instant::now();
+    running.stop();
+
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "shutdown stalled on non-reading client: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        daemon.state.connections.load(Ordering::SeqCst),
+        0,
+        "shutdown left a non-reading connection slot occupied"
+    );
+    assert!(!socket_path.exists(), "shutdown removes the socket file");
+    drop(slow);
 }

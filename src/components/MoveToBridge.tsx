@@ -196,6 +196,7 @@ function ImportSummary({ job }: { job: ImportJob }) {
   const failed = job.status === "failed";
   // One plain sentence per problem; the same sentence twice says nothing new.
   const errors = [...new Set((job.errors ?? []).map(error => friendlyError(error, "Part of the import didn't come over.")))];
+  const warnings = [...new Set(job.warnings ?? [])];
   const notCarried = job.notCarried ?? [];
   const extraErrors = errors.length - ERRORS_SHOWN;
   return <div aria-label="Import result">
@@ -221,6 +222,9 @@ function ImportSummary({ job }: { job: ImportJob }) {
           : job.tool === "superset"
             ? "The chats are in the sidebar under their workspace or project. Superset's workspaces are Bridge workspaces now, in the same folders, so Superset keeps working with them. Your agent configurations came over switched off, without their secret values."
             : "Imported chats are in the sidebar, under their project when Bridge knows the folder."}</p>}
+    {warnings.length > 0 && <ul className="mt-3 space-y-1 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-caption text-foreground" data-import-warnings="">
+      {warnings.map(warning => <li key={warning}>{warning}</li>)}
+    </ul>}
     {notCarried.length > 0 && <div className="mt-3">
       <p className="text-meta font-medium text-foreground">What did not come over</p>
       <ul className="mt-1 space-y-0.5 text-caption text-muted-foreground">{notCarried.map(item => <li key={item.text}>{item.count.toLocaleString()} × {item.text}</li>)}</ul>

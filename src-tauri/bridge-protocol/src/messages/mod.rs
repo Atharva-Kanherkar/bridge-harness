@@ -40,6 +40,7 @@ mod config;
 mod chat_defaults;
 mod chat_tools;
 mod connectors;
+mod failure;
 mod forest;
 mod github;
 mod imports;
@@ -60,6 +61,7 @@ mod skills;
 mod slash;
 mod state;
 mod storage;
+mod sync;
 mod taste;
 mod terminal;
 mod trails;
@@ -87,6 +89,7 @@ pub use config::*;
 pub use chat_defaults::*;
 pub use chat_tools::*;
 pub use connectors::*;
+pub use failure::*;
 pub use forest::*;
 pub use github::*;
 pub use imports::*;
@@ -107,6 +110,7 @@ pub use skills::*;
 pub use slash::*;
 pub use state::*;
 pub use storage::*;
+pub use sync::*;
 pub use taste::*;
 pub use terminal::*;
 pub use trails::*;
@@ -252,6 +256,8 @@ typed_methods![
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
     // sessions
+    (GetSession, GetSessionParams, GetSessionResult),
+    (ListSessions, ListSessionsParams, ListSessionsResult),
     (GetSessionForest, GetSessionForestParams, SessionForestSnapshot),
     (GetSessionForestDigest, GetSessionForestDigestParams, SessionForestDigestResult),
     (GetContextBreakdown, GetContextBreakdownParams, ContextBreakdownResult),
@@ -457,6 +463,10 @@ typed_methods![
     (BeginAccountSignIn, _, BeginAccountSignIn),
     (CancelAccountSignIn, _, AccountStatus),
     (SignOutAccount, _, AccountStatus),
+    // sync: Bridge Cloud sync, off until the person turns a collection on
+    (SyncStatus, _, SyncStatus),
+    (SetSyncCollection, SetSyncCollectionParams, SyncStatus),
+    (RunSyncNow, _, SyncStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),

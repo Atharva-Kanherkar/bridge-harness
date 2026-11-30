@@ -1,12 +1,22 @@
 //! Load benchmarks for "many chats at once", run by hand against real data.
 //!
-//! Every test here is `#[ignore]` and skips unless its input is named, so the
-//! normal suite never pays for them:
+//! Every benchmark here is `#[ignore]` and skips unless its input is named, so
+//! the normal suite never pays for them. Only `perf_bench_build_profile_smoke`
+//! runs by default, against a tiny fixture, to keep the benchmark compiling and
+//! its rollback honest:
 //!
 //! ```text
 //! BRIDGE_PERF_DB=<copy of bridge.db> \
 //! BRIDGE_PERF_REPOS=<git clone>:<git clone>:... \
 //! cargo test -p bridge-core --lib perf_bench -- --ignored --nocapture --test-threads=1
+//! ```
+//!
+//! For the offline build-profile comparison (dev vs optimized deps vs release):
+//!
+//! ```text
+//! BRIDGE_PERF_DB=<copy of bridge.db> \
+//! cargo test --manifest-path src-tauri/Cargo.toml --locked -p bridge-core --lib \
+//!   perf_bench::perf_bench_build_profile -- --exact --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! `BRIDGE_PERF_DB` must be a copy (`sqlite3 -readonly live.db ".backup copy.db"`,
@@ -17,7 +27,7 @@
 //! in them, which may refresh their index.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
@@ -191,7 +201,7 @@ fn perf_bench_concurrent_chat_streams() {
         .unwrap();
         sessions.push(id);
     }
-    let db = Arc::new(Mutex::new(db));
+    let db = Arc::new(crate::runtime::DbLock::new(db));
     let barrier = Arc::new(Barrier::new(CONCURRENT_CHATS));
     let started = Instant::now();
     let handles: Vec<_> = sessions
@@ -315,4 +325,542 @@ fn perf_bench_snapshot_hash() {
         "B5 snapshot hash 512 MiB   best={best:>8.0} ms  throughput={:>7.1} MB/s",
         512.0 / (best / 1000.0)
     );
+}
+
+type BenchResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const BUILD_PROFILE_APPENDS: usize = 100;
+const BUILD_PROFILE_NORMALIZE_ROUNDS: usize = 500;
+const SYNTHETIC_CHATS: i64 = 1_500;
+const SYNTHETIC_BACKGROUND: i64 = 50_000;
+const SYNTHETIC_CHAT_ENTRIES: i64 = 100;
+const SYNTHETIC_DEEP_CHAT_ENTRIES: i64 = 1_000;
+const SYNTHETIC_BACKGROUND_KINDS: [&str; 7] = [
+    "connector",
+    "suggestion",
+    "briefing",
+    "extraction",
+    "outcome_evaluation",
+    "consolidation",
+    "chat_search",
+];
+
+struct BuildProfileMetrics {
+    app_state_sessions: usize,
+    app_state_build_ms: f64,
+    app_state_encode_ms: f64,
+    full_state_sessions: usize,
+    full_state_build_ms: f64,
+    full_state_encode_ms: f64,
+    snapshot_entries: usize,
+    snapshot_ms: f64,
+    snapshot_encode_ms: f64,
+    append_p50_ms: f64,
+    append_p95_ms: f64,
+    normalize_frames: usize,
+    /// Events produced per provider (Claude, Codex, OpenCode). A provider at
+    /// zero means its sample frames no longer parse, and the timing would only
+    /// measure the reject path.
+    normalize_events: [usize; 3],
+    normalize_total_ms: f64,
+}
+
+fn best_of_result<T>(
+    runs: usize,
+    mut run: impl FnMut() -> BenchResult<T>,
+) -> BenchResult<(f64, T)> {
+    let mut best = f64::INFINITY;
+    let mut last = None;
+    for _ in 0..runs {
+        let started = Instant::now();
+        let value = run()?;
+        best = best.min(ms(started.elapsed()));
+        last = Some(value);
+    }
+    let value = last.ok_or("best_of_result requires at least one run")?;
+    Ok((best, value))
+}
+
+fn pick_heaviest_session(db: &Connection) -> BenchResult<String> {
+    let session_id: String = db.query_row(
+        "SELECT session_id FROM session_entries GROUP BY session_id ORDER BY COUNT(*) DESC, session_id ASC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(session_id)
+}
+
+fn claude_sample_frames() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": "Checking the parser entry point in src/parser.rs." }
+            }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg_bench_1",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_bench_1",
+                    "name": "Bash",
+                    "input": { "command": "cargo test -p bridge-core --lib" }
+                }]
+            }
+        }),
+        serde_json::json!({
+            "type": "user",
+            "message": {
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_bench_1",
+                    "content": "test result: ok. 42 passed; 0 failed",
+                    "is_error": false
+                }]
+            }
+        }),
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": "All parser checks pass.",
+            "session_id": "claude-bench-session"
+        }),
+    ]
+}
+
+fn codex_sample_frames() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "method": "item/agentMessage/delta",
+            "params": {
+                "threadId": "thread-bench-1",
+                "turnId": "turn-bench-1",
+                "itemId": "item-msg-1",
+                "delta": "Inspecting src/parser.rs for malformed token handling."
+            }
+        }),
+        serde_json::json!({
+            "method": "item/started",
+            "params": {
+                "threadId": "thread-bench-1",
+                "turnId": "turn-bench-1",
+                "item": {
+                    "type": "commandExecution",
+                    "id": "item-cmd-1",
+                    "command": "cargo check --workspace",
+                    "status": "inProgress"
+                }
+            }
+        }),
+        serde_json::json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thread-bench-1",
+                "turnId": "turn-bench-1",
+                "item": {
+                    "type": "commandExecution",
+                    "id": "item-cmd-1",
+                    "command": "cargo check --workspace",
+                    "status": "completed",
+                    "exitCode": 0,
+                    "aggregatedOutput": "Finished dev profile in 1.2s"
+                }
+            }
+        }),
+        serde_json::json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": "thread-bench-1",
+                "turn": { "id": "turn-bench-1", "status": "completed" }
+            }
+        }),
+    ]
+}
+
+fn opencode_sample_frames() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "type": "message.part.updated",
+            "properties": {
+                "part": {
+                    "id": "prt_text_1",
+                    "sessionID": "ses_bench_1",
+                    "messageID": "msg_oc_1",
+                    "type": "text",
+                    "text": "Reviewing build profiles and compile times."
+                },
+                "delta": "Reviewing build profiles and compile times."
+            }
+        }),
+        serde_json::json!({
+            "type": "message.part.updated",
+            "properties": {
+                "part": {
+                    "id": "prt_tool_1",
+                    "sessionID": "ses_bench_1",
+                    "messageID": "msg_oc_1",
+                    "type": "tool",
+                    "callID": "call_oc_1",
+                    "tool": "bash",
+                    "state": {
+                        "status": "completed",
+                        "input": { "command": "git status -sb" },
+                        "output": "## main"
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "session.status",
+            "properties": {
+                "sessionID": "ses_bench_1",
+                "status": { "type": "idle" }
+            }
+        }),
+        serde_json::json!({
+            "type": "session.idle",
+            "properties": { "sessionID": "ses_bench_1" }
+        }),
+    ]
+}
+
+fn sample_frames() -> (Vec<serde_json::Value>, Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    (
+        claude_sample_frames(),
+        codex_sample_frames(),
+        opencode_sample_frames(),
+    )
+}
+
+fn bench_entry_appends(db: &Connection, session_id: &str, count: usize) -> BenchResult<(f64, f64)> {
+    let tx = db.unchecked_transaction()?;
+    let stamp = serde_json::json!({
+        "status": "dirty",
+        "branch": "main",
+        "head": "0123456789abcdef0123456789abcdef01234567",
+        "dirtyFiles": 2
+    });
+    let raw = serde_json::json!({ "source": "perf_bench" });
+    let mut samples = Vec::with_capacity(count);
+    let warmups = count.min(5);
+    for index in 0..warmups + count {
+        let event = crate::agent::NormalizedEvent {
+            kind: "command.completed".into(),
+            item_id: Some(format!("bench-item-{index}")),
+            role: Some("tool".into()),
+            status: Some("completed".into()),
+            title: Some("Bash".into()),
+            text: Some("ok".into()),
+            data: serde_json::json!({ "command": "cargo check", "exitCode": 0 }),
+        };
+        tx.execute_batch("SAVEPOINT bench_append")?;
+        let started = Instant::now();
+        store::session_event_in_transaction_with_repository_state(
+            &tx,
+            session_id,
+            &event,
+            &raw,
+            Some(&stamp),
+        )?;
+        let elapsed = ms(started.elapsed());
+        tx.execute_batch("ROLLBACK TO bench_append; RELEASE bench_append")?;
+        if index >= warmups {
+            samples.push(elapsed);
+        }
+    }
+    tx.rollback()?;
+    samples.sort_by(f64::total_cmp);
+    Ok((percentile(&samples, 0.5), percentile(&samples, 0.95)))
+}
+
+fn bench_frame_normalization(rounds: usize) -> (usize, [usize; 3], f64) {
+    let (claude, codex, opencode) = sample_frames();
+    let per_round = claude.len() + codex.len() + opencode.len();
+    let mut events = [0usize; 3];
+    let started = Instant::now();
+    for _ in 0..rounds {
+        let mut claude_state = crate::agent::ClaudeStreamState::default();
+        for frame in &claude {
+            events[0] += crate::agent::normalize_claude_message_with_state(frame, &mut claude_state).len();
+        }
+        let mut codex_state = crate::agent::CodexStreamState::default();
+        for frame in &codex {
+            events[1] += crate::agent::normalize_codex_message_with_state(frame, &mut codex_state).len();
+        }
+        let mut opencode_state = crate::agent::OpenCodeStreamState::default();
+        for frame in &opencode {
+            events[2] += crate::agent::normalize_opencode_message_with_state(frame, &mut opencode_state).len();
+        }
+    }
+    (rounds * per_round, events, ms(started.elapsed()))
+}
+
+fn measure_build_profile(
+    db: &Connection,
+    append_samples: usize,
+    normalize_rounds: usize,
+) -> BenchResult<BuildProfileMetrics> {
+    let (app_state_build_ms, app_state) = best_of_result(3, || Ok(store::state(db)?))?;
+    let (app_state_encode_ms, _app_bytes) =
+        best_of_result(3, || Ok(serde_json::to_vec(&app_state)?))?;
+    let (full_state_build_ms, full_state) =
+        best_of_result(3, || Ok(store::state_with_background_runs(db)?))?;
+    let (full_state_encode_ms, _full_bytes) =
+        best_of_result(3, || Ok(serde_json::to_vec(&full_state)?))?;
+
+    let session_id = pick_heaviest_session(db)?;
+    let (snapshot_ms, snapshot) = best_of_result(5, || {
+        Ok(crate::sessions::session_forest_snapshot_with_repository_state(
+            db,
+            &session_id,
+            serde_json::json!({}),
+        )?)
+    })?;
+    let (snapshot_encode_ms, _snap_bytes) =
+        best_of_result(5, || Ok(serde_json::to_vec(&snapshot)?))?;
+
+    let (append_p50_ms, append_p95_ms) = bench_entry_appends(db, &session_id, append_samples)?;
+    let (normalize_frames, normalize_events, normalize_total_ms) =
+        bench_frame_normalization(normalize_rounds);
+
+    Ok(BuildProfileMetrics {
+        app_state_sessions: app_state.sessions.len(),
+        app_state_build_ms,
+        app_state_encode_ms,
+        full_state_sessions: full_state.sessions.len(),
+        full_state_build_ms,
+        full_state_encode_ms,
+        snapshot_entries: snapshot.entries.len(),
+        snapshot_ms,
+        snapshot_encode_ms,
+        append_p50_ms,
+        append_p95_ms,
+        normalize_frames,
+        normalize_events,
+        normalize_total_ms,
+    })
+}
+
+fn synthetic_entry_payload(sequence: i64, entries: i64) -> (&'static str, &'static str) {
+    match (sequence % 4, sequence == entries) {
+        (_, true) => (
+            "turn.completed",
+            r#"{"status":"completed","data":{"turnId":"fixture"}}"#,
+        ),
+        (1, _) => (
+            "user.message",
+            r#"{"role":"user","text":"Follow the parser from the caller and check how malformed input is handled."}"#,
+        ),
+        (2, _) => (
+            "turn.started",
+            r#"{"status":"inProgress","data":{"turnId":"fixture"}}"#,
+        ),
+        _ => (
+            "assistant.message",
+            r#"{"role":"assistant","text":"The parser returns a typed error from the input boundary and preserves its original location."}"#,
+        ),
+    }
+}
+
+fn seed_synthetic_db(
+    db: &Connection,
+    chats: i64,
+    background: i64,
+    chat_entries: i64,
+    deep_chat_entries: i64,
+) -> BenchResult {
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO projects (id,name,path,created_at)
+         VALUES ('perf-project','Bridge','/tmp/bridge-perf','2026-01-01T00:00:00Z')",
+        [],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO workspaces (id,project_id,city,title,branch,path,status,created_at)
+         VALUES ('perf-workspace','perf-project','Workspace','Profile bench','main','/tmp/bridge-perf','ready','2026-01-01T00:00:00Z')",
+        [],
+    )?;
+    {
+        let mut session = tx.prepare(
+            "INSERT INTO sessions (id,workspace_id,harness,label,status,kind,model,cwd,depth,started_at,ended_at)
+             VALUES (?1,'perf-workspace','codex',?2,?3,?4,'standard','/tmp/bridge-perf',0,'2026-01-01T00:00:00Z','2026-01-01T00:02:00Z')",
+        )?;
+        let mut entry = tx.prepare(
+            "INSERT INTO session_entries (id,session_id,parent_entry_id,sequence,semantic_schema_version,
+                    kind,payload,context_visibility,token_estimate,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'2026-01-01T00:00:00Z')",
+        )?;
+        let mut head = tx.prepare(
+            "INSERT INTO session_heads (session_id,active_entry_id,updated_at)
+             VALUES (?1,?2,'2026-01-01T00:02:00Z')",
+        )?;
+        for index in 0..chats + background {
+            let (id, kind, label, status, entries) = if index == 0 {
+                (
+                    "chat-0".to_owned(),
+                    "direct",
+                    "Deep chat",
+                    "stopped",
+                    deep_chat_entries,
+                )
+            } else if index < chats {
+                (
+                    format!("chat-{index}"),
+                    "direct",
+                    "Parser investigation",
+                    "stopped",
+                    chat_entries,
+                )
+            } else {
+                let bg = index - chats;
+                let kind = SYNTHETIC_BACKGROUND_KINDS[bg as usize % SYNTHETIC_BACKGROUND_KINDS.len()];
+                (format!("run-{bg}"), kind, "Background run", "completed", 3)
+            };
+            session.execute(params![id, label, status, kind])?;
+            let mut parent: Option<String> = None;
+            for seq in 1..=entries {
+                let (entry_kind, payload) = synthetic_entry_payload(seq, entries);
+                let entry_id = format!("{id}-{seq}");
+                let visible = if matches!(entry_kind, "user.message" | "assistant.message") {
+                    "eligible"
+                } else {
+                    "hidden"
+                };
+                entry.execute(params![
+                    entry_id,
+                    id,
+                    parent,
+                    seq,
+                    crate::model::SEMANTIC_EVENT_SCHEMA_VERSION,
+                    entry_kind,
+                    payload,
+                    visible,
+                    (visible == "eligible").then_some(22),
+                ])?;
+                parent = Some(entry_id);
+            }
+            head.execute(params![id, parent])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Seeds a new `bridge.db` at `path`. Refuses an existing file: a mistyped
+/// path could be a live `bridge.db`, and a leftover `-wal` would be replayed
+/// into the new database.
+fn write_synthetic_fixture(
+    path: &std::path::Path,
+    chats: i64,
+    background: i64,
+    chat_entries: i64,
+    deep_chat_entries: i64,
+) -> BenchResult {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut candidate = path.as_os_str().to_owned();
+        candidate.push(suffix);
+        let candidate = PathBuf::from(candidate);
+        if candidate.exists() {
+            return Err(format!(
+                "{} already exists; BRIDGE_PERF_OUT must name a new file",
+                candidate.display()
+            )
+            .into());
+        }
+    }
+    let db = store::open(path)?;
+    seed_synthetic_db(&db, chats, background, chat_entries, deep_chat_entries)
+}
+
+/// Generates a deterministic large synthetic `bridge.db` for offline
+/// build-profile benchmarks when no copied live database is available.
+#[test]
+#[ignore = "benchmark helper: set BRIDGE_PERF_OUT to a new scratch bridge.db path"]
+fn perf_bench_generate_fixture() -> BenchResult {
+    let Some(path) = std::env::var_os("BRIDGE_PERF_OUT").map(PathBuf::from) else {
+        return Ok(());
+    };
+    write_synthetic_fixture(
+        &path,
+        SYNTHETIC_CHATS,
+        SYNTHETIC_BACKGROUND,
+        SYNTHETIC_CHAT_ENTRIES,
+        SYNTHETIC_DEEP_CHAT_ENTRIES,
+    )?;
+    println!("Generated synthetic bridge.db at {}", path.display());
+    Ok(())
+}
+
+/// Offline build-profile benchmark: opens a copied `bridge.db` through
+/// `store::open` (never booting `BridgeCore` or signalling adapters) and times
+/// `store::state`, forest snapshot, rolled-back entry append, and frame
+/// normalization.
+#[test]
+#[ignore = "benchmark: set BRIDGE_PERF_DB to a copy of bridge.db"]
+fn perf_bench_build_profile() -> BenchResult {
+    let Some(path) = perf_db() else {
+        return Ok(());
+    };
+    let db = store::open(&path)?;
+    let metrics = measure_build_profile(&db, BUILD_PROFILE_APPENDS, BUILD_PROFILE_NORMALIZE_ROUNDS)?;
+    let us_per_frame = (metrics.normalize_total_ms * 1000.0) / metrics.normalize_frames as f64;
+    println!(
+        "P1 store::state (app)      sessions={:>6} build={:>8.2} ms  encode={:>8.2} ms",
+        metrics.app_state_sessions, metrics.app_state_build_ms, metrics.app_state_encode_ms
+    );
+    println!(
+        "P1 store::state (full)     sessions={:>6} build={:>8.2} ms  encode={:>8.2} ms",
+        metrics.full_state_sessions, metrics.full_state_build_ms, metrics.full_state_encode_ms
+    );
+    println!(
+        "P2 forest snapshot         entries={:>7} build={:>8.2} ms  encode={:>8.2} ms",
+        metrics.snapshot_entries, metrics.snapshot_ms, metrics.snapshot_encode_ms
+    );
+    println!(
+        "P3 entry append            n={:<13} p50={:>8.3} ms  p95={:>8.3} ms",
+        BUILD_PROFILE_APPENDS, metrics.append_p50_ms, metrics.append_p95_ms
+    );
+    println!(
+        "P4 frame normalization     frames={:<8} total={:>8.2} ms  per_frame={:>6.2} us  events={:?}",
+        metrics.normalize_frames, metrics.normalize_total_ms, us_per_frame, metrics.normalize_events
+    );
+    Ok(())
+}
+
+#[test]
+fn perf_bench_build_profile_smoke() -> BenchResult {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("bridge.db");
+    write_synthetic_fixture(&db_path, 2, 3, 4, 8)?;
+    let db = store::open(&db_path)?;
+    let fingerprint = |db: &Connection| -> rusqlite::Result<(i64, String)> {
+        let entries = db.query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))?;
+        let heads = db.query_row(
+            "SELECT group_concat(session_id || '=' || active_entry_id, ',') FROM
+               (SELECT session_id, active_entry_id FROM session_heads ORDER BY session_id)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((entries, heads))
+    };
+    let before = fingerprint(&db)?;
+    let metrics = measure_build_profile(&db, 3, 2)?;
+    assert_eq!(fingerprint(&db)?, before, "append benchmark must roll back");
+    assert_eq!(metrics.app_state_sessions, 2);
+    assert_eq!(metrics.full_state_sessions, 5);
+    assert_eq!(metrics.snapshot_entries, 8);
+    for (provider, events) in ["claude", "codex", "opencode"].iter().zip(metrics.normalize_events) {
+        assert!(events > 0, "{provider} sample frames produced no events");
+    }
+
+    let error = write_synthetic_fixture(&db_path, 1, 0, 1, 1)
+        .expect_err("an existing database must not be overwritten");
+    assert!(error.to_string().contains("already exists"), "{error}");
+    assert_eq!(fingerprint(&db)?, before, "a refused fixture leaves the file alone");
+    Ok(())
 }

@@ -13,10 +13,14 @@ use crate::{
 };
 use portable_pty::{Child, MasterPty};
 use std::{
+    cell::Cell,
     collections::HashMap,
+    ops::{Deref, DerefMut},
+    panic::Location,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     thread,
+    time::{Duration, Instant},
 };
 
 /// The Bridge version the catalog is read against. The workspace pins one
@@ -51,8 +55,368 @@ pub struct RuntimeSession {
     pub epoch: u64,
 }
 
+/// Any single database lock hold at or above this duration is logged to stderr.
+const DB_LOCK_SLOW_HOLD: Duration = Duration::from_millis(50);
+/// Cadence for flushing one `latency.db_lock` summary row to the event ledger.
+const DB_LOCK_WINDOW: Duration = Duration::from_secs(60);
+/// Maximum number of call sites kept in one `latency.db_lock` window row.
+const DB_LOCK_TOP_SITES: usize = 15;
+/// Bound per-site reservoir size so p99 memory stays flat under bursty loops.
+const DB_LOCK_MAX_SAMPLES_PER_SITE: usize = 4096;
+
+thread_local! {
+    /// How many `DbGuard`s this thread currently holds. Checked before spawning
+    /// child processes (`git`, `gh`, adapters) in debug/test builds so a lock
+    /// holder cannot block the send path on subprocess I/O.
+    static DB_LOCK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Panic in debug/test builds if the calling thread spawns a child process
+/// while holding [`BridgeCore::db`]. Release builds are a no-op.
+#[inline]
+pub(crate) fn assert_not_holding_db_for_process(operation: &str) {
+    #[cfg(any(debug_assertions, test))]
+    {
+        let held = DB_LOCK_DEPTH.with(Cell::get);
+        assert!(
+            held == 0,
+            "attempted to spawn a process ({operation}) while holding the database lock"
+        );
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    let _ = operation;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LockLabel {
+    Caller(&'static Location<'static>),
+    Static(&'static str),
+}
+
+impl LockLabel {
+    fn display(self) -> String {
+        match self {
+            Self::Static(label) => label.to_owned(),
+            Self::Caller(location) => {
+                let file = location.file().replace('\\', "/");
+                let short = file
+                    .rsplit_once("/src-tauri/")
+                    .map(|(_, rest)| rest)
+                    .or_else(|| file.strip_prefix("src-tauri/"))
+                    .unwrap_or(&file);
+                format!("{short}:{}", location.line())
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SiteStats {
+    calls: u64,
+    total_us: u128,
+    max_us: u64,
+    samples_us: Vec<u64>,
+    rng: u64,
+}
+
+impl SiteStats {
+    fn record(&mut self, hold_us: u64) {
+        self.calls += 1;
+        self.total_us += u128::from(hold_us);
+        self.max_us = self.max_us.max(hold_us);
+        if self.samples_us.len() < DB_LOCK_MAX_SAMPLES_PER_SITE {
+            self.samples_us.push(hold_us);
+        } else {
+            // Deterministic xorshift64* reservoir sampling past the cap.
+            let mut x = self.rng ^ self.calls.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            if x == 0 {
+                x = 0x2545_f491_4f6c_dd1d;
+            }
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.rng = x;
+            let slot = (x.wrapping_mul(0x2545_f491_4f6c_dd1d) % self.calls) as usize;
+            if slot < self.samples_us.len() {
+                self.samples_us[slot] = hold_us;
+            }
+        }
+    }
+
+    fn p99_us(&mut self) -> u64 {
+        if self.samples_us.is_empty() {
+            return 0;
+        }
+        self.samples_us.sort_unstable();
+        let rank = (self.samples_us.len() * 99)
+            .div_ceil(100)
+            .saturating_sub(1)
+            .min(self.samples_us.len() - 1);
+        self.samples_us[rank]
+    }
+}
+
+#[derive(Default)]
+struct LockWindow {
+    started: Option<Instant>,
+    calls: u64,
+    total_us: u128,
+    slow_holds: u64,
+    sites: HashMap<LockLabel, SiteStats>,
+}
+
+impl LockWindow {
+    fn record(
+        &mut self,
+        label: LockLabel,
+        hold: Duration,
+        now: Instant,
+        window_duration: Duration,
+        slow_threshold: Duration,
+        can_flush: bool,
+    ) -> Option<(Duration, LockWindow)> {
+        let hold_us = u64::try_from(hold.as_micros()).unwrap_or(u64::MAX);
+        let started = *self.started.get_or_insert(now);
+        self.calls += 1;
+        self.total_us += u128::from(hold_us);
+        if hold >= slow_threshold {
+            self.slow_holds += 1;
+        }
+        self.sites.entry(label).or_default().record(hold_us);
+        let elapsed = now.saturating_duration_since(started);
+        if !can_flush || elapsed < window_duration {
+            return None;
+        }
+        Some((elapsed, std::mem::take(self)))
+    }
+}
+
+fn us_to_ms(us: u128) -> f64 {
+    ((us as f64) / 10.0).round() / 100.0
+}
+
+fn format_slow_hold(label: LockLabel, hold: Duration) -> String {
+    format!(
+        "bridge: slow db lock label={} hold_ms={:.2}",
+        label.display(),
+        us_to_ms(hold.as_micros())
+    )
+}
+
+fn format_window_row(elapsed: Duration, window: LockWindow) -> serde_json::Value {
+    let mut ranked: Vec<(String, u64, u128, u64, u64)> = window
+        .sites
+        .into_iter()
+        .map(|(label, mut stats)| {
+            let p99 = stats.p99_us();
+            (label.display(), stats.calls, stats.total_us, p99, stats.max_us)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    ranked.truncate(DB_LOCK_TOP_SITES);
+    let sites: Vec<serde_json::Value> = ranked
+        .into_iter()
+        .map(|(label, calls, total_us, p99_us, max_us)| {
+            serde_json::json!({
+                "label": label,
+                "calls": calls,
+                "totalMs": us_to_ms(total_us),
+                "p99Ms": us_to_ms(u128::from(p99_us)),
+                "maxMs": us_to_ms(u128::from(max_us)),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "windowMs": elapsed.as_millis(),
+        "calls": window.calls,
+        "totalMs": us_to_ms(window.total_us),
+        "slowHolds": window.slow_holds,
+        "sites": sites,
+    })
+}
+
+struct DepthGuard;
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        DB_LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+struct SlowHoldReporter {
+    label: LockLabel,
+    hold: Option<Duration>,
+}
+
+impl Drop for SlowHoldReporter {
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold {
+            crate::diagnostics::record(&format_slow_hold(self.label, hold));
+        }
+    }
+}
+
+/// Instrumented mutex around Bridge's main SQLite connection.
+///
+/// Records hold durations per call-site label (`#[track_caller]`), logs holds
+/// over 50 ms to stderr, writes one `latency.db_lock` summary row per minute
+/// with top call sites by total hold, counts, and p99, and tracks thread-local
+/// hold depth so debug/test builds panic if a child process is spawned under
+/// the lock.
+pub struct DbLock {
+    inner: Mutex<rusqlite::Connection>,
+    window: Mutex<LockWindow>,
+    window_duration: Duration,
+    slow_threshold: Duration,
+}
+
+impl DbLock {
+    pub fn new(connection: rusqlite::Connection) -> Self {
+        Self {
+            inner: Mutex::new(connection),
+            window: Mutex::new(LockWindow::default()),
+            window_duration: DB_LOCK_WINDOW,
+            slow_threshold: DB_LOCK_SLOW_HOLD,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_thresholds(
+        connection: rusqlite::Connection,
+        window_duration: Duration,
+        slow_threshold: Duration,
+    ) -> Self {
+        Self {
+            inner: Mutex::new(connection),
+            window: Mutex::new(LockWindow::default()),
+            window_duration,
+            slow_threshold,
+        }
+    }
+
+    #[track_caller]
+    pub fn lock(&self) -> Result<DbGuard<'_>, PoisonError<DbGuard<'_>>> {
+        self.lock_with_label(LockLabel::Caller(Location::caller()))
+    }
+
+    pub fn lock_labeled(
+        &self,
+        label: &'static str,
+    ) -> Result<DbGuard<'_>, PoisonError<DbGuard<'_>>> {
+        self.lock_with_label(LockLabel::Static(label))
+    }
+
+    #[track_caller]
+    pub fn try_lock(&self) -> Result<DbGuard<'_>, TryLockError<DbGuard<'_>>> {
+        let label = LockLabel::Caller(Location::caller());
+        match self.inner.try_lock() {
+            Ok(guard) => Ok(self.enter(guard, label)),
+            Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
+            Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(
+                PoisonError::new(self.enter(poisoned.into_inner(), label)),
+            )),
+        }
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.inner.is_poisoned()
+    }
+
+    pub fn into_inner(
+        self,
+    ) -> Result<rusqlite::Connection, PoisonError<rusqlite::Connection>> {
+        self.inner.into_inner()
+    }
+
+    fn lock_with_label(
+        &self,
+        label: LockLabel,
+    ) -> Result<DbGuard<'_>, PoisonError<DbGuard<'_>>> {
+        match self.inner.lock() {
+            Ok(guard) => Ok(self.enter(guard, label)),
+            Err(poisoned) => Err(PoisonError::new(self.enter(poisoned.into_inner(), label))),
+        }
+    }
+
+    fn enter<'a>(
+        &'a self,
+        guard: MutexGuard<'a, rusqlite::Connection>,
+        label: LockLabel,
+    ) -> DbGuard<'a> {
+        DB_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        DbGuard {
+            guard,
+            _depth: DepthGuard,
+            slow_report: SlowHoldReporter { label, hold: None },
+            lock: self,
+            label,
+            acquired_at: Instant::now(),
+        }
+    }
+}
+
+/// Active guard returned by [`DbLock::lock`] or [`DbLock::try_lock`].
+pub struct DbGuard<'a> {
+    // Field drop order matters: `guard` releases the SQLite mutex first, then
+    // `_depth` decrements `DB_LOCK_DEPTH`, then `slow_report` writes stderr.
+    guard: MutexGuard<'a, rusqlite::Connection>,
+    _depth: DepthGuard,
+    slow_report: SlowHoldReporter,
+    lock: &'a DbLock,
+    label: LockLabel,
+    acquired_at: Instant,
+}
+
+impl Deref for DbGuard<'_> {
+    type Target = rusqlite::Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl DerefMut for DbGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl Drop for DbGuard<'_> {
+    fn drop(&mut self) {
+        let now = Instant::now();
+        let hold = now.saturating_duration_since(self.acquired_at);
+        let can_flush = !std::thread::panicking() && self.guard.is_autocommit();
+        let finished = {
+            let mut window = self
+                .lock
+                .window
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            window.record(
+                self.label,
+                hold,
+                now,
+                self.lock.window_duration,
+                self.lock.slow_threshold,
+                can_flush,
+            )
+        };
+        if let Some((elapsed, window)) = finished {
+            let body = format_window_row(elapsed, window);
+            crate::latency::record(&self.guard, "latency.db_lock", "-", &body);
+        }
+        if hold >= self.lock.slow_threshold {
+            self.slow_report.hold = Some(hold);
+        }
+    }
+}
+
 pub struct BridgeCore {
-    pub db: Mutex<rusqlite::Connection>,
+    pub db: DbLock,
     /// App badge counts worth keeping between reads of the app list.
     pub(crate) app_badges: crate::apps::badges::BadgeCache,
     pub telemetry_db: Mutex<rusqlite::Connection>,
@@ -126,6 +490,9 @@ pub struct BridgeCore {
     /// The Bridge account's in-memory half: a sign-in under way and the
     /// access token. See `bridge_account`.
     pub account: crate::bridge_account::AccountRuntime,
+    /// Bridge Cloud sync's worker: registered collections, its wake signal
+    /// and the last pass. See `cloud_sync`.
+    pub sync: crate::cloud_sync::SyncRuntime,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -320,7 +687,8 @@ impl BridgeCore {
     /// The database, or an error instead of a panic when an earlier panic
     /// poisoned its lock. Callers that answer a person report it; nothing
     /// half-written is read back.
-    pub(crate) fn try_db(&self) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
+    #[track_caller]
+    pub(crate) fn try_db(&self) -> Result<DbGuard<'_>, BridgeError> {
         self.db
             .lock()
             .map_err(|_| BridgeError::Invalid("Bridge hit an internal error and needs a restart to read its data.".into()))
@@ -394,7 +762,7 @@ impl BridgeCore {
         let browser_clone_orchestrator = build_clone_orchestrator(Arc::clone(&browser_clones)).unwrap();
         BridgeCore {
             app_badges: Default::default(),
-            db: Mutex::new(store::open(std::path::Path::new(":memory:")).unwrap()),
+            db: DbLock::new(store::open(std::path::Path::new(":memory:")).unwrap()),
             telemetry_db: Mutex::new(
                 store::open_telemetry(std::path::Path::new(":memory:")).unwrap(),
             ),
@@ -435,6 +803,7 @@ impl BridgeCore {
             connector_poller: crate::connector_runs_live::ConnectorPoller::default(),
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
+            sync: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
@@ -582,7 +951,7 @@ impl BridgeCore {
         early_compaction.set_enabled(crate::early_compaction_settings::stored_switch(&connection));
         Ok(Self {
             app_badges: Default::default(),
-            db: Mutex::new(connection),
+            db: DbLock::new(connection),
             telemetry_db: Mutex::new(telemetry_connection),
             runtimes: Mutex::new(HashMap::new()),
             terminal_state: Mutex::new(None),
@@ -615,6 +984,7 @@ impl BridgeCore {
             connector_poller: crate::connector_runs_live::ConnectorPoller::default(),
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
+            sync: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
@@ -1059,6 +1429,215 @@ mod tests {
             })
             .unwrap();
         assert_eq!(name, "Demo");
+    }
+
+    #[test]
+    fn db_lock_window_tracks_holds_ranks_top_sites_and_computes_p99() {
+        let mut window = LockWindow::default();
+        let start = Instant::now();
+        let labels = [
+            "site-00", "site-01", "site-02", "site-03", "site-04", "site-05", "site-06",
+            "site-07", "site-08", "site-09", "site-10", "site-11", "site-12", "site-13",
+            "site-14", "site-15", "site-16",
+        ];
+
+        // 100 samples for `hot`: 98 at 1ms, 1 at 40ms, 1 at 80ms -> p99 is 40ms (rank 99 -> idx 98).
+        for index in 0..98 {
+            let at = start + Duration::from_millis(index);
+            assert!(window
+                .record(
+                    LockLabel::Static("hot"),
+                    Duration::from_millis(1),
+                    at,
+                    DB_LOCK_WINDOW,
+                    DB_LOCK_SLOW_HOLD,
+                    true,
+                )
+                .is_none());
+        }
+        assert!(window
+            .record(
+                LockLabel::Static("hot"),
+                Duration::from_millis(40),
+                start + Duration::from_secs(10),
+                DB_LOCK_WINDOW,
+                DB_LOCK_SLOW_HOLD,
+                true,
+            )
+            .is_none());
+        assert!(window
+            .record(
+                LockLabel::Static("hot"),
+                Duration::from_millis(80),
+                start + Duration::from_secs(20),
+                DB_LOCK_WINDOW,
+                DB_LOCK_SLOW_HOLD,
+                true,
+            )
+            .is_none());
+
+        // Populate more sites than DB_LOCK_TOP_SITES with ascending durations.
+        for (index, label) in labels.iter().enumerate() {
+            assert!(window
+                .record(
+                    LockLabel::Static(label),
+                    Duration::from_millis((index as u64) + 2),
+                    start + Duration::from_secs(30),
+                    DB_LOCK_WINDOW,
+                    DB_LOCK_SLOW_HOLD,
+                    true,
+                )
+                .is_none());
+        }
+
+        // Cross the 60s boundary to trigger one flush.
+        let (elapsed, finished) = window
+            .record(
+                LockLabel::Static("heavy"),
+                Duration::from_millis(300),
+                start + Duration::from_secs(60),
+                DB_LOCK_WINDOW,
+                DB_LOCK_SLOW_HOLD,
+                true,
+            )
+            .expect("window must flush once 60 seconds have elapsed");
+        let row = format_window_row(elapsed, finished);
+
+        assert_eq!(row["windowMs"], 60_000);
+        assert_eq!(row["calls"], 100 + labels.len() as u64 + 1);
+        assert_eq!(row["slowHolds"], 2);
+        let sites = row["sites"].as_array().expect("sites must be an array");
+        assert_eq!(sites.len(), DB_LOCK_TOP_SITES);
+        assert_eq!(sites[0]["label"], "heavy");
+        assert_eq!(sites[0]["calls"], 1);
+        assert_eq!(sites[0]["totalMs"], 300.0);
+        assert_eq!(sites[0]["p99Ms"], 300.0);
+        assert_eq!(sites[1]["label"], "hot");
+        assert_eq!(sites[1]["calls"], 100);
+        assert_eq!(sites[1]["totalMs"], 218.0);
+        assert_eq!(sites[1]["p99Ms"], 40.0);
+        assert_eq!(sites[1]["maxMs"], 80.0);
+
+        // Next acquisition starts a fresh window instead of double-reporting.
+        assert!(window
+            .record(
+                LockLabel::Static("fresh"),
+                Duration::from_millis(1),
+                start + Duration::from_secs(61),
+                DB_LOCK_WINDOW,
+                DB_LOCK_SLOW_HOLD,
+                true,
+            )
+            .is_none());
+        assert_eq!(window.calls, 1);
+    }
+
+    #[test]
+    fn db_lock_guard_writes_latency_db_lock_row_and_skips_active_transactions() {
+        let conn = crate::store::open(Path::new(":memory:")).unwrap();
+        let db = DbLock::with_thresholds(conn, Duration::ZERO, Duration::from_millis(50));
+
+        // Open a raw transaction and drop the guard without committing: the
+        // guard must not write a `latency.db_lock` row mid-transaction.
+        {
+            let guard = db.lock().unwrap();
+            guard.execute_batch("BEGIN").unwrap();
+        }
+        let mid_tx_rows: i64 = {
+            let guard = db.lock().unwrap();
+            let count = guard
+                .query_row(
+                    "SELECT COUNT(*) FROM events WHERE source='latency' AND kind='latency.db_lock'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            guard.execute_batch("COMMIT").unwrap();
+            count
+        };
+        assert_eq!(mid_tx_rows, 0);
+
+        // The guard that committed dropped in autocommit mode and flushed one row.
+        let (entity_id, body): (String, String) = {
+            let guard = db.lock_labeled("readback").unwrap();
+            guard
+                .query_row(
+                    "SELECT entity_id, body FROM events WHERE source='latency' AND kind='latency.db_lock' ORDER BY id ASC LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(entity_id, "-");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["calls"], 2);
+        let sites = parsed["sites"].as_array().unwrap();
+        assert!(
+            sites
+                .iter()
+                .any(|site| site["label"].as_str().is_some_and(|label| label.contains("runtime.rs:"))),
+            "expected #[track_caller] label naming runtime.rs, got {parsed}"
+        );
+        assert_eq!(
+            format_slow_hold(LockLabel::Static("test.site"), Duration::from_millis(55)),
+            "bridge: slow db lock label=test.site hold_ms=55.00"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "attempted to spawn a process (git) while holding the database lock")]
+    fn spawning_git_under_db_lock_panics() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(fixture.path());
+        let _guard = core.db.lock().unwrap();
+        let _ = crate::git::git_command(fixture.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "attempted to spawn a process (adapter) while holding the database lock")]
+    fn spawning_adapter_under_db_lock_panics() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(fixture.path());
+        let _guard = core.db.lock().unwrap();
+        let _ = crate::adapters::supervised_command(
+            Path::new("/bin/true"),
+            std::iter::empty::<&str>(),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "attempted to spawn a process (gh) while holding the database lock")]
+    fn spawning_gh_under_db_lock_panics() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempfile::tempdir().unwrap();
+        let fake_gh = fixture.path().join("gh");
+        std::fs::write(&fake_gh, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let core = BridgeCore::for_tests(fixture.path());
+        let _guard = core.db.lock().unwrap();
+        let _ = crate::github_surface::GithubSurface::discover_on_path(fixture.path());
+    }
+
+    #[test]
+    fn db_lock_depth_clears_after_drop_and_after_panic_unwind() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(fixture.path());
+
+        {
+            let _guard = core.db.lock().unwrap();
+        }
+        let _ = crate::git::git_command(fixture.path());
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = core.db.lock().unwrap();
+            panic!("intentional panic while holding db lock");
+        }));
+        assert!(panicked.is_err());
+        assert!(core.db.is_poisoned());
+        // Depth must be back to zero after unwinding so later process spawns work.
+        let _ = crate::git::git_command(fixture.path());
     }
 }
 

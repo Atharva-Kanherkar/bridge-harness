@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Session, SessionStatus, Workspace } from "../types";
-import { chatBucket, chatName, importedSubagents, isWorkerSession, liveAgentSessions, BRIEFING_SESSION_KIND, EXTRACTION_SESSION_KIND, EVALUATION_SESSION_KIND, CONSOLIDATION_SESSION_KIND, CONNECTOR_SESSION_KIND, CHAT_SEARCH_SESSION_KIND, CHAT_VIEW_KEY, DEFAULT_CHAT_VIEW, agentOptions, chatListTime, chatTimestamp, dayLabel, filterChats, groupChats, isHiddenSession, readChatView, statusBucket, visibleChats, writeChatView, SUGGESTION_SESSION_KIND } from "./sidebarChats";
+import { HIDDEN_SESSION_KINDS as PROTOCOL_HIDDEN_SESSION_KINDS } from "../protocol/generated/protocol";
+import { chatBucket, chatName, importedSubagents, isWorkerSession, liveAgentSessions, HIDDEN_SESSION_KINDS, BRIEFING_SESSION_KIND, EXTRACTION_SESSION_KIND, EVALUATION_SESSION_KIND, CONSOLIDATION_SESSION_KIND, CONNECTOR_SESSION_KIND, CHAT_SEARCH_SESSION_KIND, WORKFLOW_SESSION_KIND, WORKFLOW_DRAFT_SESSION_KIND, CHAT_VIEW_KEY, DEFAULT_CHAT_VIEW, agentOptions, chatListTime, chatTimestamp, dayLabel, filterChats, groupChats, isHiddenSession, readChatView, statusBucket, visibleChats, writeChatView, SUGGESTION_SESSION_KIND } from "./sidebarChats";
 
 const chat = (id: string, overrides: Partial<Session> = {}): Session => ({
   id,
@@ -271,6 +272,7 @@ describe("hidden sessions", () => {
     ({ id, workspaceId: null, harness: "codex", label: id, title: id, status: "idle", kind } as unknown as Session);
 
   it("hides every run Bridge does for itself, and nothing else", () => {
+    expect(HIDDEN_SESSION_KINDS).toBe(PROTOCOL_HIDDEN_SESSION_KINDS);
     expect(isHiddenSession(chat("a", BRIEFING_SESSION_KIND))).toBe(true);
     expect(isHiddenSession(chat("s", SUGGESTION_SESSION_KIND))).toBe(true);
     expect(isHiddenSession(chat("x", EXTRACTION_SESSION_KIND))).toBe(true);
@@ -278,9 +280,51 @@ describe("hidden sessions", () => {
     expect(isHiddenSession(chat("c", CONSOLIDATION_SESSION_KIND))).toBe(true);
     expect(isHiddenSession(chat("r", CONNECTOR_SESSION_KIND))).toBe(true);
     expect(isHiddenSession(chat("q", CHAT_SEARCH_SESSION_KIND))).toBe(true);
-    for (const kind of [null, "orchestrator", "chat", "worker", "direct"]) {
+    expect(isHiddenSession(chat("w", WORKFLOW_SESSION_KIND))).toBe(true);
+    expect(isHiddenSession(chat("d", WORKFLOW_DRAFT_SESSION_KIND))).toBe(true);
+    for (const kind of PROTOCOL_HIDDEN_SESSION_KINDS) {
+      expect(isHiddenSession(chat(`hidden-${kind}`, kind))).toBe(true);
+    }
+    for (const kind of [null, "orchestrator", "chat", "worker", "harness_subagent", "imported", "direct"]) {
       expect(isHiddenSession(chat("b", kind))).toBe(false);
     }
+  });
+
+  it("produces the exact same sidebar groups with or without hidden background runs in state", () => {
+    const now = Date.parse("2026-11-29T12:00:00Z");
+    const workspaces = [{ id: "ws-1", title: "Bridge" }] as Workspace[];
+    const visibleFixture: Session[] = [
+      { ...chat("chat-1", "orchestrator"), workspaceId: "ws-1", status: "ready", startedAt: "2026-11-29T11:00:00Z" },
+      { ...chat("worker-1", "worker"), workspaceId: "ws-1", parentSessionId: "chat-1", status: "working", startedAt: "2026-11-29T11:05:00Z" },
+      { ...chat("sub-1", "imported"), workspaceId: "ws-1", parentSessionId: "chat-1", status: "completed", startedAt: "2026-11-29T11:06:00Z" },
+      { ...chat("chat-2", "direct"), workspaceId: null, status: "idle", startedAt: "2026-11-28T10:00:00Z" },
+    ];
+    const hiddenFixture: Session[] = PROTOCOL_HIDDEN_SESSION_KINDS.map((kind, i) => ({
+      ...chat(`hidden-${kind}`, kind),
+      workspaceId: i % 2 === 0 ? "ws-1" : null,
+      status: "working",
+      startedAt: "2026-11-29T11:59:00Z",
+    }));
+
+    const fromCleanState = visibleChats(visibleFixture);
+    const fromFullState = visibleChats([...visibleFixture, ...hiddenFixture]);
+    expect(fromFullState).toEqual(fromCleanState);
+
+    const topClean = fromCleanState.filter(s => !s.parentSessionId);
+    const topFull = fromFullState.filter(s => !s.parentSessionId);
+    const liveClean = liveAgentSessions(fromCleanState);
+    const liveFull = liveAgentSessions(fromFullState);
+    expect([...liveFull.entries()]).toEqual([...liveClean.entries()]);
+    expect(liveClean.get("chat-1")).toEqual(["worker-1"]);
+    expect(importedSubagents(fromFullState).get("chat-1")?.map(row => row.chat.id)).toEqual(["sub-1"]);
+
+    const groupedClean = groupChats(topClean, { groupBy: "project", sortBy: "recency", workspaces, now, liveAgents: liveClean });
+    const groupedFull = groupChats(topFull, { groupBy: "project", sortBy: "recency", workspaces, now, liveAgents: liveFull });
+    expect(groupedFull).toEqual(groupedClean);
+    expect(groupedClean.map(g => ({ key: g.key, ids: g.chats.map(c => c.id) }))).toEqual([
+      { key: "ws-1", ids: ["chat-1"] },
+      { key: "__no_project__", ids: ["chat-2"] },
+    ]);
   });
 
   it("filters hidden sessions out of a list without disturbing the order of the rest", () => {
