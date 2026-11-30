@@ -4,7 +4,7 @@
 //! request, so a slow or failing cloud cannot hold up anything else.
 
 use super::client::{CallError, Client, Me, Owner, PushResult, WireChange, PUSH_BATCH};
-use super::collection::{valid_record_id, valid_scope_key, Collection, LocalChange, PulledRecord};
+use super::collection::{valid_record_id, valid_scope_key, Applied, Collection, LocalChange, PulledRecord};
 use super::config::Config;
 use super::store::{self, Device, OutboxRow};
 use crate::runtime::BridgeCore;
@@ -425,9 +425,19 @@ impl Pass<'_> {
         }
         let applied = apply_records(&tx, owner_id, active, page);
         match applied {
-            Ok(changed) => {
+            Ok(applied) => {
+                // A record this build cannot use: the rest still applies, and
+                // the collection shows why until a later pass is clean.
+                for (name, reason) in &applied.refused {
+                    store::mark_error(&tx, &self.person.id, name, reason)?;
+                    self.errored.insert(name);
+                    self.changed = true;
+                }
                 tx.commit()?;
-                self.changed |= changed;
+                self.changed |= !applied.wrote.is_empty();
+                for collection in active.iter().filter(|collection| applied.wrote.contains(&collection.name())) {
+                    collection.applied(self.core);
+                }
                 Ok(())
             }
             Err((name, error)) => {
@@ -672,14 +682,22 @@ fn queue_change(db: &Connection, owner_id: &str, collection: &dyn Collection, ch
     Ok(true)
 }
 
+/// What a page did: the collections it wrote records for, and the records
+/// it could not use, by collection.
+#[derive(Default)]
+struct PageApplied {
+    wrote: Vec<&'static str>,
+    refused: Vec<(&'static str, String)>,
+}
+
 /// Apply a page's records. On failure, which collection and why.
 fn apply_records(
     tx: &Transaction<'_>,
     owner_id: &str,
     active: &[Arc<dyn Collection>],
     page: &super::client::Page,
-) -> Result<bool, (&'static str, String)> {
-    let mut changed = false;
+) -> Result<PageApplied, (&'static str, String)> {
+    let mut applied = PageApplied::default();
     for record in &page.records {
         let Some(collection) = active.iter().find(|collection| collection.name() == record.collection) else { continue };
         let name = collection.name();
@@ -689,18 +707,32 @@ fn apply_records(
         if record.seq <= last_seq {
             continue;
         }
-        changed |= apply_record(tx, owner_id, collection.as_ref(), record).map_err(|error| (name, error.to_string()))?;
+        match apply_record(tx, owner_id, collection.as_ref(), record).map_err(|error| (name, error.to_string()))? {
+            RecordApplied::Wrote if !applied.wrote.contains(&name) => applied.wrote.push(name),
+            RecordApplied::Refused(reason) => applied.refused.push((name, reason)),
+            RecordApplied::Wrote | RecordApplied::Shadowed => {}
+        }
     }
     for collection in active {
         store::advance(tx, owner_id, collection.name(), page.next_after).map_err(|error| (collection.name(), error.to_string()))?;
     }
-    Ok(changed)
+    Ok(applied)
+}
+
+enum RecordApplied {
+    Wrote,
+    /// A local change is still queued for it, so it was not written.
+    Shadowed,
+    Refused(String),
 }
 
 /// Apply one pulled record, unless a local change to it is still queued: then
 /// the local change wins and goes out next, on top of this rev. A queued
-/// change equal to what the cloud now has already landed and is dropped.
-fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collection, record: &super::client::WireRecord) -> Result<bool, BridgeError> {
+/// change equal to what the cloud now has already landed and is dropped. A
+/// record the collection refuses is passed by (the cursor moves on, so only
+/// its next version is fetched) without recording its rev: this Mac never
+/// saw it, so an unset value here is not sent as a delete over it.
+fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collection, record: &super::client::WireRecord) -> Result<RecordApplied, BridgeError> {
     let name = collection.name();
     let payload = (!record.deleted).then_some(&record.payload);
     let hash = store::fingerprint(&record.scope_key, payload);
@@ -713,12 +745,12 @@ fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collectio
         }
         if !queued.parked || landed {
             store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
-            return Ok(false);
+            return Ok(RecordApplied::Shadowed);
         }
     }
     // The cloud's version replaces any local change that was refused here.
     store::clear_refusal(tx, owner_id, name, &record.id)?;
-    match payload {
+    let applied = match payload {
         Some(payload) => collection.apply_record(
             tx,
             &PulledRecord {
@@ -730,7 +762,12 @@ fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collectio
             },
         )?,
         None => collection.apply_tombstone(tx, &record.id)?,
+    };
+    match applied {
+        Applied::Done => {
+            store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
+            Ok(RecordApplied::Wrote)
+        }
+        Applied::Refused(reason) => Ok(RecordApplied::Refused(reason)),
     }
-    store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
-    Ok(true)
 }

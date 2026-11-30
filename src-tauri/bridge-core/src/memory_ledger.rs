@@ -342,7 +342,7 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
 const RECORD_COLUMNS: &str = "id, scope_key, kind, body, provenance, status, source_session_id, \
      confidence_bps, rationale, supersedes, valid_from, valid_to, expires_at, conflict_group, \
      created_at, updated_at, layer, path_globs, outcome_score, \
-     (SELECT COUNT(*) FROM memory_evidence WHERE memory_evidence.record_id = memory_records.id), \
+     max((SELECT COUNT(*) FROM memory_evidence WHERE memory_evidence.record_id = memory_records.id), synced_evidence_count), \
      pinned, paused_reason";
 
 fn session_exists(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {

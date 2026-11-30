@@ -86,6 +86,102 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
+/// Migration 116: what changed locally, for the real collections. Triggers
+/// write it, so every write path is caught (the API, the taste learner, score
+/// recompute, import, and records applied from a pull), and a collection
+/// reads it from its watermark. One row per record: a newer change replaces
+/// it with a higher `seq`. Delete then insert, not `INSERT OR REPLACE`: a
+/// trigger takes the conflict policy of the statement that fired it, so an
+/// upsert outside would turn REPLACE into ABORT. Also the evidence count another device reported
+/// for a taste rule, since its evidence rows never travel.
+pub(crate) fn install_change_log(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    crate::store::add_column_if_missing(transaction, "memory_records", "synced_evidence_count", "INTEGER NOT NULL DEFAULT 0")?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_local_changes (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            collection TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            UNIQUE (collection, record_id)
+        );
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_insert AFTER INSERT ON memory_records
+        WHEN NEW.layer = 'taste'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', NEW.id);
+        END;
+        -- Only a change to what the rule syncs: score recompute rewrites
+        -- outcome_score on every rule each time, and that stays local.
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_update AFTER UPDATE ON memory_records
+        WHEN (NEW.layer = 'taste' OR OLD.layer = 'taste') AND (
+            NEW.layer IS NOT OLD.layer OR NEW.scope_key IS NOT OLD.scope_key
+            OR NEW.kind IS NOT OLD.kind OR NEW.body IS NOT OLD.body
+            OR NEW.status IS NOT OLD.status OR NEW.provenance IS NOT OLD.provenance
+            OR NEW.path_globs IS NOT OLD.path_globs OR NEW.pinned IS NOT OLD.pinned
+            OR NEW.paused_reason IS NOT OLD.paused_reason
+            OR NEW.last_confirmed_at IS NOT OLD.last_confirmed_at
+            OR NEW.supersedes IS NOT OLD.supersedes OR NEW.superseded_by IS NOT OLD.superseded_by
+            OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to
+            OR NEW.created_at IS NOT OLD.created_at
+            OR NEW.synced_evidence_count IS NOT OLD.synced_evidence_count)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_delete AFTER DELETE ON memory_records
+        WHEN OLD.layer = 'taste'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = OLD.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', OLD.id);
+        END;
+        -- A new evidence link moves a rule's evidence count.
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_evidence AFTER INSERT ON memory_evidence
+        WHEN (SELECT layer FROM memory_records WHERE id = NEW.record_id) = 'taste'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = NEW.record_id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', NEW.record_id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_settings_insert AFTER INSERT ON configuration_entries
+        WHEN NEW.id = 'application' AND NEW.kind IN ('app_preferences_v1', 'chat_defaults_v1')
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'settings' AND record_id = NEW.kind;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('settings', NEW.kind);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_settings_update AFTER UPDATE ON configuration_entries
+        WHEN NEW.id = 'application' AND NEW.kind IN ('app_preferences_v1', 'chat_defaults_v1')
+            AND NEW.payload IS NOT OLD.payload
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'settings' AND record_id = NEW.kind;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('settings', NEW.kind);
+        END;",
+    )?;
+    Ok(())
+}
+
+/// What changed in `collection` after `after` (a change-log `seq`), in order,
+/// and the highest `seq` it holds.
+pub(crate) fn local_changes(db: &Connection, collection: &str, after: i64) -> Result<(Vec<String>, i64), BridgeError> {
+    let mut statement = db.prepare("SELECT record_id, seq FROM sync_local_changes WHERE collection=?1 AND seq>?2 ORDER BY seq")?;
+    let rows = statement
+        .query_map(params![collection, after], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let top = rows.last().map_or(after, |(_, seq)| *seq);
+    Ok((rows.into_iter().map(|(id, _)| id).collect(), top))
+}
+
+/// The highest change-log `seq` of `collection`, or 0.
+pub(crate) fn latest_change(db: &Connection, collection: &str) -> Result<i64, BridgeError> {
+    Ok(db.query_row("SELECT COALESCE(MAX(seq), 0) FROM sync_local_changes WHERE collection=?1", params![collection], |row| row.get(0))?)
+}
+
+/// Whether this install ever synced `record_id` of `collection`, for any
+/// owner.
+pub(crate) fn ever_synced(db: &Connection, collection: &str, record_id: &str) -> Result<bool, BridgeError> {
+    Ok(db
+        .query_row("SELECT 1 FROM sync_record_revs WHERE collection=?1 AND record_id=?2 LIMIT 1", params![collection, record_id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
 /// One timestamp format everywhere, so text comparison orders correctly.
 pub(crate) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -455,12 +551,14 @@ pub(crate) fn queued(db: &Connection, owner_id: &str, collection: &str, record_i
         .optional()?)
 }
 
-/// Pending rows for one owner whose time has come, oldest first.
+/// Pending rows for one owner whose time has come, oldest first and, within
+/// one instant, in the order they were queued: a collection can rely on two
+/// records it gathered together arriving elsewhere in that order.
 pub(crate) fn due(db: &Connection, owner_id: &str, collections: &[&str], now: DateTime<Utc>, limit: usize) -> Result<Vec<OutboxRow>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {OUTBOX_COLUMNS} FROM sync_outbox
          WHERE owner_id = ?1 AND status = 'pending' AND next_attempt_at <= ?2
-         ORDER BY created_at, id"
+         ORDER BY created_at, rowid"
     ))?;
     let rows = statement.query_map(params![owner_id, stamp(now)], outbox_row)?;
     let mut out = Vec::new();
