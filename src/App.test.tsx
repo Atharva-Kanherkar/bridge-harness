@@ -51,6 +51,7 @@ import { pinsOf, resetAppsStore } from "./apps/store";
 import { resetMockApps } from "./appsMock";
 import { SHORTCUTS } from "./keymap";
 import { agentName } from "./components/agentIdentity";
+import { reportDaemonCallFailure, reportWebDaemonStatus, resetDaemonConnection } from "./daemonConnection";
 
 // jsdom has no Web Animations API; Base UI's dialog asks for running
 // animations when it closes.
@@ -1634,5 +1635,42 @@ describe("a new chat's model before the host answers", () => {
     expect(create.mock.calls[0]![0]).not.toHaveProperty("toolSelection");
     const created = await create.mock.results[0]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>>;
     expect(created.state.sessions.find(session => session.id === created.sessionId)?.harness).toBe("cursor");
+  });
+});
+
+// The connection banner is the app's, not one screen's: it shows in the settings
+// view and on the startup screen, where a refused link is otherwise a blank wait.
+describe("the daemon connection banner across screens", () => {
+  beforeAll(() => { vi.stubGlobal("ResizeObserver", MockResizeObserver); });
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    observedWidth = 1280;
+    resetDaemonConnection();
+  });
+  afterEach(async () => {
+    if (root) await act(async () => root.unmount());
+    container?.remove();
+    resizeObservers.clear();
+    resetDaemonConnection();
+    vi.restoreAllMocks();
+  });
+
+  it("shows in the settings view", async () => {
+    await mountApp();
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label^="Open settings"]')!);
+    for (let round = 0; round < 100 && !container.querySelector('nav[aria-label="Settings"]'); round++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    }
+    expect(container.querySelector('nav[aria-label="Settings"]')).not.toBeNull();
+    await act(async () => reportDaemonCallFailure("The Bridge daemon is not reachable; still reconnecting"));
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Reconnecting to Bridge's background service");
+  });
+
+  it("shows a refused link on the startup screen", async () => {
+    vi.spyOn(bridgeApi, "health").mockReturnValue(new Promise(() => undefined));
+    await act(async () => reportWebDaemonStatus({ state: "refused", message: "no", cause: "unauthorized" }));
+    await mountApp();
+    expect(container.querySelector('nav[aria-label="Main navigation"]')).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("This tab's link is no longer accepted.");
   });
 });

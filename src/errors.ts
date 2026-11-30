@@ -587,6 +587,17 @@ export function isDaemonUnreachable(error: unknown): boolean {
 }
 
 /**
+ * Narrow: only the desktop host's two link-down replies (`daemon_host.rs`), found anywhere in
+ * the text so an error envelope around them still counts. The connection banner uses this;
+ * `friendlyError` keeps the broader pattern above, which is right for wording but too loose
+ * to raise a banner ("broken pipe" or "daemon is not running" can come from anywhere).
+ */
+const DAEMON_LINK_DOWN = /bridge daemon (?:is not reachable; still reconnecting|connection was lost; reconnecting)/i;
+export function isDaemonLinkDown(error: unknown): boolean {
+  return DAEMON_LINK_DOWN.test(errorMessage(error ?? ""));
+}
+
+/**
  * The one short, plain sentence a person reads when something failed.
  *
  * Raw error text — a Rust error's Display, a JSON envelope, a provider's HTTP

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DaemonConnectionBanner, REFUSED_COPY, RECONNECTING_COPY } from "./DaemonConnectionBanner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonConnectionBanner, INCOMPATIBLE_COPY, RECONNECTED_COPY, RECONNECTING_COPY, UNAUTHORIZED_COPY } from "./DaemonConnectionBanner";
 import { reportDaemonCallFailure, reportDaemonCallSuccess, reportWebDaemonStatus, resetDaemonConnection } from "../daemonConnection";
 
 async function mount() {
@@ -13,32 +13,66 @@ async function mount() {
   await act(async () => root.render(<DaemonConnectionBanner />));
   return { container, unmount: () => act(async () => root.unmount()) };
 }
+const region = (container: HTMLElement) => container.querySelector('[role="status"]')!;
 
 beforeEach(() => resetDaemonConnection());
-afterEach(() => { document.body.innerHTML = ""; });
+afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 describe("DaemonConnectionBanner", () => {
-  it("is absent while connected", async () => {
+  it("keeps an empty status region while connected", async () => {
     const view = await mount();
-    expect(view.container.textContent).toBe("");
+    expect(region(view.container).textContent).toBe("");
+    expect(view.container.querySelector('[data-slot="alert"]')).toBeNull();
     await view.unmount();
   });
 
-  it("says it is reconnecting, as a status, and clears after a success", async () => {
+  it("says it is reconnecting inside the one status region, and clears after a success", async () => {
     const view = await mount();
     await act(async () => reportDaemonCallFailure("The Bridge daemon is not reachable; still reconnecting"));
-    const banner = view.container.querySelector('[role="status"]');
-    expect(banner?.textContent).toBe(RECONNECTING_COPY);
+    expect(region(view.container).textContent).toBe(RECONNECTING_COPY);
+    expect(view.container.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     await act(async () => reportDaemonCallSuccess());
-    expect(view.container.textContent).toBe("");
+    expect(view.container.querySelector('[data-slot="alert"]')).toBeNull();
     await view.unmount();
   });
 
-  it("says the link was refused", async () => {
+  it("announces the return for about four seconds, then empties", async () => {
+    vi.useFakeTimers();
     const view = await mount();
-    await act(async () => reportWebDaemonStatus({ state: "refused", message: "unauthorized" }));
-    expect(view.container.querySelector('[role="status"]')?.textContent).toBe(REFUSED_COPY);
+    await act(async () => reportDaemonCallFailure("The Bridge daemon connection was lost; reconnecting"));
+    await act(async () => reportDaemonCallSuccess());
+    expect(region(view.container).textContent).toBe(RECONNECTED_COPY);
+    expect(region(view.container).querySelector(".sr-only")).not.toBeNull();
+    await act(async () => { vi.advanceTimersByTime(4_000); });
+    expect(region(view.container).textContent).toBe("");
+    await view.unmount();
+  });
+
+  it("does not announce a return that was never preceded by a banner, and clears its timer on unmount", async () => {
+    vi.useFakeTimers();
+    const view = await mount();
+    await act(async () => reportDaemonCallSuccess());
+    expect(region(view.container).textContent).toBe("");
+    await act(async () => reportDaemonCallFailure("The Bridge daemon is not reachable; still reconnecting"));
+    await act(async () => reportDaemonCallSuccess());
+    await view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("explains an unauthorized link, with the command as code", async () => {
+    const view = await mount();
+    await act(async () => reportWebDaemonStatus({ state: "refused", message: "no", cause: "unauthorized" }));
+    expect(region(view.container).textContent).toBe(UNAUTHORIZED_COPY);
+    expect(region(view.container).querySelector("code")?.textContent).toBe("bun run web:link");
+    await view.unmount();
+  });
+
+  it("explains an incompatible protocol, and keeps it through a reconnecting status", async () => {
+    const view = await mount();
+    await act(async () => reportWebDaemonStatus({ state: "refused", message: "no", cause: "incompatible_protocol" }));
+    await act(async () => reportWebDaemonStatus({ state: "reconnecting", reason: "closed" }));
+    expect(region(view.container).textContent).toBe(INCOMPATIBLE_COPY);
     await view.unmount();
   });
 });

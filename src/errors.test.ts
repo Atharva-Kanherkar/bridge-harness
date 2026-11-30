@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authModeFromText, classifyErrorKind, describeError, errorMessage, friendlyError, isDaemonUnreachable, providerFromText, upstreamFromText, usageResetHint } from "./errors";
+import { authModeFromText, classifyErrorKind, describeError, errorMessage, friendlyError, isDaemonLinkDown, isDaemonUnreachable, providerFromText, upstreamFromText, usageResetHint } from "./errors";
 import type { UsageSnapshot } from "./usage";
 
 const snapshot = (usedPercent: number, resetsInSeconds?: number, label = "Weekly"): UsageSnapshot => ({
@@ -276,6 +276,16 @@ describe("daemon unreachable", () => {
     expect(isDaemonUnreachable(new Error(notReachable))).toBe(true);
     expect(isDaemonUnreachable("Could not save the note.")).toBe(false);
     expect(isDaemonUnreachable(undefined)).toBe(false);
+  });
+
+  it("the banner's own test is narrower than friendlyError's", () => {
+    expect(isDaemonLinkDown(notReachable)).toBe(true);
+    expect(isDaemonLinkDown(connectionLost)).toBe(true);
+    expect(isDaemonLinkDown(`Error: ${notReachable.toUpperCase()} (retrying)`)).toBe(true);
+    for (const other of ["Broken pipe (os error 32)", "Structured adapter session is not running", "docker daemon is not running"]) {
+      expect(isDaemonLinkDown(other)).toBe(false);
+    }
+    expect(isDaemonUnreachable("Broken pipe (os error 32)")).toBe(true);
   });
 
   it("friendlyError gives the plain sentence for both, not the raw string", () => {

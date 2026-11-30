@@ -18,6 +18,17 @@ the composer.
 | B6 | Mock mode (no backend) | The state stays `connected`. |
 | B7 | The banner | Absent when connected. Reconnecting: its sentence, `role="status"`. Refused: its own sentence. Gone again after a success. |
 
+Review amendments:
+
+| # | Situation | Required behaviour |
+| --- | --- | --- |
+| B8 | Probes while reconnecting | Never two at once: a probe that has not settled blocks the next ticks. |
+| B9 | Which errors raise it | Only the host's two strings (anywhere in the text, any case). "Broken pipe (os error 32)", "Structured adapter session is not running" and "docker daemon is not running" change nothing. |
+| B10 | Screen readers | A `role="status"` region is always mounted; the Alert inside has no role. After a banner, "Reconnected to Bridge's background service." sits in the region for about four seconds, and its timer is cleared on unmount. |
+| B11 | Refusals | Unauthorized and incompatible protocol each have their own sentence. A later `reconnecting` does not replace a refusal; only `attached` clears it. |
+| B12 | Where it shows | The watcher starts once from `AppContent`. The banner shows on the main view, in settings, and on the loading and startup-error screens. |
+| B13 | Ordering and isolation | A failure from a call that began before a newer success is ignored. A throwing subscriber cannot reject an answered call. `stop()` clears the interval and listeners; the web and mock paths create no timer. |
+
 ## Unit Tests
 
 - `src/errors.test.ts`: B1.

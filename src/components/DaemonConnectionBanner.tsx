@@ -1,21 +1,50 @@
 import { WifiOff } from "lucide-react";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { watchDaemonConnection } from "../api";
-import { getDaemonConnection, subscribeDaemonConnection } from "../daemonConnection";
+import { getDaemonConnection, getDaemonRefusal, subscribeDaemonConnection } from "../daemonConnection";
 
 export const RECONNECTING_COPY = "Reconnecting to Bridge's background service. A message you send now can fail until the connection is back.";
-export const REFUSED_COPY = "Bridge's background service refused this tab's link, which can be wrong or expired. Run bun run web:link to make a new one and open it.";
+export const RECONNECTED_COPY = "Reconnected to Bridge's background service.";
+export const UNAUTHORIZED_COPY = "This tab's link is no longer accepted. Make a new one with bun run web:link and open it.";
+export const INCOMPATIBLE_COPY = "This tab is from a different version of Bridge than its background service. Reload the page. If that does not help, update Bridge.";
+/** How long a screen reader's "reconnected" note stays in the region. */
+const RECONNECTED_MS = 4_000;
 
 /** Says so when the app cannot reach Bridge's background service. It is a state, not an
- * error: `role="status"`, and it clears by itself when the connection returns. Renders
- * nothing while connected, and always in mock mode, which has no service to lose. */
+ * error. The `role="status"` region is always mounted, so a screen reader hears the banner
+ * appear and clear; the empty region takes no space, which is why the spacing lives on the
+ * Alert (`className`). Renders nothing visible while connected, and always in mock mode.
+ * Starting the connection watcher is the app's job (`AppContent`), not this component's. */
 export function DaemonConnectionBanner({ className }: { className?: string }) {
   const connection = useSyncExternalStore(subscribeDaemonConnection, getDaemonConnection, getDaemonConnection);
-  useEffect(() => watchDaemonConnection(), []);
-  if (connection === "connected") return null;
-  return <Alert variant="warning" role="status" className={className}>
-    <WifiOff size={16} aria-hidden="true" />
-    <AlertDescription>{connection === "refused" ? REFUSED_COPY : RECONNECTING_COPY}</AlertDescription>
-  </Alert>;
+  const refusal = useSyncExternalStore(subscribeDaemonConnection, getDaemonRefusal, getDaemonRefusal);
+  const [reconnected, setReconnected] = useState(false);
+  const wasShown = useRef(false);
+  useEffect(() => {
+    if (connection !== "connected") {
+      wasShown.current = true;
+      setReconnected(false);
+      return;
+    }
+    if (!wasShown.current) return;
+    wasShown.current = false;
+    setReconnected(true);
+    const timer = window.setTimeout(() => setReconnected(false), RECONNECTED_MS);
+    return () => window.clearTimeout(timer);
+  }, [connection]);
+
+  return <div role="status">
+    {connection !== "connected" && <Alert variant="warning" role={undefined} className={className}>
+      <WifiOff size={16} aria-hidden="true" />
+      <AlertDescription>
+        {connection === "reconnecting" ? RECONNECTING_COPY : refusal === "incompatible_protocol" ? INCOMPATIBLE_COPY : <UnauthorizedCopy />}
+      </AlertDescription>
+    </Alert>}
+    {connection === "connected" && reconnected && <span className="sr-only">{RECONNECTED_COPY}</span>}
+  </div>;
+}
+
+function UnauthorizedCopy() {
+  const [before, after] = UNAUTHORIZED_COPY.split("bun run web:link");
+  return <>{before}<code className="font-mono text-code-ink">bun run web:link</code>{after}</>;
 }
