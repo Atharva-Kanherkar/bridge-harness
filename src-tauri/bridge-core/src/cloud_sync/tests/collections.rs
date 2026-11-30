@@ -641,3 +641,118 @@ fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
     let listed: Vec<(String, bool)> = status.collections.iter().map(|collection| (collection.collection.clone(), collection.enabled)).collect();
     assert_eq!(listed, [("settings".to_owned(), false), ("taste_rule".to_owned(), false)]);
 }
+
+// ---------------------------------------------------------------- live, against staging
+
+impl Mac {
+    /// A Mac signed in as a real person, with both collections on.
+    fn live(user: &bridge_protocol::messages::AccountUser, token: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        let mac = Self { _dir: dir, core, auth: FakeAuth::with(token), settings: Arc::default(), taste: Arc::default() };
+        {
+            let db = mac.db();
+            db.execute(
+                "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, ?2, ?3, 'now')",
+                params![user.id, user.email, user.name],
+            )
+            .unwrap();
+            store::set_enabled(&db, &user.id, "settings", true).unwrap();
+            store::set_enabled(&db, &user.id, "taste_rule", true).unwrap();
+        }
+        mac
+    }
+
+    fn sync_live(&self, config: &Config) {
+        let outcome = engine::run(&self.core, Some(config), &self.auth, &self.collections(), chrono::Utc::now());
+        assert!(matches!(outcome, Ok(Outcome::Synced { .. })), "{outcome:?}");
+    }
+}
+
+/// Two installs and the real staging API, with one real sign-in:
+/// `BRIDGE_WORKOS_CLIENT_ID=<the app's public client id> cargo test -p bridge-core --lib
+/// cloud_sync::tests::collections::live -- --ignored --nocapture`
+/// It opens the sign-in page in the browser and waits up to ten minutes. The
+/// access token stays in this process, the refresh token is dropped, and the
+/// session is ended at the end. Its records stay in that person's staging
+/// owner, under a project scope of their own.
+#[test]
+#[ignore = "talks to Bridge Cloud staging and needs a person to sign in"]
+fn live_staging_two_installs_sync_settings_and_taste_rules() {
+    let config = Config::parse("https://bridge-cloud-staging.agentclash.dev").unwrap();
+    let (user, token) = crate::bridge_account::sign_in_in_browser_for_live_test(std::time::Duration::from_secs(600)).expect("signed in");
+    eprintln!("live test: signed in; syncing two installs through staging");
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let scope = format!("project:bridge-live-test/run-{}", &run[..12]);
+    let a = Mac::live(&user, &token);
+    let b = Mac::live(&user, &token);
+
+    // A's first sync takes what the cloud already has (earlier runs).
+    a.sync_live(&config);
+    let theme = if a.prefs().theme == Some(ThemePreference::Dark) { ThemePreference::Light } else { ThemePreference::Dark };
+    a.save_prefs(AppPreferenceValues { theme: Some(theme), ..Default::default() });
+    let rule = memory_ledger::save_taste_rule(&a.db(), &scope, "review_prefer", &format!("Live check {run}: prefer early returns"), Some(&["src/**".to_owned()])).unwrap();
+    for signal in ["live_s1", "live_s2"] {
+        memory_ledger::add_evidence(&a.db(), &rule.id, signal, 1.0, "2026-11-30T00:00:00Z").unwrap();
+    }
+    a.sync_live(&config);
+    b.sync_live(&config);
+    assert_eq!(b.prefs().theme, Some(theme), "B took A's theme");
+    let on_b = b.record(&rule.id).expect("B has A's rule under its id");
+    assert_eq!((on_b.scope_key.as_str(), on_b.evidence_count, on_b.path_globs.clone()), (scope.as_str(), 2, Some(vec!["src/**".to_owned()])));
+    eprintln!("live test: A -> B ok");
+
+    score::set_state(&b.db(), &rule.id, Some("paused"), Some(true)).unwrap();
+    let thinking = !b.prefs().show_thinking.unwrap_or(false);
+    b.save_prefs(AppPreferenceValues { show_thinking: Some(thinking), ..Default::default() });
+    b.sync_live(&config);
+    a.sync_live(&config);
+    let on_a = a.record(&rule.id).unwrap();
+    assert_eq!((on_a.status.as_str(), on_a.pinned), ("paused", true), "A took B's pause and pin");
+    assert_eq!(a.prefs().show_thinking, Some(thinking));
+    eprintln!("live test: B -> A ok");
+
+    // What staging holds for the rule: decisions and trust, nothing else.
+    let owner: String = a.db().query_row("SELECT owner_id FROM sync_state WHERE owner_kind='person' LIMIT 1", [], |row| row.get(0)).unwrap();
+    let device = store::device(&a.db(), &user.id).unwrap();
+    let client = client::Client::new(&config).unwrap();
+    let mut held = BTreeMap::new();
+    let mut after = 0;
+    loop {
+        let page = client.pull(&token, &device.id, &owner, after).unwrap();
+        for record in page.records {
+            if record.id.starts_with(&rule.id) {
+                held.insert(record.id.clone(), record);
+            }
+        }
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
+    }
+    let keys = |payload: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = payload.as_object().unwrap().keys().cloned().collect();
+        keys.sort_unstable();
+        keys
+    };
+    let rule_record = &held[&rule.id];
+    assert_eq!(rule_record.scope_key, scope);
+    assert_eq!(
+        keys(&rule_record.payload),
+        ["body", "created_at", "kind", "path_globs", "paused_reason", "pinned", "provenance", "status", "superseded_by", "supersedes", "valid_from", "valid_to"]
+    );
+    let trust = &held[&format!("{}:trust", rule.id)];
+    assert_eq!(keys(&trust.payload), ["evidence_count", "last_confirmed_at"]);
+    assert_eq!(trust.payload["evidence_count"], 2);
+    assert!(!format!("{}{}", rule_record.payload, trust.payload).contains("live_s1"), "no evidence ids on staging");
+    eprintln!("live test: staging holds only the synced fields");
+
+    // Forgetting takes an active rule: resume it, then forget it.
+    score::set_state(&a.db(), &rule.id, Some("active"), None).unwrap();
+    memory_ledger::forget(&a.db(), &rule.id).unwrap();
+    a.sync_live(&config);
+    b.sync_live(&config);
+    assert_eq!(b.record(&rule.id).unwrap().status, "deleted", "B forgot it too");
+    eprintln!("live test: forget A -> B ok");
+    crate::bridge_account::end_live_test_session(&token);
+}

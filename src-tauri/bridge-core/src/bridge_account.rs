@@ -762,5 +762,35 @@ pub fn start_account_refresh(core: Arc<BridgeCore>) {
         .ok();
 }
 
+/// For live tests against Bridge Cloud staging only: one real sign-in in the
+/// browser, through the same loopback flow as the app, that keeps the access
+/// token in memory and drops the refresh token. Nothing reaches the Keychain
+/// or any core, so a signed-in Bridge on this Mac is not touched.
+#[cfg(test)]
+pub(crate) fn sign_in_in_browser_for_live_test(timeout: Duration) -> Result<(AccountUser, Zeroizing<String>), String> {
+    let config = Config::resolve().ok_or(NOT_SET_UP)?;
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|_| "no local port")?;
+    let port = server.server_addr().to_ip().map(|address| address.port()).ok_or("no local port")?;
+    let state = random_token();
+    let verifier = Zeroizing::new(random_token());
+    let url = authorization_url(&config, &redirect_uri(port), &state, &verifier).map_err(|error| error.to_string())?;
+    eprintln!("live test: sign in to Bridge in the browser tab that just opened ({url})");
+    std::process::Command::new("open").arg(&url).status().ok();
+    let code = wait_for_code(server, &state, &AtomicBool::new(false), timeout)?;
+    let session = exchange_code(&config, &code, &verifier).map_err(|error| match error {
+        AuthError::Rejected => REFUSED,
+        AuthError::Unreachable => UNREACHABLE,
+    })?;
+    Ok((session.user, session.access_token))
+}
+
+/// Ends the WorkOS session a live test signed in with.
+#[cfg(test)]
+pub(crate) fn end_live_test_session(access_token: &str) {
+    if let (Some(config), Some(session)) = (Config::resolve(), session_id(access_token)) {
+        revoke(&config, &session);
+    }
+}
+
 #[cfg(test)]
 mod tests;
