@@ -62,9 +62,10 @@ pub const MAX_CONNECTIONS: usize = 32;
 /// slot is reclaimed.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a single frame write (response or notification) may block on a
-/// slow or non-reading peer before the connection is closed and its slot is
-/// reclaimed.
+/// How long a frame write (response or notification) may make no progress
+/// before the connection is closed and its slot is reclaimed. The clock
+/// restarts whenever the peer accepts bytes, so it bounds a peer that stopped
+/// reading, not the time a large frame takes on a slow link.
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a graceful shutdown waits for in-flight connections to finish
@@ -125,7 +126,7 @@ pub struct DaemonState {
     pub connections: AtomicUsize,
     pub auth_token: String,
     pub handshake_timeout: Duration,
-    /// Bounded write deadline for responses and notifications, in
+    /// How long a response or notification write may stall, in
     /// milliseconds. Stored atomically so tests can tighten it without
     /// changing [`DaemonConfig`].
     write_timeout_ms: AtomicU64,
@@ -138,12 +139,12 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
-    /// Current per-frame write timeout for responses and notifications.
+    /// How long a response or notification write may go without progress.
     pub fn write_timeout(&self) -> Duration {
         Duration::from_millis(self.write_timeout_ms.load(Ordering::Relaxed).max(1))
     }
 
-    /// Override the per-frame write timeout (clamped to at least 1 ms so
+    /// Override the write stall timeout (clamped to at least 1 ms so
     /// socket write timeouts are never zero).
     pub fn set_write_timeout(&self, timeout: Duration) {
         let millis = timeout.as_millis().clamp(1, u64::MAX as u128) as u64;

@@ -203,8 +203,13 @@ impl UnixSink {
         })
     }
 
+    /// Write the whole frame, giving up when the peer accepts no bytes for the
+    /// daemon's write timeout. The clock restarts on every byte accepted: a
+    /// peer on a slow link that keeps reading finishes a large frame, while one
+    /// that stopped reading is cut off one timeout after its buffer filled.
     fn write_all_bounded(&self, writer: &mut UnixWriter, bytes: &[u8]) -> std::io::Result<()> {
-        let deadline = Instant::now() + self.state.write_timeout();
+        let timeout = self.state.write_timeout();
+        let mut deadline = Instant::now() + timeout;
         let mut written = 0;
         while written < bytes.len() {
             if self.closed.load(Ordering::SeqCst) {
@@ -226,7 +231,10 @@ impl UnixSink {
                         "failed to write whole frame",
                     ));
                 }
-                Ok(count) => written += count,
+                Ok(count) => {
+                    written += count;
+                    deadline = Instant::now() + timeout;
+                }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -908,6 +916,45 @@ mod tests {
             close_started.elapsed()
         );
         drop(peer_end);
+    }
+
+    #[test]
+    fn unix_sink_finishes_a_large_frame_for_a_slow_peer_that_keeps_reading() {
+        let (server_end, mut peer_end) = UnixStream::pair().unwrap();
+        let timeout = Duration::from_secs(1);
+        let sink = UnixSink::new(server_end, DaemonState::for_tests(timeout)).unwrap();
+        let burst = 256 * 1024;
+        let payload = vec![b's'; 8 * burst];
+        let expected = payload.len() + 1;
+
+        // Read a burst, then pause for longer than one write slice and well
+        // short of the timeout: the writer keeps seeing a full buffer, but the
+        // peer never stops reading for anything near the timeout. The pauses
+        // alone add up to more than two timeouts.
+        let reader = std::thread::spawn(move || {
+            let mut chunk = vec![0u8; 64 * 1024];
+            let mut total = 0;
+            let mut next_pause = burst;
+            while total < expected {
+                match peer_end.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => total += count,
+                }
+                if total >= next_pause {
+                    next_pause += burst;
+                    std::thread::sleep(POLL_INTERVAL + Duration::from_millis(100));
+                }
+            }
+            total
+        });
+
+        let started = Instant::now();
+        let sent = sink.send(&payload);
+        let took = started.elapsed();
+        assert!(sent.is_ok(), "a peer that kept reading was cut off after {took:?}: {sent:?}");
+        assert!(took > timeout, "the frame must outlast one timeout to prove anything: {took:?}");
+        assert_eq!(reader.join().unwrap(), expected);
+        assert!(!sink.closed.load(Ordering::SeqCst));
     }
 
     #[test]

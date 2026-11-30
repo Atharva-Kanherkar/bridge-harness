@@ -196,8 +196,11 @@ fn refuse_overloaded(mut stream: TcpStream) {
     );
 }
 
-/// A `TcpStream` whose reads and writes cannot outlive their absolute
-/// deadlines, and whose blocked operations wake on close or daemon shutdown.
+/// A `TcpStream` whose blocked operations wake on close or daemon shutdown.
+/// With a deadline set (the upgrade, the closing frame) reads and writes
+/// cannot outlive it: a per-call socket timeout alone lets a peer reset the
+/// clock with every byte it drips. Without one, a write fails once the peer
+/// has accepted nothing for the daemon's write timeout.
 ///
 /// Reads and writes a signal interrupted are retried. On Linux a socket read
 /// with a timeout is never restarted: it fails with EINTR even with no handler
@@ -411,10 +414,10 @@ impl FrameSink for WsLink {
             if self.closed.load(Ordering::SeqCst) {
                 return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
             }
-            socket.get_mut().write_deadline = Some(Instant::now() + self.state.write_timeout());
-            let sent = socket.send(Message::text(text));
-            socket.get_mut().write_deadline = None;
-            sent
+            // No absolute deadline: each write the frame needs gets the stall
+            // timeout afresh, so a peer that keeps reading a large frame over
+            // a slow link finishes it.
+            socket.send(Message::text(text))
         };
         match result {
             Ok(()) => Ok(()),
