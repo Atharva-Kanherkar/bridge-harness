@@ -81,7 +81,8 @@ change: the endpoints merged with C1. No organizations or teams on this page
 - First load is a skeleton. A busy control keeps its label. No string ends in
   an ellipsis.
 - Settings search finds the groups by "sync", "devices" and "delete cloud
-  data".
+  data". The hits show when signed out too. There they open the Account
+  page, where the person signs in, and scroll to nothing.
 
 ## Unit Tests
 
