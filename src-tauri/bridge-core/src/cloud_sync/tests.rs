@@ -1218,6 +1218,65 @@ fn a_person_change_during_a_401_never_mixes_tokens_and_devices() {
     assert_eq!(mac.auth.refreshes.load(Ordering::SeqCst), 0, "no refresh once the person had changed");
 }
 
+/// The cloud's own rules for `X-Bridge-Profile` (cloud/src/validate.ts):
+/// at most 4096 characters, and each field within its JavaScript length.
+fn cloud_accepts_profile(header: &str) -> Option<serde_json::Map<String, Value>> {
+    use base64::Engine;
+    if header.len() > 4096 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(header).ok()?;
+    let fields: serde_json::Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
+    for (key, value) in &fields {
+        let text = value.as_str()?;
+        let units = text.encode_utf16().count();
+        let limit = match key.as_str() {
+            "email" => 320,
+            "name" => 200,
+            "avatar_url" => 2048,
+            _ => return None,
+        };
+        if units == 0 || units > limit {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
+#[test]
+fn profile_hints_always_fit_the_cloud_limits() {
+    let person = |email: String, name: String, avatar: Option<String>| bridge_protocol::messages::AccountUser {
+        id: "user_1".into(),
+        email,
+        name,
+        avatar_url: avatar,
+        organization_id: None,
+    };
+    // 199 letters and an emoji: 200 characters, 201 JavaScript units. Left out.
+    let long_name = format!("{}\u{1F600}", "a".repeat(199));
+    let hints = client::profile_hints(&person("ana@example.com".into(), long_name, None)).unwrap();
+    let fields = cloud_accepts_profile(&hints).expect("the cloud accepts it");
+    assert!(!fields.contains_key("name"));
+
+    // Exactly 200 units of emoji fits.
+    let emoji_name = "\u{1F600}".repeat(100);
+    let fields = cloud_accepts_profile(&client::profile_hints(&person("ana@example.com".into(), emoji_name.clone(), None)).unwrap()).unwrap();
+    assert_eq!(fields["name"], Value::String(emoji_name));
+
+    // Every field at its limit in wide characters: too long together, so the
+    // avatar goes and the rest still fits.
+    let email = format!("{}@x.com", "\u{4E2D}".repeat(314));
+    let name = "\u{4E2D}".repeat(200);
+    let avatar = format!("https://cdn.example/{}", "a".repeat(2028));
+    let hints = client::profile_hints(&person(email, name, Some(avatar))).unwrap();
+    let fields = cloud_accepts_profile(&hints).expect("never a header the cloud refuses");
+    assert!(fields.contains_key("email") && fields.contains_key("name"));
+    assert!(!fields.contains_key("avatar_url"));
+
+    // Nothing acceptable at all: no header, not a bad one.
+    assert_eq!(client::profile_hints(&person("not an email".into(), String::new(), Some("http://x".into()))), None);
+}
+
 /// Against the real staging API, so it is not part of the normal run:
 /// `cargo test -p bridge-core --lib cloud_sync::tests::live -- --ignored`
 #[test]

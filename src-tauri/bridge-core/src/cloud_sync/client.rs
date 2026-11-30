@@ -194,22 +194,39 @@ pub(crate) fn platform() -> &'static str {
     }
 }
 
+/// The cloud refuses an `X-Bridge-Profile` header longer than this.
+const MAX_PROFILE_HEADER: usize = 4096;
+
+/// What the cloud accepts in a field: printable, and at most `max` UTF-16
+/// units, since it measures with JavaScript's `.length` (an emoji is two).
 fn printable(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+    let units = value.encode_utf16().count();
+    units > 0 && units <= max && !value.chars().any(char::is_control)
 }
 
 /// `X-Bridge-Profile`: base64url JSON of the fields the cloud would accept.
-/// One it would refuse is left out rather than failing `/me`.
-fn profile_hints(person: &AccountUser) -> Option<String> {
-    let mut hints = serde_json::Map::new();
+/// A field it would refuse is left out, and if the whole header would be too
+/// long the avatar goes first, then the name, then the email: display hints
+/// must never make `/me` fail.
+pub(crate) fn profile_hints(person: &AccountUser) -> Option<String> {
+    let mut fields: Vec<(&str, &str)> = Vec::new();
     if printable(&person.email, 320) && person.email.contains('@') {
-        hints.insert("email".into(), person.email.clone().into());
+        fields.push(("email", &person.email));
     }
     if printable(&person.name, 200) {
-        hints.insert("name".into(), person.name.clone().into());
+        fields.push(("name", &person.name));
     }
     if let Some(avatar) = person.avatar_url.as_deref().filter(|url| printable(url, 2048) && url.starts_with("https://")) {
-        hints.insert("avatar_url".into(), avatar.into());
+        fields.push(("avatar_url", avatar));
     }
-    (!hints.is_empty()).then(|| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::Value::Object(hints).to_string()))
+    while !fields.is_empty() {
+        let hints: serde_json::Map<String, serde_json::Value> =
+            fields.iter().map(|(key, value)| ((*key).to_owned(), (*value).into())).collect();
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::Value::Object(hints).to_string());
+        if header.len() <= MAX_PROFILE_HEADER {
+            return Some(header);
+        }
+        fields.pop();
+    }
+    None
 }
