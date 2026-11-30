@@ -172,6 +172,15 @@ describe("theme tokens", () => {
     return match?.[1].trim();
   };
 
+  /** Every custom property declared directly in the block that opens with
+   *  `head`, comments stripped. */
+  const declarations = (head: string): Record<string, string> => {
+    const start = css.indexOf(head);
+    expect(start, head).toBeGreaterThan(-1);
+    const body = css.slice(start + head.length, css.indexOf("\n}", start)).replace(/\/\*[\s\S]*?\*\//g, "");
+    return Object.fromEntries([...body.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
+  };
+
   it("defines the full ladder in both modes", () => {
     for (const token of ["sidebar", "background", "card", "popover", "border", "foreground", "muted-foreground", "primary", "ring"]) {
       expect(tokenValue(":root {", token), `light --${token}`).toBeTruthy();
@@ -181,7 +190,126 @@ describe("theme tokens", () => {
 
   it("locks the graphite and paper grounds", () => {
     expect(tokenValue(":root {", "background")).toBe("#fbfbfa");
-    expect(tokenValue(".dark {", "background")).toBe("#0c0c0d");
+    expect(tokenValue(".dark {", "background")).toBe("#0b0b0c");
+    // Soft graphite: the sidebar shares the canvas's ground.
+    expect(tokenValue(".dark {", "sidebar")).toBe("#0b0b0c");
+  });
+
+  it("matches the soft graphite palette in dark mode", () => {
+    const dark = declarations(".dark {");
+    expect({
+      card: dark["--card"], secondary: dark["--secondary"], border: dark["--border"], input: dark["--input"],
+      muted: dark["--muted"], mutedForeground: dark["--muted-foreground"], ring: dark["--ring"], info: dark["--info"],
+      codeInk: dark["--code-ink"], composer: dark["--composer"], composerBorder: dark["--composer-border"], bubble: dark["--bubble"],
+      prMerged: dark["--pr-merged"], prClosed: dark["--pr-closed"],
+    }).toEqual({
+      card: "#141417", secondary: "#18181b", border: "#222225", input: "#2f2f32",
+      muted: "#1b1b1e", mutedForeground: "#80818a", ring: "#5f95c4", info: "#5f95c4",
+      codeInk: "#819bcd", composer: "#151519", composerBorder: "#2f2f32", bubble: "var(--card)",
+      prMerged: "#a26bb8", prClosed: "#e0605a",
+    });
+    expect(tokenValue("@theme inline {", "color-code-ink")).toBe("var(--code-ink)");
+  });
+
+  it("rounds from fixed steps, not a multiple of one base", () => {
+    const steps = declarations("@theme {");
+    expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
+      .toEqual(["6px", "10px", "14px", "18px", "24px"]);
+    // Controls, chips and badges are pills; the composer takes the 2xl step.
+    for (const role of ["control", "chip", "badge"]) expect(steps[`--radius-${role}`], role).toBe("calc(infinity * 1px)");
+    expect(steps["--radius-composer"]).toBe(steps["--radius-2xl"]);
+    expect(steps["--radius-code-block"]).toBe(steps["--radius-lg"]);
+    expect(steps["--radius-bubble"]).toBe(steps["--radius-xl"]);
+    // `inline` would bake the values into each utility, and the classic
+    // scope could no longer re-declare them.
+    expect(declarations("@theme inline {")["--radius-lg"]).toBeUndefined();
+    // The window's own arc is not part of the scale.
+    expect(tokenValue("@theme inline {", "radius-window")).toBe("var(--window-radius)");
+  });
+
+  it("makes the default button a pill", () => {
+    const button = readFileSync(join(SRC, "components/ui/button.tsx"), "utf8");
+    const base = /cva\(\s*"([^"]+)"/.exec(button)?.[1] ?? "";
+    expect(base).toMatch(/(?:^| )rounded-control(?: |$)/);
+    expect(base).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
+  });
+
+  // Mission Control and the New chat screen keep the pre-pass look: the
+  // canvas hosting them carries data-look="classic" and these blocks put back
+  // every value the pass changed. Adding a retuned token to `.dark` without
+  // pinning it here would quietly restyle both screens.
+  const PRE_PASS_DARK: Record<string, string> = {
+    "--sidebar": "#09090a",
+    "--background": "#0c0c0d",
+    "--card": "#141416",
+    "--muted-foreground": "#8e8e94",
+    "--border": "#1d1d20",
+    "--input": "#2a2a2e",
+    "--muted": "#1c1c1f",
+    "--primary": "#ededef",
+    "--primary-foreground": "#000000",
+    "--ring": "#8b91f0",
+    "--info": "#6a9bcc",
+    "--code-ink": "var(--foreground)",
+    "--composer": "var(--card)",
+    "--composer-border": "var(--border-card)",
+    "--bubble": "color-mix(in oklab, var(--accent) 70%, transparent)",
+    "--pr-merged": "var(--info)",
+    "--pr-closed": "var(--muted-foreground)",
+    "--sidebar-foreground": "#8e8e94",
+    "--sidebar-border": "#17171a",
+    "--sidebar-primary": "#ededef",
+    "--sidebar-primary-foreground": "#000000",
+    "--sidebar-ring": "#8b91f0",
+  };
+  const NEW_TOKENS = ["--code-ink", "--composer", "--composer-border", "--bubble", "--pr-merged", "--pr-closed"];
+  const PRE_PASS_RADII: Record<string, string> = {
+    "--radius-sm": "calc(var(--radius) * 0.6)",
+    "--radius-md": "calc(var(--radius) * 0.8)",
+    "--radius-lg": "var(--radius)",
+    "--radius-xl": "calc(var(--radius) * 1.4)",
+    "--radius-2xl": "calc(var(--radius) * 1.8)",
+    "--radius-3xl": "calc(var(--radius) * 2.2)",
+    "--radius-4xl": "calc(var(--radius) * 2.6)",
+    // Each role at the step its wearers used before: buttons and fields lg,
+    // compact buttons and tabs md, badges sm, the composer xl, the user's
+    // bubble 2xl, code blocks md.
+    "--radius-control": "var(--radius)",
+    "--radius-chip": "calc(var(--radius) * 0.8)",
+    "--radius-badge": "calc(var(--radius) * 0.6)",
+    "--radius-composer": "calc(var(--radius) * 1.4)",
+    "--radius-bubble": "calc(var(--radius) * 1.8)",
+    "--radius-code-block": "calc(var(--radius) * 0.8)",
+  };
+
+  it("pins every retuned dark token back to its pre-pass value in the classic scope", () => {
+    expect(declarations('.dark:not([data-skin="omarchy"]) [data-look="classic"] {')).toEqual(PRE_PASS_DARK);
+    const dark = declarations(".dark {");
+    for (const [name, before] of Object.entries(PRE_PASS_DARK)) expect(dark[name], `${name} is retuned`).not.toBe(before);
+  });
+
+  it("gives the new tokens their pre-pass meaning on paper and under Omarchy", () => {
+    const paper = declarations(":root {");
+    const omarchy = declarations('.dark[data-skin="omarchy"] {');
+    for (const name of NEW_TOKENS) {
+      expect(paper[name], `paper ${name}`).toBe(PRE_PASS_DARK[name]);
+      expect(omarchy[name], `omarchy ${name}`).toBe(PRE_PASS_DARK[name]);
+    }
+  });
+
+  it("restores the multiplier radius scale in the classic scope and under Omarchy", () => {
+    expect(declarations('html[data-skin="omarchy"],\n[data-look="classic"] {')).toEqual(PRE_PASS_RADII);
+    // Every step the scale defines is covered.
+    expect(Object.keys(declarations("@theme {")).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
+    expect(tokenValue(":root {", "radius")).toBe("0.5rem");
+  });
+
+  it("keeps the vibrancy skin's surfaces inside the classic scope", () => {
+    // Same specificity as the classic block, so it must come after it.
+    const classic = css.indexOf('.dark:not([data-skin="omarchy"]) [data-look="classic"] {');
+    const vibrancy = css.indexOf('.dark[data-skin="vibrancy"],\n.dark[data-skin="vibrancy"] [data-look="classic"] {');
+    expect(classic).toBeGreaterThan(-1);
+    expect(vibrancy).toBeGreaterThan(classic);
   });
 
   it("keeps the ladder rungs distinct within each mode", () => {
@@ -214,7 +342,9 @@ describe("theme tokens", () => {
 
   it("keeps primary an inversion rather than a hue", () => {
     expect(tokenValue(":root {", "primary")).toBe(tokenValue(":root {", "foreground"));
-    expect(tokenValue(".dark {", "primary")).toBe(tokenValue(".dark {", "foreground"));
+    // Graphite's primary is the white pill with the ground as its ink.
+    expect(tokenValue(".dark {", "primary")).toBe("#ffffff");
+    expect(tokenValue(".dark {", "primary-foreground")).toBe(tokenValue(".dark {", "background"));
   });
 
   it("does not hardcode a colour scheme on the document", () => {

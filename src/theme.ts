@@ -44,7 +44,7 @@ function themeColorFor(resolved: ResolvedTheme, skin: ThemeSkin): string {
   const omarchy = activeOmarchy(skin);
   if (omarchy) return omarchy.colors.background;
   if (resolved === "light") return "#fbfbfa";
-  return skin === "vibrancy" ? "#111111" : "#0c0c0d";
+  return skin === "vibrancy" ? "#111111" : "#0b0b0c";
 }
 
 /** Reads the skin already stamped on the document, defaulting when absent. */
