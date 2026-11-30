@@ -469,21 +469,6 @@ pub fn is_external_path(db: &Connection, path: &Path) -> Result<bool, BridgeErro
     )?)
 }
 
-/// Record that the one-time archive warning for `tool` has been emitted,
-/// returning the warning text only the first time for that tool.
-pub fn record_tool_warning_if_unseen(
-    db: &Connection,
-    tool: &str,
-) -> Result<Option<String>, BridgeError> {
-    install(db)?;
-    let now = Utc::now().to_rfc3339();
-    let inserted = db.execute(
-        &format!("INSERT OR IGNORE INTO {WARNINGS_TABLE}(tool,shown_at) VALUES(?1,?2)"),
-        params![tool, now],
-    )?;
-    Ok((inserted > 0).then(|| tool_archive_warning(tool)))
-}
-
 /// Forget that a workspace was adopted, when Bridge archives it.
 pub(crate) fn forget(db: &Connection, workspace_id: &str) -> Result<(), BridgeError> {
     if table_exists(db)? {
@@ -510,7 +495,7 @@ pub fn workspace_paths(db: &Connection) -> Result<HashSet<PathBuf>, BridgeError>
 /// emitted, and any scripts written as inert `script` setup candidates through
 /// the I0 writer.
 pub fn write(db: &Connection, candidates: &[Candidate], outcomes: &[Outcome]) -> Result<Report, BridgeError> {
-    write_with_script_sources(db, candidates, outcomes, &[])
+    write_with_script_sources(db, candidates, outcomes, &[], &[])
 }
 
 struct AdoptedRow {
@@ -519,6 +504,52 @@ struct AdoptedRow {
     relinked_chats: usize,
     script_source: Option<scripts::ProjectScriptSource>,
 }
+
+/// The scripts the tool itself holds for a candidate's repository, as a source
+/// for the script writer.
+fn tool_script_source(candidate: &Candidate, root: &Path) -> Option<scripts::ProjectScriptSource> {
+    let scripts = candidate.scripts.as_ref().filter(|scripts| !scripts.is_empty())?;
+    Some(scripts::ProjectScriptSource {
+        tool: candidate.tool,
+        repo_root: root.to_path_buf(),
+        source_ref: format!("{}:{}", candidate.tool, root.to_string_lossy()),
+        source_label: format!("{} project scripts", tool_label(candidate.tool)),
+        scripts: scripts.clone(),
+    })
+}
+
+/// Whether an earlier import adopted this folder for the same tool.
+fn adopted_for_tool(db: &Connection, candidate: &Candidate) -> Result<bool, BridgeError> {
+    let path = real_path(&candidate.path).to_string_lossy().into_owned();
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM adopted_worktrees WHERE path=?1 AND tool=?2)",
+        params![path, candidate.tool],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the project files already say everything a tool's own record of a
+/// repository's scripts says. Orca and Superset keep no record of their own:
+/// their adapters read these same files, so writing both would offer every
+/// script twice.
+fn said_by_files(source: &scripts::ProjectScriptSource, files: &[scripts::ProjectScriptSource]) -> bool {
+    let phases = |scripts: &Scripts| [scripts.setup.clone(), scripts.run.clone(), scripts.archive.clone()];
+    let text = |phase: &Option<String>| phase.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+    let files: Vec<[Option<String>; 3]> = files
+        .iter()
+        .filter(|file| file.tool == source.tool && file.repo_root == source.repo_root)
+        .map(|file| phases(&file.scripts).map(|phase| text(&phase)))
+        .collect();
+    phases(&source.scripts).iter().enumerate().all(|(index, phase)| match text(phase) {
+        None => true,
+        Some(wanted) => files.iter().any(|file| file[index].as_deref() == Some(wanted.as_str())),
+    })
+}
+
+/// What the import summary says when the workspaces came over and their
+/// scripts did not.
+const SCRIPTS_NOT_WRITTEN: &str =
+    "The workspaces came over, but their setup and run scripts did not. Import again to bring the scripts.";
 
 fn insert_adopted_workspace(
     transaction: &rusqlite::Transaction<'_>,
@@ -553,18 +584,12 @@ fn insert_adopted_workspace(
         "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES(?1,?2,?3,?4,?5,?6,'idle',?7)",
         params![id, project_id, candidate.name, title, branch, path, now],
     )?;
-    let candidate_scripts = candidate.scripts.as_ref().filter(|scripts| !scripts.is_empty());
-    let scripts_json = candidate_scripts
-        .map(serde_json::to_string)
+    let script_source = tool_script_source(candidate, root);
+    let scripts_json = script_source
+        .as_ref()
+        .map(|source| serde_json::to_string(&source.scripts))
         .transpose()
         .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    let script_source = candidate_scripts.map(|scripts| scripts::ProjectScriptSource {
-        tool: candidate.tool,
-        repo_root: root.to_path_buf(),
-        source_ref: format!("{}:{root_str}", candidate.tool),
-        source_label: format!("{} project scripts", tool_label(candidate.tool)),
-        scripts: scripts.clone(),
-    });
     transaction.execute(
         "INSERT INTO adopted_worktrees(workspace_id,tool,path,source_ref,scripts,adopted_at) VALUES(?1,?2,?3,?4,?5,?6)",
         params![id, candidate.tool, path, candidate.source_ref, scripts_json, now],
@@ -598,10 +623,14 @@ fn insert_adopted_workspace(
     Ok(AdoptedRow { id, path, relinked_chats, script_source })
 }
 
+/// [`write`], with what [`adopt`] learned before the database was held:
+/// `roots` is each candidate's repository when git put it on a branch, and
+/// `discovered_scripts` the project script files read from those repositories.
 fn write_with_script_sources(
     db: &Connection,
     candidates: &[Candidate],
     outcomes: &[Outcome],
+    roots: &[Option<PathBuf>],
     discovered_scripts: &[scripts::ProjectScriptSource],
 ) -> Result<Report, BridgeError> {
     install(db)?;
@@ -610,15 +639,33 @@ fn write_with_script_sources(
     let now = Utc::now().to_rfc3339();
     let mut report = Report::default();
     let mut adopted_tools: BTreeSet<&'static str> = BTreeSet::new();
-    let mut adopted_roots: BTreeSet<(String, PathBuf)> = BTreeSet::new();
-    let mut script_sources: Vec<scripts::ProjectScriptSource> = Vec::new();
+    // Repositories whose scripts are written: one with a worktree adopted now,
+    // or adopted by an earlier import of the same tool. The second is what
+    // lets importing again bring scripts an earlier run could not write; the
+    // writer skips the ones it already has.
+    let mut script_roots: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+    let mut tool_sources: Vec<scripts::ProjectScriptSource> = Vec::new();
     let mut seen_script_keys: HashSet<(String, PathBuf, String)> = HashSet::new();
+    let mut keep_tool_source = |source: scripts::ProjectScriptSource, sources: &mut Vec<scripts::ProjectScriptSource>| {
+        let key = (source.tool.to_owned(), source.repo_root.clone(), source.source_label.clone());
+        if seen_script_keys.insert(key) {
+            sources.push(source);
+        }
+    };
 
-    for (candidate, outcome) in candidates.iter().zip(outcomes) {
+    for (index, (candidate, outcome)) in candidates.iter().zip(outcomes).enumerate() {
         let (root, branch) = match outcome {
             Outcome::Adopt { root, branch } => (root, branch),
             Outcome::AlreadyInBridge => {
                 report.already_in_bridge += 1;
+                if let Some(root) = roots.get(index).and_then(Option::as_ref) {
+                    if adopted_for_tool(&transaction, candidate)? {
+                        script_roots.insert((candidate.tool.to_owned(), root.clone()));
+                        if let Some(source) = tool_script_source(candidate, root) {
+                            keep_tool_source(source, &mut tool_sources);
+                        }
+                    }
+                }
                 continue;
             }
             Outcome::LeftOut(reason) => {
@@ -629,14 +676,11 @@ fn write_with_script_sources(
         let row = insert_adopted_workspace(&transaction, candidate, root, branch, &now, has_worktrees_table)?;
         if let Some(source) = row.script_source {
             report.with_scripts += 1;
-            let key = (source.tool.to_owned(), source.repo_root.clone(), source.source_label.clone());
-            if seen_script_keys.insert(key) {
-                script_sources.push(source);
-            }
+            keep_tool_source(source, &mut tool_sources);
         }
         report.relinked_chats += row.relinked_chats;
         adopted_tools.insert(candidate.tool);
-        adopted_roots.insert((candidate.tool.to_owned(), root.clone()));
+        script_roots.insert((candidate.tool.to_owned(), root.clone()));
         report.adopted.push((row.id, PathBuf::from(row.path)));
     }
 
@@ -652,23 +696,31 @@ fn write_with_script_sources(
 
     transaction.commit()?;
 
-    for source in discovered_scripts {
-        if !adopted_roots.contains(&(source.tool.to_owned(), source.repo_root.clone())) {
-            continue;
+    let mut seen_files = HashSet::new();
+    let file_sources: Vec<scripts::ProjectScriptSource> = discovered_scripts
+        .iter()
+        .filter(|source| script_roots.contains(&(source.tool.to_owned(), source.repo_root.clone())))
+        .filter(|source| seen_files.insert((source.tool, source.repo_root.clone(), source.source_label.clone())))
+        .cloned()
+        .collect();
+    tool_sources.retain(|source| !said_by_files(source, &file_sources));
+    let script_sources = [tool_sources, file_sources].concat();
+    // The workspaces are committed. The script writer has its own transaction,
+    // and its failure must not report the adoption as failed or lose the
+    // one-time warnings recorded as shown above.
+    match scripts::commit_project_scripts(db, &script_sources) {
+        Ok(Some(commit)) => report.script_candidates = commit.imported as usize,
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("bridge: adopted worktrees, but their project scripts were not written: {error}");
+            report.warnings.push(SCRIPTS_NOT_WRITTEN.into());
         }
-        let key = (source.tool.to_owned(), source.repo_root.clone(), source.source_label.clone());
-        if seen_script_keys.insert(key) {
-            script_sources.push(source.clone());
-        }
-    }
-    if let Some(commit) = scripts::commit_project_scripts(db, &script_sources)? {
-        report.script_candidates = commit.imported as usize;
     }
 
     Ok(report)
 }
 
-/// Probe every candidate and discover project script files without the database
+/// Probe every candidate and read project script files without the database
 /// held, then plan and write under it.
 pub fn adopt(db: &std::sync::Mutex<Connection>, candidates: Vec<Candidate>) -> Result<Report, BridgeError> {
     let mut listings = Listings::new();
@@ -679,16 +731,20 @@ pub fn adopt(db: &std::sync::Mutex<Connection>, candidates: Vec<Candidate>) -> R
             (candidate, probe)
         })
         .collect();
-    // Read on-disk project script files before taking the database lock so no
-    // git or filesystem work happens while `core.db` is held.
+    // Read the project script files before taking the database lock: neither
+    // git nor a file read of another tool's config runs while `core.db` is held.
     let mut seen_repos: BTreeSet<(Tool, PathBuf)> = BTreeSet::new();
     let mut discovered_scripts = Vec::new();
+    let mut roots = Vec::with_capacity(probed.len());
     for (candidate, probe) in &probed {
-        if let Probe::OnBranch { root, .. } = probe {
-            if let Some(tool) = Tool::from_id(candidate.tool) {
-                if seen_repos.insert((tool, root.clone())) {
-                    discovered_scripts.extend(scripts::discover_project_script_files(root, Some(tool)));
-                }
+        let Probe::OnBranch { root, .. } = probe else {
+            roots.push(None);
+            continue;
+        };
+        roots.push(Some(root.clone()));
+        if let Some(tool) = Tool::from_id(candidate.tool) {
+            if seen_repos.insert((tool, root.clone())) {
+                discovered_scripts.extend(scripts::discover_project_script_files(root, Some(tool)));
             }
         }
     }
@@ -696,7 +752,7 @@ pub fn adopt(db: &std::sync::Mutex<Connection>, candidates: Vec<Candidate>) -> R
     let in_bridge = workspace_paths(&db)?;
     let outcomes = plan(&probed, &in_bridge);
     let candidates: Vec<Candidate> = probed.into_iter().map(|(candidate, _)| candidate).collect();
-    write_with_script_sources(&db, &candidates, &outcomes, &discovered_scripts)
+    write_with_script_sources(&db, &candidates, &outcomes, &roots, &discovered_scripts)
 }
 
 /// `ExternalHarnessImporter` for external ADE project script files (Conductor

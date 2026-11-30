@@ -512,7 +512,7 @@ fn write_polyglot_script_fixtures(main: &Path) {
     fs::write(
         main.join("t3.json"),
         r#"{"scripts":[
-            {"id":"setup","name":"Install","command":"cp $T3_ROOT_PATH/.env $T3_WORKTREE_PATH/.env && bun install","runOnWorktreeCreate":true},
+            {"id":"setup","name":"Install","command":"cp $T3CODE_PROJECT_ROOT/.env $T3CODE_WORKTREE_PATH/.env && bun install","runOnWorktreeCreate":true},
             {"id":"dev","name":"Dev","command":"bun dev","runOnWorktreeCreate":false}
         ]}"#,
     )
@@ -578,11 +578,19 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
     assert!(run.warnings[0].contains("no Bridge equivalent"));
     assert!(run.diff.contains("CONDUCTOR_PORT has no Bridge equivalent"));
 
+    // T3 Code's own names (`projectScriptRuntimeEnv` in its shared package).
+    let t3_file = all.iter().find(|s| s.source_label == "t3.json").unwrap();
+    let t3_setup = scripts::map_scripts(&t3_file.source_label, &t3_file.scripts)
+        .into_iter()
+        .find(|m| m.phase == "setup")
+        .unwrap();
+    assert_eq!(t3_setup.mapped, "cp $BRIDGE_PROJECT_ROOT/.env $BRIDGE_WORKSPACE_PATH/.env && bun install");
+
     let t3_db = scripts::parse_t3_json(
-        r#"[{"id":"s","command":"cp $T3_ROOT_PATH/.env .env","runOnWorktreeCreate":true},{"id":"r","command":"bun dev","runOnWorktreeCreate":false}]"#,
+        r#"[{"id":"s","command":"cp $T3CODE_PROJECT_ROOT/.env .env","runOnWorktreeCreate":true},{"id":"r","command":"bun dev","runOnWorktreeCreate":false}]"#,
     )
     .unwrap();
-    assert_eq!(t3_db.setup.as_deref(), Some("cp $T3_ROOT_PATH/.env .env"));
+    assert_eq!(t3_db.setup.as_deref(), Some("cp $T3CODE_PROJECT_ROOT/.env .env"));
     assert_eq!(t3_db.run.as_deref(), Some("bun dev"));
 
     let superset_merged = crate::superset_import::store::project_scripts(&main).unwrap();
@@ -710,4 +718,122 @@ fn conformance_suite_green_on_fixture_repos() {
     let second = commit_import(&db, &normalized, &plan).unwrap();
     assert_eq!(second.imported, 0);
     assert_eq!(second.skipped, 6, "re-importing unchanged scripts is a no-op");
+}
+
+fn script_titles(db: &Connection) -> Vec<String> {
+    let mut statement = db.prepare("SELECT title FROM import_setup_candidates ORDER BY title").unwrap();
+    let titles = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    titles
+}
+
+#[test]
+fn a_script_the_tool_reads_from_a_project_file_is_offered_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "app");
+    let yaml = "scripts:\n  setup: bun install\n  archive: rm -rf dist\n";
+    fs::write(main.join("orca.yaml"), yaml).unwrap();
+    fs::create_dir_all(main.join(".paradev")).unwrap();
+    fs::write(main.join(".paradev/config.json"), r#"{"setup":["bun install"],"teardown":["echo done"]}"#).unwrap();
+    fs::write(main.join(".paradev/config.local.json"), r#"{"setup":["echo mine"]}"#).unwrap();
+    let orca = worktree(&main, &dir.path().join("orca/workspaces/app/o1"), "o1");
+    let superset = worktree(&main, &dir.path().join(".paradev/worktrees/app/s1"), "s1");
+    let scratch = tempfile::tempdir().unwrap();
+    let core = core(scratch.path());
+
+    // As the Orca and Superset adapters build their candidates: the scripts
+    // they carry are these same project files, read by the adapter.
+    let mut from_orca = candidate(&orca);
+    from_orca.tool = "orca";
+    from_orca.scripts = crate::orca_import::store::yaml_scripts(yaml);
+    let mut from_superset = candidate(&superset);
+    from_superset.tool = "superset";
+    from_superset.scripts = crate::superset_import::store::project_scripts(&main);
+    assert!(from_orca.scripts.is_some() && from_superset.scripts.is_some());
+
+    let report = adopt(&core.db, vec![from_orca, from_superset]).unwrap();
+
+    let titles = script_titles(&core.db.lock().unwrap());
+    assert_eq!(
+        titles,
+        vec![
+            ".paradev/config.json (archive)",
+            ".paradev/config.json (setup)",
+            ".paradev/config.local.json (setup)",
+            "orca.yaml (archive)",
+            "orca.yaml (setup)",
+        ],
+        "each script once, under the file it is in"
+    );
+    assert_eq!(report.script_candidates, titles.len());
+}
+
+#[test]
+fn scripts_the_tool_keeps_in_its_own_store_still_come_over_beside_the_project_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "app");
+    fs::write(main.join("conductor.json"), r#"{"scripts":{"setup":"bun install"}}"#).unwrap();
+    let ws = worktree(&main, &dir.path().join("conductor/workspaces/app/c1"), "c1");
+    let scratch = tempfile::tempdir().unwrap();
+    let core = core(scratch.path());
+    let mut from_store = candidate(&ws);
+    from_store.scripts = Some(Scripts { setup: Some("bun install".into()), run: Some("bun dev".into()), ..Scripts::default() });
+
+    adopt(&core.db, vec![from_store]).unwrap();
+
+    assert_eq!(
+        script_titles(&core.db.lock().unwrap()),
+        vec!["Conductor project scripts (run)", "Conductor project scripts (setup)", "conductor.json (setup)"],
+        "the store says more than the file does, so it is kept"
+    );
+}
+
+#[test]
+fn scripts_that_could_not_be_written_do_not_fail_the_adoption_and_come_over_on_the_next_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "app");
+    fs::write(main.join("conductor.json"), r#"{"scripts":{"setup":"bun install","run":"bun dev"}}"#).unwrap();
+    let ws = worktree(&main, &dir.path().join("conductor/workspaces/app/c1"), "c1");
+    let scratch = tempfile::tempdir().unwrap();
+    let core = core(scratch.path());
+    core.db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_scripts BEFORE INSERT ON import_setup_candidates
+             BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+        )
+        .unwrap();
+
+    let first = adopt(&core.db, vec![candidate(&ws)]).expect("the workspace is in Bridge, so the adoption did not fail");
+
+    assert_eq!((first.adopted.len(), first.script_candidates), (1, 0));
+    assert_eq!(first.warnings, vec![tool_archive_warning("conductor"), SCRIPTS_NOT_WRITTEN.to_owned()]);
+    assert!(workspace(&core.db.lock().unwrap(), &ws).is_some());
+
+    core.db.lock().unwrap().execute_batch("DROP TRIGGER refuse_scripts").unwrap();
+    let second = adopt(&core.db, vec![candidate(&ws)]).unwrap();
+
+    assert_eq!((second.adopted.len(), second.already_in_bridge, second.script_candidates), (0, 1, 2));
+    assert!(second.warnings.is_empty());
+    let third = adopt(&core.db, vec![candidate(&ws)]).unwrap();
+    assert_eq!(third.script_candidates, 0, "and only once");
+    assert_eq!(script_titles(&core.db.lock().unwrap()).len(), 2);
+}
+
+#[test]
+fn a_bridge_workspace_the_tool_also_lists_brings_no_scripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "app");
+    fs::write(main.join("conductor.json"), r#"{"scripts":{"setup":"bun install"}}"#).unwrap();
+    let ws = worktree(&main, &dir.path().join("ws/app/a"), "a");
+    let scratch = tempfile::tempdir().unwrap();
+    let core = core(scratch.path());
+    core.db.lock().unwrap().execute(
+        "INSERT INTO workspaces(id,city,title,branch,path,status,created_at) VALUES('mine','Oslo','Mine','a',?1,'idle','now')",
+        params![ws.to_string_lossy()],
+    ).unwrap();
+
+    let report = adopt(&core.db, vec![candidate(&ws)]).unwrap();
+
+    assert_eq!((report.already_in_bridge, report.script_candidates), (1, 0));
 }

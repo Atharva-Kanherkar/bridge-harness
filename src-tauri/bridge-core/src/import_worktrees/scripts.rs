@@ -88,8 +88,9 @@ const VARIABLE_MAP: &[(&str, &str, &str)] = &[
     ("ORCA_WORKSPACE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
     ("ORCA_WORKTREE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
     ("ORCA_WORKSPACE_NAME", "BRIDGE_WORKSPACE_NAME", "Bridge workspace name"),
-    ("T3_ROOT_PATH", "BRIDGE_PROJECT_ROOT", "Bridge project root"),
-    ("T3_WORKTREE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
+    // T3 Code sets these two and no others (`projectScriptRuntimeEnv`).
+    ("T3CODE_PROJECT_ROOT", "BRIDGE_PROJECT_ROOT", "Bridge project root"),
+    ("T3CODE_WORKTREE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
 ];
 
 /// Variables with no Bridge equivalent today. Kept verbatim and called out clearly.
