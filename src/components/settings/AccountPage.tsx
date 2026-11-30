@@ -105,6 +105,6 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
 
       {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
     </SettingsGroup>
-    {state === "signed_in" && <AccountSync api={api} />}
+    {state === "signed_in" && <AccountSync key={user?.id} api={api} />}
   </SettingsPage>;
 }

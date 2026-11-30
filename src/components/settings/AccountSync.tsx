@@ -40,6 +40,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [devices, setDevices] = useState<SyncDevices>();
   const [devicesFailure, setDevicesFailure] = useState<string>();
   const [failure, setFailure] = useState<string>();
+  const [readFailure, setReadFailure] = useState<string>();
   const [pending, setPending] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [confirming, setConfirming] = useState(false);
@@ -48,20 +49,28 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [deleteFailure, setDeleteFailure] = useState<string>();
   const alive = useRef(true);
 
-  // The latest read wins, and a write's answer outranks any read begun before it.
-  const ticket = useRef(0);
-  const read = useCallback(() => {
-    const mine = ++ticket.current;
-    const current = () => alive.current && mine === ticket.current;
+  // Status and devices each have a ticket, taken when an operation starts:
+  // an answer is kept only if nothing newer of the same kind started since.
+  // A status answer never supersedes a devices read, nor the reverse.
+  const statusTicket = useRef(0);
+  const devicesTicket = useRef(0);
+  const readStatus = useCallback(() => {
+    const mine = ++statusTicket.current;
+    const current = () => alive.current && mine === statusTicket.current;
     api.syncStatus().then(
-      next => { if (current()) { setStatus(next); setFailure(undefined); } },
-      error => { if (current()) setFailure(friendlyError(error, "Couldn't read your sync status.")); },
+      next => { if (current()) { setStatus(next); setReadFailure(undefined); } },
+      error => { if (current()) setReadFailure(friendlyError(error, "Couldn't read your sync status.")); },
     );
+  }, [api]);
+  const readDevices = useCallback(() => {
+    const mine = ++devicesTicket.current;
+    const current = () => alive.current && mine === devicesTicket.current;
     api.listSyncDevices().then(
       next => { if (current()) { setDevices(next); setDevicesFailure(undefined); } },
       error => { if (current()) setDevicesFailure(friendlyError(error, "Couldn't read your devices.")); },
     );
   }, [api]);
+  const read = useCallback(() => { readStatus(); readDevices(); }, [readStatus, readDevices]);
 
   useEffect(() => {
     alive.current = true;
@@ -76,47 +85,46 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   }, [api, read]);
 
   async function toggle(collection: string, enabled: boolean) {
+    const mine = ++statusTicket.current;
     setPending(collection);
     setFailure(undefined);
     try {
       const next = await api.setSyncCollection(collection, enabled);
-      ticket.current++;
-      if (alive.current) setStatus(next);
+      if (alive.current && mine === statusTicket.current) setStatus(next);
     } catch (error) {
-      if (alive.current) setFailure(friendlyError(error, "Couldn't change sync."));
+      if (alive.current) { setFailure(friendlyError(error, "Couldn't change sync.")); readStatus(); }
     } finally {
       if (alive.current) setPending(undefined);
     }
   }
 
   async function remove(deviceId: string) {
+    const mine = ++devicesTicket.current;
     setPending(deviceId);
     setDevicesFailure(undefined);
     try {
       const next = await api.revokeSyncDevice(deviceId);
-      ticket.current++;
-      if (alive.current) setDevices(next);
+      if (alive.current && mine === devicesTicket.current) setDevices(next);
     } catch (error) {
-      if (alive.current) setDevicesFailure(friendlyError(error, "Couldn't remove that device."));
+      if (alive.current) { setDevicesFailure(friendlyError(error, "Couldn't remove that device.")); readDevices(); }
     } finally {
       if (alive.current) setPending(undefined);
     }
   }
 
   async function deleteData() {
+    const mine = ++statusTicket.current;
     setDeleting(true);
     setDeleteFailure(undefined);
     try {
       const next = await api.deleteCloudData();
-      ticket.current++;
       if (!alive.current) return;
-      setStatus(next);
-      setFailure(undefined);
+      if (mine === statusTicket.current) { setStatus(next); setFailure(undefined); }
       setNotice("Your cloud data was deleted. This Mac was not changed.");
       setConfirming(false);
       setTyped("");
     } catch (error) {
-      if (alive.current) setDeleteFailure(friendlyError(error, "Couldn't delete your cloud data."));
+      if (alive.current) { setDeleteFailure(friendlyError(error, "Couldn't delete your cloud data.")); readStatus(); }
     } finally {
       if (alive.current) setDeleting(false);
     }
@@ -128,14 +136,14 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     setDeleteFailure(undefined);
   }
 
-  if (!status && !failure) {
+  if (!status && !readFailure) {
     return <SettingsGroup anchor="account-sync" label="Sync">
       <SkeletonRows label="Loading your sync settings" rows={2} trailing framed={false} />
     </SettingsGroup>;
   }
   if (!status?.available) return null;
 
-  const problem = failure ?? status.lastError ?? undefined;
+  const problem = failure ?? readFailure ?? status.lastError ?? undefined;
   const confirmed = typed.trim() === CONFIRM_WORD;
 
   return <>
@@ -177,8 +185,8 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
 
     <SettingsGroup anchor="account-delete-cloud-data" label="Delete my cloud data">
       <SettingsRow
-        label="Delete my cloud data"
-        description="Erases what Bridge Cloud holds about you and turns every collection off. Nothing on this Mac changes."
+        label="Cloud data"
+        description="Erases what Bridge Cloud holds and turns sync off. This Mac is unchanged."
         control={<Button size="xs" variant="destructive-outline" onClick={() => { setNotice(undefined); setConfirming(true); }}>Delete cloud data</Button>}
       />
     </SettingsGroup>
@@ -187,7 +195,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       <DialogContent aria-label="Delete my cloud data" className="max-w-md" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>Delete your cloud data?</DialogTitle>
-          <DialogDescription>Bridge Cloud erases your synced settings and taste rules, and every collection turns off. This Mac keeps everything it has. You can turn sync on again later.</DialogDescription>
+          <DialogDescription>Bridge Cloud erases your synced settings and taste rules, and every collection turns off. This Mac keeps everything it has. Turn sync off on your other Macs first, or they will upload their copies again.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2 px-6 pb-2">
           <Label htmlFor="delete-cloud-data-word">Type {CONFIRM_WORD} to confirm</Label>

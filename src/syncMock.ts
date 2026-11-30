@@ -4,6 +4,9 @@
 import { mockAccountStatus } from "./accountMock";
 import type { SyncDevice, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 
+const signedOut = () => mockAccountStatus().state !== "signed_in";
+const UNAVAILABLE = "Sign in to Bridge to sync.";
+
 const COLLECTIONS = ["settings", "taste_rule"];
 
 function freshDevices(): SyncDevice[] {
@@ -25,7 +28,7 @@ function changed() {
 
 export function mockSyncStatus(): SyncStatus {
   if (mockAccountStatus().state !== "signed_in") {
-    return { available: false, collections: [], syncing: false, reason: "Sign in to Bridge to sync." };
+    return { available: false, collections: [], syncing: false, reason: UNAVAILABLE };
   }
   return {
     available: true,
@@ -40,16 +43,19 @@ export function mockSyncStatus(): SyncStatus {
 }
 
 export function mockSetSyncCollection(collection: string, on: boolean): SyncStatus {
+  if (signedOut()) throw UNAVAILABLE;
   if (on) enabled.add(collection); else enabled.delete(collection);
   changed();
   return mockSyncStatus();
 }
 
 export function mockListSyncDevices(): SyncDevices {
+  if (signedOut()) throw UNAVAILABLE;
   return { devices: devices.map(device => ({ ...device })) };
 }
 
 export function mockRevokeSyncDevice(deviceId: string): SyncDevices {
+  if (signedOut()) throw UNAVAILABLE;
   if (devices.some(device => device.id === deviceId && device.current)) {
     throw "This Mac cannot be removed from itself. Sign out instead.";
   }
@@ -59,8 +65,8 @@ export function mockRevokeSyncDevice(deviceId: string): SyncDevices {
 }
 
 export function mockDeleteCloudData(): SyncStatus {
+  if (signedOut()) throw UNAVAILABLE;
   enabled = new Set();
-  devices = freshDevices().filter(device => device.current);
   changed();
   return mockSyncStatus();
 }

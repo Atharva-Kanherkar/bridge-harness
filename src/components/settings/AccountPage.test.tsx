@@ -307,6 +307,57 @@ it("drops a late answer to an older read", async () => {
   expect(checked("Sync settings")).toBe("true");
 });
 
+const deferred = <T,>() => {
+  let resolve = (_: T) => {};
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+};
+
+it("drops a late toggle reply that a newer status read has outrun", async () => {
+  const { api, hintSync, setSync } = await mount(SIGNED_IN);
+  const reply = deferred<SyncStatus>();
+  api.setSyncCollection.mockImplementationOnce(() => reply.promise);
+  await act(async () => switchFor("Sync settings")?.click());
+  setSync(allOn());
+  await hintSync();
+  expect(checked("Sync taste rules")).toBe("true");
+  await act(async () => reply.resolve({ ...SYNC_OFF, collections: [{ collection: "settings", enabled: true, pending: 0 }, { collection: "taste_rule", enabled: false, pending: 0 }] }));
+  expect(checked("Sync taste rules")).toBe("true");
+});
+
+it("keeps an in-flight devices read when a toggle reply lands", async () => {
+  const { api, hintSync } = await mount(SIGNED_IN);
+  const read = deferred<SyncDevices>();
+  api.listSyncDevices.mockImplementationOnce(() => read.promise);
+  await hintSync();
+  await act(async () => switchFor("Sync settings")?.click());
+  await act(async () => read.resolve({ devices: DEVICES.devices.slice(0, 1) }));
+  expect(container.textContent).not.toContain("Mac Studio");
+});
+
+it("keeps an in-flight status read when a revoke reply lands", async () => {
+  const { api, hintSync, setSync } = await mount(SIGNED_IN);
+  const read = deferred<SyncStatus>();
+  api.syncStatus.mockImplementationOnce(() => read.promise);
+  setSync(allOn());
+  await hintSync();
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Remove Mac Studio']")?.click());
+  await act(async () => read.resolve(allOn()));
+  expect(checked("Sync settings")).toBe("true");
+});
+
+it("closes the delete dialog and refetches when another person signs in", async () => {
+  const { api, move } = await mount(SIGNED_IN);
+  await act(async () => button("Delete cloud data")?.click());
+  await typeWord("delete");
+  expect(button("Delete permanently")).toBeTruthy();
+  const reads = api.listSyncDevices.mock.calls.length;
+  await move({ state: "signed_in", user: { id: "user_2", email: "grace@example.com", name: "Grace Hopper" }, available: true });
+  expect(button("Delete permanently")).toBeUndefined();
+  expect(api.listSyncDevices.mock.calls.length).toBeGreaterThan(reads);
+  expect(api.deleteCloudData).not.toHaveBeenCalled();
+});
+
 it("is found by settings search for sync, devices and delete cloud data", () => {
   const rows = [...PAGE_ROWS, ...SETTINGS_ROWS, ...SYNC_ROWS];
   for (const query of ["sync", "devices", "delete cloud data"]) {
