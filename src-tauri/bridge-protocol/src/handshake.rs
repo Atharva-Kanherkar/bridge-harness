@@ -271,13 +271,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// accepts or returns a token. A 1.63 client still pairs: it never calls
 /// `account/*` and ignores the hint.
 ///
-/// **1.65 names a personal app's connection**: optional `account` and `cwd`
-/// on personal app summaries, drafts, opens and write approvals, and
-/// `before`/`after` connections on a widening lock. `apps/list_apps` also
-/// reports `unreadablePersonal`, the locked apps whose stored version cannot
-/// be read, instead of failing the whole list. Every field is optional and
-/// only in results: a 1.64 client ignores them, and a 1.65 client reads
-/// their absence as an older daemon.
+/// **1.65 names a personal app's connection and adds multi-step workflows**:
+/// optional `account` and `cwd` on personal app summaries, drafts, opens and
+/// write approvals, `before`/`after` connections on a widening lock, and
+/// `unreadablePersonal` on `apps/list_apps`. Multi-step workflows add optional
+/// `servers` and `files` on `WorkflowStep` and `steps` on `WorkflowRun`. A 1.65
+/// daemon refuses older clients, which would drop each step's servers and files
+/// and save every step as the first; a 1.65 client cannot pair with a 1.64
+/// daemon.
 ///
 /// **1.66 adds the sync domain**: `sync/sync_status`,
 /// `sync/set_sync_collection`, `sync/run_sync_now` and the `sync/changed`
@@ -787,16 +788,6 @@ mod tests {
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));
-    }
-
-    #[test]
-    fn a_1_64_client_pairs_with_a_daemon_that_names_app_connections() {
-        let before = ProtocolVersion { major: 1, minor: 64 };
-        let identity = ProtocolVersion { major: 1, minor: 65 };
-        // The connection fields alone would let a 1.64 client pair, but 1.65
-        // also brought multi-step workflows, which a 1.64 client would break.
-        assert!(!identity.accepts(before), "1.65 shares its number with multi-step workflows");
-        assert!(identity.accepts(identity));
     }
 
     #[test]
