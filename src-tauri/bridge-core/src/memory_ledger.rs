@@ -1871,6 +1871,186 @@ pub fn format_forgotten(record: &MemoryRecord) -> String {
     )
 }
 
+/// A taste rule as Bridge Cloud carries it between a person's Macs: what the
+/// person decided about it, never its evidence, rationale, chat or score.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SyncedTasteRule {
+    pub scope_key: String,
+    pub kind: String,
+    pub body: String,
+    pub status: String,
+    pub path_globs: Option<Vec<String>>,
+    pub provenance: String,
+    pub pinned: bool,
+    pub paused_reason: Option<String>,
+    pub last_confirmed_at: Option<String>,
+    pub supersedes: Option<String>,
+    pub superseded_by: Option<String>,
+    pub valid_from: String,
+    pub valid_to: Option<String>,
+    pub created_at: String,
+    pub evidence_count: u32,
+}
+
+/// A row as sync reads it: its layer, and the rule. `None` when no row has
+/// the id.
+pub(crate) fn synced_taste_rule(db: &Connection, record_id: &str) -> Result<Option<(String, SyncedTasteRule)>, BridgeError> {
+    db.query_row(
+        "SELECT layer, scope_key, kind, body, status, path_globs, provenance, pinned, paused_reason,
+                last_confirmed_at, supersedes, superseded_by, valid_from, valid_to, created_at,
+                max((SELECT COUNT(*) FROM memory_evidence WHERE memory_evidence.record_id = memory_records.id), synced_evidence_count)
+         FROM memory_records WHERE id=?1",
+        params![record_id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                SyncedTasteRule {
+                    scope_key: row.get(1)?,
+                    kind: row.get(2)?,
+                    body: row.get(3)?,
+                    status: row.get(4)?,
+                    path_globs: row.get::<_, Option<String>>(5)?.and_then(|raw| serde_json::from_str(&raw).ok()),
+                    provenance: row.get(6)?,
+                    pinned: row.get(7)?,
+                    paused_reason: row.get(8)?,
+                    last_confirmed_at: row.get(9)?,
+                    supersedes: row.get(10)?,
+                    superseded_by: row.get(11)?,
+                    valid_from: row.get(12)?,
+                    valid_to: row.get(13)?,
+                    created_at: row.get(14)?,
+                    evidence_count: row.get::<_, i64>(15)?.clamp(0, i64::from(u32::MAX)) as u32,
+                },
+            ))
+        },
+    )
+    .optional()
+    .map_err(BridgeError::from)
+}
+
+/// Every taste rule's id, for a first sync.
+pub(crate) fn taste_rule_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare("SELECT id FROM memory_records WHERE layer='taste' ORDER BY created_at, id")?;
+    let ids = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+/// Write a rule another Mac synced, under its own id: what the person
+/// decided about it. Its trust (last confirmation, evidence count) arrives
+/// separately, through [`merge_synced_taste_trust`], and is left as it is
+/// here. `false`, and nothing written, when a memory holds the id: sync never
+/// turns a memory into a rule.
+pub(crate) fn apply_synced_taste_rule(db: &Connection, record_id: &str, rule: &SyncedTasteRule, at: &str) -> Result<bool, BridgeError> {
+    let layer: Option<String> =
+        db.query_row("SELECT layer FROM memory_records WHERE id=?1", params![record_id], |row| row.get(0)).optional()?;
+    if layer.is_some_and(|layer| layer != TASTE_LAYER) {
+        return Ok(false);
+    }
+    let globs = rule.path_globs.as_ref().map(|globs| serde_json::to_string(globs).unwrap_or_else(|_| "[]".into()));
+    db.execute(
+        "INSERT INTO memory_records(
+            id, scope_key, kind, body, provenance, status, valid_from, valid_to, created_at, updated_at,
+            layer, path_globs, pinned, paused_reason, supersedes, superseded_by
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'taste',?11,?12,?13,?14,?15)
+         ON CONFLICT(id) DO UPDATE SET
+            scope_key=excluded.scope_key, kind=excluded.kind, body=excluded.body,
+            provenance=excluded.provenance, status=excluded.status, valid_from=excluded.valid_from,
+            valid_to=excluded.valid_to, created_at=excluded.created_at, updated_at=excluded.updated_at,
+            path_globs=excluded.path_globs, pinned=excluded.pinned, paused_reason=excluded.paused_reason,
+            supersedes=excluded.supersedes, superseded_by=excluded.superseded_by",
+        params![
+            record_id,
+            rule.scope_key,
+            rule.kind,
+            rule.body,
+            rule.provenance,
+            rule.status,
+            rule.valid_from,
+            rule.valid_to,
+            rule.created_at,
+            at,
+            globs,
+            rule.pinned,
+            rule.paused_reason,
+            rule.supersedes,
+            rule.superseded_by,
+        ],
+    )?;
+    Ok(true)
+}
+
+/// Merge what another Mac knows about a rule's trust: the later last
+/// confirmation and the larger evidence count win, so every Mac ends with
+/// the same and none moves back. The rule's scope, or `None` when this Mac
+/// has no such taste rule.
+pub(crate) fn merge_synced_taste_trust(
+    db: &Connection,
+    record_id: &str,
+    last_confirmed_at: Option<&str>,
+    evidence_count: u32,
+) -> Result<Option<String>, BridgeError> {
+    let row: Option<(String, Option<String>, i64)> = db
+        .query_row(
+            "SELECT scope_key, last_confirmed_at, synced_evidence_count FROM memory_records WHERE id=?1 AND layer='taste'",
+            params![record_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((scope_key, local_confirmed, synced_count)) = row else { return Ok(None) };
+    let instant = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
+    let confirmed = match (local_confirmed, last_confirmed_at) {
+        (Some(local), Some(pulled)) if instant(pulled) > instant(&local) => Some(pulled.to_owned()),
+        (Some(local), _) => Some(local),
+        (None, pulled) => pulled.map(str::to_owned),
+    };
+    db.execute(
+        "UPDATE memory_records SET last_confirmed_at=?2, synced_evidence_count=?3 WHERE id=?1",
+        params![record_id, confirmed, synced_count.max(i64::from(evidence_count))],
+    )?;
+    Ok(Some(scope_key))
+}
+
+/// Another Mac forgot a rule: forget it here too, as `forget` does, whatever
+/// state it was in. The row stays, so history still reads. `false` when
+/// there is no taste rule with the id.
+pub(crate) fn forget_synced_taste_rule(db: &Connection, record_id: &str, at: &str) -> Result<bool, BridgeError> {
+    let changed = db.execute(
+        "UPDATE memory_records SET status=?1, valid_to=COALESCE(valid_to, ?2), updated_at=?2
+         WHERE id=?3 AND layer='taste' AND status<>?1",
+        params![STATUS_DELETED, at, record_id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Active taste rules in `scope_key` that say what `body` says (trimmed,
+/// ignoring case), other than `except`.
+pub(crate) fn same_active_taste_rules(db: &Connection, scope_key: &str, body: &str, except: &str) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT id FROM memory_records WHERE scope_key=?1 AND layer='taste' AND status='active'
+         AND lower(trim(body))=lower(trim(?2)) AND id<>?3 ORDER BY id",
+    )?;
+    let ids = statement.query_map(params![scope_key, body, except], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+/// `duplicate` stops holding at `at`, superseded by `successor`, which takes
+/// its evidence links: the same rule written on two Macs becomes one.
+pub(crate) fn fold_into(db: &Connection, duplicate: &str, successor: &str, at: &str) -> Result<bool, BridgeError> {
+    let changed = db.execute(
+        "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?3
+         WHERE id=?4 AND status=?5",
+        params![STATUS_SUPERSEDED, successor, at, duplicate, STATUS_ACTIVE],
+    )?;
+    if changed > 0 {
+        db.execute(
+            "INSERT OR IGNORE INTO memory_evidence(record_id, signal_id, weight, added_at)
+             SELECT ?1, signal_id, weight, added_at FROM memory_evidence WHERE record_id=?2",
+            params![successor, duplicate],
+        )?;
+    }
+    Ok(changed > 0)
+}
+
 fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }

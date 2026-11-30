@@ -220,6 +220,26 @@ pub fn save(
     Ok(result)
 }
 
+/// The application-wide defaults, as stored.
+pub(crate) fn application_defaults(db: &Connection) -> Result<ChatDefaults, BridgeError> {
+    Ok(record(db, "application")?.defaults)
+}
+
+/// Replace the application-wide defaults with `defaults` as a whole, for a
+/// value synced from another Mac. Bumps the revision only on a change, so an
+/// open settings window's next save sees "changed in another window".
+/// `true` when something changed.
+pub(crate) fn replace_application_defaults(db: &Connection, defaults: ChatDefaults) -> Result<bool, BridgeError> {
+    validate_shape(&defaults)?;
+    let current = record(db, "application")?;
+    if current.defaults == defaults {
+        return Ok(false);
+    }
+    let revision = current.revision.checked_add(1).ok_or_else(|| invalid("Defaults revision exhausted"))?;
+    write(db, DEFAULTS_KIND, "application", &ChatDefaultsRecord { revision, defaults })?;
+    Ok(true)
+}
+
 /// Names of the projects whose own defaults set `field` (a wire name such as
 /// `model`), so a change to the application default does not reach them.
 pub fn projects_overriding(db: &Connection, field: &str) -> Result<Vec<String>, BridgeError> {

@@ -152,10 +152,21 @@ impl Auth for AccountAuth {
     }
 }
 
-/// Start the worker, once per core. Returns at once.
+/// Register the collections this build syncs and start the worker, once per
+/// core. Returns at once.
 pub fn start_cloud_sync(core: Arc<BridgeCore>) {
+    for collection in builtin_collections() {
+        if let Err(error) = register_collection(&core, collection) {
+            eprintln!("bridge cloud sync: {error}");
+        }
+    }
     let auth = Arc::new(AccountAuth(core.clone()));
     start_with(core, Arc::new(Config::resolve), auth);
+}
+
+/// Every collection this build of Bridge syncs.
+pub(crate) fn builtin_collections() -> Vec<Arc<dyn Collection>> {
+    vec![Arc::new(super::settings::Settings::default()), Arc::new(super::taste_rules::TasteRules::default())]
 }
 
 pub(crate) type ConfigSource = Arc<dyn Fn() -> Option<Config> + Send + Sync>;

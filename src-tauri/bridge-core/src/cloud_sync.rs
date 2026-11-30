@@ -14,8 +14,10 @@ mod client;
 pub mod collection;
 mod config;
 pub(crate) mod engine;
+pub(crate) mod settings;
 mod status;
 pub(crate) mod store;
+pub(crate) mod taste_rules;
 mod worker;
 
 pub use collection::{Applied, Collection, LocalChange, LocalChanges, PulledRecord};

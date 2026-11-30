@@ -46,6 +46,26 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
     Ok((record, true))
 }
 
+/// Replace the values with `values` as a whole, for a value synced from
+/// another Mac (which may unset a key, as `save` cannot). Bumps the revision
+/// only on a change. `true` when something changed.
+pub(crate) fn replace_values(db: &Connection, values: AppPreferenceValues) -> Result<bool, BridgeError> {
+    let current = read(db)?;
+    if values == current.values {
+        return Ok(false);
+    }
+    let record = AppPreferences {
+        revision: current.revision.checked_add(1).ok_or_else(|| BridgeError::Invalid("App preferences revision exhausted".into()))?,
+        values,
+    };
+    let payload = serde_json::to_string(&record).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    db.execute(
+        "INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES(?1,?2,?3,datetime('now'),datetime('now')) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
+        params![KIND, ID, payload],
+    )?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

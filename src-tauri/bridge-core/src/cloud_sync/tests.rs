@@ -158,6 +158,7 @@ fn the_fingerprint_tells_a_tombstone_from_any_payload_and_one_scope_from_another
 
 // ---------------------------------------------------------------- engine, against a fake cloud
 
+mod collections;
 mod fake;
 
 use crate::runtime::BridgeCore;
