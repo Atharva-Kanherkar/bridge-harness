@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { edges, products, tables } from "../app/content/compare.ts";
+import { comparedOn, edges, products, tables } from "../app/content/compare.ts";
 
 test("every row carries one cell per product", () => {
   for (const table of tables) {
@@ -31,6 +31,19 @@ test("copy keeps to the house style: no em dashes", () => {
     ...edges.flatMap((edge) => [edge.title, edge.body]),
   ].join(" ");
   assert.ok(!text.includes("—"), "found an em dash");
+});
+
+test("no cell claims an absence about another product, which a product page cannot prove", () => {
+  const absence = /^(Not offered|Not applicable|Not published|No)$/;
+  for (const table of tables) {
+    for (const row of table.rows) {
+      for (const cell of row.cells.slice(1)) assert.ok(!absence.test(cell), `${table.id}: ${row.label}: ${cell}`);
+    }
+  }
+});
+
+test("the checked-on date names a month and a year", () => {
+  assert.match(comparedOn, /^[A-Z][a-z]+ \d{4}$/);
 });
 
 test("row labels are unique inside a table", () => {

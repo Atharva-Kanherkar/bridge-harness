@@ -34,7 +34,7 @@ const staticPages: PublicPage[] = [
     path: comparePath,
     title: "Compare",
     description:
-      "Bridge next to Conductor, Orca, Superset, and T3 Code. MIT licensed, with a policy engine, cross-family verification, and history you own.",
+      "Bridge next to Conductor, Orca, Paradev, and T3 Code. MIT licensed, with a policy engine, cross-family verification, and history you own.",
   },
   {
     path: docsPath,

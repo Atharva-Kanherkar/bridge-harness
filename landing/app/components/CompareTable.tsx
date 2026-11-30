@@ -6,7 +6,7 @@ const BRIDGE = 0;
 
 /** A cell that reads as an absence, so it can be dimmed rather than shouted. */
 function isAbsence(value: string) {
-  return /^(No|Not offered|Not published|Not applicable|Closed source|Limits apply)$/.test(value);
+  return /^(No|Not offered|Not published|Not applicable|Not verified|Closed source|Limits apply)$/.test(value);
 }
 
 /** A cell that reads as a plain yes, so it can carry the mark instead of the word. */
