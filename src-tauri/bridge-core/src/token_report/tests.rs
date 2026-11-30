@@ -1196,7 +1196,7 @@ fn imported_workflow_and_hidden_sessions_are_in_no_cohort() {
     let hidden = crate::chat_search::index::HIDDEN_KINDS_SQL
         .split(',')
         .map(|kind| kind.trim().trim_matches('\'').to_owned());
-    let kinds: Vec<String> = ["imported", crate::workflow_run::WORKFLOW_SESSION_KIND, crate::harness_subagents::KIND]
+    let kinds: Vec<String> = ["imported", crate::harness_subagents::KIND]
         .into_iter()
         .map(str::to_owned)
         .chain(hidden)

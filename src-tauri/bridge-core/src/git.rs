@@ -1244,23 +1244,32 @@ pub fn integrate_worker_changes(
     if is_ancestor(task_worktree, &worker_commit, "HEAD")? {
         return Ok(IntegrationResult::AlreadyIntegrated);
     }
-    let output = git_command(task_worktree)
-        .args(["merge", "--no-ff", "--no-edit", worker_commit.as_str()])
-        .output()?;
-    if !output.status.success() {
-        let _ = git_command(task_worktree).args(["merge", "--abort"]).output();
-        return Err(BridgeError::Git(format!(
-            "worker integration failed and was aborted: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+    match command_output_deadline(
+        git_command(task_worktree).args(["merge", "--no-ff", "--no-edit", worker_commit.as_str()]),
+        git_deadline_or(task_worktree, MERGE_DEADLINE),
+    ) {
+        Ok(output) if output.status.success() => Ok(IntegrationResult::Integrated),
+        other => {
+            let _ = command_output_deadline(
+                git_command(task_worktree).args(["merge", "--abort"]),
+                git_deadline_or(task_worktree, MERGE_DEADLINE),
+            );
+            match other {
+                Ok(output) => Err(BridgeError::Git(format!(
+                    "worker integration failed and was aborted: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ))),
+                Err(error) => Err(error),
+            }
+        }
     }
-    Ok(IntegrationResult::Integrated)
 }
 
 pub(crate) fn is_ancestor(worktree: &Path, ancestor: &str, descendant: &str) -> Result<bool, BridgeError> {
-    let output = git_command(worktree)
-        .args(["merge-base", "--is-ancestor", ancestor, descendant])
-        .output()?;
+    let output = command_output_deadline(
+        git_command(worktree).args(["merge-base", "--is-ancestor", ancestor, descendant]),
+        git_deadline(worktree),
+    )?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -1781,7 +1790,12 @@ fn inspect_untracked_file(worktree: &Path, relative_path: &str) -> (i64, bool) {
     let mut last = 0_u8;
     let mut offset = 0_usize;
     loop {
-        let read = match file.read(&mut buffer) {
+        let remaining = MAX_UNTRACKED_INSPECT_BYTES.saturating_sub(offset);
+        if remaining == 0 {
+            break;
+        }
+        let chunk = remaining.min(buffer.len());
+        let read = match file.read(&mut buffer[..chunk]) {
             Ok(0) => break,
             Ok(read) => read,
             Err(_) => return (0, true),
@@ -2009,12 +2023,52 @@ thread_local! {
     static GIT_PROCESSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+const DEFAULT_GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// `git merge` into the task worktree runs the repository's own hooks and may
+/// sign the merge commit, and it already runs with no database lock held. The
+/// 30-second observation bound would SIGKILL a legitimate merge mid-checkout and
+/// leave a stale `index.lock` in the person's checkout that `merge --abort`
+/// cannot clear, so the merge gets the fetch-length bound instead.
+const MERGE_DEADLINE: std::time::Duration = FETCH_DEADLINE;
+const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UNTRACKED_INSPECT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Production has no Git overrides. The test build's version of this module
+/// sits below the production code, with the other test-only items, so the
+/// source scans in `tests`, which stop at the first test-only attribute, still
+/// cover `git_command` and the deadline runners.
+#[cfg(not(test))]
+mod test_overrides {
+    use std::path::{Path, PathBuf};
+
+    pub(super) fn binary_for(_cwd: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    pub(super) fn deadline_for(_cwd: &Path) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+fn git_deadline(cwd: &Path) -> std::time::Duration {
+    git_deadline_or(cwd, DEFAULT_GIT_DEADLINE)
+}
+
+fn git_deadline_or(cwd: &Path, deadline: std::time::Duration) -> std::time::Duration {
+    test_overrides::deadline_for(cwd).unwrap_or(deadline)
+}
+
 /// Every `git` process Bridge starts goes through here, so "this code path runs
 /// no git" is a thing a test can measure instead of a thing a comment asserts.
 /// See `work::tests` for the read path that depends on it.
 pub(crate) fn git_command(cwd: &Path) -> Command {
     crate::runtime::assert_not_holding_db_for_process("git");
     GIT_PROCESSES.with(|count| count.set(count.get() + 1));
+    if let Some(binary) = test_overrides::binary_for(cwd) {
+        let mut command = Command::new(binary);
+        command.current_dir(cwd);
+        return command;
+    }
     let mut command = Command::new("git");
     command.current_dir(cwd);
     command
@@ -2048,7 +2102,11 @@ fn run_bounded_bytes<'a, I>(
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let output = command_output_prefix_deadline(git_command(cwd).args(args), std::time::Duration::from_secs(30), limit)?;
+    let output = command_output_prefix_deadline(
+        git_command(cwd).args(args),
+        git_deadline(cwd),
+        limit,
+    )?;
     let mut stdout = output.stdout;
     let truncated = stdout.len() > limit;
     if truncated {
@@ -2086,7 +2144,7 @@ fn run_bytes<'a, I>(cwd: &Path, args: I) -> Result<Vec<u8>, BridgeError>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let output = command_output_deadline(git_command(cwd).args(args), std::time::Duration::from_secs(30))?;
+    let output = command_output_deadline(git_command(cwd).args(args), git_deadline(cwd))?;
     if !output.status.success() {
         return Err(BridgeError::Git(
             String::from_utf8_lossy(&output.stderr).trim().into(),
@@ -2111,9 +2169,8 @@ where
 /// Bound wall time as well as output, including a child that keeps a pipe open.
 /// The caller never joins a blocked reader after its deadline.
 pub(crate) fn command_output_deadline(command: &mut Command, timeout: std::time::Duration) -> Result<std::process::Output, BridgeError> {
-    const LIMIT: usize = 16 * 1024 * 1024;
-    let output = command_output_prefix_deadline(command, timeout, LIMIT)?;
-    if output.stdout.len() > LIMIT {
+    let output = command_output_prefix_deadline(command, timeout, MAX_GIT_OUTPUT_BYTES)?;
+    if output.stdout.len() > MAX_GIT_OUTPUT_BYTES {
         return Err(BridgeError::Git("repository observation exceeded its output limit".into()));
     }
     Ok(output)
@@ -2156,6 +2213,155 @@ fn command_output_prefix_deadline(command: &mut Command, timeout: std::time::Dur
 }
 pub fn workspace_path(base: &Path, project: &str, city: &str) -> PathBuf {
     base.join(slug(project)).join(city)
+}
+
+#[cfg(test)]
+pub(crate) mod test_overrides {
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
+
+    struct Entry {
+        id: u64,
+        root: PathBuf,
+        binary: Option<PathBuf>,
+        deadline: Option<Duration>,
+    }
+
+    struct State {
+        next_id: u64,
+        entries: Vec<Entry>,
+    }
+
+    static OVERRIDES: LazyLock<Mutex<State>> = LazyLock::new(|| {
+        Mutex::new(State {
+            next_id: 1,
+            entries: Vec::new(),
+        })
+    });
+
+    pub(crate) struct Guard {
+        id: u64,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut state = OVERRIDES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.entries.retain(|entry| entry.id != self.id);
+        }
+    }
+
+    fn normalize(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn install(
+        root: &Path,
+        binary: Option<PathBuf>,
+        deadline: Option<Duration>,
+    ) -> Guard {
+        let mut state = OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = state.next_id;
+        state.next_id += 1;
+        state.entries.push(Entry {
+            id,
+            root: normalize(root),
+            binary,
+            deadline,
+        });
+        Guard { id }
+    }
+
+    pub(crate) fn binary_for(cwd: &Path) -> Option<PathBuf> {
+        let normalized = normalize(cwd);
+        let state = OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| normalized.starts_with(&entry.root) && entry.binary.is_some())
+            .and_then(|entry| entry.binary.clone())
+    }
+
+    pub(crate) fn deadline_for(cwd: &Path) -> Option<Duration> {
+        let normalized = normalize(cwd);
+        let state = OVERRIDES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| normalized.starts_with(&entry.root) && entry.deadline.is_some())
+            .and_then(|entry| entry.deadline)
+    }
+
+    /// RAII helper that creates the release trigger file on drop so a panicking
+    /// test never leaves a background thread blocked inside a slow-Git wrapper.
+    #[cfg(unix)]
+    pub(crate) struct GateRelease {
+        path: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl GateRelease {
+        pub(crate) fn release(&self) {
+            if std::fs::write(&self.path, b"go\n").is_err() {}
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    /// Create an executable Git wrapper script in `script_dir` that signals
+    /// `entered` and blocks until `release` exists whenever any argument equals
+    /// `match_arg`, then execs the real `git`.
+    #[cfg(unix)]
+    pub(crate) fn write_gated_git_wrapper(
+        script_dir: &Path,
+        name: &str,
+        match_arg: &str,
+    ) -> (PathBuf, PathBuf, GateRelease) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = script_dir.join(format!("slow-git-{name}.sh"));
+        let entered = script_dir.join(format!("slow-git-{name}.entered"));
+        let release = script_dir.join(format!("slow-git-{name}.release"));
+        let body = format!(
+            "#!/bin/sh\nmatched=0\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"{match_arg}\" ]; then\n    matched=1\n    break\n  fi\ndone\nif [ \"$matched\" = \"1\" ] && [ ! -f \"{release}\" ]; then\n  : > \"{entered}\"\n  while [ ! -f \"{release}\" ]; do\n    sleep 0.01\n  done\nfi\nexec git \"$@\"\n",
+            match_arg = match_arg,
+            entered = entered.display(),
+            release = release.display(),
+        );
+        std::fs::write(&script, body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        (script, entered, GateRelease { path: release })
+    }
+
+    /// Poll until `path` exists or fail after `timeout`.
+    #[cfg(unix)]
+    pub(crate) fn wait_for_marker(path: &Path, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !path.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for slow-Git marker {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3254,5 +3460,147 @@ mod tests {
             assert_eq!(inspect_untracked_file(&repo, "link.txt"), (1, false));
             assert_eq!(inspect_untracked_file(&repo, "dangling"), (1, false));
         }
+    }
+
+    #[test]
+    fn no_production_git_call_in_git_rs_bypasses_deadlines() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git.rs"),
+        )
+        .expect("git.rs is readable");
+        let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        assert!(
+            production.contains("fn command_output_prefix_deadline"),
+            "a #[cfg(test)] item above the runners cut this scan short; keep test-only code below the production code"
+        );
+        let mut offenders = Vec::new();
+        for (number, line) in production.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains(".output()") || trimmed.contains(".status()") {
+                offenders.push(format!("git.rs:{}", number + 1));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "production git calls must go through command_output_deadline: {offenders:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn is_ancestor_and_integrate_worker_changes_enforce_explicit_deadlines() {
+        use std::os::unix::fs::PermissionsExt;
+        let (fixture, repo) = repository();
+        let worker = create_child_worktree(
+            &repo,
+            &fixture.path().join("workers"),
+            "deadline-worker",
+            "bridge/deadline-worker",
+            &paths(&["src/**"]),
+            &[],
+        )
+        .unwrap();
+        commit_file(&worker.path, "src/a.txt", "a\n", "worker change");
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        let worker_head = git(&worker.path, &["rev-parse", "HEAD"]);
+
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let slow_merge_base = wrapper_dir.path().join("slow-merge-base.sh");
+        std::fs::write(
+            &slow_merge_base,
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"merge-base\" ]; then\n    sleep 10\n  fi\ndone\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&slow_merge_base).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&slow_merge_base, perms).unwrap();
+
+        let _guard = test_overrides::install(
+            fixture.path(),
+            Some(slow_merge_base),
+            Some(std::time::Duration::from_millis(120)),
+        );
+        let started = std::time::Instant::now();
+        let err = is_ancestor(&repo, &base, &worker_head).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drop(_guard);
+
+        let slow_merge = wrapper_dir.path().join("slow-merge.sh");
+        std::fs::write(
+            &slow_merge,
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--no-ff\" ]; then\n    sleep 10\n  fi\ndone\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&slow_merge).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&slow_merge, perms).unwrap();
+
+        let _guard = test_overrides::install(
+            fixture.path(),
+            Some(slow_merge),
+            Some(std::time::Duration::from_millis(120)),
+        );
+        let started = std::time::Instant::now();
+        let err = integrate_worker_changes(&repo, &worker.path, false).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn derive_repository_evidence_enforces_deadline_and_output_bound() {
+        use std::os::unix::fs::PermissionsExt;
+        let (fixture, repo) = repository();
+        let wrapper_dir = tempfile::tempdir().unwrap();
+
+        let slow_status = wrapper_dir.path().join("slow-status.sh");
+        std::fs::write(
+            &slow_status,
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"status\" ]; then\n    sleep 10\n  fi\ndone\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&slow_status).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&slow_status, perms).unwrap();
+
+        let _guard = test_overrides::install(
+            fixture.path(),
+            Some(slow_status),
+            Some(std::time::Duration::from_millis(120)),
+        );
+        let started = std::time::Instant::now();
+        let err = derive_repository_evidence(&repo, None).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drop(_guard);
+
+        let huge_status = wrapper_dir.path().join("huge-status.sh");
+        std::fs::write(
+            &huge_status,
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"status\" ]; then\n    dd if=/dev/zero bs=1048576 count=17 2>/dev/null\n    exit 0\n  fi\ndone\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&huge_status).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&huge_status, perms).unwrap();
+
+        let _guard = test_overrides::install(fixture.path(), Some(huge_status), None);
+        let err = derive_repository_evidence(&repo, None).unwrap_err();
+        assert!(err.to_string().contains("output limit"), "{err}");
+    }
+
+    #[test]
+    fn inspect_untracked_file_caps_reads_at_max_untracked_inspect_bytes() {
+        let (_fixture, repo) = repository();
+        let oversized = vec![b'\n'; MAX_UNTRACKED_INSPECT_BYTES + 4096];
+        std::fs::write(repo.join("huge.txt"), oversized).unwrap();
+        assert_eq!(
+            inspect_untracked_file(&repo, "huge.txt"),
+            (MAX_UNTRACKED_INSPECT_BYTES as i64, false)
+        );
     }
 }

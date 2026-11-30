@@ -169,6 +169,40 @@ describe("WorkflowRunView", () => {
     expect(onContinue).toHaveBeenCalledWith({ sessionId: "chat-2" });
   });
 
+  it("opens each step of a multi-step workflow run by its session id without reading app state", async () => {
+    const multiStepWorkflow = {
+      ...workflow,
+      definition: {
+        ...workflow.definition,
+        steps: [
+          { harness: "claude", model: "haiku", instructions: "Gather PRs" },
+          { harness: "codex", model: "gpt-5", instructions: "Draft notes" },
+        ],
+      },
+    } as Workflow;
+    const multiStepRun: WorkflowRun = {
+      ...run,
+      sessionId: "step-session-1",
+      steps: [
+        { index: 0, harness: "claude", model: "haiku", status: "succeeded", sessionId: "step-session-1", summary: "Found 4 PRs.", failureCode: null, startedAt: "2026-10-29T00:00:01Z", finishedAt: "2026-10-29T00:00:20Z" },
+        { index: 1, harness: "codex", model: "gpt-5", status: "succeeded", sessionId: "step-session-2", summary: "Drafted notes.", failureCode: null, startedAt: "2026-10-29T00:00:21Z", finishedAt: "2026-10-29T00:01:01Z" },
+      ],
+    };
+    const stateSpy = vi.spyOn(bridgeApi, "state");
+    const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (sessionId, after = 0) => after > 0 ? [] : [
+      { sequence: 1, kind: asWireKind("assistant.message"), itemId: null, data: {}, status: null, role: "assistant", text: `Output from ${sessionId}`, title: null, providerMeta: {} } as unknown as AgentEvent,
+    ]);
+    await act(async () => root.render(<WorkflowRunView workflow={multiStepWorkflow} run={multiStepRun} onBack={() => {}} onContinue={() => {}} />));
+    await settle();
+    expect(stateSpy).not.toHaveBeenCalled();
+    expect(replay).toHaveBeenCalledWith("step-session-1", 0, 1000);
+    expect(container.textContent).toContain("Output from step-session-1");
+    await act(async () => button("Step 2")!.click());
+    await settle();
+    expect(replay).toHaveBeenCalledWith("step-session-2", 0, 1000);
+    expect(container.textContent).toContain("Output from step-session-2");
+  });
+
   it("shows what the agent said as formatted text, without rich fences", async () => {
     const said = "- **Riskiest file:** `src/upload.rs`\n\n```html\n<b>from a PR body</b>\n```";
     vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (_session, after = 0) => after > 0 ? [] : [

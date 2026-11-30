@@ -1250,11 +1250,17 @@ impl AdapterRegistry {
             .is_some_and(|adapter| adapter.supports_native_compaction())
     }
 
+    /// Every provider frame passes through here, so this is where each
+    /// `error` event gets its failure class (`data.failure`), once, for every
+    /// adapter alike.
     pub fn normalize(&self, id: &str, value: &Value) -> Vec<agent::NormalizedEvent> {
-        self.adapters
+        let mut events = self
+            .adapters
             .get(id)
             .map(|adapter| adapter.normalize(value))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        crate::provider_failure::stamp(id, &mut events);
+        events
     }
 
     pub fn forget_session(&self, id: &str, provider_session_id: &str) {
@@ -3590,5 +3596,34 @@ mod turn_context_tests {
             folded_message(None, context, "ship it"),
             "<bridge-session-context>frame</bridge-session-context>\n\ncontract\n\nship it"
         );
+    }
+    /// The registry is the one place every provider frame passes, so it is
+    /// where an `error` event gets its failure class. The class must survive
+    /// the wire as the generated type, not as a hand-built object.
+    #[test]
+    fn registry_normalize_stamps_failures_on_error_events() {
+        use bridge_protocol::messages::{ProviderFailure, ProviderFailureCategory};
+        let registry = AdapterRegistry::built_in().unwrap();
+        let cyber = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber";
+        let codex = registry.normalize("codex", &serde_json::json!({
+            "method": "error",
+            "params": {"error": {"message": cyber, "codexErrorInfo": "cyberPolicy", "additionalDetails": null, "misalignment": null},
+                       "willRetry": false, "threadId": "thread-1", "turnId": "turn-1"}
+        }));
+        let error = codex.iter().find(|event| event.kind == "error").expect("codex error event");
+        let failure: ProviderFailure = serde_json::from_value(error.data["failure"].clone()).unwrap();
+        assert_eq!(failure.category, ProviderFailureCategory::SafetyBlock);
+        assert_eq!(failure.reason.as_deref(), Some("cyber"));
+        assert_eq!(failure.learn_more_url.as_deref(), Some("https://chatgpt.com/cyber"));
+
+        let opencode = registry.normalize("opencode", &serde_json::json!({
+            "type": "session.error",
+            "properties": {"error": {"name": "ContextOverflowError", "data": {"message": "The conversation is too long for this model."}}}
+        }));
+        let error = opencode.iter().find(|event| event.kind == "error").expect("opencode error event");
+        let failure: ProviderFailure = serde_json::from_value(error.data["failure"].clone()).unwrap();
+        assert_eq!(failure.category, ProviderFailureCategory::ContextFull);
+        // Nothing but errors is touched.
+        assert!(opencode.iter().filter(|event| event.kind != "error").all(|event| event.data.get("failure").is_none()));
     }
 }

@@ -157,6 +157,8 @@ jobs:
           # Public OAuth client id for Bridge sign-in, compiled into the app.
           # A repository variable, not a secret: no WorkOS key belongs here.
           BRIDGE_WORKOS_CLIENT_ID: ${{ vars.BRIDGE_WORKOS_CLIENT_ID }}
+          # Nightly builds are for checking changes, so they sync with staging.
+          BRIDGE_CLOUD_URL: https://bridge-cloud-staging.agentclash.dev
         run: sh scripts/release-dmg.sh
 
       - name: Retain verified DMG and updater artifacts

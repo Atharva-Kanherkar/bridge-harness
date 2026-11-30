@@ -148,6 +148,10 @@ notifications![
     // `account/account_status`, and a hint that carried it would be one more
     // place a token could one day be put by mistake.
     (AccountChanged, "account/changed", Transient),
+    // Refetch hint: something `sync/sync_status` reports moved (a pass ran,
+    // a collection was switched, an error came or went). Empty payload: the
+    // status is the truth.
+    (SyncChanged, "sync/changed", Transient),
     // Refetch hint: one workflow was saved, approved, enabled, disabled or
     // deleted. Payload `{"workflowId": "<id>"}`.
     (WorkflowsChanged, "workflows/changed", Transient),
@@ -223,6 +227,7 @@ mod tests {
             NotificationName::AttentionChanged,
             NotificationName::AppsChanged,
             NotificationName::AccountChanged,
+            NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,
             NotificationName::ReviewActivity,
         ] {

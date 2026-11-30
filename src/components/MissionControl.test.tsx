@@ -793,4 +793,40 @@ describe("each tile's pull requests and background work", () => {
     expect(textarea.value).toContain("#12");
     expect(bridgeApi.submitInput).not.toHaveBeenCalled();
   });
+
+  it("opens an active workflow run through onOpenWorkflowRun even when workflow sessions are absent from app state", async () => {
+    const onOpenWorkflowRun = vi.fn();
+    const onFocusSession = vi.fn();
+    await render({
+      sessions: [session("a", "working")],
+      workflowRuns: [{
+        id: "run-9",
+        workflowId: "wf-9",
+        revisionId: "rev-1",
+        triggerKind: "manual",
+        missedSlots: 0,
+        dryRun: false,
+        status: "running",
+        failureCode: null,
+        summary: "Triaging inbox",
+        sessionId: "wf-session-9",
+        quotaUnknown: false,
+        costMicrousd: null,
+        tokens: 0,
+        unread: false,
+        scheduledFor: null,
+        startedAt: "2026-11-29T00:00:00Z",
+        finishedAt: null,
+        createdAt: "2026-11-29T00:00:00Z",
+      }],
+      onOpenWorkflowRun,
+      onFocusSession,
+    });
+    expect(tiles()).toEqual(["a"]);
+    const runButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Triaging inbox") || b.textContent?.includes("Workflow"));
+    expect(runButton).toBeTruthy();
+    await act(async () => { runButton!.click(); });
+    expect(onOpenWorkflowRun).toHaveBeenCalledWith(expect.objectContaining({ id: "run-9", workflowId: "wf-9" }));
+    expect(onFocusSession).not.toHaveBeenCalled();
+  });
 });

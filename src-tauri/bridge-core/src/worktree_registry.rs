@@ -629,8 +629,8 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
     }
 }
 
-/// Classify one recorded checkout: reads DB facts under `db`, releases the
-/// lock, then inspects Git state outside it.
+/// Classify one recorded checkout: the facts are read under the database lock
+/// and Git runs after it is released, as the sweep's phased pair does.
 pub fn classify(db: &crate::runtime::DbLock, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
     let facts = {
         let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1548,13 +1548,13 @@ fn remove_recorded_worktree(
     if path.is_dir() {
         return Ok(false);
     }
-    // An unsettled binding that outlives its checkout is worse than a stale
-    // directory: `pending_for_parent` keeps offering the user an adopt-or-discard
-    // decision about a path that no longer exists, and the worker-side collector
-    // skips it precisely because the path is missing. Only an *empty* checkout
-    // ever reaches this line, so `empty` is the truthful terminal state.
     let settled_bindings = {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = db.lock().unwrap();
+        // An unsettled binding that outlives its checkout is worse than a stale
+        // directory: `pending_for_parent` keeps offering the user an adopt-or-discard
+        // decision about a path that no longer exists, and the worker-side collector
+        // skips it precisely because the path is missing. Only an *empty* checkout
+        // ever reaches this line, so `empty` is the truthful terminal state.
         let settled = settle_empty_binding(&db, &record.path)?;
         mark_removed(&db, path, disposition.label())?;
         let _ = store::event(
@@ -1574,23 +1574,14 @@ fn remove_recorded_worktree(
         );
         settled
     };
-    // Release scratch branches outside the database lock so Git never blocks
-    // writers, then record any branch-cleanup audit events under a short lock.
-    let branch_events: Vec<(String, &'static str, String)> = settled_bindings
-        .iter()
-        .filter_map(|binding| {
-            crate::worker_adoption::delete_worker_branch(binding)
-                .map(|(kind, body)| (binding.session_id.clone(), kind, body))
-        })
-        .collect();
-    if !branch_events.is_empty() {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (session_id, kind, body) in branch_events {
-            if let Err(error) = store::event(&db, "worktree", kind, &session_id, &body) {
-                diagnostics::record(&format!(
-                    "[worktree] could not record {kind} for {session_id}: {error}"
-                ));
-            }
+    // Release scratch branches outside the database lock, then record outcomes.
+    for row in settled_bindings {
+        let outcome = crate::worker_adoption::delete_worker_branch(&row);
+        if !matches!(outcome, crate::worker_adoption::BranchReleaseOutcome::Skipped) {
+            let db = db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::worker_adoption::record_branch_release(&db, &row.session_id, &outcome);
         }
     }
     Ok(true)
@@ -1669,7 +1660,7 @@ fn settle_empty_binding(
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    let mut bindings = Vec::new();
+    let mut settled = Vec::new();
     for (session_id, recorded) in pending {
         if canonical_key(Path::new(&recorded)) != canonical_path {
             continue;
@@ -1681,10 +1672,10 @@ fn settle_empty_binding(
             "the worktree held nothing to adopt and was reclaimed",
         )?;
         if let Ok(Some(row)) = crate::worker_adoption::binding(db, &session_id) {
-            bindings.push(row);
+            settled.push(row);
         }
     }
-    Ok(bindings)
+    Ok(settled)
 }
 
 /// What an explicit reclaim did, or why it did not.
