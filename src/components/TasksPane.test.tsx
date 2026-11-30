@@ -375,3 +375,26 @@ describe("lineage with provider subagents", () => {
     expect(onStopWorker).toHaveBeenCalledWith("child");
   });
 });
+
+describe("Start a worker in the empty state", () => {
+  const candidates = [{
+    agent: { id: "bridge-research", name: "Research agent", role: "research", harness: "bridge", model: null, effort: "medium", enabled: true },
+    token: "researcher", searchTokens: ["researcher"],
+  }] as unknown as NonNullable<Parameters<typeof TasksPane>[0]["workerCandidates"]>;
+  const trigger = () => [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Start a worker"));
+
+  it("shows the control under the empty text", async () => {
+    await mount({ workerCandidates: candidates, onStartWorker: () => undefined });
+    expect(container.textContent).toContain("No agents running");
+    expect(trigger()).toBeTruthy();
+  });
+  it("shows nothing extra with no eligible agent", async () => {
+    await mount({ workerCandidates: [], onStartWorker: () => undefined });
+    expect(container.textContent).toContain("No agents running");
+    expect(trigger()).toBeUndefined();
+  });
+  it("is absent when running agents are listed", async () => {
+    await mount({ sessions: [chat, session("running")], runtimes: [runtime("running")], workerCandidates: candidates, onStartWorker: () => undefined });
+    expect(trigger()).toBeUndefined();
+  });
+});

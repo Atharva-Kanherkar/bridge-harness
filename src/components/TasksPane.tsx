@@ -13,6 +13,8 @@ import { workerStatus, type WorkerTone } from "./workerStatus";
 import type { TerminalActivity } from "./TerminalPane";
 import { workerClock } from "./WorkerControls";
 import { AgentChat } from "./AgentChat";
+import { StartWorkerMenu } from "./StartWorkerMenu";
+import type { AgentShortcutCandidate } from "../agentMention";
 import { agentName, agentRole, agentTopic } from "./agentIdentity";
 import { formatElapsed, harnessLabel, modelLabel } from "../utils";
 import { HarnessMark } from "./harnessMarks";
@@ -171,7 +173,7 @@ function queueReason(request: unknown): string | undefined {
 /// spawn or click reopens it after Back.
 export type AgentFocus = { sessionId: string | null; nonce: number };
 
-export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], terminalActivity, pinned, onTogglePin, focus, liveEvents, reasons, onOpenSession, onSteer, onStopWorker, onOpenTerminal }: {
+export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], terminalActivity, pinned, onTogglePin, focus, liveEvents, reasons, onOpenSession, onSteer, onStopWorker, onOpenTerminal, workerCandidates, onStartWorker }: {
   chatSessionId: string;
   sessions: Session[];
   runtimes?: WorkerRuntimeRecord[];
@@ -187,6 +189,9 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
   onSteer?: (sessionId: string, text: string) => Promise<void>;
   onStopWorker?: (sessionId: string) => Promise<void>;
   onOpenTerminal?: () => void;
+  /** Agents `#agent` can reach in this chat, given only where it works. Adds "Start a worker" to the empty state. */
+  workerCandidates?: AgentShortcutCandidate[];
+  onStartWorker?: (candidate: AgentShortcutCandidate) => void;
 }) {
   const [selected, setSelected] = useState<string | undefined>(() => focus?.sessionId ?? undefined);
   useResetOnChange([focus], () => { if (focus) setSelected(focus.sessionId ?? undefined); });
@@ -283,7 +288,11 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
 
   return <div className="flex h-full flex-col">
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {empty && <PaneState icon={ListTree} title="No agents running">Workers this chat starts show up here while they run.</PaneState>}
+      {empty && <PaneState
+        icon={ListTree}
+        title="No agents running"
+        action={onStartWorker && workerCandidates?.length ? <StartWorkerMenu candidates={workerCandidates} onPick={onStartWorker} variant="outline" /> : undefined}
+      >Workers this chat starts show up here while they run.</PaneState>}
 
       {(lineage.length > 0 || queued.length > 0) && <div className="px-4 pt-4">
         <div className="text-meta font-medium text-muted-foreground">Lineage</div>

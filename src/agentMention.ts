@@ -87,3 +87,31 @@ export function agentShortcutCandidates(
       return tokenOrder || (left.agent.id ?? "").localeCompare(right.agent.id ?? "");
     });
 }
+
+/** How the host will pick this agent's model, in the words the `#` popover uses. */
+export function agentModelLabel(agent: AgentDefinition): string {
+  return agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
+}
+
+/**
+ * Put an agent's tag at the front of the composer text without sending anything.
+ * A configured leading tag is replaced; the rest of the draft stays as the objective.
+ */
+export function composerWithAgentTag(text: string, token: string, agents: AgentDefinition[]): string {
+  const existing = configuredAgentMention(text, agents);
+  const rest = existing ? existing.objective : text.trim();
+  return `#${token} ${rest}`;
+}
+
+/**
+ * The agents "Start a worker" offers. It follows where `#agent` works: a chat with a
+ * project that is not itself a worker (or an imported subagent). Otherwise nothing.
+ */
+export function startWorkerCandidates(
+  chat: { workspaceId?: string | null; kind?: string | null } | undefined,
+  isWorker: boolean,
+  agents: AgentDefinition[],
+): AgentShortcutCandidate[] {
+  if (!chat?.workspaceId || isWorker || chat.kind === "harness_subagent") return [];
+  return agentShortcutCandidates(agents, "");
+}

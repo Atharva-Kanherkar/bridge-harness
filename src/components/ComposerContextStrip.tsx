@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import type { AgentDefinition, Workspace } from "../types";
+import type { AgentShortcutCandidate } from "../agentMention";
+import { StartWorkerMenu } from "./StartWorkerMenu";
 
 export type ComposerContextStripProps = {
   workspaces: Workspace[];
@@ -29,6 +31,9 @@ export type ComposerContextStripProps = {
   onSelectAgent?: (agent: AgentDefinition | null) => void;
   /** Opens the Agents page to create one. */
   onCreateAgent?: () => void;
+  /** Agents `#agent` can reach in this chat. Given only where it works; adds "Start a worker". */
+  workerCandidates?: AgentShortcutCandidate[];
+  onStartWorker?: (candidate: AgentShortcutCandidate) => void;
   /** Drawn at the strip's right end, from a medium width up: the composer's key hints. */
   trailing?: ReactNode;
 };
@@ -62,12 +67,15 @@ export function ComposerContextStrip({
   agent = null,
   onSelectAgent,
   onCreateAgent,
+  workerCandidates = [],
+  onStartWorker,
   trailing,
 }: ComposerContextStripProps) {
   const repoMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
   const branchMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
   const agentMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
   const worktreeMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
+  const showStartWorker = !!onStartWorker && workerCandidates.length > 0;
   const worktreeAvailable = !!workspace?.projectId;
   const branchAvailable = worktreeAvailable && !worktree;
   const displayedBranch = currentBranch || workspace?.branch || "No branch";
@@ -228,7 +236,8 @@ export function ComposerContextStrip({
           <ContextHelp text={agents.length === 0 ? "No agents are enabled. Create one in Settings." : "Start this chat with one of your agents instead of the orchestrator."} />
         </MenuPanel>
       </>}
-      {trailing && <div className={cn("hidden shrink-0 items-center pl-2 @xl/composer-context:flex", !onSelectAgent && "ml-auto")}>{trailing}</div>}
+      {showStartWorker && <StartWorkerMenu candidates={workerCandidates} onPick={onStartWorker} className="ml-auto min-w-0 shrink" />}
+      {trailing && <div className={cn("hidden shrink-0 items-center pl-2 @xl/composer-context:flex", !onSelectAgent && !showStartWorker && "ml-auto")}>{trailing}</div>}
     </div>
   );
 }

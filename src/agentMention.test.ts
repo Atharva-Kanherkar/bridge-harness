@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentDefinition } from "./types";
-import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, normalizeAgentToken, parseAgentMention } from "./agentMention";
+import { agentMentionQuery, agentShortcutCandidates, composerWithAgentTag, configuredAgentMention, normalizeAgentToken, parseAgentMention, startWorkerCandidates } from "./agentMention";
 
 const agent = (overrides: Partial<AgentDefinition>): AgentDefinition => ({
   id: "bridge-verification",
@@ -105,5 +105,30 @@ describe("agentShortcutCandidates", () => {
   it("normalizes custom labels case-insensitively", () => {
     expect(normalizeAgentToken("  #Release.QA Agent  ")).toBe("release-qa-agent");
     expect(agentShortcutCandidates([agent({ id: "custom-qa", name: "Release QA" })], "RELEASE.QA")).toHaveLength(1);
+  });
+});
+
+describe("composerWithAgentTag", () => {
+  const agents = [agent({ id: "bridge-research", name: "Research agent", role: "research" })];
+  it("writes the tag with a trailing space into an empty composer", () => {
+    expect(composerWithAgentTag("", "researcher", agents)).toBe("#researcher ");
+  });
+  it("keeps a draft as the objective and replaces an existing agent tag", () => {
+    expect(composerWithAgentTag("look at the logs", "researcher", agents)).toBe("#researcher look at the logs");
+    expect(composerWithAgentTag("#research old words", "researcher", agents)).toBe("#researcher old words");
+    expect(composerWithAgentTag("#389 needs a look", "researcher", agents)).toBe("#researcher #389 needs a look");
+  });
+});
+
+describe("startWorkerCandidates", () => {
+  const agents = [agent({ role: "orchestrator", id: "o", name: "Orchestrator" }), agent({ id: "r", name: "Research agent", role: "research" })];
+  it("offers non-orchestrator agents in a chat with a project", () => {
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "orchestrator" }, false, agents).map(item => item.agent.id)).toEqual(["r"]);
+  });
+  it("offers nothing in a worker chat, a subagent chat or a chat with no project", () => {
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "worker" }, true, agents)).toEqual([]);
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "harness_subagent" }, false, agents)).toEqual([]);
+    expect(startWorkerCandidates({ workspaceId: null }, false, agents)).toEqual([]);
+    expect(startWorkerCandidates(undefined, false, agents)).toEqual([]);
   });
 });

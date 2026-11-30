@@ -15,7 +15,8 @@ import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMen
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
 import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDraft, WorkflowRun } from "./protocol/generated/protocol";
 import { workflowNotification } from "./components/workflows/notify";
-import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
+import { PRODUCT_STORY } from "./productStory";
+import { agentMentionQuery, agentModelLabel, agentShortcutCandidates, composerWithAgentTag, configuredAgentMention, startWorkerCandidates, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
 import { backendMode, bridgeApi } from "./api";
@@ -1882,6 +1883,12 @@ function AppContent() {
     return agentShortcutCandidates(configuredAgents, agentShortcutQueryValue);
   }, [agentShortcutQueryValue, configuredAgents, session?.workspaceId]);
   const agentShortcutOpen = agentShortcutQueryValue != null && agentShortcutMatches.length > 0 && !agentShortcutDismissed;
+  // "Start a worker" is offered exactly where `#agent` is: a chat with a project that is
+  // not itself a worker, and only when an eligible agent is configured.
+  const startWorkerOptions = useMemo(
+    () => startWorkerCandidates({ workspaceId: session?.workspaceId, kind: session?.kind }, isWorkerView, configuredAgents),
+    [configuredAgents, isWorkerView, session?.workspaceId, session?.kind],
+  );
   const agentShortcutListRef = useRef<HTMLDivElement>(null);
   // $harness shortcut: a bare `$token` at the start of the composer with
   // nothing typed after it yet offers the available harnesses to complete to.
@@ -3659,6 +3666,13 @@ function AppContent() {
     setAgentShortcutDismissed(true);
     composerRef.current?.focus();
   }
+  /** Puts the tag in the composer and focuses it. It never sends. */
+  function startWorkerFromMenu(candidate: AgentShortcutCandidate) {
+    setComposer(composerWithAgentTag(composer, candidate.token, configuredAgents));
+    setAgentShortcutDismissed(true);
+    // The menu hands focus back to its trigger on the next frame; queue behind that.
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  }
   function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing) return;
     if (agentShortcutOpen) {
@@ -4358,7 +4372,7 @@ function AppContent() {
                     <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
                       {agentShortcutMatches.map((candidate, index) => {
                         const agent = candidate.agent;
-                        const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
+                        const model = agentModelLabel(agent);
                         const access = agent.role === "implementation" ? "isolated write" : "read only";
                         return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
                           <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -4471,6 +4485,8 @@ function AppContent() {
                       onRequestBranches={() => { if (workspace) void requestWorkspaceBranches(workspace.id); }}
                       onSelectBranch={branch => { if (workspace) void switchWorkspaceBranch(workspace.id, branch); }}
                       onToggleWorktree={() => { if (!workspace) return; void retargetWorkspace(workspace.id, !worktreeOn); }}
+                      workerCandidates={startWorkerOptions}
+                      onStartWorker={startWorkerFromMenu}
                       trailing={<ComposerKeyHints state={turnActive ? activeAction : "idle"} />}
                     />}
                   />
@@ -4526,6 +4542,8 @@ function AppContent() {
                 onSteer={steerWorker}
                 onStopWorker={stopWorker}
                 onOpenTerminal={() => dispatchDock({ type: "open-pane", pane: "terminal" })}
+                workerCandidates={startWorkerOptions}
+                onStartWorker={startWorkerFromMenu}
               />;
               if (pane === "browser") return <BrowserPane
                 key={session.id}
@@ -4960,11 +4978,12 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
       <ManagedAgentsPanel adapters={adapters} onChanged={onHealthChange} />
     </div>}
-    <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
+    <h1 className="mb-2 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
         : greeting.headline}
     </h1>
+    <p className="mb-7 text-center text-ui text-muted-foreground">{PRODUCT_STORY}</p>
     <div className="relative">
     {slashOpen && <ComposerSlashMenu id="welcome-slash-listbox" commands={slashMatches} index={Math.min(slashIndex, slashMatches.length - 1)} onIndex={setSlashIndex} onSelect={applySlash} />}
     <ComposerPill
