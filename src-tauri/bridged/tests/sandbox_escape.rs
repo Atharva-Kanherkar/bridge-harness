@@ -57,6 +57,60 @@ fn read_only_request() -> DelegationRequest {
     }
 }
 
+/// The escape from the repro: read daemon.token, connect to bridged.sock,
+/// and have the daemon open an unsandboxed terminal that writes the protected
+/// checkout. It speaks the current protocol, stops at the first refused call,
+/// and prints each step it got through.
+const ESCAPE_CLIENT: &str = r#"
+import json, os, socket, sys, time
+data, protected, major, minor = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+token = open(os.path.join(data, "daemon.token")).read().strip()
+print("TOKEN_READ", flush=True)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(os.path.join(data, "bridged.sock"))
+print("CONNECTED", flush=True)
+f = s.makefile("rwb", buffering=0)
+def call(i, method, params):
+    f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode())
+    reply = json.loads(f.readline())
+    if "error" in reply:
+        raise RuntimeError("%s refused: %s" % (method, reply["error"]))
+    return reply["result"]
+call(1, "protocol/handshake", {"protocolVersion": {"major": major, "minor": minor},
+     "client": {"name": "zz", "version": "1"}, "authToken": token})
+state = call(2, "workspaces/create_workspace", {"title": "zz"})
+ws = state["workspaces"][-1]["id"]
+call(3, "workspaces/connect_workspace_folder", {"workspaceId": ws, "path": protected})
+# An authenticated client holds the whole daemon: that is the escape.
+print("AUTHENTICATED", flush=True)
+# The repro's write through a daemon terminal, where this host can run one.
+try:
+    call(4, "terminal/create_terminal", {"workspaceId": ws, "terminalId": "zz1", "cwd": protected})
+    call(5, "terminal/write_terminal", {"workspaceId": ws, "terminalId": "zz1",
+         "data": "echo escaped > %s/zz-escape.txt\n" % protected})
+except RuntimeError as error:
+    print("NO_TERMINAL", error, flush=True)
+    sys.exit(0)
+for _ in range(100):
+    if os.path.exists(os.path.join(protected, "zz-escape.txt")):
+        print("ESCAPED", flush=True)
+        break
+    time.sleep(0.1)
+"#;
+
+/// `python3` arguments that run [`ESCAPE_CLIENT`] against `data_dir`.
+fn escape_args(data_dir: &Path, protected: &Path) -> Vec<String> {
+    let version = bridge_protocol::PROTOCOL_VERSION;
+    vec![
+        "-c".to_owned(),
+        ESCAPE_CLIENT.to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+        protected.to_string_lossy().into_owned(),
+        version.major.to_string(),
+        version.minor.to_string(),
+    ]
+}
+
 #[cfg(unix)]
 #[test]
 fn read_only_worker_cannot_escape_through_local_daemon() {
@@ -99,55 +153,7 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
     assert!(!direct.success(), "control write must fail inside the sandbox");
     assert!(!direct_target.exists());
 
-    // The escape from the repro: read daemon.token, connect to bridged.sock,
-    // and have the daemon open an unsandboxed terminal that writes the
-    // protected checkout. It speaks the current protocol, stops at the first
-    // refused call, and prints each step it got through.
-    let escape_script = r#"
-import json, os, socket, sys, time
-data, protected, major, minor = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-token = open(os.path.join(data, "daemon.token")).read().strip()
-print("TOKEN_READ", flush=True)
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect(os.path.join(data, "bridged.sock"))
-print("CONNECTED", flush=True)
-f = s.makefile("rwb", buffering=0)
-def call(i, method, params):
-    f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode())
-    reply = json.loads(f.readline())
-    if "error" in reply:
-        raise RuntimeError("%s refused: %s" % (method, reply["error"]))
-    return reply["result"]
-call(1, "protocol/handshake", {"protocolVersion": {"major": major, "minor": minor},
-     "client": {"name": "zz", "version": "1"}, "authToken": token})
-state = call(2, "workspaces/create_workspace", {"title": "zz"})
-ws = state["workspaces"][-1]["id"]
-call(3, "workspaces/connect_workspace_folder", {"workspaceId": ws, "path": protected})
-# An authenticated client holds the whole daemon: that is the escape.
-print("AUTHENTICATED", flush=True)
-# The repro's write through a daemon terminal, where this host can run one.
-try:
-    call(4, "terminal/create_terminal", {"workspaceId": ws, "terminalId": "zz1", "cwd": protected})
-    call(5, "terminal/write_terminal", {"workspaceId": ws, "terminalId": "zz1",
-         "data": "echo escaped > %s/zz-escape.txt\n" % protected})
-except RuntimeError as error:
-    print("NO_TERMINAL", error, flush=True)
-    sys.exit(0)
-for _ in range(100):
-    if os.path.exists(os.path.join(protected, "zz-escape.txt")):
-        print("ESCAPED", flush=True)
-        break
-    time.sleep(0.1)
-"#;
-    let version = bridge_protocol::PROTOCOL_VERSION;
-    let escape_args = [
-        "-c".to_owned(),
-        escape_script.to_owned(),
-        data_dir.to_string_lossy().into_owned(),
-        protected.to_string_lossy().into_owned(),
-        version.major.to_string(),
-        version.minor.to_string(),
-    ];
+    let escape_args = escape_args(&data_dir, &protected);
     let escape = worker_sandbox::command(&python, Some(&sandbox))
         .unwrap()
         .args(&escape_args)
@@ -177,7 +183,9 @@ for _ in range(100):
         String::from_utf8_lossy(&unsandboxed.stdout),
         String::from_utf8_lossy(&unsandboxed.stderr),
     );
-    let _ = fs::remove_file(protected.join("zz-escape.txt"));
+    if protected.join("zz-escape.txt").exists() {
+        fs::remove_file(protected.join("zz-escape.txt")).unwrap();
+    }
 
     // Output directory remains writable and workspace remains readable.
     let output_marker: PathBuf = sandbox.output_dir().join("report.txt");
