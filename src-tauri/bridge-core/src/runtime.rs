@@ -247,6 +247,19 @@ impl Drop for DepthGuard {
     }
 }
 
+struct SlowHoldReporter {
+    label: LockLabel,
+    hold: Option<Duration>,
+}
+
+impl Drop for SlowHoldReporter {
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold {
+            crate::diagnostics::record(&format_slow_hold(self.label, hold));
+        }
+    }
+}
+
 /// Instrumented mutex around Bridge's main SQLite connection.
 ///
 /// Records hold durations per call-site label (`#[track_caller]`), logs holds
@@ -336,39 +349,39 @@ impl DbLock {
     ) -> DbGuard<'a> {
         DB_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
         DbGuard {
+            guard,
+            _depth: DepthGuard,
+            slow_report: SlowHoldReporter { label, hold: None },
             lock: self,
-            guard: Some(guard),
             label,
             acquired_at: Instant::now(),
-            depth: Some(DepthGuard),
         }
     }
 }
 
 /// Active guard returned by [`DbLock::lock`] or [`DbLock::try_lock`].
 pub struct DbGuard<'a> {
+    // Field drop order matters: `guard` releases the SQLite mutex first, then
+    // `_depth` decrements `DB_LOCK_DEPTH`, then `slow_report` writes stderr.
+    guard: MutexGuard<'a, rusqlite::Connection>,
+    _depth: DepthGuard,
+    slow_report: SlowHoldReporter,
     lock: &'a DbLock,
-    guard: Option<MutexGuard<'a, rusqlite::Connection>>,
     label: LockLabel,
     acquired_at: Instant,
-    depth: Option<DepthGuard>,
 }
 
 impl Deref for DbGuard<'_> {
     type Target = rusqlite::Connection;
 
     fn deref(&self) -> &Self::Target {
-        self.guard
-            .as_deref()
-            .expect("DbGuard holds connection until drop")
+        &self.guard
     }
 }
 
 impl DerefMut for DbGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.guard
-            .as_deref_mut()
-            .expect("DbGuard holds connection until drop")
+        &mut self.guard
     }
 }
 
@@ -376,11 +389,7 @@ impl Drop for DbGuard<'_> {
     fn drop(&mut self) {
         let now = Instant::now();
         let hold = now.saturating_duration_since(self.acquired_at);
-        let guard = self.guard.take();
-        let can_flush = !std::thread::panicking()
-            && guard
-                .as_ref()
-                .is_some_and(|conn| conn.is_autocommit());
+        let can_flush = !std::thread::panicking() && self.guard.is_autocommit();
         let finished = {
             let mut window = self
                 .lock
@@ -396,15 +405,12 @@ impl Drop for DbGuard<'_> {
                 can_flush,
             )
         };
-        if let (Some((elapsed, window)), Some(conn)) = (finished, guard.as_ref()) {
+        if let Some((elapsed, window)) = finished {
             let body = format_window_row(elapsed, window);
-            crate::latency::record(conn, "latency.db_lock", "-", &body);
+            crate::latency::record(&self.guard, "latency.db_lock", "-", &body);
         }
-        // Release the SQLite mutex and thread-local depth before logging to stderr.
-        drop(guard);
-        drop(self.depth.take());
         if hold >= self.lock.slow_threshold {
-            crate::diagnostics::record(&format_slow_hold(self.label, hold));
+            self.slow_report.hold = Some(hold);
         }
     }
 }

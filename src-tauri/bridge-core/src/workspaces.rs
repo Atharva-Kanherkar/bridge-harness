@@ -200,7 +200,7 @@ impl BridgeCore {
         let operation = self.workspace_operation(workspace_id);
         let _operation_guard = crate::runtime::lock_operation(&operation);
         let (path, repo, external, workers) = {
-            let db = self.db.lock().unwrap();
+            let db = self.try_db()?;
             let (path, repo): (String, String) = db.query_row(
                 "SELECT w.path,p.path FROM workspaces w JOIN projects p ON p.id=w.project_id WHERE w.id=?1",
                 params![workspace_id],
@@ -246,7 +246,7 @@ impl BridgeCore {
         // directory on disk, so a constraint or audit failure leaves worktrees
         // intact while keeping `git worktree remove` off the database lock.
         {
-            let db = self.db.lock().unwrap();
+            let db = self.try_db()?;
             let active: i64 = db.query_row(
                 "SELECT COUNT(*) FROM sessions WHERE workspace_id=?1 AND status IN ('working','waiting','ready') AND ended_at IS NULL",
                 params![workspace_id],
@@ -272,7 +272,7 @@ impl BridgeCore {
             git::remove_worktree(Path::new(&repo), Path::new(&path))?;
         }
         {
-            let db = self.db.lock().unwrap();
+            let db = self.try_db()?;
             archive_workspace_records(&db, workspace_id, reclaimed_worktrees, || Ok(()))?;
         }
         // The archive is committed; publish only now so a rolled-back

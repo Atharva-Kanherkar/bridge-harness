@@ -633,7 +633,7 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
 /// lock, then inspects Git state outside it.
 pub fn classify(db: &crate::runtime::DbLock, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
     let facts = {
-        let db = db.lock().unwrap();
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         classification_facts(&db, record)?
     };
     Ok(classify_with(record, &facts))
@@ -1554,7 +1554,7 @@ fn remove_recorded_worktree(
     // skips it precisely because the path is missing. Only an *empty* checkout
     // ever reaches this line, so `empty` is the truthful terminal state.
     let settled_bindings = {
-        let db = db.lock().unwrap();
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let settled = settle_empty_binding(&db, &record.path)?;
         mark_removed(&db, path, disposition.label())?;
         let _ = store::event(
@@ -1584,9 +1584,13 @@ fn remove_recorded_worktree(
         })
         .collect();
     if !branch_events.is_empty() {
-        let db = db.lock().unwrap();
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (session_id, kind, body) in branch_events {
-            let _ = store::event(&db, "worktree", kind, &session_id, &body);
+            if let Err(error) = store::event(&db, "worktree", kind, &session_id, &body) {
+                diagnostics::record(&format!(
+                    "[worktree] could not record {kind} for {session_id}: {error}"
+                ));
+            }
         }
     }
     Ok(true)
