@@ -63,9 +63,11 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     ).unwrap()));
     // Hidden session kinds belong to no single payload, but clients filter
     // sessions against them — generate both the union type and runtime list.
-    roots.push(("HiddenSessionKind", serde_json::to_value(
-        schema_for!(crate::messages::HiddenSessionKind)
-    ).unwrap()));
+    roots.push((
+        "HiddenSessionKind",
+        serde_json::to_value(schema_for!(crate::messages::HiddenSessionKind))
+            .unwrap_or(Value::Null),
+    ));
     for (name, schema) in &mut roots {
         if let Some(object) = schema.as_object_mut() {
             // schemars titles transparent wrappers after their inner type
