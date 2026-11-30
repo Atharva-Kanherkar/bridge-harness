@@ -1488,7 +1488,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   const submit = async (action: GithubAction) => {
     setBusy(true); setActionError(undefined);
     try {
-      const outcome = await bridgeApi.githubAct(workspaceId, action, true);
+      const outcome = await bridgeApi.githubAct(workspaceId, action);
       closeOverlays();
       if (!outcome.executed) { setActionError(friendlyError(outcome.message, "GitHub refused the change.")); return; }
       onActed();
@@ -1502,7 +1502,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   // The reason for a refusal goes back to the control that asked.
   const write = useCallback(async (action: GithubAction): Promise<string | undefined> => {
     try {
-      const outcome = await bridgeApi.githubAct(workspaceId, action, true);
+      const outcome = await bridgeApi.githubAct(workspaceId, action);
       if (!outcome.executed) return friendlyError(outcome.message, "GitHub refused the change.");
       onActed();
       return undefined;
@@ -1566,7 +1566,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         subject: merge.strategy === "rebase" ? undefined : merge.subject.trim() || undefined,
         body: undefined,
         deleteBranch: merge.deleteBranch || undefined,
-      }, true);
+      });
       if (!outcome.executed) { dispatchMerge({ type: "fail", message: friendlyError(outcome.message, "GitHub refused the merge.") }); return; }
       dispatchMerge({ type: "succeed" });
       onActed();
@@ -1972,7 +1972,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
   const submit = async (action: GithubAction) => {
     setBusy(true); setActionError(undefined);
     try {
-      const outcome = await bridgeApi.githubAct(workspaceId, action, true);
+      const outcome = await bridgeApi.githubAct(workspaceId, action);
       if (!outcome.executed) { setActionError(friendlyError(outcome.message, "GitHub refused the change.")); return; }
       setPending(undefined); setLabelsOpen(false); onActed();
     } catch (value) {
@@ -2042,7 +2042,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
               disabled={busy}
               onSubmit={async body => {
                 try {
-                  const outcome = await bridgeApi.githubAct(workspaceId, { kind: "comment", target: "issue", number, body }, true);
+                  const outcome = await bridgeApi.githubAct(workspaceId, { kind: "comment", target: "issue", number, body });
                   if (!outcome.executed) return friendlyError(outcome.message, "GitHub refused the comment.");
                   onActed();
                   return undefined;

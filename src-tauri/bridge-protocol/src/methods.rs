@@ -66,6 +66,7 @@ methods![
     (GithubRepository, "github", "github_repository"),
     (GithubMergeConfig, "github", "github_merge_config"),
     (GithubMedia, "github", "github_media"),
+    (GithubPrepareAct, "github", "github_prepare_act"),
     (GithubAct, "github", "github_act"),
     (GithubReview, "github", "github_review"),
     (GithubCheckout, "github", "github_checkout"),

@@ -405,3 +405,14 @@ describe("reviews in browser mode", () => {
     unlisten();
   });
 });
+
+describe("mock write approvals", () => {
+  it("runs a prepared action once and declines a reused approval", async () => {
+    const action = { kind: "comment", target: "pullRequest", number: 1, body: "Looks good." } as const;
+    const { approvalId } = await bridgeApi.prepareGithubAct("w", action);
+    expect(await bridgeApi.executeGithubAct("w", approvalId)).toMatchObject({ executed: true });
+    const again = await bridgeApi.executeGithubAct("w", approvalId);
+    expect(again.executed).toBe(false);
+    expect(again.message).toMatch(/^Declined:/);
+  });
+});

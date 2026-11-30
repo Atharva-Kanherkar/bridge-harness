@@ -268,9 +268,15 @@ async fn github_media(workspace_id: String, url: String, state: State<'_, Arc<Br
 }
 
 #[tauri::command]
-async fn github_act(workspace_id: String, action: wire::GithubAction, confirmed: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GithubActResult, BridgeError> {
+async fn github_prepare_act(workspace_id: String, action: wire::GithubAction, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GithubPrepareActResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("GitHub action", move || api::github_act(&core, &workspace_id, action, confirmed)).await
+    blocking("GitHub action approval", move || api::github_prepare_act(&core, &workspace_id, action)).await
+}
+
+#[tauri::command]
+async fn github_act(workspace_id: String, approval_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GithubActResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("GitHub action", move || api::github_act(&core, &workspace_id, &approval_id)).await
 }
 
 #[tauri::command]
@@ -4176,6 +4182,7 @@ pub fn run() -> i32 {
             github_repository,
             github_merge_config,
             github_media,
+            github_prepare_act,
             github_act,
             github_review,
             github_checkout,

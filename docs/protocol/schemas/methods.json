@@ -170,6 +170,13 @@
       "resultSchema": "github-media-result.json"
     },
     {
+      "command": "github_prepare_act",
+      "domain": "github",
+      "method": "github/github_prepare_act",
+      "paramsSchema": "github-prepare-act-params.json",
+      "resultSchema": "github-prepare-act-result.json"
+    },
+    {
       "command": "github_act",
       "domain": "github",
       "method": "github/github_act",
@@ -2790,7 +2797,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 67
+    "minor": 68
   },
   "reserved": {
     "cancel": "$/cancel",

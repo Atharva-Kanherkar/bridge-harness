@@ -103,9 +103,13 @@ pub fn dispatch(
             let p: wire::ConnectorRefreshParams = decode(method, params)?;
             reply(api::connector_refresh(core, &p.family))
         }
+        MethodName::GithubPrepareAct => {
+            let p: wire::GithubPrepareActParams = decode(method, params)?;
+            reply(api::github_prepare_act(core, &p.workspace_id, p.action))
+        }
         MethodName::GithubAct => {
             let p: wire::GithubActParams = decode(method, params)?;
-            reply(api::github_act(core, &p.workspace_id, p.action, p.confirmed))
+            reply(api::github_act(core, &p.workspace_id, &p.approval_id))
         }
         MethodName::GithubReview => {
             let p: wire::GithubReviewParams = decode(method, params)?;

@@ -292,9 +292,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// client read them from app state); `state/get_state` stays unchanged.
 /// Additive: a 1.66 client still pairs with a 1.67 daemon; a 1.66 daemon
 /// refuses a 1.67 client, which needs the new session read methods.
+///
+/// **1.68 makes the GitHub write gate server-issued**: a client calls
+/// `github/github_prepare_act { workspaceId, action }` for a single-use
+/// approval, then `github/github_act { workspaceId, approvalId }`. The
+/// caller-supplied `confirmed` flag and the action on `github_act` are gone.
+/// Breaking both ways: a 1.67 client would send `confirmed` and fail every
+/// write mid-session, and a 1.67 daemon has no `github_prepare_act`.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 67,
+    minor: 68,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -316,6 +323,7 @@ impl ProtocolVersion {
         const WORKFLOW_EVENTS_MINOR: u32 = 54;
         const MORE_TRIGGERS_MINOR: u32 = 55;
         const MULTI_STEP_MINOR: u32 = 65;
+        const GITHUB_APPROVAL_MINOR: u32 = 68;
         self.major == client.major
             && client.minor <= self.minor
             && !(self.major == 1
@@ -344,6 +352,11 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= MULTI_STEP_MINOR
                 && client.minor < MULTI_STEP_MINOR)
+            // An older client sends `confirmed` on `github/github_act`, which
+            // the server-issued approval gate refuses at decode.
+            && !(self.major == 1
+                && self.minor >= GITHUB_APPROVAL_MINOR
+                && client.minor < GITHUB_APPROVAL_MINOR)
     }
 }
 
@@ -720,7 +733,6 @@ mod tests {
     fn on_demand_session_reads_are_additive_over_1_66() {
         let before = ProtocolVersion { major: 1, minor: 66 };
         let on_demand = ProtocolVersion { major: 1, minor: 67 };
-        assert_eq!(PROTOCOL_VERSION, on_demand);
         assert!(
             on_demand.accepts(before),
             "a 1.66 client never calls sessions/get_session or sessions/list_sessions"
@@ -734,6 +746,16 @@ mod tests {
             !on_demand.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.67 preserves the 1.65 multi-step workflow boundary"
         );
+    }
+
+    #[test]
+    fn server_issued_github_approvals_pair_only_with_a_matching_daemon_and_client() {
+        let before = ProtocolVersion { major: 1, minor: 67 };
+        let approvals = ProtocolVersion { major: 1, minor: 68 };
+        assert_eq!(PROTOCOL_VERSION, approvals);
+        assert!(!approvals.accepts(before), "a 1.67 client sends `confirmed`, which a 1.68 daemon refuses");
+        assert!(!before.accepts(approvals), "a 1.68 client needs github/github_prepare_act");
+        assert!(approvals.accepts(approvals));
     }
 
     #[test]
