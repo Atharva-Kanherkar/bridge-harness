@@ -196,9 +196,13 @@ impl BridgeCore {
     /// snapshot so the host can emit its state-changed notification as soon
     /// as the mutation lands — a snapshot failure afterwards must not
     /// suppress the notification for an archive that already happened.
+    ///
+    /// The caller holds the workspace's operation lock
+    /// ([`BridgeCore::workspace_operation`]), as [`crate::api::archive_workspace`]
+    /// does: Git runs here with the database released, and that lock is what
+    /// keeps a session from starting in the workspace between the checks and
+    /// the commit. It is not taken here because it is not reentrant.
     pub fn archive_workspace(&self, workspace_id: &str) -> Result<(), BridgeError> {
-        let operation = self.workspace_operation(workspace_id);
-        let _operation_guard = crate::runtime::lock_operation(&operation);
         let (path, repo, external, workers) = {
             let db = self.try_db()?;
             let (path, repo): (String, String) = db.query_row(
@@ -684,6 +688,26 @@ mod tests {
             paths.push(path);
         }
         paths
+    }
+
+    #[test]
+    fn archiving_through_the_api_finishes_under_the_operation_lock_it_already_holds() {
+        let (scratch, core) = fixture();
+        let (_repo, worktree) = archive_fixture(&core, scratch.path());
+        let core = std::sync::Arc::new(core);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let archiving = core.clone();
+        std::thread::spawn(move || {
+            let archived = crate::api::archive_workspace(&archiving, "w").map(|_| ());
+            sender.send(archived.map_err(|error| error.to_string())).ok();
+        });
+
+        let archived = receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the archive never returned: it waits on the workspace operation lock its caller holds");
+
+        assert_eq!(archived, Ok(()));
+        assert!(!worktree.exists());
     }
 
     #[test]

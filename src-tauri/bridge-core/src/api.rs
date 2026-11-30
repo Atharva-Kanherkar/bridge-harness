@@ -9202,28 +9202,22 @@ mod tests {
         run_git(&discard_wt.path, &["add", "."]);
         run_git(&discard_wt.path, &["commit", "-q", "-m", "discarded change"]);
 
-        {
+        // As production does: read the repository before taking the database
+        // lock, then write the binding under it.
+        for (session, worktree) in [("child-adopt", &adopt_wt), ("child-discard", &discard_wt)] {
+            let snapshot =
+                crate::worker_adoption::capture_launch_snapshot(&worktree.path, &task, true);
             let db = core.db.lock().unwrap();
-            crate::worker_adoption::record_binding(
+            crate::worker_adoption::record_binding_with_snapshot(
                 &db,
-                "child-adopt",
+                session,
                 "parent",
                 "w",
-                &adopt_wt.path.to_string_lossy(),
-                &adopt_wt.branch,
+                &worktree.path.to_string_lossy(),
+                &worktree.branch,
                 &task.to_string_lossy(),
                 true,
-            )
-            .unwrap();
-            crate::worker_adoption::record_binding(
-                &db,
-                "child-discard",
-                "parent",
-                "w",
-                &discard_wt.path.to_string_lossy(),
-                &discard_wt.branch,
-                &task.to_string_lossy(),
-                true,
+                &snapshot,
             )
             .unwrap();
         }
