@@ -371,10 +371,12 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   if (kind === "turn.started") return { type: "turn.started", envelope };
   if (kind.startsWith("turn.")) return { type: "turn.completed", envelope, status };
   if (kind === "usage.updated") return { type: "usage", envelope };
-  if (kind === "session.model_changed") {
+  if (kind === "session.model_changed" || kind === "model.rerouted") {
     // The switch milestone is its own row, live and replayed alike: the
     // backend publishes this event on the bus at commit time, so the divider
-    // appears immediately rather than only after a reload.
+    // appears immediately rather than only after a reload. A provider's own
+    // reroute (a safety system moving the turn to another model) is the same
+    // milestone, and its reason must not hide behind a tools disclosure.
     return { type: "model.change", envelope, title, text, status };
   }
   if (kind.startsWith("session.")) {
@@ -751,7 +753,7 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
   if (kind === "turn.started") return { type: "turn.started", envelope };
   if (kind.startsWith("turn.")) return { type: "turn.completed", envelope, status };
   if (kind === "usage.updated") return { type: "usage", envelope };
-  if (kind === "session.model_changed") {
+  if (kind === "session.model_changed" || kind === "model.rerouted") {
     // The switch milestone is its own row: grouping and rendering key off the
     // normalized type, never off a payload field.
     return { type: "model.change", envelope, title, text: body, status };

@@ -167,6 +167,7 @@ pub mod ownership;
 pub mod policy;
 pub mod policy_coordinator;
 pub mod provider_accounts;
+pub mod provider_failure;
 pub mod provider_limit;
 pub mod provider_threads;
 pub mod policy_replay;
