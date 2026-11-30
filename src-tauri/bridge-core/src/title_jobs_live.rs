@@ -366,7 +366,7 @@ mod tests {
         let path = std::env::var("BRIDGE_TITLE_E2E_DB").expect("BRIDGE_TITLE_E2E_DB names a copied bridge.db");
         let batches: usize = std::env::var("BRIDGE_TITLE_E2E_BATCHES").ok().and_then(|value| value.parse().ok()).unwrap_or(8);
         let path = std::path::Path::new(&path);
-        let db = std::sync::Mutex::new(crate::store::open(path).expect("open the copy"));
+        let db = crate::runtime::DbLock::new(crate::store::open(path).expect("open the copy"));
         let registry = Arc::new(AdapterRegistry::built_in().expect("adapters"));
         // OpenCode's discovery finishes after the registry is built.
         std::thread::sleep(StdDuration::from_secs(8));

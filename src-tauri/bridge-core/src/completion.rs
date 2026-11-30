@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 use uuid::Uuid;
 
 mod repository_stamp;
@@ -1208,7 +1208,7 @@ pub fn verification_target_path(
 }
 
 pub(crate) fn bind_verification_worker(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     parent_session_id: &str,
     worker_session_id: &str,
 ) -> Result<Option<String>, BridgeError> {
@@ -1270,7 +1270,7 @@ pub fn verification_target_unavailable_reason() -> String {
 }
 
 pub fn create_from_worker_result(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     child_session_id: &str,
     result: &WorkerResult,
     reported_attempt_id: Option<&str>,
@@ -1438,7 +1438,7 @@ pub enum VerificationTargetResolution {
 /// rejected as a delegation, not discovered as a launch failure after a worker
 /// was already created.
 pub fn ensure_verification_target(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     parent_session_id: &str,
     directive: &DelegationRequest,
     available_capabilities: &HashSet<String>,
@@ -3074,7 +3074,7 @@ mod tests {
         assert_ne!(replacement.attempt_id, first.attempt_id);
         // Reusing the same verifier session must not rebind a result that was
         // stored before the reuse, including an outbox row from older Bridge.
-        let db = Mutex::new(db);
+        let db = crate::runtime::DbLock::new(db);
         assert_eq!(
             bind_verification_worker(&db, "s", "verify-code").unwrap(),
             Some(cwd.clone())
@@ -3892,7 +3892,7 @@ mod tests {
     fn orchestrator_edits_open_a_verification_gate_without_a_worker() {
         let (_fixture, repo) = repository();
         std::fs::write(std::path::Path::new(&repo).join("README.md"), "edited\n").unwrap();
-        let db = Mutex::new(fixture());
+        let db = crate::runtime::DbLock::new(fixture());
         wire_workspace_to(&db.lock().unwrap(), &repo);
         let directive = verification_directive();
 
@@ -3929,7 +3929,7 @@ mod tests {
     #[test]
     fn a_clean_checkout_records_no_orchestrator_revision() {
         let (_fixture, repo) = repository();
-        let db = Mutex::new(fixture());
+        let db = crate::runtime::DbLock::new(fixture());
         wire_workspace_to(&db.lock().unwrap(), &repo);
         let resolution = ensure_verification_target(&db, "s", &verification_directive(), &HashSet::new())
             .unwrap();
@@ -3953,7 +3953,7 @@ mod tests {
     fn self_recording_dedupes_while_the_stamp_is_unchanged() {
         let (_fixture, repo) = repository();
         std::fs::write(std::path::Path::new(&repo).join("README.md"), "edited\n").unwrap();
-        let db = Mutex::new(fixture());
+        let db = crate::runtime::DbLock::new(fixture());
         wire_workspace_to(&db.lock().unwrap(), &repo);
         let directive = verification_directive();
 
@@ -3974,7 +3974,7 @@ mod tests {
     fn an_open_gate_is_left_alone_by_self_recording() {
         let (_fixture, repo) = repository();
         std::fs::write(std::path::Path::new(&repo).join("README.md"), "edited\n").unwrap();
-        let db = Mutex::new(fixture());
+        let db = crate::runtime::DbLock::new(fixture());
         wire_workspace_to(&db.lock().unwrap(), &repo);
         let mut directive = verification_directive();
         assert_eq!(

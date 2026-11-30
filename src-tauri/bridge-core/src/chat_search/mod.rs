@@ -40,7 +40,6 @@ use bridge_protocol::messages::{
     DEFAULT_CHAT_SEARCH_LIMIT, MAX_CHAT_SEARCH_LIMIT,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::Connection;
 
 use crate::{BridgeCore, BridgeError};
 use agent::{Budget, Outcome, SearchInput, SearchModel, SEED_CARDS};
@@ -85,7 +84,7 @@ fn resolve_limit(limit: Option<u32>) -> Result<usize, BridgeError> {
 /// the model stage will actually run, so a shallow or confident search never
 /// starts a provider.
 pub fn search_with(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     params: &SearchChatsParams,
     now: DateTime<Utc>,
     gate: DeepGate,
@@ -95,7 +94,7 @@ pub fn search_with(
 }
 
 fn search_with_budget(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     params: &SearchChatsParams,
     now: DateTime<Utc>,
     gate: DeepGate,
@@ -282,7 +281,7 @@ mod tests {
         DateTime::parse_from_rfc3339("2026-09-30T15:00:00Z").unwrap().with_timezone(&Utc)
     }
 
-    fn corpus() -> (tempfile::TempDir, Mutex<Connection>) {
+    fn corpus() -> (tempfile::TempDir, crate::runtime::DbLock) {
         let dir = tempfile::tempdir().unwrap();
         let db = store::open(&dir.path().join("bridge.db")).unwrap();
         for (id, title, texts) in [
@@ -300,7 +299,7 @@ mod tests {
                 append_session_entry(&db, id, None, "user.message", &json!({"text": text}), None, "eligible", None).unwrap();
             }
         }
-        (dir, Mutex::new(db))
+        (dir, crate::runtime::DbLock::new(db))
     }
 
     fn params(query: &str, deep: bool) -> SearchChatsParams {

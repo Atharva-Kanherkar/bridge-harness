@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 /// An orchestrator's isolated checkout.
@@ -630,10 +629,13 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
     }
 }
 
-/// Classify one recorded checkout. Convenience for callers holding a single
-/// connection; the sweep uses the phased pair.
-pub fn classify(db: &Connection, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
-    let facts = classification_facts(db, record)?;
+/// Classify one recorded checkout: the facts are read under the database lock
+/// and Git runs after it is released, as the sweep's phased pair does.
+pub fn classify(db: &crate::runtime::DbLock, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
+    let facts = {
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        classification_facts(&db, record)?
+    };
     Ok(classify_with(record, &facts))
 }
 
@@ -815,7 +817,7 @@ pub fn usage(
 /// for a pull-request checkout whose tree was reclaimed.
 ///
 /// Failure is not an error: the caller falls back to its previous behaviour.
-pub fn restore_if_reclaimed(db: &Mutex<Connection>, path: &Path) -> bool {
+pub fn restore_if_reclaimed(db: &crate::runtime::DbLock, path: &Path) -> bool {
     if path.is_dir() {
         return false;
     }
@@ -897,7 +899,7 @@ impl ReconcileOutcome {
 /// `git worktree prune` are all ordinary. What matters is that afterwards
 /// nothing is invisible.
 pub fn reconcile(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
 ) -> Result<ReconcileOutcome, BridgeError> {
     let mut outcome = ReconcileOutcome::default();
@@ -1324,7 +1326,7 @@ fn is_removable(disposition: &Disposition, retention: &WorktreeRetention, force:
 /// their database facts are read first, classification and measurement run
 /// unlocked, and only the outcome is written back.
 pub fn sweep(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     retention: &WorktreeRetention,
 ) -> Result<SweepOutcome, BridgeError> {
@@ -1481,7 +1483,7 @@ pub fn sweep(
 /// else. A commit made between the scan and this call would have been deleted
 /// with the directory.
 fn remove_recorded_worktree(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     record: &WorktreeRecord,
     bytes: u64,
@@ -1720,7 +1722,7 @@ pub struct ArchiveChatResult {
 /// those two checks above run before disposition is even considered, and
 /// `is_removable` refuses `Retained` regardless of `force`.
 pub fn reclaim(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     worktree_id: &str,
     retention: &WorktreeRetention,
@@ -1810,7 +1812,7 @@ pub fn owned_by_session(db: &Connection, session_id: &str) -> Result<Option<Work
 
 /// A full maintenance pass, run because a person asked. Same work the tick does.
 pub fn run_requested_pass(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     retention: &WorktreeRetention,
 ) -> Result<SweepOutcome, BridgeError> {
@@ -1822,7 +1824,7 @@ pub fn run_requested_pass(
 /// Both producers — boot and the maintenance tick — go through here so neither
 /// can discard the outcome.
 pub fn run_maintenance_pass(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     retention: &WorktreeRetention,
 ) {
@@ -1887,7 +1889,7 @@ mod tests {
 
     struct Fixture {
         _dir: tempfile::TempDir,
-        db: Mutex<Connection>,
+        db: crate::runtime::DbLock,
         repo: PathBuf,
         namespace: PathBuf,
         origin: PathBuf,
@@ -1924,7 +1926,7 @@ mod tests {
         let namespace = std::fs::canonicalize(dir.path()).unwrap().join("worktrees");
         Fixture {
             _dir: dir,
-            db: Mutex::new(db),
+            db: crate::runtime::DbLock::new(db),
             repo,
             namespace,
             origin,
@@ -2024,7 +2026,7 @@ mod tests {
             job
         };
         let row = record(&fixture, &path);
-        let live = classify(&fixture.db.lock().unwrap(), &row).unwrap();
+        let live = classify(&fixture.db, &row).unwrap();
         assert!(
             matches!(&live, Disposition::Retained(reason) if reason.contains(&format!("review {}", job.id))),
             "{live:?}"
@@ -2035,7 +2037,7 @@ mod tests {
             .unwrap()
             .execute("UPDATE review_jobs SET status='failed' WHERE id=?1", params![job.id])
             .unwrap();
-        let idle = classify(&fixture.db.lock().unwrap(), &row).unwrap();
+        let idle = classify(&fixture.db, &row).unwrap();
         assert_eq!(idle, Disposition::Reclaimable, "a finished review's clean checkout may go");
         assert_eq!(WorktreeRetention::default().idle_ttl(KIND_REVIEW), REVIEW_IDLE_TTL);
         assert_eq!(kind_depth(KIND_REVIEW), 1);
@@ -2056,7 +2058,7 @@ mod tests {
 
     fn classify_path(fixture: &Fixture, path: &Path) -> Disposition {
         let record = record(fixture, path);
-        classify(&fixture.db.lock().unwrap(), &record).unwrap()
+        classify(&fixture.db, &record).unwrap()
     }
 
     // --- inventory ------------------------------------------------------------
