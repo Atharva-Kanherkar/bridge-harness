@@ -107,6 +107,51 @@ describe("AgentChat", () => {
     expect(container.textContent).not.toContain("bridge-worker-result");
   });
 
+  it("shows every typed field of a full result, risks and remaining work before decisions", async () => {
+    await mount({
+      session: worker({ status: "completed" }),
+      runtime: runtime({
+        resultStatus: "reported", lifecycleState: "completed",
+        lastResult: {
+          status: "completed", summary: "Token store migrated.", filesChanged: ["src/auth/store.rs"], tests: [{ command: "cargo test auth", status: "passed" }],
+          decisions: ["Kept the old column order readable."], risks: ["A crash mid-run leaves the table half converted."], remainingWork: ["Remove the legacy shim."],
+          suggestedNextAction: "follow_up", suggestedRole: "documentation", suggestedTask: "Document the migration.",
+        },
+      }),
+    });
+    const card = container.querySelector('section[aria-label="Worker result"]')!;
+    const text = card.textContent ?? "";
+    for (const heading of ["Risks", "Remaining work", "Decisions", "Suggested next step"]) expect(text).toContain(heading);
+    expect(text).toContain("A crash mid-run leaves the table half converted.");
+    expect(text).toContain("Remove the legacy shim.");
+    expect(text).toContain("Kept the old column order readable.");
+    expect(text).toContain("Follow up · documentation worker");
+    expect(text).toContain("Document the migration.");
+    expect(text.indexOf("Risks")).toBeLessThan(text.indexOf("Decisions"));
+    expect(text.indexOf("Remaining work")).toBeLessThan(text.indexOf("Decisions"));
+  });
+
+  it("draws no empty headings and no filler for a minimal result", async () => {
+    await mount({
+      session: worker({ status: "completed" }),
+      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", suggestedNextAction: "finish" } }),
+    });
+    const text = container.querySelector('section[aria-label="Worker result"]')!.textContent ?? "";
+    expect(text).toContain("Done.");
+    for (const heading of ["Risks", "Remaining work", "Decisions", "Suggested next step", "None"]) expect(text).not.toContain(heading);
+  });
+
+  it("shows a failed result's risks and the retry it suggests", async () => {
+    await mount({
+      session: worker({ status: "completed" }),
+      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "failed", summary: "The guard still fails.", risks: ["Do not adopt this branch."], suggestedNextAction: "retry" } }),
+    });
+    const text = container.querySelector('section[aria-label="Worker result"]')!.textContent ?? "";
+    expect(text).toContain("failed");
+    expect(text).toContain("Do not adopt this branch.");
+    expect(text).toContain("Retry");
+  });
+
   it("shows no result before the worker reports", async () => {
     await mount({ runtime: runtime({ lastResult: { status: "completed", summary: "the previous run" } }) });
     expect(container.querySelector('section[aria-label="Worker result"]')).toBeNull();

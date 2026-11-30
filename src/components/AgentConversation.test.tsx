@@ -8,7 +8,7 @@ import { bridgeApi } from "../api";
 import { AgentConversation } from "./AgentConversation";
 import { asWireKind } from "../transcript/wire";
 import { durableEntriesFrom, harnessStream } from "../transcript/golden";
-import type { AgentEvent, CompletionSummary, Session, SessionEntry } from "../types";
+import type { AgentEvent, CompletionSummary, Session, SessionEntry, WorkerRuntimeRecord } from "../types";
 
 const session: Session = { id: "s", workspaceId: "w", harness: "codex", label: "Orchestrator", status: "working", startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null, metricSource: "reported", model: "gpt-5.6-luna", restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" };
 const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => ({ id, sessionId: "s", sequence: id, protocolVersion: 1, kind: asWireKind(kind), itemId: null, role: null, status: null, title: null, text: null, data: {}, providerMeta: {}, createdAt: "now", ...overrides });
@@ -825,6 +825,27 @@ describe("AgentConversation", () => {
     expect(html).toContain("Write scope");
     expect(html).toContain("No path limit (the worker named none)");
   });
+  it("states what a write-scope approval grants, with the write mode and role, and the paths when named", () => {
+    const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Render Mermaid inline",reason:"owned_path_provenance_required",requestedOwnedPaths:["src/components/**"],writeMode:"isolated",role:"implementation"},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
+    const text = new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
+    expect(text).toContain("Lets this worker write to these paths for this turn");
+    expect(text).toContain("src/components/**");
+    expect(text).toContain("Write modeisolated");
+    expect(text).toContain("Roleimplementation");
+    expect(text).not.toContain("whole worktree");
+    expect(html).toContain("Allow once");
+    expect(html).toContain("Decline");
+  });
+  it("says plainly that an unscoped write approval has no path limit, and names the whole worktree", () => {
+    const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Review the PR",requestedOwnedPaths:[],writeMode:"shared",role:"verification"},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
+    const text = new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
+    expect(text).toContain("Lets this worker write to the whole worktree for this turn");
+    expect(text).toContain("No path limit (the worker named none)");
+    expect(text).not.toContain("to these paths");
+    expect(text).toContain("Write modeshared");
+  });
   it("mirrors a background worker's approval onto the parent instead of calling it a failure", () => {
     const blocked = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[
       event(1, "delegation.blocked", { role: "system", status: "waiting", title: "Implementation · strong needs your approval", text: "Run bun install?", data: { childBlocked: true, childSessionId: "child", label: "Implementation · strong", objective: "Render Mermaid inline", command: "bun install", cwd: "/repo", ownedPaths: ["src/**"], orchestratorNotified: true } })
@@ -857,6 +878,63 @@ describe("AgentConversation", () => {
     ]}/>);
     expect(inert).not.toContain("Open worker to approve");
     expect(inert).toContain("Open the worker");
+  });
+  it("answers the worker's own approval from the mirrored block, and keeps the hop to the worker", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const data = { childBlocked: true, childSessionId: "child-77", label: "Implementation · strong", command: "bun install", ownedPaths: ["src/**"] };
+    const blocked = event(1, "delegation.blocked", { role: "system", status: "waiting", title: "worker needs your approval", data });
+    const resolveParent = vi.fn();
+    const resolveWorker = vi.fn(async () => undefined);
+    const openSession = vi.fn();
+    const buttons = () => [...host.querySelectorAll("button")];
+    const named = (label: string) => buttons().find(item => item.textContent?.trim() === label);
+    try {
+      await act(async () => root.render(<AgentConversation session={session} onResolve={resolveParent} onResolveWorkerApproval={resolveWorker} onOpenSession={openSession} events={[blocked]}/>));
+      expect(named("Allow once")).toBeTruthy();
+      expect(named("Decline")).toBeTruthy();
+      await act(async () => named("Open worker")!.click());
+      expect(openSession).toHaveBeenCalledWith("child-77");
+      await act(async () => named("Allow once")!.click());
+      expect(resolveWorker).toHaveBeenCalledWith("child-77", "accept");
+      await act(async () => named("Decline")!.click());
+      expect(resolveWorker).toHaveBeenLastCalledWith("child-77", "decline");
+      // The parent's own approval path is never used for the worker's block.
+      expect(resolveParent).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+  it("holds both mirrored buttons while the answer is in flight and says when it fails", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const blocked = event(1, "delegation.blocked", { role: "system", status: "waiting", title: "worker needs your approval", data: { childBlocked: true, childSessionId: "child-77", label: "Implementation · strong", command: "bun install" } });
+    let fail: (cause: Error) => void = () => undefined;
+    const resolveWorker = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+    const named = (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent?.trim() === label) as HTMLButtonElement;
+    try {
+      await act(async () => root.render(<AgentConversation session={session} onResolve={() => undefined} onResolveWorkerApproval={resolveWorker} events={[blocked]}/>));
+      await act(async () => named("Allow once").click());
+      expect(named("Allow once").disabled).toBe(true);
+      expect(named("Decline").disabled).toBe(true);
+      await act(async () => { fail(new Error("socket closed")); });
+      expect(named("Allow once").disabled).toBe(false);
+      expect(host.querySelector('[role="alert"] p[role="alert"]')?.textContent).toContain("Socket closed");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+  it("offers no inline answer on a read-only transcript", () => {
+    const blocked = event(1, "delegation.blocked", { role: "system", status: "waiting", title: "worker needs your approval", data: { childBlocked: true, childSessionId: "child-77", label: "Implementation · strong" } });
+    const html = renderToStaticMarkup(<AgentConversation session={session} readOnly onResolve={() => undefined} onResolveWorkerApproval={async () => undefined} onOpenSession={() => undefined} events={[blocked]}/>);
+    expect(html).not.toContain("Allow once");
+    expect(html).toContain("Open worker to approve");
   });
   it("surfaces conversation and file-state divergence", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} repositoryDivergence="diverged"/>);
@@ -900,6 +978,24 @@ describe("AgentConversation", () => {
     expect(html).toContain("the tests pass");
   });
 
+  it("shows a finished worker's status, file count and checks on its row", () => {
+    const done = event(23, "delegation.result", {
+      itemId: "result-w4", role: "system", status: "completed", title: "Worker result", text: "Auth module refactored.",
+      data: { childSessionId: "w4", delivered: true, status: "completed", canRetry: false },
+    });
+    const runtime = { sessionId: "w4", parentSessionId: "s", lifecycleState: "completed", resultStatus: "reported", lastResult: { status: "completed", summary: "x", filesChanged: ["a.rs", "b.rs", "c.rs"], tests: [{ command: "cargo test", status: "passed" }, { command: "bun test", status: "passed" }] } } as unknown as WorkerRuntimeRecord;
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[done]} workerRuntimes={[runtime]}/>);
+    const row = new DOMParser().parseFromString(html, "text/html").querySelector("[data-worker-result-facts]");
+    expect(row?.textContent).toBe("completed · 3 files · 2 checks passing");
+  });
+  it("shows only the status on a finished worker's row when no result was reported", () => {
+    const done = event(24, "delegation.result", {
+      itemId: "result-w5", role: "system", status: "completed", title: "Worker result", text: "Done.",
+      data: { childSessionId: "w5", delivered: true, status: "completed" },
+    });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[done]}/>);
+    expect(new DOMParser().parseFromString(html, "text/html").querySelector("[data-worker-result-facts]")?.textContent).toBe("completed");
+  });
   it("leaves a successful worker result as the quiet row it was", () => {
     const done = event(22, "delegation.result", {
       itemId: "result-w3", role: "system", status: "completed", title: "Worker result",
