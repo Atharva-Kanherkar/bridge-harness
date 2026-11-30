@@ -835,6 +835,7 @@ impl BridgeCore {
         // rather than in each host so a future host cannot forget to do it. Until
         // this runs, every adapter's managed tier resolves to nothing and the
         // agents behave exactly as they did before managed payloads existed.
+        crate::worker_sandbox::register_data_dir(&config.data_dir);
         crate::managed_runtime::register_managed_root(config.data_dir.join("managed-runtimes"));
         let db_path = config.data_dir.join("bridge.db");
         let telemetry_db_path = config.data_dir.join("bridge-telemetry.db");

@@ -8,14 +8,241 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::RwLock,
 };
 use uuid::Uuid;
+
+static REGISTERED_DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+static REGISTERED_DAEMON_SOCKET: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Record the active Bridge data directory so every read-only worker sandbox
+/// denies reads and Unix-socket connections beneath it.
+pub fn register_data_dir(path: impl Into<PathBuf>) {
+    if let Ok(mut guard) = REGISTERED_DATA_DIR.write() {
+        *guard = Some(path.into());
+    }
+}
+
+/// Record the daemon's Unix socket path so read-only workers cannot connect to
+/// it even when `--socket` places the socket outside `<data_dir>`.
+pub fn register_daemon_socket(path: impl Into<PathBuf>) {
+    if let Ok(mut guard) = REGISTERED_DAEMON_SOCKET.write() {
+        *guard = Some(path.into());
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SandboxBoundaries {
+    /// Bridge data directories whose contents (`daemon.token`, `bridged.sock`,
+    /// SQLite stores, etc.) must not be read or connected to.
+    pub denied_data_dirs: Vec<PathBuf>,
+    /// Daemon Unix socket paths outside `denied_data_dirs` that workers must
+    /// not connect to.
+    pub denied_sockets: Vec<PathBuf>,
+    /// App bundle directories (`*.app`) whose binaries must not be executed.
+    pub denied_exec_subpaths: Vec<PathBuf>,
+    /// Specific Bridge host/daemon executables that must not be executed.
+    pub denied_exec_literals: Vec<PathBuf>,
+    /// Narrow subtrees inside `denied_data_dirs` that the worker legitimately
+    /// needs to read/exec (its own worktree checkout and `managed-runtimes`).
+    pub allowed_data_subpaths: Vec<PathBuf>,
+    /// Narrow subtrees inside `denied_exec_subpaths` that a provider runtime
+    /// must execute (the bundled Claude Agent SDK sidecar).
+    pub allowed_exec_subpaths: Vec<PathBuf>,
+}
+
+impl SandboxBoundaries {
+    fn for_runtime(workspace: &Path, output: &Path) -> Self {
+        let mut denied_data_dirs = Vec::new();
+        if let Ok(guard) = REGISTERED_DATA_DIR.read() {
+            if let Some(path) = guard.as_ref() {
+                push_unique_path(&mut denied_data_dirs, canonicalize_best_effort(path));
+            }
+        }
+        if let Some(env_dir) = std::env::var_os("BRIDGE_DATA_DIR").filter(|value| !value.is_empty())
+        {
+            push_unique_path(
+                &mut denied_data_dirs,
+                canonicalize_best_effort(Path::new(&env_dir)),
+            );
+        }
+        if let Some(default_dir) = default_data_dir() {
+            push_unique_path(&mut denied_data_dirs, canonicalize_best_effort(&default_dir));
+        }
+
+        let mut denied_sockets = Vec::new();
+        if let Ok(guard) = REGISTERED_DAEMON_SOCKET.read() {
+            if let Some(path) = guard.as_ref() {
+                let canonical = canonicalize_best_effort(path);
+                if !denied_data_dirs.iter().any(|dir| canonical.starts_with(dir)) {
+                    push_unique_path(&mut denied_sockets, canonical);
+                }
+            }
+        }
+
+        let mut allowed_data_subpaths = Vec::new();
+        for candidate in [
+            Some(canonicalize_best_effort(workspace)),
+            Some(canonicalize_best_effort(output)),
+            crate::managed_runtime::managed_root()
+                .filter(|path| path.is_dir())
+                .map(|path| canonicalize_best_effort(&path)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if is_strict_child_of_any(&candidate, &denied_data_dirs) {
+                push_unique_path(&mut allowed_data_subpaths, candidate);
+            }
+        }
+
+        let mut denied_exec_subpaths = Vec::new();
+        let mut denied_exec_literals = Vec::new();
+        let mut allowed_exec_subpaths = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            let exe = canonicalize_best_effort(&exe);
+            if let Some(bundle) = enclosing_app_bundle(&exe) {
+                add_app_bundle_exec_rule(
+                    &bundle,
+                    &mut denied_exec_subpaths,
+                    &mut allowed_exec_subpaths,
+                );
+            } else {
+                push_unique_path(&mut denied_exec_literals, exe.clone());
+                if let Some(dir) = exe.parent() {
+                    for sibling in [
+                        "bridged",
+                        "Bridge",
+                        "bridge-deck",
+                        "bridge-browser-host",
+                        "bridge-voice-helper",
+                    ] {
+                        let candidate = dir.join(sibling);
+                        if candidate.exists() {
+                            push_unique_path(
+                                &mut denied_exec_literals,
+                                canonicalize_best_effort(&candidate),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for bundle in default_macos_app_bundles() {
+                let canonical = canonicalize_best_effort(&bundle);
+                add_app_bundle_exec_rule(
+                    &canonical,
+                    &mut denied_exec_subpaths,
+                    &mut allowed_exec_subpaths,
+                );
+            }
+        }
+
+        Self {
+            denied_data_dirs,
+            denied_sockets,
+            denied_exec_subpaths,
+            denied_exec_literals,
+            allowed_data_subpaths,
+            allowed_exec_subpaths,
+        }
+    }
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !paths.contains(&candidate) {
+        paths.push(candidate);
+    }
+}
+
+fn is_strict_child_of_any(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root) && path != root)
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    let mut suffix = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(mut canonical) = parent.canonicalize() {
+            for component in suffix.into_iter().rev() {
+                canonical.push(component);
+            }
+            return canonical;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
+fn enclosing_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    if bundle_dir.extension()?.to_str()? != "app" {
+        return None;
+    }
+    Some(bundle_dir.to_path_buf())
+}
+
+fn add_app_bundle_exec_rule(
+    bundle: &Path,
+    denied_exec_subpaths: &mut Vec<PathBuf>,
+    allowed_exec_subpaths: &mut Vec<PathBuf>,
+) {
+    push_unique_path(denied_exec_subpaths, bundle.to_path_buf());
+    push_unique_path(
+        allowed_exec_subpaths,
+        bundle.join("Contents/Resources/sidecar/claude-agent"),
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn default_macos_app_bundles() -> Vec<PathBuf> {
+    let mut bundles = vec![PathBuf::from("/Applications/Bridge.app")];
+    if let Some(home) = std::env::var_os("HOME") {
+        bundles.push(PathBuf::from(home).join("Applications/Bridge.app"));
+    }
+    bundles
+}
+
+fn default_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Library/Application Support/dev.bridge.deck"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+            .map(|base| base.join("dev.bridge.deck"))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOnlySandbox {
     root_dir: PathBuf,
     profile_path: PathBuf,
     output_dir: PathBuf,
+    boundaries: SandboxBoundaries,
     /// Task-level network: whether the worker's *tools* may use the network
     /// (drives the provider's own sandbox policy and the briefing).
     network_allowed: bool,
@@ -49,7 +276,20 @@ impl ReadOnlySandbox {
         Self::create_for(workspace, request.network_access, runtime_network_denied)
     }
 
-    fn create_for(workspace: &Path, network_access: bool, runtime_network_denied: bool) -> Result<Self, BridgeError> {
+    fn create_for(
+        workspace: &Path,
+        network_access: bool,
+        runtime_network_denied: bool,
+    ) -> Result<Self, BridgeError> {
+        Self::create_for_with_boundaries(workspace, network_access, runtime_network_denied, None)
+    }
+
+    fn create_for_with_boundaries(
+        workspace: &Path,
+        network_access: bool,
+        runtime_network_denied: bool,
+        explicit_boundaries: Option<SandboxBoundaries>,
+    ) -> Result<Self, BridgeError> {
         if network_access && runtime_network_denied {
             return Err(BridgeError::Invalid("BRIDGE_READ_ONLY_NETWORK=deny forbids read-only worker network egress, but this request asked for network access".into()));
         }
@@ -67,12 +307,15 @@ impl ReadOnlySandbox {
                 ))
             })?;
             let output = output_dir.canonicalize()?;
-            let profile = seatbelt_profile(&workspace, &output, runtime_network_denied)?;
+            let boundaries = explicit_boundaries
+                .unwrap_or_else(|| SandboxBoundaries::for_runtime(&workspace, &output));
+            let profile = seatbelt_profile(&workspace, &output, runtime_network_denied, &boundaries)?;
             fs::write(&profile_path, profile)?;
             Ok(Self {
                 root_dir: root.clone(),
                 profile_path,
                 output_dir,
+                boundaries,
                 network_allowed: network_access,
                 runtime_network_denied,
             })
@@ -131,7 +374,7 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
     #[cfg(target_os = "linux")]
     {
         let output = sandbox.output_dir.canonicalize()?;
-        let ruleset = landlock::ruleset(&output, sandbox.runtime_network_denied)?;
+        let ruleset = landlock::ruleset(&output, sandbox.runtime_network_denied, &sandbox.boundaries)?;
         let mut command = crate::adapters::supervised_command(program, std::iter::empty::<OsString>());
         landlock::restrict_child(&mut command, ruleset);
         Ok(command)
@@ -173,12 +416,12 @@ fn landlock_supports(abi: i64, deny_network: bool) -> Result<(), BridgeError> {
 /// devices a child spawn needs.
 #[cfg(target_os = "linux")]
 mod landlock {
-    use super::{landlock_supports, BridgeError};
+    use super::{landlock_supports, push_unique_path, BridgeError, SandboxBoundaries};
     use std::{
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd, OwnedFd},
         os::unix::{ffi::OsStrExt, process::CommandExt},
-        path::Path,
+        path::{Path, PathBuf},
         process::Command,
     };
 
@@ -230,6 +473,39 @@ mod landlock {
         BridgeError::Invalid(format!("Landlock {what} failed: {}; refusing to start without isolation", std::io::Error::last_os_error()))
     }
 
+    fn add_rule_for_fd(
+        ruleset: &OwnedFd,
+        path: &Path,
+        is_dir: bool,
+        access: u64,
+        parent: &OwnedFd,
+    ) -> Result<(), BridgeError> {
+        // Landlock rejects directory-only rights on a file rule.
+        let access = if is_dir {
+            access
+        } else {
+            access & (EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV)
+        };
+        if access == 0 {
+            return Ok(());
+        }
+        let attr = PathBeneathAttr { allowed_access: access, parent_fd: parent.as_raw_fd() };
+        // SAFETY: `attr` outlives the call and matches the kernel layout.
+        let added = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_add_rule,
+                ruleset.as_raw_fd(),
+                RULE_PATH_BENEATH,
+                &attr as *const PathBeneathAttr,
+                0u32,
+            )
+        };
+        if added != 0 {
+            return Err(os_error(&format!("rule for {}", path.display())));
+        }
+        Ok(())
+    }
+
     fn allow(ruleset: &OwnedFd, path: &Path, access: u64) -> Result<(), BridgeError> {
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             return Err(BridgeError::Invalid("sandbox path contains a NUL byte".into()));
@@ -246,20 +522,118 @@ mod landlock {
         }
         // SAFETY: `fd` was just returned by open and is owned here.
         let parent = unsafe { OwnedFd::from_raw_fd(fd) };
-        let is_dir = path.is_dir();
-        // Landlock rejects directory-only rights on a file rule.
-        let access = if is_dir { access } else { access & (EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV) };
-        let attr = PathBeneathAttr { allowed_access: access, parent_fd: parent.as_raw_fd() };
-        // SAFETY: `attr` outlives the call and matches the kernel layout.
-        let added = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset.as_raw_fd(), RULE_PATH_BENEATH, &attr as *const PathBeneathAttr, 0u32) };
-        if added != 0 {
-            return Err(os_error(&format!("rule for {}", path.display())));
+        add_rule_for_fd(ruleset, path, path.is_dir(), access, &parent)
+    }
+
+    fn allow_sibling_no_follow(
+        ruleset: &OwnedFd,
+        path: &Path,
+        is_dir: bool,
+        access: u64,
+    ) -> Result<(), BridgeError> {
+        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+            return Ok(());
+        };
+        // SAFETY: a valid C string; O_NOFOLLOW guarantees a symlink cannot
+        // silently widen the allowlist onto an excluded directory.
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if fd < 0 {
+            if matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ENOENT | libc::EACCES | libc::EPERM | libc::ELOOP)
+            ) {
+                return Ok(());
+            }
+            return Err(os_error(&format!("open {}", path.display())));
+        }
+        // SAFETY: `fd` was just returned by open and is owned here.
+        let parent = unsafe { OwnedFd::from_raw_fd(fd) };
+        add_rule_for_fd(ruleset, path, is_dir, access, &parent)
+    }
+
+    fn collect_excluded_paths(boundaries: &SandboxBoundaries) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut all = Vec::new();
+        let mut dirs = Vec::new();
+        for path in boundaries
+            .denied_data_dirs
+            .iter()
+            .chain(boundaries.denied_exec_subpaths.iter())
+        {
+            if let Ok(canonical) = path.canonicalize() {
+                push_unique_path(&mut all, canonical.clone());
+                push_unique_path(&mut dirs, canonical);
+            }
+        }
+        for path in &boundaries.denied_exec_literals {
+            if let Ok(canonical) = path.canonicalize() {
+                push_unique_path(&mut all, canonical);
+            }
+        }
+        (all, dirs)
+    }
+
+    fn allow_tree_excluding(
+        ruleset: &OwnedFd,
+        dir: &Path,
+        excluded: &[PathBuf],
+        denied_dirs: &[PathBuf],
+        access: u64,
+    ) -> Result<(), BridgeError> {
+        if !denied_dirs.iter().any(|target| target.starts_with(dir)) {
+            allow_sibling_no_follow(ruleset, dir, true, READ_DIR)?;
+        }
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT | libc::EACCES | libc::EPERM | libc::ENOTDIR)
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(BridgeError::Invalid(format!(
+                    "Landlock read_dir {} failed: {error}; refusing to start without isolation",
+                    dir.display()
+                )));
+            }
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            // Skip symlinks: Landlock checks the resolved target, so following
+            // a symlink could accidentally allow an excluded path, while real
+            // targets outside excluded trees are covered at their canonical path.
+            if file_type.is_symlink() {
+                continue;
+            }
+            let child = entry.path();
+            if excluded.iter().any(|target| target == &child) {
+                continue;
+            }
+            if file_type.is_dir() && excluded.iter().any(|target| target.starts_with(&child)) {
+                allow_tree_excluding(ruleset, &child, excluded, denied_dirs, access)?;
+                continue;
+            }
+            allow_sibling_no_follow(ruleset, &child, file_type.is_dir(), access)?;
         }
         Ok(())
     }
 
-    /// The ruleset fd for a worker that may write only under `output`.
-    pub fn ruleset(output: &Path, deny_network: bool) -> Result<OwnedFd, BridgeError> {
+    /// The ruleset fd for a worker that may write only under `output` and may
+    /// not read Bridge's data directories or execute Bridge binaries.
+    pub fn ruleset(
+        output: &Path,
+        deny_network: bool,
+        boundaries: &SandboxBoundaries,
+    ) -> Result<OwnedFd, BridgeError> {
         let abi = abi();
         landlock_supports(abi, deny_network)?;
         let fs = handled_fs(abi);
@@ -279,7 +653,21 @@ mod landlock {
         // SAFETY: the syscall returned a new owned fd (O_CLOEXEC by default).
         let ruleset = unsafe { OwnedFd::from_raw_fd(fd as i32) };
         let read = EXECUTE | READ_FILE | READ_DIR;
-        allow(&ruleset, Path::new("/"), read)?;
+        let (excluded, denied_dirs) = collect_excluded_paths(boundaries);
+        if excluded.is_empty() {
+            allow(&ruleset, Path::new("/"), read)?;
+        } else {
+            allow_tree_excluding(&ruleset, Path::new("/"), &excluded, &denied_dirs, read)?;
+        }
+        for allowed in boundaries
+            .allowed_data_subpaths
+            .iter()
+            .chain(boundaries.allowed_exec_subpaths.iter())
+        {
+            if allowed.exists() {
+                allow(&ruleset, allowed, read)?;
+            }
+        }
         // Full rights inside the output dir. A symlink made there cannot widen
         // anything: Landlock checks every access against the resolved path.
         allow(&ruleset, output, fs)?;
@@ -358,14 +746,18 @@ fn seatbelt_profile(
     workspace: &Path,
     output: &Path,
     runtime_network_denied: bool,
+    boundaries: &SandboxBoundaries,
 ) -> Result<String, BridgeError> {
     let _workspace = quoted(workspace)?;
     let output = quoted(output)?;
-    let network = if runtime_network_denied {
-        "(deny network*)"
-    } else {
-        ""
-    };
+    let mut rules = Vec::new();
+    append_data_dir_rules(&mut rules, boundaries)?;
+    append_socket_rules(&mut rules, boundaries)?;
+    append_exec_rules(&mut rules, boundaries)?;
+    if runtime_network_denied {
+        rules.push("(deny network*)".to_owned());
+    }
+    let extra = rules.join("\n");
     Ok(format!(
         r#"(version 1)
 (allow default)
@@ -382,9 +774,121 @@ fn seatbelt_profile(
   (require-not (literal "/dev/zero"))
   (require-not (literal "/dev/ptmx"))
   (require-not (regex #"^/dev/ttys[0-9]+$"))))
-{network}
+{extra}
 "#
     ))
+}
+
+fn append_data_dir_rules(
+    rules: &mut Vec<String>,
+    boundaries: &SandboxBoundaries,
+) -> Result<(), BridgeError> {
+    for dir in &boundaries.denied_data_dirs {
+        let dir_quoted = quoted(dir)?;
+        let exemptions: Vec<&PathBuf> = boundaries
+            .allowed_data_subpaths
+            .iter()
+            .filter(|allowed| allowed.starts_with(dir) && *allowed != dir)
+            .collect();
+        if exemptions.is_empty() {
+            rules.push(format!("(deny file-read* (subpath {dir_quoted}))"));
+        } else {
+            let mut clauses = vec![format!("  (subpath {dir_quoted})")];
+            for exempted in &exemptions {
+                let exempted_quoted = quoted(exempted)?;
+                clauses.push(format!("  (require-not (subpath {exempted_quoted}))"));
+            }
+            rules.push(format!(
+                "(deny file-read* (require-all\n{}))",
+                clauses.join("\n")
+            ));
+            for ancestor in strict_ancestors_within(dir, &exemptions) {
+                let ancestor_quoted = quoted(&ancestor)?;
+                rules.push(format!("(allow file-read-metadata (literal {ancestor_quoted}))"));
+            }
+        }
+        rules.push(format!("(deny network-outbound (subpath {dir_quoted}))"));
+    }
+    Ok(())
+}
+
+fn strict_ancestors_within(root: &Path, children: &[&PathBuf]) -> Vec<PathBuf> {
+    let mut ancestors = Vec::new();
+    for child in children {
+        let mut chain = Vec::new();
+        let mut current = child.parent();
+        while let Some(dir) = current {
+            if !dir.starts_with(root) {
+                break;
+            }
+            chain.push(dir.to_path_buf());
+            if dir == root {
+                break;
+            }
+            current = dir.parent();
+        }
+        for ancestor in chain.into_iter().rev() {
+            push_unique_path(&mut ancestors, ancestor);
+        }
+    }
+    ancestors
+}
+
+fn append_socket_rules(
+    rules: &mut Vec<String>,
+    boundaries: &SandboxBoundaries,
+) -> Result<(), BridgeError> {
+    for socket in &boundaries.denied_sockets {
+        if boundaries
+            .denied_data_dirs
+            .iter()
+            .any(|dir| socket.starts_with(dir))
+        {
+            continue;
+        }
+        let socket_quoted = quoted(socket)?;
+        rules.push(format!("(deny network-outbound (literal {socket_quoted}))"));
+    }
+    Ok(())
+}
+
+fn append_exec_rules(
+    rules: &mut Vec<String>,
+    boundaries: &SandboxBoundaries,
+) -> Result<(), BridgeError> {
+    for bundle in &boundaries.denied_exec_subpaths {
+        let bundle_quoted = quoted(bundle)?;
+        let exemptions: Vec<&PathBuf> = boundaries
+            .allowed_exec_subpaths
+            .iter()
+            .filter(|allowed| allowed.starts_with(bundle) && *allowed != bundle)
+            .collect();
+        if exemptions.is_empty() {
+            rules.push(format!("(deny process-exec* (subpath {bundle_quoted}))"));
+        } else {
+            let mut clauses = vec![format!("  (subpath {bundle_quoted})")];
+            for exempted in &exemptions {
+                let exempted_quoted = quoted(exempted)?;
+                clauses.push(format!("  (require-not (subpath {exempted_quoted}))"));
+            }
+            rules.push(format!(
+                "(deny process-exec* (require-all\n{}))",
+                clauses.join("\n")
+            ));
+        }
+    }
+    for executable in &boundaries.denied_exec_literals {
+        if boundaries
+            .denied_exec_subpaths
+            .iter()
+            .any(|bundle| executable.starts_with(bundle))
+        {
+            continue;
+        }
+        let exe_quoted = quoted(executable)?;
+        rules.push(format!("(deny process-exec* (literal {exe_quoted}))"));
+    }
+    Ok(())
 }
 
 fn quoted(path: &Path) -> Result<String, BridgeError> {
@@ -443,16 +947,95 @@ mod tests {
         // default because cloud provider runtimes die on their first model
         // API call without it — the failure mode that broke every research
         // worker in the field.
-        let profile =
-            seatbelt_profile(Path::new("/repo"), Path::new("/tmp/output"), false).unwrap();
+        let profile = seatbelt_profile(
+            Path::new("/repo"),
+            Path::new("/tmp/output"),
+            false,
+            &SandboxBoundaries::default(),
+        )
+        .unwrap();
         assert!(profile.contains("(allow default)"));
         assert!(profile.contains("(require-not (subpath \"/tmp/output\"))"));
         assert!(profile.contains("(require-not (literal \"/dev/null\"))"));
         assert!(!profile.contains("(deny network*)"));
 
-        let hard_isolated =
-            seatbelt_profile(Path::new("/repo"), Path::new("/tmp/output"), true).unwrap();
+        let hard_isolated = seatbelt_profile(
+            Path::new("/repo"),
+            Path::new("/tmp/output"),
+            true,
+            &SandboxBoundaries::default(),
+        )
+        .unwrap();
         assert!(hard_isolated.contains("(deny network*)"));
+    }
+
+    #[test]
+    fn seatbelt_profile_denies_data_dir_reads_sockets_and_bundle_exec_with_carve_outs() {
+        let data_dir = PathBuf::from("/Users/me/Library/Application Support/dev.bridge.deck");
+        let worktree = data_dir.join("worktrees/reviews/pr-42");
+        let managed = data_dir.join("managed-runtimes");
+        let bundle = PathBuf::from("/Applications/Bridge.app");
+        let sidecar = bundle.join("Contents/Resources/sidecar/claude-agent");
+        let dev_bridged = PathBuf::from("/tmp/dev/bridged");
+        let external_sock = PathBuf::from("/tmp/custom/bridged.sock");
+
+        let boundaries = SandboxBoundaries {
+            denied_data_dirs: vec![data_dir.clone()],
+            denied_sockets: vec![external_sock.clone()],
+            denied_exec_subpaths: vec![bundle.clone()],
+            denied_exec_literals: vec![
+                bundle.join("Contents/MacOS/bridged"),
+                dev_bridged.clone(),
+            ],
+            allowed_data_subpaths: vec![worktree.clone(), managed.clone()],
+            allowed_exec_subpaths: vec![sidecar.clone()],
+        };
+        let profile =
+            seatbelt_profile(&worktree, Path::new("/tmp/output"), false, &boundaries).unwrap();
+
+        assert!(profile.contains("(deny file-read* (require-all"));
+        assert!(profile.contains(&format!("(subpath {})", quoted(&data_dir).unwrap())));
+        assert!(profile.contains(&format!("(require-not (subpath {}))", quoted(&worktree).unwrap())));
+        assert!(profile.contains(&format!("(require-not (subpath {}))", quoted(&managed).unwrap())));
+        assert!(profile.contains(&format!(
+            "(allow file-read-metadata (literal {}))",
+            quoted(&data_dir).unwrap()
+        )));
+        assert!(profile.contains(&format!(
+            "(allow file-read-metadata (literal {}))",
+            quoted(&data_dir.join("worktrees/reviews")).unwrap()
+        )));
+        assert!(profile.contains(&format!(
+            "(deny network-outbound (subpath {}))",
+            quoted(&data_dir).unwrap()
+        )));
+        assert!(profile.contains(&format!(
+            "(deny network-outbound (literal {}))",
+            quoted(&external_sock).unwrap()
+        )));
+        assert!(profile.contains("(deny process-exec* (require-all"));
+        assert!(profile.contains(&format!("(subpath {})", quoted(&bundle).unwrap())));
+        assert!(profile.contains(&format!("(require-not (subpath {}))", quoted(&sidecar).unwrap())));
+        assert!(profile.contains(&format!(
+            "(deny process-exec* (literal {}))",
+            quoted(&dev_bridged).unwrap()
+        )));
+        assert!(
+            !profile.contains("Contents/MacOS/bridged"),
+            "literal covered by bundle subpath should not be duplicated"
+        );
+    }
+
+    #[test]
+    fn enclosing_app_bundle_detects_macos_bundles_only() {
+        assert_eq!(
+            enclosing_app_bundle(Path::new("/Applications/Bridge.app/Contents/MacOS/bridged")),
+            Some(PathBuf::from("/Applications/Bridge.app"))
+        );
+        assert_eq!(
+            enclosing_app_bundle(Path::new("/usr/local/bin/bridged")),
+            None
+        );
     }
 
     #[test]
@@ -748,6 +1331,268 @@ mod tests {
         assert!(!connect(&denied), "BRIDGE_READ_ONLY_NETWORK=deny blocks TCP");
         open.cleanup();
         denied.cleanup();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_denies_data_dir_reads_and_sentinel_exec() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !landlock_available() {
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("tracked.txt"), "visible").unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let token_path = data_dir.path().join("daemon.token");
+        fs::write(&token_path, "secret-token").unwrap();
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let bin_dir = tempfile::tempdir().unwrap();
+        let sentinel = bin_dir.path().join("bridged-sentinel");
+        fs::write(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
+        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let boundaries = SandboxBoundaries {
+            denied_data_dirs: vec![data_dir.path().canonicalize().unwrap()],
+            denied_exec_literals: vec![sentinel.canonicalize().unwrap()],
+            ..SandboxBoundaries::default()
+        };
+        let sandbox =
+            ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries))
+                .unwrap();
+
+        let read_token = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("cat '{}'", token_path.display())])
+            .output()
+            .unwrap();
+        assert!(!read_token.status.success(), "data_dir/daemon.token read must be denied");
+        assert!(String::from_utf8_lossy(&read_token.stdout).is_empty());
+
+        let exec_sentinel = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("'{}'", sentinel.display())])
+            .output()
+            .unwrap();
+        assert!(!exec_sentinel.status.success(), "sentinel binary exec must be denied");
+        assert!(String::from_utf8_lossy(&exec_sentinel.stdout).is_empty());
+
+        // Control: direct workspace write is still denied, workspace read + output write work.
+        assert!(!sandboxed_sh(
+            &sandbox,
+            &format!("echo x > '{}'", workspace.path().join("blocked.txt").display())
+        )
+        .success());
+        assert!(!workspace.path().join("blocked.txt").exists());
+        assert!(sandboxed_sh(
+            &sandbox,
+            &format!(
+                "cat '{}' > \"$BRIDGE_WORKER_OUTPUT_DIR/ok.txt\"",
+                workspace.path().join("tracked.txt").display()
+            )
+        )
+        .success());
+        assert_eq!(fs::read_to_string(sandbox.output_dir().join("ok.txt")).unwrap(), "visible");
+        sandbox.cleanup();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_carves_out_worktree_and_managed_runtime_inside_data_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !landlock_available() {
+            return;
+        }
+        let data_dir = tempfile::tempdir().unwrap();
+        let token_path = data_dir.path().join("daemon.token");
+        fs::write(&token_path, "secret-token").unwrap();
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let review_checkout = data_dir.path().join("worktrees/reviews/pr-99");
+        fs::create_dir_all(&review_checkout).unwrap();
+        fs::write(review_checkout.join("README.md"), "review target").unwrap();
+
+        let managed = data_dir.path().join("managed-runtimes/agent");
+        fs::create_dir_all(&managed).unwrap();
+        let agent_bin = managed.join("run.sh");
+        fs::write(&agent_bin, "#!/bin/sh\necho MANAGED_OK\n").unwrap();
+        fs::set_permissions(&agent_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let canonical_data = data_dir.path().canonicalize().unwrap();
+        let canonical_checkout = review_checkout.canonicalize().unwrap();
+        let canonical_managed = data_dir.path().join("managed-runtimes").canonicalize().unwrap();
+        let boundaries = SandboxBoundaries {
+            denied_data_dirs: vec![canonical_data],
+            allowed_data_subpaths: vec![canonical_checkout, canonical_managed],
+            ..SandboxBoundaries::default()
+        };
+        let sandbox = ReadOnlySandbox::create_for_with_boundaries(
+            &review_checkout,
+            false,
+            false,
+            Some(boundaries),
+        )
+        .unwrap();
+
+        // Data dir secrets remain unreadable.
+        assert!(!sandboxed_sh(&sandbox, &format!("cat '{}'", token_path.display())).success());
+        // Review worktree inside data_dir is readable, but still read-only.
+        assert!(sandboxed_sh(
+            &sandbox,
+            &format!(
+                "cat '{}' > \"$BRIDGE_WORKER_OUTPUT_DIR/read.txt\"",
+                review_checkout.join("README.md").display()
+            )
+        )
+        .success());
+        assert_eq!(fs::read_to_string(sandbox.output_dir().join("read.txt")).unwrap(), "review target");
+        assert!(!sandboxed_sh(
+            &sandbox,
+            &format!("echo x > '{}'", review_checkout.join("blocked.txt").display())
+        )
+        .success());
+        assert!(!review_checkout.join("blocked.txt").exists());
+        // Managed runtime inside data_dir remains executable.
+        let managed_out = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("'{}'", agent_bin.display())])
+            .output()
+            .unwrap();
+        assert!(managed_out.status.success());
+        assert_eq!(String::from_utf8_lossy(&managed_out.stdout).trim(), "MANAGED_OK");
+        sandbox.cleanup();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_does_not_follow_symlinks_into_excluded_data_dir() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        if !landlock_available() {
+            return;
+        }
+        let parent = tempfile::tempdir().unwrap();
+        let data_dir = parent.path().join("data");
+        let workspace = parent.path().join("workspace");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&workspace).unwrap();
+        let token_path = data_dir.join("daemon.token");
+        fs::write(&token_path, "secret-token").unwrap();
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let sneaky_link = parent.path().join("alias-to-data");
+        symlink(&data_dir, &sneaky_link).unwrap();
+
+        let boundaries = SandboxBoundaries {
+            denied_data_dirs: vec![data_dir.canonicalize().unwrap()],
+            ..SandboxBoundaries::default()
+        };
+        let sandbox =
+            ReadOnlySandbox::create_for_with_boundaries(&workspace, false, false, Some(boundaries))
+                .unwrap();
+
+        assert!(!sandboxed_sh(&sandbox, &format!("cat '{}'", token_path.display())).success());
+        assert!(
+            !sandboxed_sh(
+                &sandbox,
+                &format!("cat '{}'", sneaky_link.join("daemon.token").display())
+            )
+            .success(),
+            "a sibling symlink must not bypass the data_dir exclusion"
+        );
+        sandbox.cleanup();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_denies_data_dir_reads_socket_connects_and_bundle_exec() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        if !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("tracked.txt"), "visible").unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let token_path = data_dir.path().join("daemon.token");
+        fs::write(&token_path, "secret-token").unwrap();
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let socket_path = data_dir.path().join("bridged.sock");
+        let _listener = UnixListener::bind(&socket_path).unwrap();
+
+        let bundle_parent = tempfile::tempdir().unwrap();
+        let bundle = bundle_parent.path().join("Bridge.app");
+        let macos_dir = bundle.join("Contents/MacOS");
+        let sidecar_dir = bundle.join("Contents/Resources/sidecar/claude-agent");
+        fs::create_dir_all(&macos_dir).unwrap();
+        fs::create_dir_all(&sidecar_dir).unwrap();
+        let sentinel = macos_dir.join("bridged");
+        fs::write(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
+        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+        let allowed_sidecar = sidecar_dir.join("allowed.sh");
+        fs::write(&allowed_sidecar, "#!/bin/sh\necho SIDECAR_OK\n").unwrap();
+        fs::set_permissions(&allowed_sidecar, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let canonical_bundle = bundle.canonicalize().unwrap();
+        let boundaries = SandboxBoundaries {
+            denied_data_dirs: vec![data_dir.path().canonicalize().unwrap()],
+            denied_exec_subpaths: vec![canonical_bundle.clone()],
+            allowed_exec_subpaths: vec![canonical_bundle.join("Contents/Resources/sidecar/claude-agent")],
+            ..SandboxBoundaries::default()
+        };
+        let sandbox =
+            ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries))
+                .unwrap();
+
+        let read_token = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("cat '{}'", token_path.display())])
+            .output()
+            .unwrap();
+        assert!(!read_token.status.success(), "0600 file inside data_dir must be denied");
+        assert!(String::from_utf8_lossy(&read_token.stdout).is_empty());
+
+        let exec_sentinel = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("'{}'", sentinel.display())])
+            .output()
+            .unwrap();
+        assert!(!exec_sentinel.status.success(), "app bundle binary exec must be denied");
+        assert!(String::from_utf8_lossy(&exec_sentinel.stdout).is_empty());
+
+        let exec_sidecar = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("'{}'", allowed_sidecar.display())])
+            .output()
+            .unwrap();
+        assert!(exec_sidecar.status.success(), "bundled claude-agent sidecar stays executable");
+        assert_eq!(String::from_utf8_lossy(&exec_sidecar.stdout).trim(), "SIDECAR_OK");
+
+        if Path::new("/usr/bin/python3").is_file() {
+            let connect_sock = command(Path::new("/usr/bin/python3"), Some(&sandbox))
+                .unwrap()
+                .args([
+                    "-c",
+                    "import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1])",
+                    socket_path.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(!connect_sock.status.success(), "Unix socket connect inside data_dir must be denied");
+        }
+
+        // Control: workspace write is still EPERM while output dir write succeeds.
+        let blocked = workspace.path().join("blocked.txt");
+        let write_ws = command(Path::new("/bin/sh"), Some(&sandbox))
+            .unwrap()
+            .args(["-c", &format!("echo x > '{}'", blocked.display())])
+            .output()
+            .unwrap();
+        assert!(!write_ws.status.success());
+        assert!(!blocked.exists());
+        sandbox.cleanup();
     }
 
     #[cfg(target_os = "macos")]

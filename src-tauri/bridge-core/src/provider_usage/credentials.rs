@@ -218,6 +218,94 @@ pub fn keychain_helper_read(_: &str, _: Option<&str>, _: bool) -> Result<Vec<u8>
     Err("Provider session requires macOS Keychain".into())
 }
 
+/// Defense-in-depth gate for `bridged --bridge-keychain-read`: refuses any
+/// process running inside a Seatbelt sandbox and any invocation whose parent
+/// is not `bridged` or a sibling Bridge host binary in the same directory.
+pub fn keychain_helper_caller_authorized() -> bool {
+    let self_exe = std::env::current_exe().ok();
+    keychain_helper_caller_allowed(
+        current_process_sandboxed(),
+        parent_executable().as_deref(),
+        self_exe.as_deref(),
+    )
+}
+
+pub fn keychain_helper_caller_allowed(
+    sandboxed: bool,
+    parent_exe: Option<&Path>,
+    self_exe: Option<&Path>,
+) -> bool {
+    if sandboxed {
+        return false;
+    }
+    let (Some(parent_exe), Some(self_exe)) = (parent_exe, self_exe) else {
+        return false;
+    };
+    let parent = parent_exe.canonicalize().unwrap_or_else(|_| parent_exe.to_path_buf());
+    let current = self_exe.canonicalize().unwrap_or_else(|_| self_exe.to_path_buf());
+    if parent == current {
+        return true;
+    }
+    let same_dir = parent.parent().is_some() && parent.parent() == current.parent();
+    if !same_dir {
+        return false;
+    }
+    matches!(
+        parent.file_name().and_then(|name| name.to_str()),
+        Some("bridged" | "Bridge" | "bridge-deck")
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn current_process_sandboxed() -> bool {
+    extern "C" {
+        // `int sandbox_check(pid_t, const char *, enum sandbox_filter_type, ...)`
+        fn sandbox_check(
+            pid: libc::pid_t,
+            operation: *const libc::c_char,
+            filter_type: libc::c_int,
+            ...
+        ) -> libc::c_int;
+    }
+    // Fail closed: 0 means unsandboxed; positive means sandboxed; negative is an error.
+    unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn current_process_sandboxed() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn parent_executable() -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn proc_pidpath(
+            pid: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: u32,
+        ) -> libc::c_int;
+    }
+    let mut buffer = [0u8; 4096];
+    let len = unsafe {
+        proc_pidpath(
+            libc::getppid(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+        )
+    };
+    if len <= 0 || (len as usize) > buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(OsStr::from_bytes(&buffer[..len as usize])))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parent_executable() -> Option<PathBuf> {
+    None
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct OpenCodeSession {
     pub cookie: String,
@@ -280,6 +368,38 @@ mod tests {
     use super::*;
     #[cfg(target_os = "macos")]
     use std::os::unix::fs::PermissionsExt;
+
+    /// The keychain gate's own check sees a Seatbelt: the same test, run
+    /// again under `sandbox-exec`, must find itself sandboxed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_keychain_gate_sees_a_seatbelt() {
+        const EXPECT: &str = "BRIDGE_TEST_EXPECT_SANDBOXED";
+        if let Some(expected) = std::env::var_os(EXPECT) {
+            assert_eq!(current_process_sandboxed(), expected == "1");
+            assert!(!keychain_helper_caller_authorized() || expected != "1");
+            return;
+        }
+        assert!(!current_process_sandboxed(), "the test runner is not sandboxed");
+        // The gate's parent lookup names the real parent, as `ps` does.
+        let parent = parent_executable().expect("the parent's executable");
+        let ppid = unsafe { libc::getppid() }.to_string();
+        let ps = std::process::Command::new("/bin/ps").args(["-o", "comm=", "-p", &ppid]).output().unwrap();
+        let named = PathBuf::from(String::from_utf8_lossy(&ps.stdout).trim());
+        assert!(parent.is_absolute(), "{parent:?}");
+        assert_eq!(parent.file_name(), named.file_name());
+        if !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+        let status = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)\n(allow default)"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "provider_usage::credentials::tests::the_keychain_gate_sees_a_seatbelt", "--test-threads=1"])
+            .env(EXPECT, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "a sandboxed run must see its sandbox");
+    }
 
     #[cfg(target_os = "macos")]
     fn helper(script: &str) -> (tempfile::TempDir, PathBuf) {

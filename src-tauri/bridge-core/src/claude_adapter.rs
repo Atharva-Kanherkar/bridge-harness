@@ -504,6 +504,8 @@ fn launch(
     crate::provider_accounts::apply_account(&mut command, account);
     if let Some(sandbox) = read_only_sandbox {
         let config_dir = prepare_isolated_claude_config(sandbox)?;
+        // Read-only workers cannot read or write Bridge's data directory.
+        command.env_remove("NODE_COMPILE_CACHE");
         command
             .env("CLAUDE_CONFIG_DIR", config_dir)
             .env("CLAUDE_CODE_TMPDIR", sandbox.output_dir())

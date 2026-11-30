@@ -288,6 +288,7 @@ impl Daemon {
         std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)).map_err(
             |error| StartupError::SocketPermissions { path: socket_path.clone(), error },
         )?;
+        bridge_core::worker_sandbox::register_daemon_socket(&socket_path);
 
         let state = Arc::new(DaemonState {
             ready: AtomicBool::new(false),
