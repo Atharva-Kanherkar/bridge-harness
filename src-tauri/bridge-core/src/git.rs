@@ -2013,6 +2013,7 @@ thread_local! {
 /// no git" is a thing a test can measure instead of a thing a comment asserts.
 /// See `work::tests` for the read path that depends on it.
 pub(crate) fn git_command(cwd: &Path) -> Command {
+    crate::runtime::assert_not_holding_db_for_process("git");
     GIT_PROCESSES.with(|count| count.set(count.get() + 1));
     let mut command = Command::new("git");
     command.current_dir(cwd);

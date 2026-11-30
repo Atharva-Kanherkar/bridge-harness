@@ -18,7 +18,7 @@ pub struct PullRequestCheckout {
 
 impl WorktreeCoordinator {
     pub fn prepare_isolated_worker(
-        db: &std::sync::Mutex<Connection>,
+        db: &crate::runtime::DbLock,
         namespace_root: &Path,
         workspace_id: &str,
         task_worktree: &Path,
@@ -129,7 +129,7 @@ impl WorktreeCoordinator {
     /// Takes the db mutex rather than a held connection so the network fetch
     /// and worktree creation run outside any database lock.
     pub fn checkout_pull_request(
-        db: &std::sync::Mutex<Connection>,
+        db: &crate::runtime::DbLock,
         namespace_root: &Path,
         source_repo: &Path,
         remote: &str,
@@ -241,7 +241,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::Mutex;
 
     fn git(cwd: &Path, args: &[&str]) {
         let output = Command::new("git").current_dir(cwd).args(args).output().unwrap();
@@ -281,8 +280,8 @@ mod tests {
         (fixture, clone)
     }
 
-    fn database() -> Mutex<Connection> {
-        Mutex::new(crate::store::open(Path::new(":memory:")).unwrap())
+    fn database() -> crate::runtime::DbLock {
+        crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap())
     }
 
     #[test]

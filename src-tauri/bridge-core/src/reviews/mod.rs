@@ -46,7 +46,8 @@ pub struct PrHead {
 
 /// The store lock, through a poisoned mutex: one panicking job must not stop
 /// every other review.
-pub(crate) fn lock_db(core: &BridgeCore) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+#[track_caller]
+pub(crate) fn lock_db(core: &BridgeCore) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

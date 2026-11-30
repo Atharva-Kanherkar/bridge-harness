@@ -491,6 +491,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    crate::runtime::assert_not_holding_db_for_process("adapter");
     if std::env::var_os(PARENT_WATCHDOG_DISABLE_ENV).is_some() {
         let mut command = Command::new(executable);
         command.args(args);
@@ -512,6 +513,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    crate::runtime::assert_not_holding_db_for_process("adapter");
     let mut command = Command::new(executable);
     command.args(args);
     command
@@ -525,6 +527,7 @@ where
 /// boundary. ACP arguments are already UTF-8 by the protocol crate contract.
 #[cfg(unix)]
 pub fn supervised_acp_parts(executable: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+    crate::runtime::assert_not_holding_db_for_process("adapter");
     if std::env::var_os(PARENT_WATCHDOG_DISABLE_ENV).is_some() {
         return (executable.to_path_buf(), args.to_vec());
     }
@@ -540,6 +543,7 @@ pub fn supervised_acp_parts(executable: &Path, args: &[String]) -> (PathBuf, Vec
 
 #[cfg(not(unix))]
 pub fn supervised_acp_parts(executable: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+    crate::runtime::assert_not_holding_db_for_process("adapter");
     (executable.to_path_buf(), args.to_vec())
 }
 

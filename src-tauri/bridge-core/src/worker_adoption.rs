@@ -990,25 +990,19 @@ fn release_worktree(
 /// going through [`release_worktree`] — so without this entry point a swept
 /// worker kept the very ref settlement would have dropped, and the two paths
 /// disagreed about the same worker.
-pub(crate) fn release_branch_for(db: &Connection, session_id: &str) {
-    if let Ok(Some(row)) = binding(db, session_id) {
-        release_worker_branch(db, &row);
-    }
-}
-
-fn release_worker_branch(db: &Connection, binding_row: &WorkerRepositoryBinding) {
+/// Attempt to delete a settled worker's scratch branch outside the database
+/// lock. Returns `(event_kind, event_body)` when Git was invoked to delete it.
+pub(crate) fn delete_worker_branch(
+    binding_row: &WorkerRepositoryBinding,
+) -> Option<(&'static str, String)> {
     let branch = binding_row.worktree_branch.trim();
-    let Some(base_branch) = binding_row.base_branch.as_deref() else {
-        return;
-    };
+    let base_branch = binding_row.base_branch.as_deref()?;
     let expected = format!("{base_branch}-worker-{}", git::slug(&binding_row.session_id));
     if branch.is_empty() || branch != expected {
-        return;
+        return None;
     }
     let task = Path::new(&binding_row.task_worktree_path);
-    let Some(tip) = git::branch_commit(task, branch) else {
-        return;
-    };
+    let tip = git::branch_commit(task, branch)?;
     let unmoved = binding_row.base_commit.as_deref() == Some(tip.as_str());
     let merged = || {
         git::current_branch(task)
@@ -1016,27 +1010,23 @@ fn release_worker_branch(db: &Connection, binding_row: &WorkerRepositoryBinding)
             .unwrap_or(false)
     };
     if !unmoved && !merged() {
-        return;
+        return None;
     }
-    match git::delete_merged_branch(task, branch) {
-        Ok(()) => {
-            let _ = store::event(
-                db,
-                "worktree",
-                "worker.branch_deleted",
-                &binding_row.session_id,
-                &format!("Deleted settled worker branch {branch} ({tip})"),
-            );
-        }
-        Err(error) => {
-            let _ = store::event(
-                db,
-                "worktree",
-                "worker.branch_retained",
-                &binding_row.session_id,
-                &format!("Kept worker branch {branch}: {error}"),
-            );
-        }
+    Some(match git::delete_merged_branch(task, branch) {
+        Ok(()) => (
+            "worker.branch_deleted",
+            format!("Deleted settled worker branch {branch} ({tip})"),
+        ),
+        Err(error) => (
+            "worker.branch_retained",
+            format!("Kept worker branch {branch}: {error}"),
+        ),
+    })
+}
+
+fn release_worker_branch(db: &Connection, binding_row: &WorkerRepositoryBinding) {
+    if let Some((kind, body)) = delete_worker_branch(binding_row) {
+        let _ = store::event(db, "worktree", kind, &binding_row.session_id, &body);
     }
 }
 

@@ -468,9 +468,8 @@ fn task_fingerprint(request: &DelegationRequest) -> String {
     format!("{:x}", Sha256::digest(canonical_json(&body).to_string().as_bytes()))
 }
 
-fn repository_revision(db: &Connection, session_id: &str) -> Result<Option<String>, BridgeError> {
-    let state = crate::store::repository_state_for_session(db, session_id)?;
-    Ok(state
+fn repository_revision_from_state(state: &serde_json::Value) -> Option<String> {
+    state
         .get("head")
         .and_then(serde_json::Value::as_str)
         .map(|head| {
@@ -482,7 +481,7 @@ fn repository_revision(db: &Connection, session_id: &str) -> Result<Option<Strin
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("unknown")
             )
-        }))
+        })
 }
 
 fn active_policy(
@@ -1102,6 +1101,27 @@ pub fn route(
     request: &DelegationRequest,
     descriptors: &[AdapterDescriptor],
 ) -> Result<RoutedDelegation, BridgeError> {
+    let repository_state = crate::store::repository_state_for_session(db, parent_session_id)?;
+    route_with_repository_state(
+        db,
+        parent_session_id,
+        turn_id,
+        request,
+        descriptors,
+        &repository_state,
+    )
+}
+
+/// Route a delegation using a repository state snapshot measured outside the
+/// database lock.
+pub fn route_with_repository_state(
+    db: &Connection,
+    parent_session_id: &str,
+    turn_id: &str,
+    request: &DelegationRequest,
+    descriptors: &[AdapterDescriptor],
+    repository_state: &serde_json::Value,
+) -> Result<RoutedDelegation, BridgeError> {
     let descriptors = &enabled_descriptors(db, descriptors)[..];
     let (workspace_id, trace_id): (Option<String>, Option<String>) = db.query_row(
         "SELECT workspace_id,trace_id FROM sessions WHERE id=?1",
@@ -1333,7 +1353,7 @@ pub fn route(
         trace_id,
         task_family: policy::role_name(request.role).into(),
         task_fingerprint: fingerprint,
-        repository_revision: repository_revision(db, parent_session_id)?,
+        repository_revision: repository_revision_from_state(repository_state),
         profile_version: resolved_profile
             .as_ref()
             .map(|profile| profile.profile_version),

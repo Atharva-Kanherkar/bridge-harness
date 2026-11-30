@@ -15,6 +15,11 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, BridgeError
         .map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
+fn lock_db(db: &crate::runtime::DbLock) -> Result<crate::runtime::DbGuard<'_>, BridgeError> {
+    db.lock()
+        .map_err(|error| BridgeError::Invalid(error.to_string()))
+}
+
 const WORKSPACE: &str = "latency-workspace";
 const FIXTURE_VERSION: u32 = 1;
 const WARM_UPS: usize = 5;
@@ -65,7 +70,7 @@ impl Fixture {
         let mut core = BridgeCore::for_tests(scratch.path());
         let db = store::open(&core.database_path)?;
         seed(&db, &repo, size)?;
-        core.db = Mutex::new(db);
+        core.db = crate::runtime::DbLock::new(db);
 
         let script = Shared::default();
         let reader = Arc::new(Mutex::new(None));
@@ -90,7 +95,7 @@ impl Fixture {
     }
 
     fn check_counts(&self) -> TestResult {
-        let db = lock(&self.core.db)?;
+        let db = lock_db(&self.core.db)?;
         let counts: (i64, i64, i64) = db.query_row(
             "SELECT (SELECT COUNT(*) FROM sessions WHERE kind='direct'),
                     (SELECT COUNT(*) FROM sessions WHERE kind<>'direct'),
@@ -210,7 +215,7 @@ impl Fixture {
         thread: &str,
     ) -> TestResult<Duration> {
         let before = self.head(session)?.0;
-        let started_at: String = lock(&self.core.db)?.query_row(
+        let started_at: String = lock_db(&self.core.db)?.query_row(
             "SELECT started_at FROM sessions WHERE id=?1",
             [session],
             |row| row.get(0),
@@ -244,7 +249,7 @@ impl Fixture {
     }
 
     fn head(&self, session: &str) -> TestResult<(i64, String)> {
-        Ok(lock(&self.core.db)?.query_row(
+        Ok(lock_db(&self.core.db)?.query_row(
             "SELECT e.sequence,e.kind FROM session_heads h
              JOIN session_entries e ON e.id=h.active_entry_id WHERE h.session_id=?1",
             [session],
@@ -281,7 +286,7 @@ impl Fixture {
     }
 
     fn check_turn(&self, session: &str, message: &str) -> TestResult {
-        let db = lock(&self.core.db)?;
+        let db = lock_db(&self.core.db)?;
         let persisted: i64 = db.query_row(
             "SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='user.message'
              AND json_extract(payload,'$.text')=?2",
@@ -580,7 +585,7 @@ fn measure() -> TestResult {
 fn fixture_has_visible_chats_hidden_runs_and_linked_history() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     fixture.check_counts()?;
-    let db = lock(&fixture.core.db)?;
+    let db = lock_db(&fixture.core.db)?;
     let counts: (i64, i64, i64) = db.query_row(
         "SELECT (SELECT COUNT(*) FROM sessions WHERE kind='direct'),
                     (SELECT COUNT(DISTINCT kind) FROM sessions WHERE kind<>'direct'),
@@ -599,6 +604,7 @@ fn fixture_has_visible_chats_hidden_runs_and_linked_history() -> TestResult {
     )?;
     assert_eq!(head, ("turn.completed".into(), 4, 3));
     let cwd = store::repository_path_for_session(&db, "chat-0")?;
+    drop(db);
     assert_eq!(cwd.as_deref(), Some(fixture.repo.as_path()));
     assert!(fixture.repo.join(".git").is_dir());
     assert_eq!(

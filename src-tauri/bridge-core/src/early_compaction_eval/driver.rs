@@ -9,7 +9,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use bridge_protocol::messages::{
@@ -63,7 +63,8 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn db(core: &BridgeCore) -> MutexGuard<'_, Connection> {
+#[track_caller]
+fn db(core: &BridgeCore) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

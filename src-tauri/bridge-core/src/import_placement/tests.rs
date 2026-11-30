@@ -360,7 +360,7 @@ fn measure_tidying_on_this_machine() {
     let mut rules = Rules::new(&data, &home);
     rules.temp_dirs = os_temp_dirs();
     let started = std::time::Instant::now();
-    let db = Mutex::new(db);
+    let db = crate::runtime::DbLock::new(db);
     let doomed = background_sessions(&db, &rules, &mut std::time::Duration::ZERO).unwrap();
     let db = db.into_inner().unwrap();
     let total: i64 = db.query_row("SELECT COUNT(*) FROM sessions WHERE kind='imported' AND parent_session_id IS NULL", [], |row| row.get(0)).unwrap();
@@ -435,7 +435,7 @@ fn measure_the_purge_on_a_copy() {
     let home = PathBuf::from(std::env::var("HOME").unwrap());
     let mut rules = Rules::new(&home.join("Library/Application Support/dev.bridge.deck"), &home);
     rules.temp_dirs = os_temp_dirs();
-    let db = Mutex::new(db);
+    let db = crate::runtime::DbLock::new(db);
     let before: i64 = db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions WHERE kind='imported'", [], |row| row.get(0)).unwrap();
     let started = std::time::Instant::now();
     let purge = purge_background(&db, &rules).unwrap();

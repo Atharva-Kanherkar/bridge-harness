@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 /// An orchestrator's isolated checkout.
@@ -630,10 +629,13 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
     }
 }
 
-/// Classify one recorded checkout. Convenience for callers holding a single
-/// connection; the sweep uses the phased pair.
-pub fn classify(db: &Connection, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
-    let facts = classification_facts(db, record)?;
+/// Classify one recorded checkout: reads DB facts under `db`, releases the
+/// lock, then inspects Git state outside it.
+pub fn classify(db: &crate::runtime::DbLock, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
+    let facts = {
+        let db = db.lock().unwrap();
+        classification_facts(&db, record)?
+    };
     Ok(classify_with(record, &facts))
 }
 
@@ -815,7 +817,7 @@ pub fn usage(
 /// for a pull-request checkout whose tree was reclaimed.
 ///
 /// Failure is not an error: the caller falls back to its previous behaviour.
-pub fn restore_if_reclaimed(db: &Mutex<Connection>, path: &Path) -> bool {
+pub fn restore_if_reclaimed(db: &crate::runtime::DbLock, path: &Path) -> bool {
     if path.is_dir() {
         return false;
     }
@@ -897,7 +899,7 @@ impl ReconcileOutcome {
 /// `git worktree prune` are all ordinary. What matters is that afterwards
 /// nothing is invisible.
 pub fn reconcile(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
 ) -> Result<ReconcileOutcome, BridgeError> {
     let mut outcome = ReconcileOutcome::default();
@@ -1324,7 +1326,7 @@ fn is_removable(disposition: &Disposition, retention: &WorktreeRetention, force:
 /// their database facts are read first, classification and measurement run
 /// unlocked, and only the outcome is written back.
 pub fn sweep(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     retention: &WorktreeRetention,
 ) -> Result<SweepOutcome, BridgeError> {
@@ -1481,7 +1483,7 @@ pub fn sweep(
 /// else. A commit made between the scan and this call would have been deleted
 /// with the directory.
 fn remove_recorded_worktree(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     record: &WorktreeRecord,
     bytes: u64,
@@ -1546,29 +1548,47 @@ fn remove_recorded_worktree(
     if path.is_dir() {
         return Ok(false);
     }
-    let db = db.lock().unwrap();
     // An unsettled binding that outlives its checkout is worse than a stale
     // directory: `pending_for_parent` keeps offering the user an adopt-or-discard
     // decision about a path that no longer exists, and the worker-side collector
     // skips it precisely because the path is missing. Only an *empty* checkout
     // ever reaches this line, so `empty` is the truthful terminal state.
-    settle_empty_binding(&db, &record.path)?;
-    mark_removed(&db, path, disposition.label())?;
-    let _ = store::event(
-        &db,
-        "worktree",
-        "worktree.reclaimed",
-        &record.path,
-        &format!(
-            "Reclaimed {} worktree {} (branch {}, head {}, {}) — freed {}",
-            record.kind,
-            record.path,
-            record.branch.as_deref().unwrap_or("detached"),
-            head,
-            disposition.label(),
-            human_bytes(bytes),
-        ),
-    );
+    let settled_bindings = {
+        let db = db.lock().unwrap();
+        let settled = settle_empty_binding(&db, &record.path)?;
+        mark_removed(&db, path, disposition.label())?;
+        let _ = store::event(
+            &db,
+            "worktree",
+            "worktree.reclaimed",
+            &record.path,
+            &format!(
+                "Reclaimed {} worktree {} (branch {}, head {}, {}) — freed {}",
+                record.kind,
+                record.path,
+                record.branch.as_deref().unwrap_or("detached"),
+                head,
+                disposition.label(),
+                human_bytes(bytes),
+            ),
+        );
+        settled
+    };
+    // Release scratch branches outside the database lock so Git never blocks
+    // writers, then record any branch-cleanup audit events under a short lock.
+    let branch_events: Vec<(String, &'static str, String)> = settled_bindings
+        .iter()
+        .filter_map(|binding| {
+            crate::worker_adoption::delete_worker_branch(binding)
+                .map(|(kind, body)| (binding.session_id.clone(), kind, body))
+        })
+        .collect();
+    if !branch_events.is_empty() {
+        let db = db.lock().unwrap();
+        for (session_id, kind, body) in branch_events {
+            let _ = store::event(&db, "worktree", kind, &session_id, &body);
+        }
+    }
     Ok(true)
 }
 
@@ -1631,7 +1651,10 @@ fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> R
 /// Matched by canonical path in Rust rather than SQL: a binding records
 /// whatever path its creator held, which need not be the normalized form the
 /// inventory stores.
-fn settle_empty_binding(db: &Connection, canonical_path: &str) -> Result<(), BridgeError> {
+fn settle_empty_binding(
+    db: &Connection,
+    canonical_path: &str,
+) -> Result<Vec<crate::worker_adoption::WorkerRepositoryBinding>, BridgeError> {
     let pending = {
         let mut statement = db.prepare(
             "SELECT session_id,worktree_path FROM worker_worktree_adoptions
@@ -1642,6 +1665,7 @@ fn settle_empty_binding(db: &Connection, canonical_path: &str) -> Result<(), Bri
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    let mut bindings = Vec::new();
     for (session_id, recorded) in pending {
         if canonical_key(Path::new(&recorded)) != canonical_path {
             continue;
@@ -1652,12 +1676,11 @@ fn settle_empty_binding(db: &Connection, canonical_path: &str) -> Result<(), Bri
             crate::worker_adoption::STATE_EMPTY,
             "the worktree held nothing to adopt and was reclaimed",
         )?;
-        // Same treatment settlement would have given it, under the same guard:
-        // the checkout is gone and its commits are provably elsewhere, so the
-        // scratch ref goes too.
-        crate::worker_adoption::release_branch_for(db, &session_id);
+        if let Ok(Some(row)) = crate::worker_adoption::binding(db, &session_id) {
+            bindings.push(row);
+        }
     }
-    Ok(())
+    Ok(bindings)
 }
 
 /// What an explicit reclaim did, or why it did not.
@@ -1704,7 +1727,7 @@ pub struct ArchiveChatResult {
 /// those two checks above run before disposition is even considered, and
 /// `is_removable` refuses `Retained` regardless of `force`.
 pub fn reclaim(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     worktree_id: &str,
     retention: &WorktreeRetention,
@@ -1794,7 +1817,7 @@ pub fn owned_by_session(db: &Connection, session_id: &str) -> Result<Option<Work
 
 /// A full maintenance pass, run because a person asked. Same work the tick does.
 pub fn run_requested_pass(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     retention: &WorktreeRetention,
 ) -> Result<SweepOutcome, BridgeError> {
@@ -1806,7 +1829,7 @@ pub fn run_requested_pass(
 /// Both producers — boot and the maintenance tick — go through here so neither
 /// can discard the outcome.
 pub fn run_maintenance_pass(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     namespace_root: &Path,
     retention: &WorktreeRetention,
 ) {
@@ -1871,7 +1894,7 @@ mod tests {
 
     struct Fixture {
         _dir: tempfile::TempDir,
-        db: Mutex<Connection>,
+        db: crate::runtime::DbLock,
         repo: PathBuf,
         namespace: PathBuf,
         origin: PathBuf,
@@ -1908,7 +1931,7 @@ mod tests {
         let namespace = std::fs::canonicalize(dir.path()).unwrap().join("worktrees");
         Fixture {
             _dir: dir,
-            db: Mutex::new(db),
+            db: crate::runtime::DbLock::new(db),
             repo,
             namespace,
             origin,
@@ -2008,7 +2031,7 @@ mod tests {
             job
         };
         let row = record(&fixture, &path);
-        let live = classify(&fixture.db.lock().unwrap(), &row).unwrap();
+        let live = classify(&fixture.db, &row).unwrap();
         assert!(
             matches!(&live, Disposition::Retained(reason) if reason.contains(&format!("review {}", job.id))),
             "{live:?}"
@@ -2019,7 +2042,7 @@ mod tests {
             .unwrap()
             .execute("UPDATE review_jobs SET status='failed' WHERE id=?1", params![job.id])
             .unwrap();
-        let idle = classify(&fixture.db.lock().unwrap(), &row).unwrap();
+        let idle = classify(&fixture.db, &row).unwrap();
         assert_eq!(idle, Disposition::Reclaimable, "a finished review's clean checkout may go");
         assert_eq!(WorktreeRetention::default().idle_ttl(KIND_REVIEW), REVIEW_IDLE_TTL);
         assert_eq!(kind_depth(KIND_REVIEW), 1);
@@ -2040,7 +2063,7 @@ mod tests {
 
     fn classify_path(fixture: &Fixture, path: &Path) -> Disposition {
         let record = record(fixture, path);
-        classify(&fixture.db.lock().unwrap(), &record).unwrap()
+        classify(&fixture.db, &record).unwrap()
     }
 
     // --- inventory ------------------------------------------------------------

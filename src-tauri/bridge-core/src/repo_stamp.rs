@@ -69,8 +69,9 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    #[track_caller]
     pub(crate) fn for_session(
-        db: &Mutex<Connection>,
+        db: &crate::runtime::DbLock,
         session_id: &str,
     ) -> Result<Self, BridgeError> {
         let location = store::repository_location_for_session(
@@ -91,11 +92,12 @@ impl Prepared {
     }
 
     /// Check location under the write guard and resample if it changed.
+    #[track_caller]
     pub(crate) fn lock_current<'a>(
         mut self,
-        db: &'a Mutex<Connection>,
+        db: &'a crate::runtime::DbLock,
         session_id: &str,
-    ) -> Result<(MutexGuard<'a, Connection>, Self), BridgeError> {
+    ) -> Result<(crate::runtime::DbGuard<'a>, Self), BridgeError> {
         loop {
             let guard = db
                 .lock()
@@ -325,7 +327,7 @@ mod tests {
     #[test]
     fn a_cold_mid_turn_append_never_starts_git_under_the_database_guard() {
         let repo = repository();
-        let db = Mutex::new(crate::store::open(Path::new(":memory:")).unwrap());
+        let db = crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
         let guard = db.lock().unwrap();
         chat(&guard, "repo-stamp-cold", repo.path());
 
@@ -345,7 +347,7 @@ mod tests {
     #[test]
     fn boundary_observes_an_external_edit_and_the_write_runs_no_git() {
         let repo = repository();
-        let db = Mutex::new(crate::store::open(Path::new(":memory:")).unwrap());
+        let db = crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
         let session_id = "repo-stamp-boundary";
         chat(&db.lock().unwrap(), session_id, repo.path());
         let append = || {
@@ -379,7 +381,7 @@ mod tests {
         let first = repository();
         let second = repository();
         std::fs::write(second.path().join("tracked.txt"), "only dirty here").unwrap();
-        let db = Mutex::new(crate::store::open(Path::new(":memory:")).unwrap());
+        let db = crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
         let session_id = "repo-stamp-moved";
         chat(&db.lock().unwrap(), session_id, first.path());
         let prepared = Prepared::for_session(&db, session_id).unwrap();
@@ -397,7 +399,7 @@ mod tests {
     #[test]
     fn a_committed_file_change_refreshes_even_a_cold_worktree() {
         let repo = repository();
-        let db = Mutex::new(crate::store::open(Path::new(":memory:")).unwrap());
+        let db = crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
         let session_id = "repo-stamp-cold-change";
         chat(&db.lock().unwrap(), session_id, repo.path());
         std::fs::write(repo.path().join("tracked.txt"), "edited").unwrap();
@@ -439,7 +441,7 @@ mod tests {
 
         let repo = repository();
         std::fs::write(repo.path().join("tracked.txt"), "edited").unwrap();
-        let db = Mutex::new(crate::store::open(Path::new(":memory:")).unwrap());
+        let db = crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
         let session_id = "repo-stamp-compaction";
         chat(&db.lock().unwrap(), session_id, repo.path());
         let prepared = Prepared::for_session(&db, session_id).unwrap();

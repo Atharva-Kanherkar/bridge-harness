@@ -5965,7 +5965,8 @@ pub fn resume_limit_recovery(core: &Arc<BridgeCore>, session_id: &str) -> Result
 }
 
 /// The store lock, through a poisoned mutex.
-fn lock_db(core: &Arc<BridgeCore>) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+#[track_caller]
+fn lock_db(core: &Arc<BridgeCore>) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

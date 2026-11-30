@@ -5665,16 +5665,25 @@ pub fn launch_worker_outcome(
     queue_on_block: bool,
 ) -> WorkerLaunchOutcome {
     let state = core.clone();
-    let routed = {
+    let repository_state = match {
         let db = state.db.lock().unwrap();
-        learning_router::route(
+        store::repository_path_for_session(&db, parent_session_id)
+    } {
+        Ok(Some(path)) => Ok(store::repository_state_for_path(&path)),
+        Ok(None) => Ok(serde_json::json!({"status": "unavailable"})),
+        Err(error) => Err(error),
+    };
+    let routed = repository_state.and_then(|repository_state| {
+        let db = state.db.lock().unwrap();
+        learning_router::route_with_repository_state(
             &db,
             parent_session_id,
             turn_id,
             directive,
             &state.adapter_registry.descriptors(),
+            &repository_state,
         )
-    };
+    });
     let routed = match routed {
         Ok(routed) => routed,
         Err(error) => {

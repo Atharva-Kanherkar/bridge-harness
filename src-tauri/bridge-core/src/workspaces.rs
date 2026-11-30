@@ -89,9 +89,14 @@ impl BridgeCore {
         if !folder.is_dir() {
             return Err(BridgeError::Invalid("That folder no longer exists".into()));
         }
+        // Probe Git before taking the database lock so subprocess I/O never
+        // blocks the send path.
+        let repo_info = git::validate_repo(folder)
+            .ok()
+            .map(|root| (root, git::current_branch(folder)));
         let db = self.db.lock().unwrap();
-        let (resolved_path, project_id, branch) = match git::validate_repo(folder) {
-            Ok(root) => {
+        let (resolved_path, project_id, branch) = match repo_info {
+            Some((root, branch)) => {
                 let name = Path::new(&root)
                     .file_name()
                     .and_then(|value| value.to_str())
@@ -113,9 +118,9 @@ impl BridgeCore {
                         |r| r.get(0),
                     )
                     .ok();
-                (root.clone(), project_id, git::current_branch(folder))
+                (root, project_id, branch)
             }
-            Err(_) => (folder.to_string_lossy().to_string(), None, None),
+            None => (folder.to_string_lossy().to_string(), None, None),
         };
         db.execute(
             "UPDATE workspaces SET path=?2,project_id=?3,branch=?4 WHERE id=?1",
@@ -192,26 +197,35 @@ impl BridgeCore {
     /// as the mutation lands — a snapshot failure afterwards must not
     /// suppress the notification for an archive that already happened.
     pub fn archive_workspace(&self, workspace_id: &str) -> Result<(), BridgeError> {
-        let db = self.db.lock().unwrap();
-        let (path, repo): (String, String) = db.query_row(
-            "SELECT w.path,p.path FROM workspaces w JOIN projects p ON p.id=w.project_id WHERE w.id=?1",
-            params![workspace_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let active: i64 = db.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE workspace_id=?1 AND status IN ('working','waiting','ready') AND ended_at IS NULL",
-            params![workspace_id],
-            |r| r.get(0),
-        )?;
-        if active > 0 {
-            return Err(BridgeError::Invalid(
-                "Stop every running session before archiving this workspace".into(),
-            ));
-        }
-        // Another tool's worktree, adopted in place: archiving it here only
-        // forgets it. Its folder, and any uncommitted work in it, stay as they
-        // are, so there is nothing to protect by refusing.
-        let external = crate::import_worktrees::is_external(&db, workspace_id)?;
+        let operation = self.workspace_operation(workspace_id);
+        let _operation_guard = crate::runtime::lock_operation(&operation);
+        let (path, repo, external, workers) = {
+            let db = self.db.lock().unwrap();
+            let (path, repo): (String, String) = db.query_row(
+                "SELECT w.path,p.path FROM workspaces w JOIN projects p ON p.id=w.project_id WHERE w.id=?1",
+                params![workspace_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let active: i64 = db.query_row(
+                "SELECT COUNT(*) FROM sessions WHERE workspace_id=?1 AND status IN ('working','waiting','ready') AND ended_at IS NULL",
+                params![workspace_id],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Err(BridgeError::Invalid(
+                    "Stop every running session before archiving this workspace".into(),
+                ));
+            }
+            // Another tool's worktree, adopted in place: archiving it here only
+            // forgets it. Its folder, and any uncommitted work in it, stay as they
+            // are, so there is nothing to protect by refusing.
+            let external = crate::import_worktrees::is_external(&db, workspace_id)?;
+            // Enumerate before mutating: the worker rows cascade away with the
+            // sessions this archive deletes, so anything missed here becomes an
+            // orphan nothing can locate afterwards.
+            let workers = worker_worktrees(&db, workspace_id)?;
+            (path, repo, external, workers)
+        };
         if !external {
             let (dirty, _, _) = git::stats(Path::new(&path))?;
             if dirty > 0 {
@@ -220,10 +234,6 @@ impl BridgeCore {
                 )));
             }
         }
-        // Enumerate before mutating: the worker rows cascade away with the
-        // sessions this archive deletes, so anything missed here becomes an
-        // orphan nothing can locate afterwards.
-        let workers = worker_worktrees(&db, workspace_id)?;
         let at_risk = worker_worktrees_at_risk(&workers);
         if !at_risk.is_empty() {
             return Err(BridgeError::Invalid(format!(
@@ -231,20 +241,40 @@ impl BridgeCore {
                 at_risk.len()
             )));
         }
-        archive_workspace_records(&db, workspace_id, workers.len() + usize::from(!external), || {
-            // Workers first: if one of these fails the whole archive rolls back,
-            // and rolling back with the task worktree already gone would leave
-            // the workspace row pointing at nothing.
-            for worker in &workers {
-                if worker.exists() {
-                    git::remove_worktree(Path::new(&repo), worker)?;
-                }
+        let reclaimed_worktrees = workers.len() + usize::from(!external);
+        // Dry-run the database mutations and audit write before deleting any
+        // directory on disk, so a constraint or audit failure leaves worktrees
+        // intact while keeping `git worktree remove` off the database lock.
+        {
+            let db = self.db.lock().unwrap();
+            let active: i64 = db.query_row(
+                "SELECT COUNT(*) FROM sessions WHERE workspace_id=?1 AND status IN ('working','waiting','ready') AND ended_at IS NULL",
+                params![workspace_id],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Err(BridgeError::Invalid(
+                    "Stop every running session before archiving this workspace".into(),
+                ));
             }
-            if external {
-                return Ok(());
+            let transaction = db.unchecked_transaction()?;
+            archive_workspace_records_tx(&transaction, workspace_id, reclaimed_worktrees)?;
+            transaction.rollback()?;
+        }
+        // Workers first: if one of these fails the archive stops before the
+        // task worktree or database rows are removed.
+        for worker in &workers {
+            if worker.exists() {
+                git::remove_worktree(Path::new(&repo), worker)?;
             }
-            git::remove_worktree(Path::new(&repo), Path::new(&path))
-        })?;
+        }
+        if !external {
+            git::remove_worktree(Path::new(&repo), Path::new(&path))?;
+        }
+        {
+            let db = self.db.lock().unwrap();
+            archive_workspace_records(&db, workspace_id, reclaimed_worktrees, || Ok(()))?;
+        }
         // The archive is committed; publish only now so a rolled-back
         // transaction can never announce itself.
         self.events.publish(crate::events::CoreEvent::StateChanged);
@@ -304,19 +334,17 @@ fn worker_worktrees_at_risk(worktrees: &[PathBuf]) -> Vec<PathBuf> {
 /// worktree removal rolls everything back — and it runs strictly after the audit
 /// write, because a rollback can undo rows but never a deleted directory.
 /// `reclaimed_worktrees` is what the audit entry records as freed.
-pub fn archive_workspace_records(
-    db: &Connection,
+fn archive_workspace_records_tx(
+    transaction: &rusqlite::Transaction<'_>,
     workspace_id: &str,
     reclaimed_worktrees: usize,
-    remove_worktrees: impl FnOnce() -> Result<(), BridgeError>,
 ) -> Result<(), BridgeError> {
-    let transaction = db.unchecked_transaction()?;
-    crate::prompt_mutations::deny_pending_for_workspace_tx(&transaction, workspace_id)?;
+    crate::prompt_mutations::deny_pending_for_workspace_tx(transaction, workspace_id)?;
     transaction.execute(
         "DELETE FROM worker_leases WHERE workspace_id=?1",
         params![workspace_id],
     )?;
-    crate::external_import::detach_imported_from_workspace(&transaction, workspace_id)?;
+    crate::external_import::detach_imported_from_workspace(transaction, workspace_id)?;
     transaction.execute(
         "DELETE FROM session_heads WHERE session_id IN (SELECT id FROM sessions WHERE workspace_id=?1)",
         params![workspace_id],
@@ -344,10 +372,10 @@ pub fn archive_workspace_records(
         "DELETE FROM work_fact_cache WHERE kind=?1 AND cache_key=?2",
         params![crate::work::FACT_CACHE_BASE_DIVERGENCE, workspace_id],
     )?;
-    crate::import_worktrees::forget(&transaction, workspace_id)?;
+    crate::import_worktrees::forget(transaction, workspace_id)?;
     transaction.execute("DELETE FROM workspaces WHERE id=?1", params![workspace_id])?;
     store::event(
-        &transaction,
+        transaction,
         "supervisor",
         "workspace.archived",
         workspace_id,
@@ -355,6 +383,17 @@ pub fn archive_workspace_records(
             "Archived clean workspace; branch preserved; reclaimed {reclaimed_worktrees} worktree(s)"
         ),
     )?;
+    Ok(())
+}
+
+pub fn archive_workspace_records(
+    db: &Connection,
+    workspace_id: &str,
+    reclaimed_worktrees: usize,
+    remove_worktrees: impl FnOnce() -> Result<(), BridgeError>,
+) -> Result<(), BridgeError> {
+    let transaction = db.unchecked_transaction()?;
+    archive_workspace_records_tx(&transaction, workspace_id, reclaimed_worktrees)?;
     // Strictly after the audit write: a rollback can undo rows but not a deleted
     // directory, so anything that can fail on its own must fail before this.
     remove_worktrees()?;
