@@ -513,6 +513,91 @@ pub fn write(db: &Connection, candidates: &[Candidate], outcomes: &[Outcome]) ->
     write_with_script_sources(db, candidates, outcomes, &[])
 }
 
+struct AdoptedRow {
+    id: String,
+    path: String,
+    relinked_chats: usize,
+    script_source: Option<scripts::ProjectScriptSource>,
+}
+
+fn insert_adopted_workspace(
+    transaction: &rusqlite::Transaction<'_>,
+    candidate: &Candidate,
+    root: &Path,
+    branch: &str,
+    now: &str,
+    has_worktrees_table: bool,
+) -> Result<AdoptedRow, BridgeError> {
+    let path = real_path(&candidate.path).to_string_lossy().into_owned();
+    let root_str = root.to_string_lossy().into_owned();
+    let project_name = Path::new(&root_str)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Repository")
+        .to_owned();
+    transaction.execute(
+        "INSERT OR IGNORE INTO projects(id,name,path,created_at) VALUES(?1,?2,?3,?4)",
+        params![uuid::Uuid::new_v4().to_string(), project_name, root_str, now],
+    )?;
+    let project_id: Option<String> = transaction
+        .query_row("SELECT id FROM projects WHERE path=?1", params![root_str], |row| row.get(0))
+        .optional()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let title = candidate
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(&candidate.name);
+    transaction.execute(
+        "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES(?1,?2,?3,?4,?5,?6,'idle',?7)",
+        params![id, project_id, candidate.name, title, branch, path, now],
+    )?;
+    let candidate_scripts = candidate.scripts.as_ref().filter(|scripts| !scripts.is_empty());
+    let scripts_json = candidate_scripts
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    let script_source = candidate_scripts.map(|scripts| scripts::ProjectScriptSource {
+        tool: candidate.tool,
+        repo_root: root.to_path_buf(),
+        source_ref: format!("{}:{root_str}", candidate.tool),
+        source_label: format!("{} project scripts", tool_label(candidate.tool)),
+        scripts: scripts.clone(),
+    });
+    transaction.execute(
+        "INSERT INTO adopted_worktrees(workspace_id,tool,path,source_ref,scripts,adopted_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![id, candidate.tool, path, candidate.source_ref, scripts_json, now],
+    )?;
+    if has_worktrees_table {
+        let reason = format!(
+            "adopted from {}; owned externally and never reclaimed by Bridge",
+            tool_label(candidate.tool)
+        );
+        worktree_registry::register_external(
+            transaction,
+            root,
+            Path::new(&path),
+            Some(branch),
+            Some(&id),
+            &reason,
+        )?;
+    }
+    let relinked_chats = transaction.execute(
+        "UPDATE sessions SET workspace_id=?1 WHERE kind='imported' AND cwd=?2
+           AND (workspace_id IS NULL OR workspace_id IN (SELECT id FROM workspaces WHERE path IS NOT ?2))",
+        params![id, path],
+    )?;
+    store::event(
+        transaction,
+        "import",
+        "workspace.adopted",
+        &id,
+        &format!("Adopted {title} from {}", candidate.tool),
+    )?;
+    Ok(AdoptedRow { id, path, relinked_chats, script_source })
+}
+
 fn write_with_script_sources(
     db: &Connection,
     candidates: &[Candidate],
@@ -541,73 +626,18 @@ fn write_with_script_sources(
                 continue;
             }
         };
-        // The plan was made under the same lock (see [`adopt`]), so a folder
-        // it says to adopt is not Bridge's yet.
-        let path = real_path(&candidate.path).to_string_lossy().into_owned();
-        let root_str = root.to_string_lossy().into_owned();
-        let project_name = Path::new(&root_str).file_name().and_then(|name| name.to_str()).unwrap_or("Repository").to_owned();
-        transaction.execute(
-            "INSERT OR IGNORE INTO projects(id,name,path,created_at) VALUES(?1,?2,?3,?4)",
-            params![uuid::Uuid::new_v4().to_string(), project_name, root_str, now],
-        )?;
-        let project_id: Option<String> = transaction
-            .query_row("SELECT id FROM projects WHERE path=?1", params![root_str], |row| row.get(0))
-            .optional()?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let title = candidate.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(&candidate.name);
-        transaction.execute(
-            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES(?1,?2,?3,?4,?5,?6,'idle',?7)",
-            params![id, project_id, candidate.name, title, branch, path, now],
-        )?;
-        let candidate_scripts = candidate.scripts.as_ref().filter(|scripts| !scripts.is_empty());
-        let scripts_json = candidate_scripts
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-        if let Some(scripts) = candidate_scripts {
+        let row = insert_adopted_workspace(&transaction, candidate, root, branch, &now, has_worktrees_table)?;
+        if let Some(source) = row.script_source {
             report.with_scripts += 1;
-            let label = format!("{} project scripts", tool_label(candidate.tool));
-            let key = (candidate.tool.to_owned(), root.clone(), label.clone());
+            let key = (source.tool.to_owned(), source.repo_root.clone(), source.source_label.clone());
             if seen_script_keys.insert(key) {
-                script_sources.push(scripts::ProjectScriptSource {
-                    tool: candidate.tool,
-                    repo_root: root.clone(),
-                    source_ref: format!("{}:{root_str}", candidate.tool),
-                    source_label: label,
-                    scripts: scripts.clone(),
-                });
+                script_sources.push(source);
             }
         }
-        transaction.execute(
-            "INSERT INTO adopted_worktrees(workspace_id,tool,path,source_ref,scripts,adopted_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![id, candidate.tool, path, candidate.source_ref, scripts_json, now],
-        )?;
-        if has_worktrees_table {
-            let reason = format!(
-                "adopted from {}; owned externally and never reclaimed by Bridge",
-                tool_label(candidate.tool)
-            );
-            worktree_registry::register_external(
-                &transaction,
-                root,
-                Path::new(&path),
-                Some(branch),
-                Some(&id),
-                &reason,
-            )?;
-        }
-        // Imported chats that ran in this folder move under it: those with no
-        // project, and those filed under their repository's project, since
-        // the folder's own workspace is the closer match.
-        report.relinked_chats += transaction.execute(
-            "UPDATE sessions SET workspace_id=?1 WHERE kind='imported' AND cwd=?2
-               AND (workspace_id IS NULL OR workspace_id IN (SELECT id FROM workspaces WHERE path IS NOT ?2))",
-            params![id, path],
-        )?;
-        store::event(&transaction, "import", "workspace.adopted", &id, &format!("Adopted {title} from {}", candidate.tool))?;
+        report.relinked_chats += row.relinked_chats;
         adopted_tools.insert(candidate.tool);
         adopted_roots.insert((candidate.tool.to_owned(), root.clone()));
-        report.adopted.push((id, PathBuf::from(path)));
+        report.adopted.push((row.id, PathBuf::from(row.path)));
     }
 
     for tool in adopted_tools {
@@ -622,7 +652,6 @@ fn write_with_script_sources(
 
     transaction.commit()?;
 
-    // Attach on-disk project script files discovered off-lock for adopted repos.
     for source in discovered_scripts {
         if !adopted_roots.contains(&(source.tool.to_owned(), source.repo_root.clone())) {
             continue;
@@ -632,9 +661,6 @@ fn write_with_script_sources(
             script_sources.push(source.clone());
         }
     }
-
-    // Commit mapped scripts as inert `CandidateKind::Script` setup candidates
-    // through the I0 writer (`external_import::commit_import`).
     if let Some(commit) = scripts::commit_project_scripts(db, &script_sources)? {
         report.script_candidates = commit.imported as usize;
     }
@@ -680,6 +706,63 @@ pub fn adopt(db: &std::sync::Mutex<Connection>, candidates: Vec<Candidate>) -> R
 /// normalize/commit conformance pipeline.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WorktreeScriptsImporter;
+
+fn outside_approved_roots_candidate(artifact: &DiscoveredArtifact) -> ImportCandidate {
+    let payload = serde_json::json!({});
+    ImportCandidate {
+        candidate_id: deterministic_identity(
+            IMPORTER_PROVIDER,
+            &artifact.canonical_source_ref,
+            None,
+            "outside-approved-roots",
+            &CandidateKind::Unsupported,
+        ),
+        source: source_now(
+            IMPORTER_PROVIDER,
+            IMPORTER_ADAPTER_VERSION,
+            Path::new(&artifact.canonical_source_ref),
+            None,
+            Some(IMPORTER_SCHEMA_GATE.into()),
+        ),
+        source_native_id: None,
+        kind: CandidateKind::Unsupported,
+        title: artifact.source_label.clone(),
+        created_at: None,
+        updated_at: None,
+        project_hint: None,
+        content_hash: crate::external_import::content_hash(&payload),
+        stability: Stability::Unavailable,
+        confidence_bps: 0,
+        selected_by_default: false,
+        redaction_summary: RedactionSummary {
+            structured_fields_excluded: 0,
+            text_values_redacted: 0,
+            categories: Vec::new(),
+            safely_representable: false,
+        },
+        diagnostics: vec![ImportDiagnostic {
+            code: "outside_approved_roots".into(),
+            severity: "error".into(),
+            classification: SourceClassification::Documented,
+            message: "Script file sits outside the user-approved roots".into(),
+            recovery: None,
+            source_label: Some(artifact.source_label.clone()),
+        }],
+        normalized_payload: payload,
+    }
+}
+
+fn script_repo_root(canonical: &Path) -> Option<&Path> {
+    if canonical
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir == ".conductor" || dir == ".paradev" || dir == ".superset")
+    {
+        canonical.parent().and_then(Path::parent)
+    } else {
+        canonical.parent()
+    }
+}
 
 impl ExternalHarnessImporter for WorktreeScriptsImporter {
     fn discover(&self, request: &DiscoveryRequest) -> Result<DiscoveryResult, BridgeError> {
@@ -775,61 +858,11 @@ impl ExternalHarnessImporter for WorktreeScriptsImporter {
             let Ok(canonical) =
                 canonicalize_approved_path(&approved_roots, Path::new(&artifact.canonical_source_ref))
             else {
-                let payload = serde_json::json!({});
-                out.push(ImportCandidate {
-                    candidate_id: deterministic_identity(
-                        IMPORTER_PROVIDER,
-                        &artifact.canonical_source_ref,
-                        None,
-                        "outside-approved-roots",
-                        &CandidateKind::Unsupported,
-                    ),
-                    source: source_now(
-                        IMPORTER_PROVIDER,
-                        IMPORTER_ADAPTER_VERSION,
-                        Path::new(&artifact.canonical_source_ref),
-                        None,
-                        Some(IMPORTER_SCHEMA_GATE.into()),
-                    ),
-                    source_native_id: None,
-                    kind: CandidateKind::Unsupported,
-                    title: artifact.source_label.clone(),
-                    created_at: None,
-                    updated_at: None,
-                    project_hint: None,
-                    content_hash: crate::external_import::content_hash(&payload),
-                    stability: Stability::Unavailable,
-                    confidence_bps: 0,
-                    selected_by_default: false,
-                    redaction_summary: RedactionSummary {
-                        structured_fields_excluded: 0,
-                        text_values_redacted: 0,
-                        categories: Vec::new(),
-                        safely_representable: false,
-                    },
-                    diagnostics: vec![ImportDiagnostic {
-                        code: "outside_approved_roots".into(),
-                        severity: "error".into(),
-                        classification: SourceClassification::Documented,
-                        message: "Script file sits outside the user-approved roots".into(),
-                        recovery: None,
-                        source_label: Some(artifact.source_label.clone()),
-                    }],
-                    normalized_payload: payload,
-                });
+                out.push(outside_approved_roots_candidate(artifact));
                 continue;
             };
             let tool = artifact.title.as_deref().and_then(Tool::from_id);
-            let repo_root = if canonical
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|dir| dir == ".conductor" || dir == ".paradev" || dir == ".superset")
-            {
-                canonical.parent().and_then(Path::parent)
-            } else {
-                canonical.parent()
-            };
-            let Some(repo_root) = repo_root else {
+            let Some(repo_root) = script_repo_root(&canonical) else {
                 continue;
             };
             let matched: Vec<scripts::ProjectScriptSource> =

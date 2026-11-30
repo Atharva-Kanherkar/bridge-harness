@@ -133,7 +133,9 @@ fn replace_var_token(input: &str, from: &str, to: &str) -> (String, bool) {
                 continue;
             }
         }
-        let ch = input[index..].chars().next().unwrap();
+        let Some(ch) = input[index..].chars().next() else {
+            break;
+        };
         out.push(ch);
         index += ch.len_utf8();
     }
@@ -153,7 +155,9 @@ fn contains_var_token(input: &str, name: &str) -> bool {
                 return true;
             }
         }
-        let ch = input[index..].chars().next().unwrap();
+        let Some(ch) = input[index..].chars().next() else {
+            break;
+        };
         index += ch.len_utf8();
     }
     false

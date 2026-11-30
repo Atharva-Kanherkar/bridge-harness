@@ -490,12 +490,7 @@ fn archive_warning_is_emitted_once_per_tool() {
     assert!(third.warnings[0].contains("T3 Code"));
 }
 
-#[test]
-fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_port_warning() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = repo(dir.path(), "polyglot");
-
-    // 1. Conductor `conductor.json`
+fn write_polyglot_script_fixtures(main: &Path) {
     fs::write(
         main.join("conductor.json"),
         r#"{
@@ -508,16 +503,12 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
         }"#,
     )
     .unwrap();
-
-    // 2. Conductor `.conductor/settings.toml`
     fs::create_dir_all(main.join(".conductor")).unwrap();
     fs::write(
         main.join(".conductor/settings.toml"),
         "[scripts]\nsetup = \"ln -sf $CONDUCTOR_ROOT_PATH/.env .env\"\nrun = \"npm run dev -- --port ${CONDUCTOR_PORT}\"\n",
     )
     .unwrap();
-
-    // 3. T3 Code `t3.json`
     fs::write(
         main.join("t3.json"),
         r#"{"scripts":[
@@ -526,15 +517,11 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
         ]}"#,
     )
     .unwrap();
-
-    // 4. Orca `orca.yaml`
     fs::write(
         main.join("orca.yaml"),
         "scripts:\n  setup: |\n    cp \"$ORCA_ROOT_PATH/.env\" \"$ORCA_WORKTREE_PATH/.env\"\n    bun install\n  run: bun dev\n  archive: rm -rf dist\n",
     )
     .unwrap();
-
-    // 5. Superset `.paradev/config.json`, `.paradev/config.local.json`, legacy `.superset/config.json`
     fs::create_dir_all(main.join(".paradev")).unwrap();
     fs::write(
         main.join(".paradev/config.json"),
@@ -552,6 +539,13 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
         r#"{"setup":["cp $SUPERSET_ROOT_PATH/.env $SUPERSET_WORKSPACE_PATH/.env"],"teardown":["echo bye"]}"#,
     )
     .unwrap();
+}
+
+#[test]
+fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_port_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "polyglot");
+    write_polyglot_script_fixtures(&main);
 
     let all = scripts::discover_project_script_files(&main, None);
     let labels: HashSet<&str> = all.iter().map(|s| s.source_label.as_str()).collect();
@@ -567,7 +561,6 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
         assert!(labels.contains(expected), "missing discovered script file {expected}");
     }
 
-    // Verify Conductor variable mapping + CONDUCTOR_PORT warning + readable diff.
     let cond_json = all.iter().find(|s| s.source_label == "conductor.json").unwrap();
     let mapped = scripts::map_scripts(&cond_json.source_label, &cond_json.scripts);
     let setup = mapped.iter().find(|m| m.phase == "setup").unwrap();
@@ -585,7 +578,6 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
     assert!(run.warnings[0].contains("no Bridge equivalent"));
     assert!(run.diff.contains("CONDUCTOR_PORT has no Bridge equivalent"));
 
-    // Verify T3 projection_projects.scripts_json format parses identically.
     let t3_db = scripts::parse_t3_json(
         r#"[{"id":"s","command":"cp $T3_ROOT_PATH/.env .env","runOnWorktreeCreate":true},{"id":"r","command":"bun dev","runOnWorktreeCreate":false}]"#,
     )
@@ -593,16 +585,21 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
     assert_eq!(t3_db.setup.as_deref(), Some("cp $T3_ROOT_PATH/.env .env"));
     assert_eq!(t3_db.run.as_deref(), Some("bun dev"));
 
-    // Verify Superset project_scripts overlays config.local.json on top of config.json.
     let superset_merged = crate::superset_import::store::project_scripts(&main).unwrap();
     assert_eq!(superset_merged.setup.as_deref(), Some("echo local override in $PARADEV_WORKSPACE_NAME"));
     assert_eq!(superset_merged.run.as_deref(), Some("bun dev --port $PARADEV_PORT"));
     assert_eq!(superset_merged.archive.as_deref(), Some("rm -rf .turbo"));
+}
 
-    // Adopting a Conductor worktree commits its project script files as disabled I0 script candidates.
+#[test]
+fn adopting_conductor_worktree_commits_disabled_script_setup_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "polyglot");
+    write_polyglot_script_fixtures(&main);
     let ws = worktree(&main, &dir.path().join("conductor/workspaces/polyglot/ws1"), "feat/ws1");
     let scratch = tempfile::tempdir().unwrap();
     let core = core(scratch.path());
+
     let report = adopt(&core.db, vec![candidate(&ws)]).unwrap();
     assert!(report.script_candidates >= 5, "conductor.json (3) + .conductor/settings.toml (2)");
 
