@@ -1,7 +1,7 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, ArrowDown, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, MessageSquarePlus, Navigation, PanelRight, PenLine, Reply, RotateCcw, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, MessageSquarePlus, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, SquareTerminal, X } from "lucide-react";
 import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
@@ -9,8 +9,9 @@ import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../gre
 import { StreamingGreeting } from "./StreamingGreeting";
 import type { AgentEvent, ApprovalDecision, CompletionSummary, ContinuationFidelity, Session, SessionEntry, SessionStartupPhase, WorkerRepositoryBinding } from "../types";
 import { latestUsageSnapshot, type UsageSnapshot } from "../usage";
-import { describeError, friendlyError, isThrottleKind } from "../errors";
+import { describeError, describeFailure, friendlyError, type DescribedError } from "../errors";
 import { failedTurn } from "../failedTurn";
+import { foldRepeatedFailures, readProviderFailure } from "../providerFailure";
 import { looksLikeDiff } from "./highlight";
 import { useTranscriptWindow } from "./transcriptWindow";
 import { PatchView } from "./DiffView";
@@ -916,7 +917,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     // An unnamed tool start is still retained by both projections. Wait for
     // its action or output before giving it a row, so an early empty frame
     // cannot flash a generic tool group. Terminal results always remain.
-    const folded = foldWorkerDelegations(foldHarnessSubagents(items).filter(item => item.type !== "raw"
+    // One provider failure is one card: Codex reports it twice and older
+    // Claude rows kept its synthesized "API Error" message as a reply.
+    const folded = foldWorkerDelegations(foldRepeatedFailures(foldHarnessSubagents(items)).filter(item => item.type !== "raw"
       && !(item.type === "activity" && item.tool?.pendingIdentity)
       && !isSessionStartMarker(item)));
     // Re-stamped last, on one list: the two projections each counted turns from
@@ -1807,6 +1810,7 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   }
   if (item.type === "model-change") return <ModelChangedRow item={item}/>;
   if (item.type === "raw") return <RawEvent item={item}/>;
+  if (item.type === "error" && item.status === "retrying") return <RetryingRow item={item}/>;
   if (item.type === "error") return <ErrorCard item={item} errorContext={errorContext} retryPrompt={retryPrompt} onRetryTurn={onRetryTurn} onEditTurn={onEditTurn}/>;
   if (isVisualItem(item)) return <VisualCall item={item} turnActive={turnActive}/>;
   if (isPersonalAppItem(item)) return <PersonalAppDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
@@ -1841,7 +1845,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   if (entry.kind === "raw-group") return <TranscriptRow instant={instant}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
-    tone={entry.item.type === "error" || (entry.item.status === "failed" && !isVisualItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
+    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isVisualItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
     className={highlighted ? "rounded-xl bg-accent/60 ring-1 ring-ring/70" : undefined}
@@ -1868,9 +1872,12 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   const harness = item.harness ?? errorContext?.harness;
   const provider = providerLabel(harness) ?? errorContext?.provider;
   const sameRuntime = !item.harness || !errorContext?.harness || item.harness === errorContext.harness;
-  const described = describeError(item.text, { provider, snapshot: sameRuntime ? errorContext?.snapshot : null });
+  const describeOptions = { provider, snapshot: sameRuntime ? errorContext?.snapshot : null };
+  // Core's class when the row has one; the wording for rows written before.
+  const failure = readProviderFailure(item.data);
+  const described = failure ? describeFailure(failure, item.text, describeOptions) : describeError(item.text, describeOptions);
   const degraded = item.status === "degraded";
-  const isUsage = !degraded && isThrottleKind(described.kind);
+  const tone = degraded ? "fault" : described.tone;
   const transition = useMotionTransition(MOTION_DURATION.tick, MOTION_DURATION.reveal);
   // A resend can wait on a shortcut lookup before its bubble lands; a second
   // click in that gap must not send the message twice.
@@ -1880,24 +1887,27 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
     setRetrying(true);
     void Promise.resolve(onRetryTurn(retryPrompt)).finally(() => setRetrying(false));
   };
-  // A rate limit is a wait, not a failure — it gets the tick. A real error
-  // is the one place a full wash is warranted.
-  return <div role="alert" className={`my-4 flex min-w-0 gap-2.5 rounded-xl border p-3 ${isUsage ? "border-border bg-card text-warning" : "border-destructive/30 bg-destructive/5 text-destructive"}`}>
+  // A rate limit is a wait, not a failure: it gets the tick. A provider's
+  // own decision (a safety block, a model this account cannot use) is
+  // neither, and reads in the quiet card. A real error is the one place a
+  // full wash is warranted.
+  const offerRetry = !degraded && described.retry;
+  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 gap-2.5 rounded-xl border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
       initial={{ opacity: 0, scale: 0.6 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={transition}
     >
-      {isUsage ? <Gauge size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
+      <ErrorMark described={described} tone={tone}/>
     </motion.span>
     <div className="min-w-0 flex-1">
       {/* The way back sits on the title line, quiet until pointed at: the
           failure is the message, the actions are a footnote to it. */}
       <div className="flex min-w-0 items-start gap-2">
         <b className="min-w-0 flex-1 text-meta">{degraded ? item.title ?? "Unavailable history entry" : described.title}</b>
-        {retryPrompt && (onRetryTurn || onEditTurn) && <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5">
-          {onRetryTurn && <Button disabled={retrying} loading={retrying} variant="quiet" size="2xs" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
+        {retryPrompt && ((onRetryTurn && offerRetry) || onEditTurn) && <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5">
+          {onRetryTurn && offerRetry && <Button disabled={retrying} loading={retrying} variant="quiet" size="2xs" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
             <RotateCcw className="size-2.75" aria-hidden="true"/>
             Retry
           </Button>}
@@ -1907,8 +1917,48 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
         </div>}
       </div>
       <p className="mt-1 text-meta leading-relaxed break-words text-muted-foreground">{degraded ? friendlyError(item.text, "This history entry could not be read.") : described.message}</p>
-      {described.kind === "usage-limit" && errorContext?.allowReset && (item.harness ?? errorContext.harness) === "codex" && <LimitResetOffer />}
+      {!degraded && described.explanation && <p className="mt-1.5 border-l-2 border-border pl-2 text-meta leading-relaxed break-words text-muted-foreground">{described.explanation}</p>}
+      {!degraded && described.learnMoreUrl && <LearnMoreLink url={described.learnMoreUrl}/>}
+      {!degraded && described.kind === "usage-limit" && errorContext?.allowReset && (item.harness ?? errorContext.harness) === "codex" && <LimitResetOffer />}
     </div>
+  </div>;
+}
+
+const ERROR_TONE_CLASS: Record<DescribedError["tone"], string> = {
+  wait: "border-border bg-card text-warning",
+  neutral: "border-border bg-card text-foreground",
+  fault: "border-destructive/30 bg-destructive/5 text-destructive",
+};
+
+/// The tick that says what kind of interruption this is: a gauge for a wait,
+/// a shield for a provider's safety decision, an info mark for the other
+/// decisions that are nobody's fault, a warning for a fault.
+function ErrorMark({ described, tone }: { described: DescribedError; tone: DescribedError["tone"] }) {
+  if (tone === "wait") return <Gauge size={14} aria-hidden="true" />;
+  if (tone === "fault") return <AlertTriangle size={14} aria-hidden="true" />;
+  if (described.kind === "safety") return <ShieldAlert size={14} className="text-muted-foreground" aria-hidden="true" />;
+  return <Info size={14} className="text-muted-foreground" aria-hidden="true" />;
+}
+
+/// The provider's own page about a block: its program for verified work, its
+/// policy. Only a vendor host reaches here (`vendorUrl`).
+function LearnMoreLink({ url }: { url: string }) {
+  return <a
+    href={url}
+    target="_blank"
+    rel="noreferrer noopener"
+    className="mt-1.5 inline-flex items-center gap-0.5 text-meta font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:text-foreground"
+    onClick={event => { event.preventDefault(); void openExternalUrl(url); }}
+  >Learn more<ArrowUpRight className="size-3" aria-hidden="true"/></a>;
+}
+
+/// A provider retrying on its own ("Reconnecting... 2/5") is progress, not a
+/// failure: one quiet line, no card.
+function RetryingRow({ item }: { item: ConversationItem }) {
+  const said = item.text.trim();
+  return <div role="status" className="my-1 flex min-w-0 items-center gap-2 text-meta text-muted-foreground">
+    <RotateCcw className="size-3 shrink-0" aria-hidden="true"/>
+    <span className="min-w-0 truncate">{said && said.length <= 120 ? said : "Reconnecting to the provider"}</span>
   </div>;
 }
 
@@ -1927,9 +1977,12 @@ function ModelChangedRow({ item }: { item: ConversationItem }) {
     harness ? harnessLabel(String(harness)) : undefined,
     model ? modelLabel(String(model)) : undefined,
   ].filter(Boolean).join(" · ");
-  const from = side(item.data.previousHarness, item.data.previousModel);
-  const to = side(item.data.harness, item.data.model);
-  const detail = modelChangeDetail(item.data);
+  // A provider's reroute names its two models as `fromModel`/`toModel`.
+  const reroute = typeof item.data.fromModel === "string" && item.data.fromModel.trim().length > 0
+    && typeof item.data.toModel === "string" && item.data.toModel.trim().length > 0;
+  const from = reroute ? side(undefined, item.data.fromModel) : side(item.data.previousHarness, item.data.previousModel);
+  const to = reroute ? side(undefined, item.data.toModel) : side(item.data.harness, item.data.model);
+  const detail = reroute ? rerouteReason(item.data, from) ?? (item.text || null) : modelChangeDetail(item.data);
   return <div className="my-3 flex items-center gap-2 font-mono text-caption text-muted-foreground font-medium">
     <span className="h-px flex-1 bg-border" aria-hidden="true"/>
     <span className="flex min-w-0 shrink flex-col items-center gap-0.5 normal-case tracking-normal">
@@ -1938,6 +1991,17 @@ function ModelChangedRow({ item }: { item: ConversationItem }) {
     </span>
     <span className="h-px flex-1 bg-border" aria-hidden="true"/>
   </div>;
+}
+
+/// Why a provider moved the turn to another model, in a few words.
+export function rerouteReason(data: Record<string, unknown>, from: string): string | null {
+  if (data.reason === "highRiskCyberActivity") return "rerouted: OpenAI flagged possible high-risk cyber activity";
+  if (data.reason === "refusal") {
+    const category = typeof data.category === "string" && data.category ? ` (${data.category} safeguards)` : "";
+    const subject = data.scope === "local" ? "a subagent's reply" : "the turn";
+    return `rerouted: ${from || "the model"} declined ${subject}${category}`;
+  }
+  return null;
 }
 
 function compactWindow(tokens: number): string {

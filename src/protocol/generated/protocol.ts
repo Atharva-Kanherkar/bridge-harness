@@ -3283,6 +3283,10 @@ export interface ProtocolVersion {
   minor: number;
 }
 
+export type ProviderFailureCategory = "safety_block" | "harness_denial" | "usage_limit" | "rate_limit" | "capacity" | "auth" | "context_full" | "output_limit" | "model_unavailable" | "server_error" | "connection" | "aborted" | "unknown";
+
+export type ProviderFailureSource = "typed" | "text";
+
 export interface ProviderMemoryCommand {
   command: string;
   description: string;
@@ -7757,6 +7761,17 @@ export interface VoiceTranscriptEvent {
   sessionId?: string | null;
   text?: string | null;
   voiceSessionId: string;
+}
+
+export interface ProviderFailure {
+  category: ProviderFailureCategory;
+  code?: string | null;
+  explanation?: string | null;
+  learnMoreUrl?: string | null;
+  reason?: string | null;
+  retryable: boolean;
+  source: ProviderFailureSource;
+  vendor?: string | null;
 }
 
 export type HiddenSessionKind = "briefing" | "suggestion" | "extraction" | "outcome_evaluation" | "consolidation" | "connector" | "chat_search" | "workflow" | "workflow_draft";

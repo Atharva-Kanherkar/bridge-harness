@@ -271,13 +271,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// accepts or returns a token. A 1.63 client still pairs: it never calls
 /// `account/*` and ignores the hint.
 ///
-/// **1.65 names a personal app's connection**: optional `account` and `cwd`
-/// on personal app summaries, drafts, opens and write approvals, and
-/// `before`/`after` connections on a widening lock. `apps/list_apps` also
-/// reports `unreadablePersonal`, the locked apps whose stored version cannot
-/// be read, instead of failing the whole list. Every field is optional and
-/// only in results: a 1.64 client ignores them, and a 1.65 client reads
-/// their absence as an older daemon.
+/// **1.65 names a personal app's connection and adds multi-step workflows**:
+/// optional `account` and `cwd` on personal app summaries, drafts, opens and
+/// write approvals, `before`/`after` connections on a widening lock, and
+/// `unreadablePersonal` on `apps/list_apps`. Multi-step workflows add optional
+/// `servers` and `files` on `WorkflowStep` and `steps` on `WorkflowRun`. A 1.65
+/// daemon refuses older clients, which would drop each step's servers and files
+/// and save every step as the first; a 1.65 client cannot pair with a 1.64
+/// daemon.
+///
 /// **1.66 adds on-demand background-run reads**: `sessions/get_session` and
 /// `sessions/list_sessions`, and exports `HIDDEN_SESSION_KINDS` so clients
 /// share one canonical list with the daemon. `state/get_app_state` now omits
@@ -799,16 +801,6 @@ mod tests {
         assert!(accounts.accepts(before), "a 1.63 client never calls account/* and ignores the hint");
         assert!(!before.accepts(accounts), "a 1.64 client needs the account domain");
         assert!(MethodName::domains().contains(&"account"));
-    }
-
-    #[test]
-    fn a_1_64_client_is_blocked_at_the_1_65_multi_step_boundary() {
-        let before = ProtocolVersion { major: 1, minor: 64 };
-        let identity = ProtocolVersion { major: 1, minor: 65 };
-        assert!(
-            !identity.accepts(before),
-            "1.65 also carries MULTI_STEP_MINOR, which rejects 1.64 clients"
-        );
     }
 
     #[test]

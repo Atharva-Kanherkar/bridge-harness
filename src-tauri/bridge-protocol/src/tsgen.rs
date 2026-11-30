@@ -61,6 +61,11 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     roots.push(("VoiceTranscriptEvent", serde_json::to_value(
         schema_for!(crate::messages::VoiceTranscriptEvent)
     ).unwrap()));
+    // A provider failure rides on every `error` session event as
+    // `data.failure`. Generated so the client reads the shape core writes.
+    if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ProviderFailure)) {
+        roots.push(("ProviderFailure", schema));
+    }
     // Hidden session kinds belong to no single payload, but clients filter
     // sessions against them — generate both the union type and runtime list.
     roots.push((
