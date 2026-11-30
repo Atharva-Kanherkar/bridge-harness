@@ -10,9 +10,12 @@ import {
   cardImageSize,
   pageMetadata,
   publicPages,
+  siteTitle,
   siteUrl,
   softwareApplicationJsonLd,
 } from "../app/content/seo.ts";
+import { posts } from "../app/content/blog.ts";
+import { docEntries } from "../app/content/docs.ts";
 import { macDownloadPath } from "../app/content/site.ts";
 
 const appDir = join(import.meta.dirname, "..", "app");
@@ -50,11 +53,56 @@ test("every page.tsx on disk is registered, and dynamic ones expand to their con
   }
 });
 
-test("every page.tsx builds its metadata from pageMetadata", () => {
-  for (const file of walk(appDir).filter((f) => f.endsWith("/page.tsx"))) {
-    const source = readFileSync(file, "utf8");
-    assert.match(source, /pageMetadata\(/, `${file} does not use pageMetadata`);
+test("every static page exports exactly the metadata registered for its route", async () => {
+  for (const route of pageRoutesOnDisk().filter((r) => !r.includes("["))) {
+    const file = join(appDir, route === "/" ? "" : route, "page.tsx");
+    const mod = await import(file);
+    assert.deepEqual(mod.metadata, pageMetadata(route), `${route}: exported metadata`);
   }
+});
+
+test("every dynamic page returns the metadata registered for each of its slugs", async () => {
+  const cases = [
+    ["/docs/[slug]", "/docs", docEntries.map((entry) => entry.slug)],
+    ["/blog/[slug]", "/blog", posts.map((post) => post.slug)],
+  ];
+  const onDisk = pageRoutesOnDisk().filter((r) => r.includes("["));
+  assert.deepEqual([...onDisk].sort(), cases.map(([route]) => route).sort(), "a dynamic page has no case here");
+  for (const [route, base, slugs] of cases) {
+    const mod = await import(join(appDir, route, "page.tsx"));
+    assert.ok(slugs.length > 0, route);
+    for (const slug of slugs) {
+      const meta = await mod.generateMetadata({ params: Promise.resolve({ slug }) });
+      assert.deepEqual(meta, pageMetadata(`${base}/${slug}`), `${base}/${slug}`);
+    }
+  }
+});
+
+test("card titles carry the brand, except on home", () => {
+  assert.equal(pageMetadata("/").openGraph.title, siteTitle);
+  assert.equal(pageMetadata("/download").openGraph.title, "Download · Bridge");
+  assert.equal(pageMetadata("/download").twitter.title, "Download · Bridge");
+  for (const page of publicPages().filter((p) => p.path !== "/")) {
+    const meta = pageMetadata(page.path);
+    assert.equal(meta.openGraph.title, `${page.title} · Bridge`, page.path);
+    assert.equal(meta.twitter.title, `${page.title} · Bridge`, page.path);
+  }
+});
+
+test("blog posts are articles with a published time from their date", () => {
+  for (const post of posts) {
+    const meta = pageMetadata(`/blog/${post.slug}`);
+    assert.equal(meta.openGraph.type, "article");
+    assert.equal(meta.openGraph.publishedTime, post.iso);
+  }
+  assert.equal(pageMetadata("/blog").openGraph.type, "website");
+  assert.ok(!("publishedTime" in pageMetadata("/blog").openGraph));
+});
+
+test("the layout carries default cards so a page without metadata still unfurls", () => {
+  const layout = readFileSync(join(appDir, "layout.tsx"), "utf8");
+  assert.match(layout, /openGraph:\s*\{[^}]*images:\s*cardImages/);
+  assert.match(layout, /twitter:\s*\{[^}]*summary_large_image[^}]*images:\s*cardImages/);
 });
 
 test("every public route is in the sitemap, once, as an absolute URL", () => {
@@ -82,7 +130,7 @@ test("every public route has a title, description, canonical and card image", ()
     assert.ok(typeof meta.description === "string" && meta.description.trim().length >= 40, `${label}: description`);
     assert.equal(meta.alternates?.canonical, absoluteUrl(page.path), `${label}: canonical`);
     assert.equal(meta.openGraph?.url, absoluteUrl(page.path), `${label}: og:url`);
-    assert.equal(meta.openGraph?.title, page.title, `${label}: og:title`);
+    assert.ok(meta.openGraph?.title?.startsWith(page.title), `${label}: og:title`);
     assert.equal(meta.twitter?.card, "summary_large_image", `${label}: twitter card`);
     for (const images of [meta.openGraph?.images, meta.twitter?.images]) {
       assert.equal(images?.length, 1, `${label}: card image`);

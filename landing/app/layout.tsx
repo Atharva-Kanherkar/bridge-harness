@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Doto, Geist_Mono, Inter, JetBrains_Mono } from "next/font/google";
-import { siteDescription, siteName, siteTitle, siteUrl } from "./content/seo";
+import { cardImages, siteDescription, siteName, siteTitle, siteUrl } from "./content/seo";
 import { prepaintScript } from "./lib/omarchySkin";
 import "./globals.css";
 
@@ -35,6 +35,10 @@ export const metadata: Metadata = {
   },
   description: siteDescription,
   applicationName: siteName,
+  // Defaults for any route without page-level metadata (the not-found page);
+  // a page's own openGraph and twitter replace these.
+  openGraph: { type: "website", siteName, images: cardImages },
+  twitter: { card: "summary_large_image", images: cardImages },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

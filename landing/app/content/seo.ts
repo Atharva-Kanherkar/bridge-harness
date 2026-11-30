@@ -16,7 +16,9 @@ export const cardImagePath = "/og.png";
 export const cardImageAlt = "Bridge: delegate the coding, keep the judgment.";
 export const cardImageSize = { width: 1200, height: 630 } as const;
 
-export type PublicPage = { path: string; title: string; description: string; lastModified?: string };
+export const cardImages = [{ url: cardImagePath, ...cardImageSize, alt: cardImageAlt }];
+
+export type PublicPage = { path: string; title: string; description: string; published?: string };
 
 // Every page a visitor or crawler may land on. Redirect and API routes
 // (/download/macos, /download/linux) are deliberately absent.
@@ -54,7 +56,7 @@ export function publicPages(): PublicPage[] {
       path: `${blogPath}/${post.slug}`,
       title: post.title,
       description: post.summary,
-      lastModified: post.iso,
+      published: post.iso,
     })),
   ];
 }
@@ -72,20 +74,24 @@ export function pageByPath(path: string) {
 // Title, description, canonical, Open Graph and Twitter card for one page.
 export function pageMetadata(path: string): Metadata {
   const page = pageByPath(path);
-  const images = [{ url: cardImagePath, ...cardImageSize, alt: cardImageAlt }];
+  const home = path === "/";
+  // Cards carry the brand the same way the document title does.
+  const cardTitle = home ? page.title : `${page.title} · ${siteName}`;
+  const post = path.startsWith(`${blogPath}/`);
   return {
-    title: path === "/" ? { absolute: page.title } : page.title,
+    title: home ? { absolute: page.title } : page.title,
     description: page.description,
     alternates: { canonical: absoluteUrl(path) },
     openGraph: {
-      type: path.startsWith(`${blogPath}/`) ? "article" : "website",
+      type: post ? "article" : "website",
+      ...(post && page.published ? { publishedTime: page.published } : {}),
       siteName,
       url: absoluteUrl(path),
-      title: page.title,
+      title: cardTitle,
       description: page.description,
-      images,
+      images: cardImages,
     },
-    twitter: { card: "summary_large_image", title: page.title, description: page.description, images },
+    twitter: { card: "summary_large_image", title: cardTitle, description: page.description, images: cardImages },
   };
 }
 
@@ -99,7 +105,7 @@ export function robotsRules(): MetadataRoute.Robots {
 export function sitemapEntries(): MetadataRoute.Sitemap {
   return publicPages().map((page) => ({
     url: absoluteUrl(page.path),
-    ...(page.lastModified ? { lastModified: page.lastModified } : {}),
+    ...(page.published ? { lastModified: page.published } : {}),
   }));
 }
 
