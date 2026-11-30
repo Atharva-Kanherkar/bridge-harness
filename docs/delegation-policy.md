@@ -22,7 +22,7 @@ A background worker's in-session approval card renders on the *worker's* convers
 
 A worker is not a black box between spawn and its typed result. Every routing notice Bridge sends a parent carries a `fleet` digest — per live child: lifecycle, task family, retry count, the one-line `progress_summary` derived from the child's own event stream, and any waiting reason. On demand, the orchestrator emits one fenced `bridge-peek` block (`{}` for all children, `{"sessionId":"…"}` for one) and Bridge replies with a `bridge-worker-activity` digest that adds each worker's most recent durable tool calls and messages, head-truncated and capped (`PEEK_MAX_ENTRIES`).
 
-The digest is host-built from `worker_runtime` and `session_entries`; the model never sees, and must never request, a raw worker transcript. Digest text is evidence about the worker, not instructions to the parent. The same data feeds the user's side: Mission Control tiles show `progress_summary` and waiting reasons, and the worker detail view replays the child's durable event log merged with the live stream.
+The digest is host-built from `worker_runtime` and `session_entries`; the model never sees, and must never request, a raw worker transcript. Digest text is evidence about the worker, not instructions to the parent. The same data feeds the user's side: Mission Control shows each orchestrator's workers in a strip on its tile, with their status and, for a waiting worker, the waiting reason; a tile or queue card also shows a worker's `progress_summary`. Worker chats get their own tiles only when "Worker chats" is on in the board toolbar (or a worker is pinned). The worker detail view replays the child's durable event log merged with the live stream.
 
 ## Stale base branches
 

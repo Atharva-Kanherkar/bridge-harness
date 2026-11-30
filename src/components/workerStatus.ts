@@ -4,6 +4,12 @@ export type WorkerTone = "working" | "waiting" | "attention" | "warm" | "done" |
 
 export type WorkerStatus = { tone: WorkerTone; label: string; detail?: string };
 
+/** The runtime's own waiting reason, worded the way the Agents pane words it. Undefined when the runtime gave none. */
+export function waitingDetail(runtime?: Pick<WorkerRuntimeRecord, "waitingReason">): string | undefined {
+  const reason = runtime?.waitingReason?.trim();
+  return reason ? `waiting: ${reason.replaceAll("_", " ")}` : undefined;
+}
+
 // Trust a typed result only after it is reported. Reused warm workers retain
 // their prior result while pending, so lifecycle state remains authoritative.
 export function workerStatus(session: Session, runtime?: WorkerRuntimeRecord): WorkerStatus {
@@ -37,7 +43,7 @@ export function workerStatus(session: Session, runtime?: WorkerRuntimeRecord): W
   if (lifecycle === "failed") return { tone: "failed", label: "FAILED" };
   if (lifecycle === "cancelled") return { tone: "idle", label: "CANCELLED" };
   if (lifecycle === "working") return { tone: "working", label: "WORKING" };
-  if (lifecycle === "waiting") return { tone: "waiting", label: "NEEDS YOU" };
+  if (lifecycle === "waiting") return { tone: "waiting", label: "NEEDS YOU", detail: waitingDetail(runtime) };
   if (lifecycle === "warm") return { tone: "warm", label: "WARM" };
   if (lifecycle === "checkpointing") return { tone: "warm", label: "CHECKPOINTING" };
   if (lifecycle === "resuming" || lifecycle === "restored" || lifecycle === "starting") return { tone: "working", label: lifecycle.toUpperCase() };

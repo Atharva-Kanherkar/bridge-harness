@@ -696,7 +696,69 @@ it("keeps the view title out of the board toolbar", async () => {
   expect(host.querySelector("[role='toolbar']")?.textContent).not.toContain("Mission Control");
 });
 
-const newChatButton = () => [...host.querySelectorAll("button")].find(button => button.textContent === "New chat");
+describe("worker strip and the Worker chats control", () => {
+  const family = [session("o", "working"), session("w1", "working", { parentSessionId: "o", title: "Port the grid" }), session("w2", "waiting", { parentSessionId: "o" })];
+  const withRuntimes = () => vi.mocked(bridgeApi.sessionForest).mockImplementation(async id => ({ ...forest(id), workerRuntimes: [
+    { sessionId: "w1", lifecycleState: "working", resultStatus: "pending", progressSummary: "editing grid.rs" },
+    { sessionId: "w2", lifecycleState: "waiting", resultStatus: "pending", waitingReason: "approval_pending", progressSummary: "needs to write src/api" },
+  ] } as unknown as SessionForestSnapshot));
+  const entries = () => [...host.querySelectorAll<HTMLElement>("[data-worker-entry]")];
+
+  it("lists one entry per worker inside the orchestrator tile while worker tiles stay hidden", async () => {
+    withRuntimes();
+    await render({ sessions: family });
+    expect(tiles()).toEqual(["o"]);
+    expect(entries().map(entry => entry.dataset.workerEntry)).toEqual(["w2", "w1"]);
+  });
+
+  it("shows why a waiting worker waits", async () => {
+    withRuntimes();
+    await render({ sessions: family });
+    expect(host.querySelector("[data-worker-reason]")?.textContent).toBe("waiting: approval pending");
+  });
+
+  it("shows no reason when the runtime recorded none", async () => {
+    await render({ sessions: family });
+    expect(entries()).toHaveLength(2);
+    expect(host.querySelector("[data-worker-reason]")).toBeNull();
+  });
+
+  it("jumps to the worker with the same navigation as Focus chat", async () => {
+    withRuntimes();
+    const onFocusSession = vi.fn();
+    await render({ sessions: family, onFocusSession });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-worker-entry='w2']")!.click());
+    expect(onFocusSession).toHaveBeenCalledWith("w2");
+  });
+
+  it("stays one row with many workers and opens the rest on request", async () => {
+    const many = [session("o", "working"), ...Array.from({ length: 6 }, (_, i) => session(`m${i}`, "working", { parentSessionId: "o" }))];
+    await render({ sessions: many });
+    expect(entries()).toHaveLength(3);
+    const more = [...host.querySelectorAll<HTMLButtonElement>("[data-worker-strip] button")].find(button => button.textContent === "+3 more")!;
+    await act(async () => more.click());
+    expect(entries()).toHaveLength(6);
+  });
+
+  it("the header control surfaces worker tiles and writes the same preference as Settings", async () => {
+    await render({ sessions: family });
+    const toggle = () => [...host.querySelectorAll<HTMLButtonElement>("[role=toolbar] button")].find(button => button.textContent === "Worker chats")!;
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    await act(async () => toggle().click());
+    expect(localStorage.getItem(SHOW_WORKER_CHATS_STORAGE_KEY)).toBe("true");
+    expect(tiles().sort()).toEqual(["o", "w1", "w2"]);
+    await act(async () => toggle().click());
+    expect(tiles()).toEqual(["o"]);
+  });
+
+  it("keeps a pinned worker on the board with the control off", async () => {
+    await render({ sessions: family });
+    await dragEvent(host.querySelector("main")!, "drop", transfer(SIDEBAR_CHAT_DRAG, "w1"));
+    expect(tiles().sort()).toEqual(["o", "w1"]);
+  });
+});
+
+const newChatButton =() => [...host.querySelectorAll("button")].find(button => button.textContent === "New chat");
 
 it("starts a new chat straight away when there is only one project", async () => {
   const onNewChat = vi.fn();

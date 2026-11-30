@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, LayoutGrid, Maximize2, Minimize2, MessageSquarePlus, Pin, PinOff, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, LayoutGrid, Maximize2, Minimize2, MessageSquarePlus, Pin, PinOff, Square, Users, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { WorkflowRun } from "../protocol/generated/protocol";
@@ -16,7 +16,8 @@ import { formatElapsed, harnessLabel } from "../utils";
 import { AgentConversation } from "./AgentConversation";
 import { ComposerPill } from "./ComposerPill";
 import { HarnessMark } from "./harnessMarks";
-import { workerStatus, type WorkerStatus, type WorkerTone } from "./workerStatus";
+import { waitingDetail, workerStatus, type WorkerStatus, type WorkerTone } from "./workerStatus";
+import { agentName, agentRole, agentTopic } from "./agentIdentity";
 import { displayOrder, moveInOrder, moveToEnd, moveToFront, planBoard, readLayout, reconcileOrder, STAGE_LIMITS, writeLayout, type DropPlace, type MissionLayout, type StageLimit } from "./missionControl/layout";
 import { isChatDrag, readChatDrag, SIDEBAR_CHAT_DRAG, TILE_DRAG } from "./missionControl/drag";
 import { askText, displayTitle, latestAsk, projectLabel } from "./missionControl/identity";
@@ -80,12 +81,54 @@ function tileStatus(session: Session, runtime?: WorkerRuntimeRecord): WorkerStat
 // would dilute the one signal the board has (and why `isWaiting` is too broad).
 const needsYou = (status: WorkerStatus) => status.tone === "waiting";
 const sentenceCase = (label: string) => label.charAt(0) + label.slice(1).toLowerCase();
+const NO_WORKERS: Session[] = [];
+const STRIP_VISIBLE = 3;
+
+type WorkerEntry = { session: Session; status: WorkerStatus; name: string; role: string; reason?: string };
+
+// one entry per worker, those that need you first, then the ones still running.
+function workerEntries(workers: Session[], actions: TileActions): WorkerEntry[] {
+  const rank = (tone: WorkerTone) => tone === "waiting" ? 0 : isActiveTone(tone) ? 1 : 2;
+  return workers
+    .map(session => {
+      const runtime = actions.runtimeOf(session.id);
+      const status = tileStatus(session, runtime);
+      const subagent = session.kind === "harness_subagent";
+      return { session, status, name: agentName(session.id), role: (subagent ? session.title : agentTopic(session)) || (subagent ? "subagent" : agentRole(session.label)), reason: status.tone === "waiting" ? waitingDetail(runtime) : undefined };
+    })
+    .sort((a, b) => rank(a.status.tone) - rank(b.status.tone));
+}
+const isActiveTone = (tone: WorkerTone) => tone === "working" || tone === "waiting" || tone === "warm";
+
+// the workers of this chat, one line: it never grows past a row, so the
+// conversation below keeps its room. "+N more" opens the rest in a scrolling block.
+function WorkerStrip({ workers, actions }: { workers: Session[]; actions: TileActions }) {
+  const [open, setOpen] = useState(false);
+  if (!workers.length) return null;
+  const entries = workerEntries(workers, actions);
+  const shown = open ? entries : entries.slice(0, STRIP_VISIBLE);
+  const hidden = entries.length - shown.length;
+  return <div role="group" aria-label="Workers" data-worker-strip className={cn("flex shrink-0 gap-1 border-b border-border bg-card px-2 py-1", open ? "max-h-24 flex-wrap overflow-y-auto" : "items-center overflow-hidden")}>
+    {shown.map(({ session, status, name, role, reason }) => <Button key={session.id} variant="quiet" size="2xs" data-worker-entry={session.id} data-worker-tone={status.tone}
+      tooltip={`Go to ${name}`} aria-label={`Go to worker ${name}`} onClick={() => actions.onFocusSession(session.id)} className="min-w-0 max-w-56 shrink">
+      <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_INK[status.tone].dot)} />
+      <span className="shrink-0 font-medium text-foreground">{name}</span>
+      <span className="min-w-0 truncate text-muted-foreground">{role}</span>
+      <span className={cn("shrink-0", TONE_INK[status.tone].text)}>{sentenceCase(status.label)}</span>
+      {reason && <span data-worker-reason className="min-w-0 truncate font-mono text-micro text-muted-foreground">{reason}</span>}
+    </Button>)}
+    {(hidden > 0 || open) && <Button variant="quiet" size="2xs" className="shrink-0" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Show fewer" : `+${hidden} more`}</Button>}
+  </div>;
+}
 
 type TileActions = {
   sessions: Map<string, Session>;
   workspaces: Map<string, Workspace>;
   events: AgentEvent[];
   statusOf: (id: string) => WorkerStatus | undefined;
+  /** The sessions whose parent is this one, shown or not as tiles. */
+  workersOf: (id: string) => Session[];
+  runtimeOf: (id: string) => WorkerRuntimeRecord | undefined;
   projectOf: (id: string) => string | null;
   highlightedProject: string | null;
   activeSessionId?: string;
@@ -172,6 +215,9 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const unnamed = !session.title?.trim() && PLACEHOLDER_LABELS.has(session.label.trim().toLowerCase());
   const title = unnamed && ask ? ask : displayTitle(stored, project);
   const subtitle = !unnamed && ask ? ask : [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
+  // only what the runtime recorded: a waiting reason, else the progress summary.
+  const runtime = actions.runtimeOf(id);
+  const note = (attention ? status.detail : undefined) ?? runtime?.progressSummary?.trim() ?? undefined;
 
   const resolve = (eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(session.id, eventId, decision, optionId);
   const answer = (eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(session.id, eventId, action, answers);
@@ -248,7 +294,9 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
         <Tip label={[harnessLabel(session.harness), session.model].filter(Boolean).join(" · ")}><span className="shrink-0"><HarnessMark harness={session.harness} size={11} /></span></Tip>
         <Tip label={subtitle}><span data-tile-subtitle className="min-w-0 truncate">{subtitle}</span></Tip>
       </p>
+      {note && <p data-tile-note className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground"><Tip label={note}><span className="min-w-0 truncate font-mono">{note}</span></Tip></p>}
     </header>
+    <WorkerStrip workers={actions.workersOf(id)} actions={actions} />
     <div className="relative min-h-0 flex-1 overflow-hidden">
       <AgentConversation
         session={session}
@@ -322,7 +370,13 @@ function QueueCard({ id, actions, strip, onPromote }: QueueCardProps) {
   const stored = session.title?.trim() || session.label;
   const unnamed = !session.title?.trim() && PLACEHOLDER_LABELS.has(session.label.trim().toLowerCase());
   const title = unnamed && ask ? ask : displayTitle(stored, project);
-  const activity = status.detail ?? ask ?? [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
+  const activity = status.detail ?? actions.runtimeOf(id)?.progressSummary?.trim() ?? ask ?? [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
+  const workers = workerEntries(actions.workersOf(id), actions);
+  const workersWaiting = workers.filter(worker => worker.status.tone === "waiting");
+  // the card is one button, so its workers are text; the board's tile carries the clickable strip.
+  const workerLine = workers.length === 0 ? null
+    : workersWaiting.length > 0 ? workersWaiting.map(worker => `${worker.name} ${worker.reason ?? "needs you"}`).join(" · ")
+    : `${workers.length} ${workers.length === 1 ? "worker" : "workers"}`;
   const dimmed = !!actions.highlightedProject && actions.highlightedProject !== project;
   const pill = attention
     ? <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-1.5 py-px text-micro font-medium text-primary-foreground"><Hand size={10} aria-hidden="true" />{sentenceCase(status.label)}</span>
@@ -350,6 +404,7 @@ function QueueCard({ id, actions, strip, onPromote }: QueueCardProps) {
         <span className="min-w-0 flex-1 truncate">{activity}</span>
         {pill}
       </span>
+      {workerLine && <span data-queue-workers className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground"><Users size={11} className="shrink-0" aria-hidden="true" /><span className="min-w-0 flex-1 truncate">{workerLine}</span></span>}
     </>}
   </button></Tip>;
 }
@@ -387,7 +442,14 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const workspaceMap = useMemo(() => new Map(workspaces.map(workspace => [workspace.id, workspace])), [workspaces]);
   const projectMap = useMemo(() => new Map(sessions.map(session => [session.id, projectLabel(session, session.workspaceId ? workspaceMap.get(session.workspaceId) : undefined, projects)])), [sessions, workspaceMap, projects]);
   const projectOf = useCallback((id: string) => projectMap.get(id) ?? null, [projectMap]);
-  const [showWorkerChats] = useShowWorkerChatsInMissionControl();
+  const [showWorkerChats, setShowWorkerChats] = useShowWorkerChatsInMissionControl();
+  const workersByParent = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    for (const session of sessions) if (session.parentSessionId) map.set(session.parentSessionId, [...map.get(session.parentSessionId) ?? [], session]);
+    return map;
+  }, [sessions]);
+  const workersOf = useCallback((id: string) => workersByParent.get(id) ?? NO_WORKERS, [workersByParent]);
+  const runtimeOf = useCallback((id: string) => runtimes.get(id), [runtimes]);
   const isActive = useCallback((id: string) => { const session = sessionMap.get(id); return !!session && isActiveSession(session); }, [sessionMap]);
   // a closed chat only needs remembering while it would otherwise come back by
   // itself, so the list is bounded by what is running right now.
@@ -493,7 +555,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   }, [jumpTarget]);
 
   const actions: TileActions = {
-    sessions: sessionMap, workspaces: workspaceMap, events, statusOf, projectOf, highlightedProject, activeSessionId, expandedId, dragging, now, onFocusSession, onStopWorker, onOpenWork, onForest,
+    sessions: sessionMap, workspaces: workspaceMap, events, statusOf, workersOf, runtimeOf, projectOf, highlightedProject, activeSessionId, expandedId, dragging, now, onFocusSession, onStopWorker, onOpenWork, onForest,
     toggleExpanded: id => update(prev => ({ expandedId: prev.expandedId === id ? null : id })),
     dropChat, setDragging, move, canMove: (id, step) => !expandedId && !!neighbour(id, step), pinnedSessionIds, drafts,
     setDraft: (id, draft) => setDrafts(prev => ({ ...prev, [id]: draft })),
@@ -545,6 +607,11 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
           <span className="truncate">{name}</span><span className="font-mono text-micro text-muted-foreground">{count}</span>
         </Button>)}
       </div>}
+      {/* the same preference as Settings, Appearance; off by default so workers stay inside their orchestrator's tile. */}
+      {hasBoard && <Button variant="quiet" size="2xs" aria-pressed={showWorkerChats} onClick={() => setShowWorkerChats(!showWorkerChats)}
+        tooltip={showWorkerChats ? "Stop showing worker chats as their own tiles" : "Show worker chats as their own tiles"} className="shrink-0">
+        <Users aria-hidden="true" /><span className="@max-[480px]:sr-only">Worker chats</span>
+      </Button>}
       {/* below 600px only one tile fits anyway, so the control would only crowd the bar. */}
       {hasBoard && <SegmentedGroup label="Tiles on the stage" className="ml-auto @max-[600px]:hidden">
         {([null, ...STAGE_LIMITS] as const).map(limit => <Tip key={limit ?? "auto"} label={limit == null ? "Fit as many tiles as the board holds" : `Show at most ${limit} ${limit === 1 ? "tile" : "tiles"}`}>

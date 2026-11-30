@@ -83,3 +83,15 @@ it("reads harness child status without inventing a worker runtime", () => {
   expect(workerStatus(session({kind:"harness_subagent",status:"stopped"}))).toMatchObject({label:"INTERRUPTED"});
   expect(workerStatus(session())).toMatchObject({label:"STATUS UNAVAILABLE"});
 });
+
+describe("waiting detail", () => {
+  it("carries the runtime's waiting reason, worded as the Agents pane words it", () => {
+    expect(workerStatus(session({ status: "waiting" }), runtime({ lifecycleState: "waiting", waitingReason: "approval_pending" })))
+      .toMatchObject({ tone: "waiting", label: "NEEDS YOU", detail: "waiting: approval pending" });
+  });
+
+  it("never invents a reason when the runtime recorded none", () => {
+    expect(workerStatus(session({ status: "waiting" }), runtime({ lifecycleState: "waiting" })).detail).toBeUndefined();
+    expect(workerStatus(session({ status: "waiting" }), runtime({ lifecycleState: "waiting", waitingReason: "  " })).detail).toBeUndefined();
+  });
+});

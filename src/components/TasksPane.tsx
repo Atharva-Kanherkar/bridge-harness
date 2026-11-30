@@ -9,7 +9,7 @@ import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Clock3, Hand, ListTree,
 import type { AgentEvent, BridgeEvent, Session, WorkerRuntimeRecord } from "../types";
 import type { QueuedWorkerRequest } from "../protocol/generated/protocol";
 import { cn } from "@/lib/utils";
-import { workerStatus, type WorkerTone } from "./workerStatus";
+import { waitingDetail, workerStatus, type WorkerTone } from "./workerStatus";
 import type { TerminalActivity } from "./TerminalPane";
 import { workerClock } from "./WorkerControls";
 import { AgentChat } from "./AgentChat";
@@ -314,7 +314,7 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
             const meta = [topic ? role : null, worktree, session.model ? modelLabel(session.model) : null].filter(Boolean).join(" · ");
             // A provider-owned subagent has no runtime record: its newest step
             // (or its harness) says what it is doing.
-            const detail = runtime?.waitingReason ? `waiting: ${runtime.waitingReason.replaceAll("_", " ")}` : runtime ? runtime.progressSummary : childStep(session.id, liveEvents) ?? harnessLabel(session.harness);
+            const detail = waitingDetail(runtime) ?? (runtime ? runtime.progressSummary : childStep(session.id, liveEvents) ?? harnessLabel(session.harness));
             const files = status.tone === "done" && runtime?.resultStatus === "reported" && Array.isArray(runtime.lastResult?.filesChanged) ? runtime.lastResult.filesChanged.length : 0;
             const label = files > 0 ? `Done · ${files} ${files === 1 ? "file" : "files"}` : sentenceCase(status.label);
             const started = Date.parse(session.startedAt ?? "");
