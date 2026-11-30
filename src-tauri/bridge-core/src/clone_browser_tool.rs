@@ -813,13 +813,20 @@ fn safe_session(session: &str) -> String {
     session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
 }
 
-/// Scrub only page-derived fields in a screenshot reply so Bridge-generated
-/// fields (`path`, `hint`, recovery notices) stay intact.
+/// Screenshot fields Bridge writes itself. A secret that happens to appear in
+/// the screenshot path must not turn it into a file that cannot be opened.
+const BRIDGE_SCREENSHOT_FIELDS: [&str; 2] = ["path", "hint"];
+
+/// Scrub a screenshot reply except the fields Bridge wrote. Everything else
+/// (`url`, `title`, and any field added later) is page-derived and scrubbed by
+/// default, so a new field cannot leak a session value unnoticed.
 fn scrub_screenshot_reply(guard: &GuardState, shot: &mut Value) {
-    for field in ["url", "title"] {
-        if let Some(value) = shot.get_mut(field) {
-            guard.scrub_response(value);
-        }
+    match shot.as_object_mut() {
+        Some(fields) => fields
+            .iter_mut()
+            .filter(|(key, _)| !BRIDGE_SCREENSHOT_FIELDS.contains(&key.as_str()))
+            .for_each(|(_, value)| guard.scrub_response(value)),
+        None => guard.scrub_response(shot),
     }
 }
 
@@ -1243,8 +1250,10 @@ mod tests {
             "url": format!("https://example.com/watch?token={secret}"),
             "title": format!("Session {secret}"),
             "hint": format!("Open {secret} with your image viewer."),
+            "alt": format!("A field added later: {secret}"),
         });
         scrub_screenshot_reply(&guard, &mut shot);
+        assert_eq!(shot["alt"], "A field added later: [redacted]");
         assert_eq!(shot["path"], format!("/tmp/{secret}/shots/chat-0123abcd.png"));
         assert_eq!(shot["hint"], format!("Open {secret} with your image viewer."));
         assert_eq!(shot["url"], "https://example.com/watch?token=[redacted]");

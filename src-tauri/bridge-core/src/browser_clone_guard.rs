@@ -92,6 +92,15 @@ impl GuardState {
         }
     }
 
+    /// Register text the person typed during a takeover, owned by `host`.
+    /// Unlike a cookie, a long run of digits typed by hand is a card, account
+    /// or ID number, so only the length and literal floor applies.
+    pub fn add_typed_secret(&mut self, host: &str, value: &str) {
+        if is_trackable_typed_text(value) {
+            self.secrets.push((normalize_host(host), value.to_owned()));
+        }
+    }
+
     pub fn blocked(&self) -> &[BlockedRequest] {
         &self.blocked
     }
@@ -101,23 +110,26 @@ impl GuardState {
     /// before it reaches an agent, so a page that echoes a session value back
     /// (a DOM dump, an accessibility tree) cannot hand it over.
     pub fn scrub_response(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => {
-                for (_, secret) in &self.secrets {
-                    if !is_trackable_secret(secret) {
-                        continue;
-                    }
-                    for form in encodings(secret) {
-                        *text = text.replace(&form, "[redacted]");
-                    }
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(|item| self.scrub_response(item)),
-            Value::Object(fields) => {
-                fields.values_mut().for_each(|item| self.scrub_response(item))
-            }
-            _ => {}
+        let forms = self.redaction_forms();
+        if !forms.is_empty() {
+            scrub_forms(value, &forms);
         }
+    }
+
+    /// Every detectable form of every tracked secret, computed once per scrub
+    /// and ordered longest first across all secrets, so a value that contains
+    /// another (a signed cookie around its session id) is redacted whole
+    /// rather than around the shorter one.
+    fn redaction_forms(&self) -> Vec<String> {
+        let mut forms: Vec<String> = self
+            .secrets
+            .iter()
+            .filter(|(_, secret)| clears_secret_floor(secret))
+            .flat_map(|(_, secret)| encodings(secret))
+            .collect();
+        forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        forms.dedup();
+        forms
     }
 
     /// Is `host` (or a parent domain of it) on the allow list?
@@ -163,25 +175,30 @@ const COMMON_LITERALS: &[&str] = &[
     "disabled",
 ];
 
-/// True if `value` is substantial enough to be a real session secret rather
-/// than a short flag, common literal, or plain integer that would cause false
-/// redactions across ordinary browser results.
+/// The floor every tracked value clears: long enough not to match ordinary
+/// text, and not a common literal.
+fn clears_secret_floor(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.chars().count() >= MIN_SECRET_LEN
+        && !COMMON_LITERALS
+            .iter()
+            .any(|literal| trimmed.eq_ignore_ascii_case(literal))
+}
+
+/// True if a cookie `value` is substantial enough to be a real session secret
+/// rather than a short flag, common literal, or plain integer (a timestamp or
+/// id) that would cause false redactions across ordinary browser results.
 pub(crate) fn is_trackable_secret(value: &str) -> bool {
     let trimmed = value.trim();
-    if trimmed.chars().count() < MIN_SECRET_LEN {
-        return false;
-    }
-    if COMMON_LITERALS
-        .iter()
-        .any(|literal| trimmed.eq_ignore_ascii_case(literal))
-    {
-        return false;
-    }
     let digits = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
-    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    true
+    let plain_integer = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    clears_secret_floor(value) && !plain_integer
+}
+
+/// True if text the person typed during a takeover should be kept from the
+/// agent. Digits count: typed by hand they are a card or account number.
+pub(crate) fn is_trackable_typed_text(value: &str) -> bool {
+    clears_secret_floor(value)
 }
 
 /// Every textual form a secret could be smuggled in that is cheap to detect:
@@ -204,6 +221,21 @@ fn encodings(secret: &str) -> Vec<String> {
     forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     forms.dedup();
     forms
+}
+
+fn scrub_forms(value: &mut Value, forms: &[String]) {
+    match value {
+        Value::String(text) => {
+            for form in forms {
+                if text.contains(form.as_str()) {
+                    *text = text.replace(form.as_str(), "[redacted]");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| scrub_forms(item, forms)),
+        Value::Object(fields) => fields.values_mut().for_each(|item| scrub_forms(item, forms)),
+        _ => {}
+    }
 }
 
 /// True if `haystack` contains `secret` in any of the forms above.
@@ -724,6 +756,30 @@ mod tests {
         assert_eq!(reply["eval"], "{\"videos\":0,\"api\":true}");
         assert_eq!(reply["bool"], "true");
         assert_eq!(reply["title"], "jbv=80041089");
+    }
+
+    #[test]
+    fn typed_card_numbers_stay_redacted_while_numeric_cookies_do_not() {
+        let mut state = GuardState::new();
+        state.add_secret("shop.example", "4111111111111111");
+        assert!(state.secrets.is_empty(), "a numeric cookie is a timestamp or id, not a secret");
+        state.add_typed_secret("shop.example", "4111111111111111");
+        state.add_typed_secret("shop.example", "1234");
+        state.add_typed_secret("shop.example", "disabled");
+        assert_eq!(state.secrets.len(), 1);
+        let mut reply = json!({"value": "Card 4111111111111111", "pin": "1234", "state": "disabled"});
+        state.scrub_response(&mut reply);
+        assert_eq!(reply, json!({"value": "Card [redacted]", "pin": "1234", "state": "disabled"}));
+    }
+
+    #[test]
+    fn a_secret_inside_another_is_redacted_whole() {
+        let mut state = GuardState::new();
+        state.add_secret("example.com", "sid-0123456789");
+        state.add_secret("example.com", "s:sid-0123456789.Sig9Sig9Sig9");
+        let mut reply = json!({"cookie": "connect.sid=s:sid-0123456789.Sig9Sig9Sig9; theme=dark"});
+        state.scrub_response(&mut reply);
+        assert_eq!(reply["cookie"], "connect.sid=[redacted]; theme=dark");
     }
 
     #[test]
