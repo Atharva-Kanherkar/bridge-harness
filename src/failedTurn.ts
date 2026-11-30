@@ -13,13 +13,16 @@ export interface FailedTurn {
  * Tool rows, thinking and partial assistant text between the prompt and the
  * error are part of the failed turn. An assistant reply or a new user message
  * after the error means the chat has moved on, so there is nothing to retry.
- * A degraded history entry is a gap in storage, not a failed turn.
+ * A degraded history entry is a gap in storage, not a failed turn, and a
+ * provider's own reconnect row is progress, not the failure.
  */
 export function failedTurn(items: readonly ConversationItem[]): FailedTurn | null {
   let errorKey: string | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (errorKey === undefined) {
+      // A provider retrying on its own is progress inside the turn, not where it ended.
+      if (item.type === "error" && item.status === "retrying") continue;
       if (item.type === "error" && item.status !== "degraded") { errorKey = item.key; continue; }
       if (item.type === "message") return null;
       continue;

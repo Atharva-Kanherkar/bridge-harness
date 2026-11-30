@@ -168,6 +168,15 @@ describe("briefing runs are hidden from every surface", () => {
     const resolved = APP.slice(APP.indexOf("const session = state.sessions.find"));
     expect(resolved.slice(0, 160)).toContain("!isHiddenSession(s)");
   });
+
+  it("keeps unread keys, PR jumps, approval jumps, live agents, onboarding and side-chat creation off raw state.sessions", () => {
+    expect(APP).toContain("const sessionIdsKey = useMemo(() => visibleSessions.map(item => item.id).sort().join(\",\"), [visibleSessions]);");
+    expect(APP).toContain("const target = visibleSessions.find(candidate => candidate.workspaceId === workspaceId && !candidate.parentSessionId);");
+    expect(APP).toContain("const liveAgents = useMemo(() => liveAgentSessions(visibleSessions), [visibleSessions]);");
+    expect(APP).toContain("const waiting = approvalTarget(visibleSessions);");
+    expect(APP).toContain("const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;");
+    expect(APP).not.toContain("[...next.sessions].reverse().find(item => !item.parentSessionId && !item.workspaceId);");
+  });
 });
 
 it("opens Work from settings without restoring the sidebar row", () => {

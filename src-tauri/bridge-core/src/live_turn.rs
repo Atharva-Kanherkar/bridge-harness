@@ -3831,8 +3831,19 @@ fn handle_agent_value_timed(
                         // branches on depth or lifecycle: a rate-limited turn
                         // produces no assistant message and no typed result,
                         // so every downstream detector that reads those sees
-                        // nothing at all.
-                        let limit = record_provider_limit(&db, session_id, event.text.as_deref());
+                        // nothing at all. Never run limit cooldown or recovery
+                        // on a provider safety block: Bridge must never retry
+                        // or reroute one on its own.
+                        let is_safety_block = event
+                            .data
+                            .pointer("/failure/category")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("safety_block");
+                        let limit = if is_safety_block {
+                            None
+                        } else {
+                            record_provider_limit(&db, session_id, event.text.as_deref())
+                        };
                         // A root chat the person asked Bridge to carry past
                         // a limit: schedule the resume or the switch. Only a
                         // row is written here; the recovery loop acts later,
@@ -6108,19 +6119,45 @@ pub fn launch_worker_outcome(
     // the recorded base revision is also what makes committed work visible in
     // the evidence derived after the result.
     if directive.write_mode != delegation::WriteMode::ReadOnly {
-        let binding = worker_adoption::record_binding(
-            &state.db.lock().unwrap(),
-            &reservation.session_id,
-            parent_session_id,
-            &reservation.workspace_id,
-            &reservation.path,
-            &reservation.branch,
-            &task_worktree_path,
-            // A resumed isolated worker keeps its existing child worktree, so
-            // isolation is a property of the write mode, not of whether this
-            // launch created the worktree.
-            requires_child_worktree || directive.write_mode == delegation::WriteMode::Isolated,
+        // A resumed isolated worker keeps its existing child worktree, so
+        // isolation is a property of the write mode, not of whether this
+        // launch created the worktree.
+        let isolated =
+            requires_child_worktree || directive.write_mode == delegation::WriteMode::Isolated;
+        let launch_snapshot = worker_adoption::capture_launch_snapshot(
+            Path::new(&reservation.path),
+            Path::new(&task_worktree_path),
+            isolated,
         );
+        let binding = {
+            let db = state
+                .db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = worker_adoption::record_binding_with_snapshot(
+                &db,
+                &reservation.session_id,
+                parent_session_id,
+                &reservation.workspace_id,
+                &reservation.path,
+                &reservation.branch,
+                &task_worktree_path,
+                isolated,
+                &launch_snapshot,
+            );
+            if result.is_ok() {
+                let _ = db.execute(
+                    "UPDATE worker_runtime SET worktree_path=?2,worktree_branch=?3,updated_at=?4 WHERE session_id=?1",
+                    params![
+                        reservation.session_id,
+                        reservation.path,
+                        reservation.branch,
+                        Utc::now().to_rfc3339()
+                    ],
+                );
+            }
+            result
+        };
         if let Err(error) = binding {
             fail_reserved_worker(
                 core,
@@ -6130,15 +6167,6 @@ pub fn launch_worker_outcome(
             );
             return WorkerLaunchOutcome::Failed;
         }
-        let _ = state.db.lock().unwrap().execute(
-            "UPDATE worker_runtime SET worktree_path=?2,worktree_branch=?3,updated_at=?4 WHERE session_id=?1",
-            params![
-                reservation.session_id,
-                reservation.path,
-                reservation.branch,
-                Utc::now().to_rfc3339()
-            ],
-        );
     }
     let model = reservation.actual_model.clone();
     let effort = directive.effort.as_str().to_owned();
@@ -11328,13 +11356,11 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
 
     // A worker that was warm when its output was adopted keeps its worktree, so
     // resuming it does not land in a deleted directory. Collect those once the
-    // worker can no longer be resumed. The collector runs Git in each candidate
-    // worktree while holding the database, and a stopped worker with real
-    // changes stays a candidate forever — so it runs on its own slow cadence,
-    // not on every one-second tick, or live streams stall behind `git status`.
+    // worker can no longer be resumed. All filesystem and Git checks run outside
+    // the database mutex, and the pass still runs on a slow cadence so stopped
+    // workers with real changes aren't re-scanned every second.
     if worktree_release_due() {
-        let db = state.db.lock().unwrap();
-        let _ = worker_adoption::release_terminal_worktrees(&db);
+        let _ = worker_adoption::release_terminal_worktrees_unlocked(&state.db);
     }
 
     // A reported failure is terminal. Unreported failures may be between the
@@ -21701,6 +21727,30 @@ mod retry_settlement_tests {
             cooldown_until < Utc::now() + chrono::Duration::minutes(90),
             "{cooldown_until}"
         );
+    }
+
+    #[test]
+    fn a_safety_block_never_cools_the_harness_down_or_schedules_recovery() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        let frame = serde_json::json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "t", "status": "failed", "error": {
+                "codexErrorInfo": "cyberPolicy",
+                "message": "This content was flagged for possible cybersecurity risk (quota / rate limit mention)."
+            }}}
+        });
+        let turn = Arc::new(Mutex::new(Some("t".into())));
+        handle_agent_value(&core, "parent", &turn, &frame);
+
+        let db = core.db.lock().unwrap();
+        let cooldowns: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM harness_quota_cooldowns WHERE workspace_id='w'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cooldowns, 0, "a provider safety block must never cool down or auto-reroute");
     }
 
     /// An expired warm worker on an exhausted provider cannot write a

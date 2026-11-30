@@ -150,6 +150,26 @@ token.** `available` is false when the host has no client id
 signed out. Every failure ends signed out with a readable `error`; an
 unreachable WorkOS leaves a signed-in profile in place.
 
+
+## Bridge Cloud sync
+
+`sync/*` is the app half of Bridge Cloud sync (`bridge_core::cloud_sync`). It
+is off until the person turns a collection on, and signed out, built without a
+cloud address, or with every collection off it makes no request at all.
+
+| Method | Answers |
+| --- | --- |
+| `sync/sync_status` | `{ available, reason?, syncing, lastError?, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError? }] }` |
+| `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing |
+| `sync/run_sync_now` | wakes the worker and answers the status without waiting for it |
+
+`sync/changed` is a refetch hint with an empty payload.
+
+Every method answers from local state at once; the background worker does the
+talking to Bridge Cloud. **No method carries a token or a record payload.**
+`available` is false, with a `reason` in plain words, when the host has no
+cloud address (`BRIDGE_CLOUD_URL`, staging by default in debug builds), has no
+Bridge sign-in, or nobody is signed in.
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:
