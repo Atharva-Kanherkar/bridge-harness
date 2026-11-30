@@ -42,7 +42,7 @@ impl Mac {
         mac
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    fn db(&self) -> crate::runtime::DbGuard<'_> {
         self.core.db.lock().unwrap()
     }
 
