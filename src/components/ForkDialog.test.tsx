@@ -30,10 +30,10 @@ async function renderFork(props: Partial<Parameters<typeof ForkDialog>[0]> = {})
 }
 
 describe("ForkDialog", () => {
-  it("says forking copies the conversation and that files stay as they are now", async () => {
+  it("says forking copies the conversation and does not roll files back", async () => {
     const { container } = await renderFork();
     const text = container.textContent?.replace(/\s+/g, " ") ?? "";
-    expect(text).toContain("Forking copies the conversation only. Files stay as they are now, not as they were at this message.");
+    expect(text).toContain("Forking copies the conversation only. Files are not rolled back to this message.");
   });
 
   it("pre-seeds the fork point and defaults to the shared worktree", async () => {
@@ -57,6 +57,7 @@ describe("ForkDialog", () => {
       (radios[1] as HTMLButtonElement).click();
     });
     expect(container.textContent).toContain("A Git worktree on a new");
+    expect(container.textContent?.replace(/\s+/g, " ")).toContain("Starts from the latest commit of this chat's working directory; uncommitted changes are not copied.");
     await click("Create fork");
     expect(onFork).toHaveBeenCalledWith("Agentic tangent", "new");
   });

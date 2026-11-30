@@ -76,8 +76,8 @@ export function ForkDialog({
       <p className="text-ui leading-5 text-muted-foreground">
         The parent chat stays exactly as it is. The fork starts with this
         conversation's history up to this message and continues on its own.
-        Forking copies the conversation only. Files stay as they are now, not
-        as they were at this message.
+        Forking copies the conversation only. Files are not rolled back to
+        this message.
       </p>
 
       <label className="mt-4 block">
@@ -117,6 +117,7 @@ export function ForkDialog({
         ) : (
           <p className="mt-2 text-caption leading-4 text-muted-foreground">
             A Git worktree on a new <span className="font-mono">bridge/fork/</span> branch. The parent repo is untouched.
+            Starts from the latest commit of this chat's working directory; uncommitted changes are not copied.
           </p>
         )}
       </fieldset>
