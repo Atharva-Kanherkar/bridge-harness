@@ -210,6 +210,43 @@ describe("turnModels", () => {
     expect(turnModels(list, "gpt-5.6-luna").get(1)).toBe("gpt-5.6-luna");
     expect(turnModels(list, null).get(1)).toBeUndefined();
   });
+
+  it("preserves turn models across single-turn, session-scoped, and subagent reroutes", () => {
+    const codexList = items([
+      ask("one"),
+      reply("first"),
+      ask("two"),
+      event("model.rerouted", { data: { fromModel: "gpt-5.6-sol", toModel: "gpt-5.6-terra", reason: "highRiskCyberActivity" } }),
+      reply("second"),
+      ask("three"),
+      reply("third"),
+    ]);
+    const codexModels = turnModels(codexList, "gpt-5.6-sol");
+    expect(codexModels.get(1)).toBe("gpt-5.6-sol");
+    expect(codexModels.get(2)).toBe("gpt-5.6-terra");
+    expect(codexModels.get(3)).toBe("gpt-5.6-sol");
+
+    const claudeList = items([
+      ask("one"),
+      reply("first"),
+      ask("two"),
+      event("model.rerouted", { data: { fromModel: "claude-opus-5-5", toModel: "claude-sonnet-5-5", reason: "refusal", scope: "session" } }),
+      reply("second"),
+      ask("three"),
+      reply("third"),
+    ]);
+    const claudeModels = turnModels(claudeList, "claude-opus-5-5");
+    expect(claudeModels.get(1)).toBe("claude-opus-5-5");
+    expect(claudeModels.get(2)).toBe("claude-sonnet-5-5");
+    expect(claudeModels.get(3)).toBe("claude-sonnet-5-5");
+
+    const localList = items([
+      ask("one"),
+      event("model.rerouted", { data: { fromModel: "claude-haiku-5", toModel: "claude-sonnet-5-5", reason: "refusal", scope: "local" } }),
+      reply("first"),
+    ]);
+    expect(turnModels(localList, "claude-opus-5-5").get(1)).toBe("claude-opus-5-5");
+  });
 });
 
 describe("describeTurnEnds", () => {

@@ -174,7 +174,7 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError, isThrottleKind } from "./errors";
+import { describeError, errorMessage, friendlyError } from "./errors";
 import { isCodexVersionError, isOlderCodexVersion, latestCodexVersion, withCodexRefreshDeadline } from "./codexUpdate";
 import { CodexUpdateDialog, type CodexUpdatePhase } from "./components/CodexUpdateDialog";
 import { mergeForestSnapshot } from "./forest";
@@ -4613,7 +4613,7 @@ function AppContent() {
       return <TransientAlert
         title={described.title}
         message={described.message}
-        variant={isThrottleKind(described.kind) ? "warning" : "error"}
+        variant={described.tone === "wait" ? "warning" : "error"}
         action={isCodexVersionError(error) || error.startsWith("Codex update failed:") ? { label: "Update Codex", onClick: startCodexUpdate } : undefined}
         onDismiss={() => setError(undefined)}
       />;
