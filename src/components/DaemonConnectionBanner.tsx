@@ -1,5 +1,5 @@
 import { WifiOff } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { getDaemonConnection, getDaemonRefusal, subscribeDaemonConnection } from "../daemonConnection";
 
@@ -18,20 +18,18 @@ const RECONNECTED_MS = 4_000;
 export function DaemonConnectionBanner({ className }: { className?: string }) {
   const connection = useSyncExternalStore(subscribeDaemonConnection, getDaemonConnection, getDaemonConnection);
   const refusal = useSyncExternalStore(subscribeDaemonConnection, getDaemonRefusal, getDaemonRefusal);
+  // The "reconnected" note is true only for the render after a banner went away.
+  const [previous, setPrevious] = useState(connection);
   const [reconnected, setReconnected] = useState(false);
-  const wasShown = useRef(false);
+  if (previous !== connection) {
+    setPrevious(connection);
+    setReconnected(previous !== "connected" && connection === "connected");
+  }
   useEffect(() => {
-    if (connection !== "connected") {
-      wasShown.current = true;
-      setReconnected(false);
-      return;
-    }
-    if (!wasShown.current) return;
-    wasShown.current = false;
-    setReconnected(true);
+    if (!reconnected) return;
     const timer = window.setTimeout(() => setReconnected(false), RECONNECTED_MS);
     return () => window.clearTimeout(timer);
-  }, [connection]);
+  }, [reconnected]);
 
   return <div role="status">
     {connection !== "connected" && <Alert variant="warning" role={undefined} className={className}>
