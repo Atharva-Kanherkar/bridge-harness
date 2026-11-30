@@ -26,7 +26,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
 
 /// What decides where chats go: Bridge's own data folders and the home
 /// folder.
@@ -227,7 +226,7 @@ pub struct Placement {
 /// folder it ran in, making the workspace (and its project, for a
 /// repository) when Bridge has none. Chats Bridge cannot place stay where
 /// they are.
-pub fn place(db: &Mutex<Connection>, rules: &Rules) -> Result<Placement, BridgeError> {
+pub fn place(db: &crate::runtime::DbLock, rules: &Rules) -> Result<Placement, BridgeError> {
     let (folders, workspaces) = {
         let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut statement = db.prepare(
@@ -323,7 +322,8 @@ const PURGE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const LIFTED_TRIGGERS: &[&str] = &["imported_session_entries_immutable_delete", "session_entries_ad_fts"];
 
 /// Run `work` with Bridge's database held, and keep the longest hold.
-fn held<T>(db: &Mutex<Connection>, longest: &mut std::time::Duration, work: impl FnOnce(&Connection) -> T) -> T {
+#[track_caller]
+fn held<T>(db: &crate::runtime::DbLock, longest: &mut std::time::Duration, work: impl FnOnce(&Connection) -> T) -> T {
     let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = std::time::Instant::now();
     let out = work(&db);
@@ -354,7 +354,7 @@ pub struct Purge {
 /// history table (`parent_entry_id` has no index); on a 1.5 million entry
 /// history that was a second per entry. A batch whose sessions anything else
 /// points at is removed with the checks on instead.
-pub fn purge_background(db: &Mutex<Connection>, rules: &Rules) -> Result<Purge, BridgeError> {
+pub fn purge_background(db: &crate::runtime::DbLock, rules: &Rules) -> Result<Purge, BridgeError> {
     let mut out = Purge::default();
     let doomed = background_sessions(db, rules, &mut out.longest_hold)?;
     if doomed.is_empty() {
@@ -411,7 +411,7 @@ const SEARCH_STEP: i64 = 20_000;
 
 /// The search index's rows for the doomed sessions, by session.
 fn search_rows_of(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     families: &HashMap<String, Vec<String>>,
     longest: &mut std::time::Duration,
 ) -> Result<HashMap<String, Vec<i64>>, BridgeError> {
@@ -602,7 +602,7 @@ fn dependents_of(db: &Connection, parent: &str) -> Result<Vec<(String, String)>,
 
 /// Top-level imported sessions that are runs, not chats. Folders are
 /// checked without Bridge's database held (they may touch the disk).
-fn background_sessions(db: &Mutex<Connection>, rules: &Rules, longest: &mut std::time::Duration) -> Result<Vec<String>, BridgeError> {
+fn background_sessions(db: &crate::runtime::DbLock, rules: &Rules, longest: &mut std::time::Duration) -> Result<Vec<String>, BridgeError> {
     let folders: Vec<(String, String)> = held(db, longest, |db| -> Result<Vec<(String, String)>, BridgeError> {
         let mut statement = db.prepare("SELECT id, cwd FROM sessions WHERE kind='imported' AND parent_session_id IS NULL AND cwd IS NOT NULL")?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;

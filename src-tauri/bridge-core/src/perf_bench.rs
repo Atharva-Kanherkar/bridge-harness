@@ -27,7 +27,7 @@
 //! in them, which may refresh their index.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
@@ -201,7 +201,7 @@ fn perf_bench_concurrent_chat_streams() {
         .unwrap();
         sessions.push(id);
     }
-    let db = Arc::new(Mutex::new(db));
+    let db = Arc::new(crate::runtime::DbLock::new(db));
     let barrier = Arc::new(Barrier::new(CONCURRENT_CHATS));
     let started = Instant::now();
     let handles: Vec<_> = sessions

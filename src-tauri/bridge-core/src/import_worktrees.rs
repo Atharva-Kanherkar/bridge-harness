@@ -722,7 +722,7 @@ fn write_with_script_sources(
 
 /// Probe every candidate and read project script files without the database
 /// held, then plan and write under it.
-pub fn adopt(db: &std::sync::Mutex<Connection>, candidates: Vec<Candidate>) -> Result<Report, BridgeError> {
+pub fn adopt(db: &crate::runtime::DbLock, candidates: Vec<Candidate>) -> Result<Report, BridgeError> {
     let mut listings = Listings::new();
     let probed: Vec<(Candidate, Probe)> = candidates
         .into_iter()

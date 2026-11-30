@@ -21,7 +21,6 @@
 //! keeps its title. A user's title gets no ladder: it is shown as they wrote it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -716,7 +715,7 @@ struct Pending {
 /// candidates and to write results; transcript reads and the model turn run
 /// without it.
 pub fn drain_once(
-    db: &Mutex<Connection>,
+    db: &crate::runtime::DbLock,
     backend: &dyn TitleBackend,
     owner: &str,
     now: impl Fn() -> DateTime<Utc>,
@@ -1179,7 +1178,7 @@ mod tests {
     /// A backend that answers from fixed data and proves the database is free
     /// while it works, by taking the lock itself.
     struct Fake<'a> {
-        db: &'a Mutex<Connection>,
+        db: &'a crate::runtime::DbLock,
         provider: HashMap<String, String>,
         reply: Result<String, String>,
         prompts: RefCell<Vec<(String, Option<String>, String)>>,
@@ -1200,10 +1199,10 @@ mod tests {
         }
     }
 
-    fn drained(db: Connection, setup: impl Fn(&Connection)) -> Mutex<Connection> {
+    fn drained(db: Connection, setup: impl Fn(&Connection)) -> crate::runtime::DbLock {
         setup(&db);
         enqueue_backfill(&db, at(0)).unwrap();
-        Mutex::new(db)
+        crate::runtime::DbLock::new(db)
     }
 
     #[test]
