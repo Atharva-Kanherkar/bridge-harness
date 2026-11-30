@@ -38,6 +38,9 @@ it("carries every typed field of a full result", () => {
     suggestedNextAction: "follow_up", suggestedRole: "documentation", suggestedTask: "Document the migration.",
   });
 });
+it("trims list items and drops blank ones", () => {
+  expect(reportedResult("reported", { status: "completed", risks: ["  a risk ", " ", ""] })?.risks).toEqual(["a risk"]);
+});
 it("reads a minimal result as empty lists and no suggestion", () => {
   expect(reportedResult("reported", { status: "completed", summary: "Done." })).toEqual({
     status: "completed", summary: "Done.", filesChanged: [], tests: [], decisions: [], risks: [], remainingWork: [],

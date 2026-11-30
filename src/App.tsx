@@ -145,7 +145,6 @@ import { useComposerSuggestion } from "./useComposerSuggestion";
 import { ComposerSlashMenu } from "./components/ComposerSlashMenu";
 import { ComposerSuggestionStatus } from "./components/ComposerSuggestionStatus";
 import { composerSlashMatches, composerSlashToken, insertComposerSlash } from "./composerSlash";
-import { pendingWorkerApprovalEventId } from "./workerApproval";
 import { reduceConversation, undeliveredPending, userTurnWatermark, type ConversationItem } from "./conversation";
 import { projectSessionConversationCached } from "./transcript/projectionCache";
 import { readAgentOnboardingComplete, shouldShowAgentOnboarding, writeAgentOnboardingComplete } from "./onboarding";
@@ -3570,17 +3569,6 @@ function AppContent() {
     await bridgeApi.retryWorkerTask(childSessionId);
     await reload();
   }, [reload]);
-  // The approval a worker is blocked on is answered from the chat that
-  // delegated to it. The worker's own event carries the id the resolve call
-  // takes, and it is read when the button is pressed, so a stream frame does
-  // not re-render the transcript for it.
-  const agentEventsRef = useLatest(agentEvents);
-  const resolveWorkerApproval = useStableCallback(async (childSessionId: string, decision: "accept" | "decline") => {
-    const eventId = pendingWorkerApprovalEventId(agentEventsRef.current, childSessionId);
-    if (eventId === undefined) throw new Error("This approval is not loaded here. Open the worker to answer it.");
-    await bridgeApi.resolveApproval(childSessionId, eventId, decision);
-    await reload();
-  });
   const retryCompaction = useCallback(async (sessionId: string) => {
     const target = state.sessions.find(item => item.id === sessionId);
     if (!target) throw new Error("This conversation is no longer available");
@@ -4286,7 +4274,6 @@ function AppContent() {
                   onWaiveCompletion={waiveCompletion}
                   onRefreshBase={refreshWorkspaceBase}
                   onRetryWorker={retryWorkerTask}
-                  onResolveWorkerApproval={resolveWorkerApproval}
                   onOpenAgent={conversationOpenAgent}
                   workerSessions={visibleSessions}
                   workerRuntimes={forest?.workerRuntimes}

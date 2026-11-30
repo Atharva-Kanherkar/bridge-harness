@@ -601,10 +601,7 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(21, "session-1w", "file_change.completed", { itemId: "tool-1w-client", status: "completed", title: "client.ts", data: { path: "src/auth/client.ts", additions: 4, deletions: 1, durationMs: 300 } }),
     agentEvent(22, "session-1w", "file_change.started", { itemId: "tool-1w-store", status: "inProgress", title: "store.rs", data: { path: "src/auth/store.rs", additions: 18, deletions: 6 } }),
     agentEvent(23, "session-2w", "tool.completed", { itemId: "tool-2w-read", status: "completed", title: "Read shell.md", data: { type: "readFile", path: "docs/deck/shell.md" } }),
-    agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } }),
-    // The command the blocked worker is waiting on, so the mirrored approval on
-    // the parent chat can be answered in the browser mock.
-    agentEvent(25, "session-1w", "permission.requested", { itemId: "perm-1w-install", status: "pending", title: "Run bun install?", text: "Run bun install to add the renderer dependencies?", data: { command: "bun install", cwd: "/tmp/bridge/worker-1w" } })
+    agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } })
   ]
 };
 

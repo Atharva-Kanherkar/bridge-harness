@@ -59,10 +59,6 @@ import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-/// Answers the approval a worker is blocked on, from the chat that delegated to
-/// it. The host finds the worker's own approval; the parent's mirror row does
-/// not carry its id.
-type ResolveWorkerApproval = (childSessionId: string, decision: "accept" | "decline") => Promise<void>;
 type ResolvePermission = (eventId: number, decision: ApprovalDecision, optionId?: string) => Promise<InteractionResolutionResult | void> | void;
 
 // React warns when a layout effect is reached by `react-dom/server`. The effect
@@ -886,7 +882,7 @@ const NO_ANSWER: ResolveQuestion = async () => undefined;
 
 /* ── Conversation ───────────────────────────────────────────────────────── */
 
-export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onResolveWorkerApproval, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onFollowUp, onReply, onRevealEntry, onBackgroundWork, entryWindow, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, leafEntryIds, density = "comfortable", leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Allow once or decline a worker's pending approval from its mirror in this chat. */ onResolveWorkerApproval?: ResolveWorkerApproval; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; onAskAside?: (quoted: string) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; density?: "comfortable" | "compact"; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
+export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onFollowUp, onReply, onRevealEntry, onBackgroundWork, entryWindow, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, leafEntryIds, density = "comfortable", leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; onAskAside?: (quoted: string) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; density?: "comfortable" | "compact"; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
   const paintFrames = useRef<{ first?: number; second?: number; ids: string[] }>({ ids: [] });
   useIsomorphicLayoutEffect(() => {
     const pending = paintFrames.current;
@@ -941,14 +937,25 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.
   const fanOuts = useMemo(() => groupFanOuts(visibleItems), [visibleItems]);
+  // The newest result row of each worker: the only one the worker's latest
+  // reported result belongs to.
+  const latestResult = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const row of visibleItems) {
+      if (row.type !== "delegation" || delegationFacet(row) !== "result") continue;
+      const child = delegationChildSessionId(row);
+      if (child) latest.set(child, row.key);
+    }
+    return latest;
+  }, [visibleItems]);
   const fanOutView = useMemo<FanOutView>(() => ({
     fanOuts,
+    latestResult,
     lookup: { sessions: workerSessions, runtimes: workerRuntimes },
     readOnly,
     onOpenAgents,
     onStopWorkers: readOnly || !onStopWorker ? undefined : ids => Promise.all(ids.map(id => onStopWorker(id))).then(() => undefined),
-    onResolveWorkerApproval: readOnly ? undefined : onResolveWorkerApproval,
-  }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, onResolveWorkerApproval]);
+  }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, latestResult]);
   // A thought the reader has hidden leaves no row at all once it settles:
   // drawing the empty wrapper would leave its 20px gap behind in the turn.
   // Streaming thoughts stay, because their pulsing row is the "still going"
@@ -2303,7 +2310,7 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
     {human.detail ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{human.detail}</p> : null}
     {item.data.objective ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{String(item.data.objective)}</p> : null}
     {(scope.length > 0 || unscoped) && <div className="mt-2 px-3.5 sm:px-4">
-      <p className="text-ui font-medium text-foreground">{unscoped ? "Lets this worker write to the whole worktree for this turn" : "Lets this worker write to these paths for this turn"}</p>
+      <p className="text-ui font-medium text-foreground">{unscoped ? "Lets workers delegated in this turn write anywhere in their worktree" : "Lets workers delegated in this turn write to these paths"}</p>
       <small className="mt-1.5 block text-muted-foreground text-caption font-medium">Write scope</small>
       <code className={`mt-1 ${WELL}`}>{unscoped ? "No path limit (the worker named none)" : scope.join("\n")}</code>
       {(writeMode || role) && <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption">
@@ -2404,12 +2411,12 @@ function StaleBaseCard({ item, onRefresh }: { item: ConversationItem; onRefresh?
 /// The fan-outs of one transcript and what their cards need from the host.
 type FanOutView = {
   fanOuts: FanOuts;
+  /** Worker session id to the key of its newest result row. */
+  latestResult: ReadonlyMap<string, string>;
   lookup: WorkerLookup;
   readOnly: boolean;
   onOpenAgents?: () => void;
   onStopWorkers?: (childSessionIds: string[]) => Promise<void>;
-  /** Answers a worker's own pending approval from this chat. */
-  onResolveWorkerApproval?: ResolveWorkerApproval;
 };
 const FanOutContext = createContext<FanOutView | null>(null);
 
@@ -2439,7 +2446,6 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
   // not depend on which branch renders.
   const [open, setOpen] = useState(false);
   const view = useContext(FanOutContext);
-  const onResolveWorkerApproval = view?.onResolveWorkerApproval;
   const facet = delegationFacet(item);
   const childSessionId = delegationChildSessionId(item);
   if (facet === "steered") return <SteerChip item={item} onOpenSession={onOpenSession}/>;
@@ -2465,14 +2471,12 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       {item.data.command ? <code className={`mt-1.5 ${WELL}`}>{String(item.data.command)}</code> : null}
       {item.data.cwd ? <small className="mt-1 block font-mono text-caption break-all text-muted-foreground">{String(item.data.cwd)}</small> : null}
       {paths.length > 0 && <small className="mt-1 block font-mono text-caption break-all text-muted-foreground">write scope: {paths.join(", ")}</small>}
-      {childSessionId && onResolveWorkerApproval
-        ? <MirroredApprovalActions childSessionId={childSessionId} onResolve={onResolveWorkerApproval} onOpenSession={onOpenSession}/>
-        : childSessionId && onOpenSession
-          ? <div className="mt-2 flex flex-wrap items-center gap-2">
-              <Button onClick={() => onOpenSession(childSessionId)} size="sm"><CornerDownRight className="size-3" aria-hidden="true" /> Open worker to approve</Button>
-              <span className="text-muted-foreground">The worker is idle until you do.</span>
-            </div>
-          : <p className="mt-1 text-muted-foreground">Open the worker&apos;s conversation to allow or decline. The worker is idle until you do.</p>}
+      {childSessionId && onOpenSession
+        ? <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button onClick={() => onOpenSession(childSessionId)} size="sm"><CornerDownRight className="size-3" aria-hidden="true" /> Open worker to approve</Button>
+            <span className="text-muted-foreground">The worker is idle until you do.</span>
+          </div>
+        : <p className="mt-1 text-muted-foreground">Open the worker&apos;s conversation to allow or decline. The worker is idle until you do.</p>}
     </div>;
   }
   if (facet === "rejected") return <DelegationFailureCard item={item}/>;
@@ -2499,7 +2503,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
     />;
   }
   const runtime = isResult ? view?.lookup.runtimes?.find(candidate => candidate.sessionId === childSessionId) : undefined;
-  const facts = isResult ? resultRowFacts(item, runtime) : undefined;
+  const facts = isResult ? resultRowFacts(item, runtime, view?.latestResult.get(childSessionId ?? "") === item.key) : undefined;
   // The worker itself lives in the dock's Agents pane, which opens on its own
   // when one starts. The transcript keeps one quiet line per worker and a way
   // back to that agent; its delegation's fan-out card is what counts them.
@@ -2524,51 +2528,27 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
 }
 
 /// The typed facts of a finished worker, on its transcript row: the status the
-/// result reported, how many files it changed and whether its checks passed.
-/// The status is on the row itself; the lists come from the worker's reported
-/// result. A fact the worker did not report is left out.
-export function resultRowFacts(item: ConversationItem, runtime?: WorkerRuntimeRecord): ReactNode {
-  const reported = reportedResult(runtime?.resultStatus, runtime?.lastResult);
+/// result reported, how many files it changed and how its checks went. The
+/// status is on the row itself. The lists come from the worker's latest
+/// reported result, so they are attached only to the newest result row of that
+/// worker (`withLists`); an older row must not show another run's numbers.
+export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRecord | undefined, withLists: boolean): ReactNode {
+  const reported = withLists ? reportedResult(runtime?.resultStatus, runtime?.lastResult) : undefined;
   const status = typeof item.data.status === "string" && item.data.status ? item.data.status : reported?.status;
   const files = reported?.filesChanged.length ?? 0;
   const tests = reported?.tests ?? [];
   const failing = tests.filter(test => test.status === "failed").length;
+  const skipped = tests.filter(test => test.status === "skipped").length;
+  const passing = tests.length - failing - skipped;
   const parts: ReactNode[] = [];
   if (status) parts.push(<span key="status" className={status === "completed" ? "text-success" : status === "failed" ? "text-destructive" : "text-warning"}>{status.replaceAll("_", " ")}</span>);
   if (files > 0) parts.push(<span key="files">{files} file{files === 1 ? "" : "s"}</span>);
-  if (tests.length > 0) parts.push(<span key="tests" className={failing ? "text-destructive" : undefined}>{failing ? `${failing} of ${tests.length} checks failing` : `${tests.length} check${tests.length === 1 ? "" : "s"} passing`}</span>);
+  const plural = (count: number) => `${count} check${count === 1 ? "" : "s"}`;
+  if (failing > 0) parts.push(<span key="tests" className="text-destructive">{failing} of {tests.length} checks failing{skipped > 0 ? ` · ${skipped} skipped` : ""}</span>);
+  else if (passing > 0) parts.push(<span key="tests">{plural(passing)} passing{skipped > 0 ? ` · ${skipped} skipped` : ""}</span>);
+  else if (skipped > 0) parts.push(<span key="tests">{plural(skipped)} skipped</span>);
   if (parts.length === 0) return undefined;
   return parts.flatMap((part, index) => index === 0 ? [part] : [" · ", part]);
-}
-
-/// Allow once and Decline for a worker's blocked approval, on the chat that
-/// delegated to it. They answer the worker's approval, not this chat's, and
-/// show what the worker's own card shows: the pressed button spins, both are
-/// disabled until the answer lands, and a failure is said under them.
-function MirroredApprovalActions({ childSessionId, onResolve, onOpenSession }: {
-  childSessionId: string;
-  onResolve: ResolveWorkerApproval;
-  onOpenSession?: (sessionId: string) => void;
-}) {
-  const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const answer = (decision: "accept" | "decline") => {
-    setBusy(decision);
-    setError(null);
-    void Promise.resolve()
-      .then(() => onResolve(childSessionId, decision))
-      .catch((cause: unknown) => setError(friendlyError(cause, "Couldn't send your decision to the agent.")))
-      .finally(() => setBusy(null));
-  };
-  return <div className="mt-2">
-    <div className="flex flex-wrap items-center justify-end gap-1.75">
-      <span className="mr-auto text-muted-foreground">The worker is idle until you answer.</span>
-      {onOpenSession && <Button variant="quiet" size="sm" disabled={!!busy} onClick={() => onOpenSession(childSessionId)}><CornerDownRight className="size-3" aria-hidden="true" /> Open worker</Button>}
-      <Button variant="outline" size="sm" disabled={!!busy} loading={busy === "decline"} onClick={() => answer("decline")}><X className="size-3" aria-hidden="true" /> Decline</Button>
-      <Button size="sm" disabled={!!busy} loading={busy === "accept"} onClick={() => answer("accept")}><Check className="size-3" aria-hidden="true" /> Allow once</Button>
-    </div>
-    {error && <p role="alert" className="mt-1.5 text-meta text-destructive">{error}</p>}
-  </div>;
 }
 
 /// Someone redirected a running worker. A quiet line, because the intervention

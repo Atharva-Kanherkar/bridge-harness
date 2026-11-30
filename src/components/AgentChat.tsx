@@ -122,16 +122,14 @@ const NEXT_ACTION_WORDS: Record<string, string> = {
   request_approval: "Ask for approval",
 };
 
-/// The worker's own suggestion, in words: the action and the role it proposes
-/// for it, then the task. Nothing to say renders nothing.
+/// What the worker suggests doing next: the role it proposes and the task. A
+/// bare next action with neither is the host's default for the status, not the
+/// worker's suggestion, so it renders nothing.
 function suggestedNextStep(result: ReportedResult): { headline: string; task?: string } | undefined {
+  if (!result.suggestedRole && !result.suggestedTask) return undefined;
   const action = result.suggestedNextAction ? NEXT_ACTION_WORDS[result.suggestedNextAction] ?? result.suggestedNextAction.replaceAll("_", " ") : undefined;
   const role = result.suggestedRole ? `${result.suggestedRole.replaceAll("_", " ")} worker` : undefined;
-  // A bare "Finish" says nothing the status does not: only a suggestion that
-  // points somewhere else is worth a row.
-  if (!role && !result.suggestedTask && result.suggestedNextAction === "finish") return undefined;
-  const headline = [action, role].filter(Boolean).join(" · ");
-  return headline || result.suggestedTask ? { headline, task: result.suggestedTask } : undefined;
+  return { headline: [action, role].filter(Boolean).join(" · "), task: result.suggestedTask };
 }
 
 /// A list of short statements from the worker. No items, no heading.

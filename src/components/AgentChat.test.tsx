@@ -141,15 +141,33 @@ describe("AgentChat", () => {
     for (const heading of ["Risks", "Remaining work", "Decisions", "Suggested next step", "None"]) expect(text).not.toContain(heading);
   });
 
+  it("renders no next step for a bare suggested action, and one for a role or a task", async () => {
+    const card = async (lastResult: Record<string, unknown>) => {
+      await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult }) });
+      return container.querySelector('section[aria-label="Worker result"]')!.textContent ?? "";
+    };
+    expect(await card({ status: "completed", summary: "Done.", suggestedNextAction: "follow_up" })).not.toContain("Suggested next step");
+    expect(await card({ status: "completed", summary: "Done.", suggestedNextAction: "follow_up", suggestedRole: "verification" })).toContain("Follow up · verification worker");
+    expect(await card({ status: "completed", summary: "Done.", suggestedTask: "Check the guard." })).toContain("Check the guard.");
+  });
+
+  it("drops blank list items so no empty bullet renders", async () => {
+    await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", risks: ["  ", "", "Real risk."], decisions: ["   "] } }) });
+    const card = container.querySelector('section[aria-label="Worker result"]')!;
+    expect(card.querySelectorAll("li")).toHaveLength(1);
+    expect(card.textContent).toContain("Real risk.");
+    expect(card.textContent).not.toContain("Decisions");
+  });
+
   it("shows a failed result's risks and the retry it suggests", async () => {
     await mount({
       session: worker({ status: "completed" }),
-      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "failed", summary: "The guard still fails.", risks: ["Do not adopt this branch."], suggestedNextAction: "retry" } }),
+      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "failed", summary: "The guard still fails.", risks: ["Do not adopt this branch."], suggestedNextAction: "retry", suggestedTask: "Fix the guard, then rerun." } }),
     });
     const text = container.querySelector('section[aria-label="Worker result"]')!.textContent ?? "";
     expect(text).toContain("failed");
     expect(text).toContain("Do not adopt this branch.");
-    expect(text).toContain("Retry");
+    expect(text).toContain("Fix the guard, then rerun.");
   });
 
   it("shows no result before the worker reports", async () => {

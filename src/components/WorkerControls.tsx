@@ -15,7 +15,7 @@ export type ReportedResult = {
   decisions: string[];
   risks: string[];
   remainingWork: string[];
-  /** The worker's own suggestion for what happens next, as the wire names it. */
+  /** The host's next action for this result, as the wire names it. Only a suggested role or task is the worker's own suggestion. */
   suggestedNextAction?: string;
   suggestedRole?: string;
   suggestedTask?: string;
@@ -26,7 +26,7 @@ function text(value: unknown): string | undefined {
 }
 
 function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  return Array.isArray(value) ? value.flatMap(entry => typeof entry === "string" && entry.trim() ? [entry.trim()] : []) : [];
 }
 
 function testList(value: unknown): { command: string; status: string }[] {
