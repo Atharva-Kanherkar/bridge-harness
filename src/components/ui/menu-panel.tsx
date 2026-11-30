@@ -169,8 +169,11 @@ export function MenuItem({
   disabled,
   ariaLabel,
   hint,
+  description,
 }: {
   label: string;
+  /** Secondary lines under the label. They wrap rather than truncate, for rows that state a limit. */
+  description?: ReactNode;
   onClick: () => void;
   /** Names the item when the visible label needs its subject, e.g. "Archive <chat>". */
   ariaLabel?: string;
@@ -194,12 +197,18 @@ export function MenuItem({
       tabIndex={-1}
       onClick={onClick}
       className={cn(
-        "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
+        "flex w-full gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
+        description ? "items-start py-1.5" : "h-7 items-center",
         destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-accent",
       )}
     >
       {leading}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {description
+        ? <span className="min-w-0 flex-1">
+            <span className="block truncate">{label}</span>
+            <span className="mt-0.5 block text-caption text-muted-foreground">{description}</span>
+          </span>
+        : <span className="min-w-0 flex-1 truncate">{label}</span>}
       {trailing}
     </button>
     </Tip>
