@@ -271,13 +271,13 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// accepts or returns a token. A 1.63 client still pairs: it never calls
 /// `account/*` and ignores the hint.
 ///
-/// **1.65 names a personal app's connection**: optional `account` and `cwd`
-/// on personal app summaries, drafts, opens and write approvals, and
-/// `before`/`after` connections on a widening lock. `apps/list_apps` also
-/// reports `unreadablePersonal`, the locked apps whose stored version cannot
-/// be read, instead of failing the whole list. Every field is optional and
-/// only in results: a 1.64 client ignores them, and a 1.65 client reads
-/// their absence as an older daemon.
+/// **1.65 names a personal app's connection and adds multi-step workflows**:
+/// optional `account` and `cwd` on personal app summaries, drafts, opens and
+/// write approvals, `before`/`after` connections on a widening lock, and
+/// `unreadablePersonal` on `apps/list_apps`. Multi-step workflow fields also
+/// landed in 1.65 (`MULTI_STEP_MINOR = 65`), which makes 1.65 a bidirectional
+/// compatibility boundary: 1.64 clients are refused so they cannot overwrite a
+/// workflow's per-step servers and files.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: 65,
@@ -776,11 +776,14 @@ mod tests {
     }
 
     #[test]
-    fn a_1_64_client_pairs_with_a_daemon_that_names_app_connections() {
+    fn a_1_65_daemon_with_app_connections_and_multi_step_workflows_refuses_1_64() {
         let before = ProtocolVersion { major: 1, minor: 64 };
         let identity = ProtocolVersion { major: 1, minor: 65 };
-        assert_eq!(PROTOCOL_VERSION, identity);
-        assert!(identity.accepts(before), "a 1.64 client ignores the optional connection fields");
+        assert!(
+            !identity.accepts(before),
+            "1.65 also carries multi-step workflows, so 1.64 clients must be refused"
+        );
+        assert!(identity.accepts(identity));
     }
 
     #[test]
