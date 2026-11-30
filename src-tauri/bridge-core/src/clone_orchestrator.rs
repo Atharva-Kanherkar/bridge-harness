@@ -468,16 +468,21 @@ impl CloneOrchestrator {
                 )?;
             }
             CloneInput::Type { text } => {
-                // A burst long enough to be a credential is kept from the
-                // agent; single keystrokes would scrub ordinary letters.
-                if let Some(guard) = self.supervisor.clone_guard(&clone_id).filter(|_| text.chars().count() >= 4) {
+                // A burst substantial enough to be a credential (a password, or
+                // a card or account number) is kept from the agent; short
+                // bursts and common literals would scrub ordinary text.
+                if let Some(guard) = self
+                    .supervisor
+                    .clone_guard(&clone_id)
+                    .filter(|_| crate::browser_clone_guard::is_trackable_typed_text(&text))
+                {
                     let history = self.supervisor.page_call(&clone_id, "Page.getNavigationHistory", json!({}))?;
                     let current = history.get("currentIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let domain = history.get("entries").and_then(Value::as_array).and_then(|entries| entries.get(current))
                         .and_then(|entry| entry.get("url")).and_then(Value::as_str)
                         .and_then(|url| reqwest::Url::parse(url).ok()).and_then(|url| url.host_str().map(str::to_owned))
                         .unwrap_or_else(|| self.active.lock().unwrap_or_else(|p| p.into_inner()).get(session_id).map(|entry| entry.domain.clone()).unwrap_or_default());
-                    guard.lock().unwrap_or_else(|p| p.into_inner()).add_secret(&domain, &text);
+                    guard.lock().unwrap_or_else(|p| p.into_inner()).add_typed_secret(&domain, &text);
                 }
                 self.supervisor
                     .page_call(&clone_id, "Input.insertText", json!({ "text": text }))?;
@@ -1245,10 +1250,15 @@ mod tests {
                 .page_call(&clone_id, "Runtime.evaluate", json!({ "expression": "document.getElementById('u').value", "returnByValue": true }))
                 .unwrap();
             assert_eq!(value["result"]["value"].as_str(), Some("hunter2"), "the person's typing did not land");
+            // A card number typed by hand is a credential even though it is all digits.
+            orchestrator.forward_input(session, CloneInput::Type { text: "4111111111111111".into() }).unwrap();
 
             // Hand back: the agent's actions return (they were approved).
             orchestrator.hand_back(session);
             assert!(tool_call(&tool, session, r#"{"kind":"scroll","x":1,"y":1,"deltaY":5}"#).0.contains("200"), "the agent did not get control back");
+            let (status, page) = tool_call(&tool, session, r#"{"kind":"read_page"}"#);
+            assert!(status.contains("200"), "{status}: {page}");
+            assert!(page.contains("[redacted]") && !page.contains("4111111111111111"), "the typed card number reached the agent: {page}");
             orchestrator.destroy(session);
         }
 

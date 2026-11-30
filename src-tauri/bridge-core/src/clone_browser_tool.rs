@@ -1,6 +1,7 @@
 //! Narrow agent command surface for one guarded browser clone.
 
 use crate::browser_clone::CloneSupervisor;
+use crate::browser_clone_guard::GuardState;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -487,8 +488,11 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
                 return Err("the person turned off screenshots for this clone; use read_page".into());
             }
             let mut shot = self.screenshot(session, &clone_id)?;
+            {
+                let guard = guard.lock().map_err(|_| "clone guard unavailable")?;
+                scrub_screenshot_reply(&guard, &mut shot);
+            }
             self.add_sign_in_help(&clone_id, &mut shot);
-            guard.lock().map_err(|_| "clone guard unavailable")?.scrub_response(&mut shot);
             return Ok(shot);
         }
         if kind == "navigate" {
@@ -807,6 +811,23 @@ fn navigable_host(url: &str) -> Result<String, String> {
 
 fn safe_session(session: &str) -> String {
     session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+}
+
+/// Screenshot fields Bridge writes itself. A secret that happens to appear in
+/// the screenshot path must not turn it into a file that cannot be opened.
+const BRIDGE_SCREENSHOT_FIELDS: [&str; 2] = ["path", "hint"];
+
+/// Scrub a screenshot reply except the fields Bridge wrote. Everything else
+/// (`url`, `title`, and any field added later) is page-derived and scrubbed by
+/// default, so a new field cannot leak a session value unnoticed.
+fn scrub_screenshot_reply(guard: &GuardState, shot: &mut Value) {
+    match shot.as_object_mut() {
+        Some(fields) => fields
+            .iter_mut()
+            .filter(|(key, _)| !BRIDGE_SCREENSHOT_FIELDS.contains(&key.as_str()))
+            .for_each(|(_, value)| guard.scrub_response(value)),
+        None => guard.scrub_response(shot),
+    }
 }
 
 /// CDP modifier bits for "shift+ctrl" style lists.
@@ -1214,5 +1235,57 @@ mod tests {
         let mut reply = json!({"content":"long-secret-value", "nested":["long-secret-value"]});
         guard.scrub_response(&mut reply);
         assert!(!reply.to_string().contains("long-secret-value"));
+    }
+
+    #[test]
+    fn screenshot_path_survives_scrubbing_while_page_fields_are_redacted() {
+        let secret = "secret-shot-segment";
+        let mut guard = GuardState::new();
+        guard.add_secret("example.com", secret);
+        let mut shot = json!({
+            "ok": true,
+            "path": format!("/tmp/{secret}/shots/chat-0123abcd.png"),
+            "width": 1280.0,
+            "height": 720.0,
+            "url": format!("https://example.com/watch?token={secret}"),
+            "title": format!("Session {secret}"),
+            "hint": format!("Open {secret} with your image viewer."),
+            "alt": format!("A field added later: {secret}"),
+        });
+        scrub_screenshot_reply(&guard, &mut shot);
+        assert_eq!(shot["alt"], "A field added later: [redacted]");
+        assert_eq!(shot["path"], format!("/tmp/{secret}/shots/chat-0123abcd.png"));
+        assert_eq!(shot["hint"], format!("Open {secret} with your image viewer."));
+        assert_eq!(shot["url"], "https://example.com/watch?token=[redacted]");
+        assert_eq!(shot["title"], "Session [redacted]");
+    }
+
+    #[test]
+    fn screenshot_execute_preserves_usable_path_when_secret_matches_path() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let secret = "shot-secret-token";
+        let tool_dir = dir.path().join(secret);
+        let supervisor = crate::browser_clone::tests::synthetic_supervisor(dir.path(), true);
+        let tool = CloneBrowserTool::new(Arc::clone(&supervisor), tool_dir).unwrap();
+        let info = supervisor.spawn_clone().unwrap();
+        supervisor
+            .clone_guard(&info.id)
+            .unwrap()
+            .lock()
+            .unwrap()
+            .add_secret("example.test", secret);
+        let pid = std::process::id();
+        tool.capability_context("chat", &info.id, pid, "example.test")
+            .unwrap();
+        let token = tool.capabilities.lock().unwrap()["chat"].token.clone();
+        let reply = tool
+            .execute("chat", &token, Some(pid), json!({"kind": "screenshot"}))
+            .unwrap();
+        assert_eq!(reply["ok"], true);
+        let path = reply["path"].as_str().unwrap();
+        assert!(path.contains(secret), "screenshot path was scrubbed: {path}");
+        assert!(!path.contains("[redacted]"), "screenshot path was scrubbed: {path}");
+        assert_eq!(fs::read(path).unwrap(), b"\x89PNG\r\n\x1a\n");
+        supervisor.destroy(&info.id).unwrap();
     }
 }

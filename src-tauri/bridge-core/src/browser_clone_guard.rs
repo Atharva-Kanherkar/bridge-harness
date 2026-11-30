@@ -83,9 +83,20 @@ impl GuardState {
     }
 
     /// Register a secret owned by `host`. It may be sent to `host` (or a
-    /// subdomain of it), never to any other host.
+    /// subdomain of it), never to any other host. Short values, common
+    /// literals, and plain integers are ignored so flag cookies do not cause
+    /// false redactions.
     pub fn add_secret(&mut self, host: &str, value: &str) {
-        if !value.is_empty() {
+        if is_trackable_secret(value) {
+            self.secrets.push((normalize_host(host), value.to_owned()));
+        }
+    }
+
+    /// Register text the person typed during a takeover, owned by `host`.
+    /// Unlike a cookie, a long run of digits typed by hand is a card, account
+    /// or ID number, so only the length and literal floor applies.
+    pub fn add_typed_secret(&mut self, host: &str, value: &str) {
+        if is_trackable_typed_text(value) {
             self.secrets.push((normalize_host(host), value.to_owned()));
         }
     }
@@ -99,21 +110,26 @@ impl GuardState {
     /// before it reaches an agent, so a page that echoes a session value back
     /// (a DOM dump, an accessibility tree) cannot hand it over.
     pub fn scrub_response(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => {
-                for (_, secret) in &self.secrets {
-                    for form in encodings(secret) {
-                        *text = text.replace(&form, "[redacted]");
-                    }
-                    *text = text.replace(secret.as_str(), "[redacted]");
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(|item| self.scrub_response(item)),
-            Value::Object(fields) => {
-                fields.values_mut().for_each(|item| self.scrub_response(item))
-            }
-            _ => {}
+        let forms = self.redaction_forms();
+        if !forms.is_empty() {
+            scrub_forms(value, &forms);
         }
+    }
+
+    /// Every detectable form of every tracked secret, computed once per scrub
+    /// and ordered longest first across all secrets, so a value that contains
+    /// another (a signed cookie around its session id) is redacted whole
+    /// rather than around the shorter one.
+    fn redaction_forms(&self) -> Vec<String> {
+        let mut forms: Vec<String> = self
+            .secrets
+            .iter()
+            .filter(|(_, secret)| clears_secret_floor(secret))
+            .flat_map(|(_, secret)| encodings(secret))
+            .collect();
+        forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        forms.dedup();
+        forms
     }
 
     /// Is `host` (or a parent domain of it) on the allow list?
@@ -142,6 +158,49 @@ fn normalize_host(host: &str) -> String {
 
 // ------------------------------------------------------------ layer 1: values
 
+/// Minimum trimmed character length for a value to be tracked as a secret.
+const MIN_SECRET_LEN: usize = 8;
+
+const COMMON_LITERALS: &[&str] = &[
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "none",
+    "yes",
+    "no",
+    "on",
+    "off",
+    "enabled",
+    "disabled",
+];
+
+/// The floor every tracked value clears: long enough not to match ordinary
+/// text, and not a common literal.
+fn clears_secret_floor(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.chars().count() >= MIN_SECRET_LEN
+        && !COMMON_LITERALS
+            .iter()
+            .any(|literal| trimmed.eq_ignore_ascii_case(literal))
+}
+
+/// True if a cookie `value` is substantial enough to be a real session secret
+/// rather than a short flag, common literal, or plain integer (a timestamp or
+/// id) that would cause false redactions across ordinary browser results.
+pub(crate) fn is_trackable_secret(value: &str) -> bool {
+    let trimmed = value.trim();
+    let digits = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
+    let plain_integer = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    clears_secret_floor(value) && !plain_integer
+}
+
+/// True if text the person typed during a takeover should be kept from the
+/// agent. Digits count: typed by hand they are a card or account number.
+pub(crate) fn is_trackable_typed_text(value: &str) -> bool {
+    clears_secret_floor(value)
+}
+
 /// Every textual form a secret could be smuggled in that is cheap to detect:
 /// as-is, percent-encoded, standard and URL-safe base64 (with and without
 /// padding), and lowercase and uppercase hex. Encryption defeats this; the
@@ -158,10 +217,25 @@ fn encodings(secret: &str) -> Vec<String> {
         hex(bytes, false),
         hex(bytes, true),
     ];
-    forms.retain(|form| form.len() >= 8);
-    forms.sort();
+    forms.retain(|form| form.len() >= MIN_SECRET_LEN);
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     forms.dedup();
     forms
+}
+
+fn scrub_forms(value: &mut Value, forms: &[String]) {
+    match value {
+        Value::String(text) => {
+            for form in forms {
+                if text.contains(form.as_str()) {
+                    *text = text.replace(form.as_str(), "[redacted]");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| scrub_forms(item, forms)),
+        Value::Object(fields) => fields.values_mut().for_each(|item| scrub_forms(item, forms)),
+        _ => {}
+    }
 }
 
 /// True if `haystack` contains `secret` in any of the forms above.
@@ -592,6 +666,120 @@ mod tests {
     fn short_secrets_do_not_match_by_accident() {
         // An 8-char minimum keeps a short token from matching random text.
         assert!(encodings("abc").is_empty());
+    }
+
+    #[test]
+    fn short_and_trivial_secrets_are_ignored_on_add_and_scrub() {
+        let mut state = GuardState::new();
+        for ignored in [
+            "",
+            "0",
+            "1",
+            "12",
+            "true",
+            "false",
+            "TRUE",
+            "null",
+            "yes",
+            "no",
+            "disabled",
+            "undefined",
+            "12345678",
+            "-80041089",
+            "   0   ",
+        ] {
+            state.add_secret("netflix.com", ignored);
+        }
+        assert!(state.secrets.is_empty());
+
+        let expected = json!({
+            "videos": "\"videos\":0",
+            "flag": "true",
+            "other": "false",
+            "title": "jbv=80041089",
+            "count": "12",
+        });
+        let mut reply = expected.clone();
+        state.scrub_response(&mut reply);
+        assert_eq!(reply, expected);
+
+        // Defense in depth: even if short values were stored directly,
+        // scrub_response still ignores them.
+        state.secrets.push(("netflix.com".into(), "0".into()));
+        state.secrets.push(("netflix.com".into(), "true".into()));
+        state.secrets.push(("netflix.com".into(), "12".into()));
+        state.scrub_response(&mut reply);
+        assert_eq!(reply, expected);
+    }
+
+    #[test]
+    fn long_session_cookie_is_scrubbed_in_raw_and_encoded_forms() {
+        let secret = "a1b2c3d4e5f6g7h8/i9j0+k1l2m3n4o5";
+        assert_eq!(secret.len(), 32);
+
+        let mut state = GuardState::new();
+        for flag in ["0", "1", "true", "false"] {
+            state.add_secret("netflix.com", flag);
+        }
+        state.add_secret("netflix.com", secret);
+        state.add_secret("netflix.com", "Ab12cd34");
+
+        let mut reply = json!({
+            "raw": secret,
+            "percent": percent_encode(secret),
+            "b64_std_pad": base64_standard(secret.as_bytes(), true),
+            "b64_std_nopad": base64_standard(secret.as_bytes(), false),
+            "b64_url_pad": base64_url(secret.as_bytes(), true),
+            "b64_url_nopad": base64_url(secret.as_bytes(), false),
+            "hex_lower": hex(secret.as_bytes(), false),
+            "hex_upper": hex(secret.as_bytes(), true),
+            "min_len": "prefix Ab12cd34 suffix",
+            "eval": "{\"videos\":0,\"api\":true}",
+            "bool": "true",
+            "title": "jbv=80041089",
+        });
+        state.scrub_response(&mut reply);
+
+        for key in [
+            "raw",
+            "percent",
+            "b64_std_pad",
+            "b64_std_nopad",
+            "b64_url_pad",
+            "b64_url_nopad",
+            "hex_lower",
+            "hex_upper",
+        ] {
+            assert_eq!(reply[key], "[redacted]", "failed to scrub {key}");
+        }
+        assert_eq!(reply["min_len"], "prefix [redacted] suffix");
+        assert_eq!(reply["eval"], "{\"videos\":0,\"api\":true}");
+        assert_eq!(reply["bool"], "true");
+        assert_eq!(reply["title"], "jbv=80041089");
+    }
+
+    #[test]
+    fn typed_card_numbers_stay_redacted_while_numeric_cookies_do_not() {
+        let mut state = GuardState::new();
+        state.add_secret("shop.example", "4111111111111111");
+        assert!(state.secrets.is_empty(), "a numeric cookie is a timestamp or id, not a secret");
+        state.add_typed_secret("shop.example", "4111111111111111");
+        state.add_typed_secret("shop.example", "1234");
+        state.add_typed_secret("shop.example", "disabled");
+        assert_eq!(state.secrets.len(), 1);
+        let mut reply = json!({"value": "Card 4111111111111111", "pin": "1234", "state": "disabled"});
+        state.scrub_response(&mut reply);
+        assert_eq!(reply, json!({"value": "Card [redacted]", "pin": "1234", "state": "disabled"}));
+    }
+
+    #[test]
+    fn a_secret_inside_another_is_redacted_whole() {
+        let mut state = GuardState::new();
+        state.add_secret("example.com", "sid-0123456789");
+        state.add_secret("example.com", "s:sid-0123456789.Sig9Sig9Sig9");
+        let mut reply = json!({"cookie": "connect.sid=s:sid-0123456789.Sig9Sig9Sig9; theme=dark"});
+        state.scrub_response(&mut reply);
+        assert_eq!(reply["cookie"], "connect.sid=[redacted]; theme=dark");
     }
 
     #[test]
