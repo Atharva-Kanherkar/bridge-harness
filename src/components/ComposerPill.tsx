@@ -232,10 +232,10 @@ export function ComposerPill({
         <form
           ref={formRef}
           className={cn(
-            "relative flex flex-col rounded-xl",
-            // Resting surface: one ladder step above the canvas, no blur. The
-            // hairline is the composer/input tone, a touch above the plain border.
-            "border border-border-card bg-card shadow-control",
+            "relative flex flex-col rounded-composer",
+            // Resting surface: its own fill a step above the canvas, no blur,
+            // with the input tone as its hairline.
+            "border border-composer-border bg-composer shadow-control",
             "transition-colors duration-200",
             "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
           )}

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { frameRuntime, McpAppFrame, STARTUP_TIMEOUT_MS, VIEW_CSP, viewDocument } from "./McpAppFrame";
+import { frameRuntime, McpAppFrame, STARTUP_TIMEOUT_MS, styleVariables, VIEW_CSP, viewDocument } from "./McpAppFrame";
 import { personalViewDocument } from "./viewDocument";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -69,6 +69,19 @@ async function mountView(props: Partial<Parameters<typeof McpAppFrame>[0]> = {})
 }
 
 describe("McpAppFrame", () => {
+  it("reads the host tokens where the frame sits, not only on the document", () => {
+    // Mission Control's classic scope re-declares the tokens on the canvas;
+    // a view inside it must be themed from there.
+    document.documentElement.style.setProperty("--card", "#0b0b0c");
+    const scope = document.createElement("div");
+    scope.style.setProperty("--card", "#141416");
+    document.body.append(scope);
+    expect(styleVariables(scope)["--color-background-primary"]).toBe("#141416");
+    expect(styleVariables()["--color-background-primary"]).toBe("#0b0b0c");
+    scope.remove();
+    document.documentElement.style.removeProperty("--card");
+  });
+
   it("the_frame_is_sandboxed_allow_scripts_only", async () => {
     const { frame } = await mountView();
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");

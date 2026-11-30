@@ -162,3 +162,11 @@ export function useDockLayout(key: string | undefined): [DockState, (action: Doc
 
   return [state, dispatch];
 }
+
+/** Largest count a pane badge spells out; past it the badge reads "99+" and
+ *  the tooltip carries the exact number. */
+export const DOCK_BADGE_MAX = 99;
+
+export function dockBadgeText(count: number): string {
+  return count > DOCK_BADGE_MAX ? `${DOCK_BADGE_MAX}+` : String(count);
+}

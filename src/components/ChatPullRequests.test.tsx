@@ -47,9 +47,9 @@ describe("PullRequestGlyph", () => {
     draw(pr({ checks: { total: 2, queued: 0, inProgress: 0, passed: 1, failed: 1, skipped: 0, cancelled: 0 } }));
     expect(host.querySelector(".lucide-circle-x")!.getAttribute("class")).toContain("text-destructive");
     draw(pr({ state: "merged" }));
-    expect(host.querySelector(".lucide-git-merge")!.getAttribute("class")).toContain("text-info");
+    expect(host.querySelector(".lucide-git-merge")!.getAttribute("class")).toContain("text-pr-merged");
     draw(pr({ state: "closed" }));
-    expect(host.querySelector(".lucide-git-pull-request-closed")).not.toBeNull();
+    expect(host.querySelector(".lucide-git-pull-request-closed")!.getAttribute("class")).toContain("text-pr-closed");
   });
 });
 

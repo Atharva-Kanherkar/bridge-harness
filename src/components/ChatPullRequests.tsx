@@ -199,8 +199,8 @@ export const CHECK_ICON: Record<CheckTone, { icon: typeof CircleCheck; className
  */
 export function PullRequestGlyph({ pr, size = 16, className }: { pr: SessionPullRequest; size?: number; className?: string }) {
   const status = chatPrStatus(pr);
-  if (pr.state === "merged") return <GitMerge size={size - 2} strokeWidth={2} className={cn("shrink-0 text-info", className)} aria-hidden="true" />;
-  if (pr.state === "closed") return <GitPullRequestClosed size={size - 2} strokeWidth={2} className={cn("shrink-0 text-muted-foreground", className)} aria-hidden="true" />;
+  if (pr.state === "merged") return <GitMerge size={size - 2} strokeWidth={2} className={cn("shrink-0 text-pr-merged", className)} aria-hidden="true" />;
+  if (pr.state === "closed") return <GitPullRequestClosed size={size - 2} strokeWidth={2} className={cn("shrink-0 text-pr-closed", className)} aria-hidden="true" />;
   if (status.phase === "conflicts") return <GitPullRequestArrow size={size - 2} strokeWidth={2} className={cn("shrink-0 text-destructive", className)} aria-hidden="true" data-pr-glyph="conflicts" />;
   if (status.phase === "failing") return <CircleX size={size} strokeWidth={2} className={cn("shrink-0 text-destructive", className)} aria-hidden="true" />;
   const { checks } = pr;

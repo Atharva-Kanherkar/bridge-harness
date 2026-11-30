@@ -271,3 +271,26 @@ describe("the syntax palette", () => {
     expect(leaks).toEqual([]);
   });
 });
+
+describe("the chrome ink on graphite", () => {
+  // Soft graphite nudged the reference's muted ink (#7c7d84) to #80818a so
+  // row subtitles still clear AA on every surface they sit on, and the link
+  // blue and inline code ink have to read on the canvas and on a card.
+  const dark = () => themeBlocks()[1];
+  const surfaces = (names: string[]) => names.map(name => [name, resolveColor(`var(${name})`, dark())] as const);
+
+  it("keeps muted ink at 4.5:1 on the ground, cards and selected rows", () => {
+    for (const [name, surface] of surfaces(["--background", "--card", "--secondary"])) {
+      expect(surface, name).toMatch(/^#[0-9a-f]{6}$/);
+      expect(contrast(dark()["--muted-foreground"], surface!), `--muted-foreground on ${name}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("keeps the link blue and inline code ink at 4.5:1 on the ground and cards", () => {
+    for (const ink of ["--ring", "--code-ink"]) {
+      for (const [name, surface] of surfaces(["--background", "--card"])) {
+        expect(contrast(dark()[ink], surface!), `${ink} on ${name}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});

@@ -5,6 +5,7 @@ import { Code2, FileCode2, TerminalSquare } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DOCK_WIDTH, defaultDockState, MIN_CONVERSATION_WIDTH, MIN_DOCK_WIDTH, type DockAction, type DockState } from "../dockLayout";
 import { DOCK_TAB_LABEL_MIN_WIDTH, dockBadgeText, SessionDock, type DockPaneDescriptor } from "./SessionDock";
+import type { SessionPullRequest } from "../protocol/generated/protocol";
 
 // Contract: testing/feat-dock-shell.md §3.
 
@@ -48,6 +49,10 @@ type MountOptions = {
   onConnectFolder?: () => void;
   hiddenPanes?: DockPaneDescriptor[];
   onAddPane?: (pane: DockPaneDescriptor["id"]) => void;
+  overview?: boolean;
+  onHideOverview?: () => void;
+  pullRequests?: SessionPullRequest[];
+  onOpenPullRequest?: (number: number) => void;
 };
 
 function mount(options: MountOptions = {}) {
@@ -63,6 +68,10 @@ function mount(options: MountOptions = {}) {
         onConnectFolder={options.onConnectFolder}
         hiddenPanes={options.hiddenPanes}
         onAddPane={options.onAddPane}
+        overview={options.overview}
+        onHideOverview={options.onHideOverview}
+        pullRequests={options.pullRequests}
+        onOpenPullRequest={options.onOpenPullRequest}
       >
         {pane => <output data-pane={pane}>{pane} body</output>}
       </SessionDock>,
@@ -366,5 +375,107 @@ describe("SessionDock hidden tabs", () => {
     expect(tabs().map(tab => tab.getAttribute("aria-label"))).toEqual(["Changes", "Terminal"]);
     expect(body("code")).not.toBeNull();
     expect(hidden(body("code"))).toBe(true);
+  });
+});
+
+// Contract: testing/feat-soft-graphite.md (issue #1252). The Overview card
+// replaces the toolbar's pane buttons and the dock's strip while the dock is
+// shut.
+describe("SessionDock Overview card", () => {
+  const OVERVIEW_PANES: DockPaneDescriptor[] = [
+    { id: "work", label: "Work", icon: Code2, available: true, badge: 3 },
+    ...ALL_PANES.map(pane => pane.id === "github"
+      ? { ...pane, available: false, unavailableReason: "GitHub needs a repository." }
+      : pane),
+  ];
+  const shut = () => ({ ...defaultDockState(), open: false });
+  const card = () => container.querySelector<HTMLElement>('nav[aria-label="Overview"]');
+  const stops = () => [...card()!.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button')];
+  const pr = (number: number, state: SessionPullRequest["state"] = "open") => ({
+    number, title: `Change ${number}`, state, url: `https://example.test/pull/${number}`,
+    checks: { total: 0, queued: 0, inProgress: 0, passed: 0, failed: 0, skipped: 0, cancelled: 0 },
+  }) as unknown as SessionPullRequest;
+  const press = (key: string) => act(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+
+  it("lists every pane, tools first and activity last", () => {
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true });
+    const labels = stops().map(stop => stop.getAttribute("aria-label"));
+    expect([...labels].sort()).toEqual(OVERVIEW_PANES.map(pane => pane.label).sort());
+    // Work and Agents (tasks) report activity, so they close the card.
+    expect(labels.slice(-2)).toEqual(["Work", "Tasks"]);
+    expect(card()!.textContent).toContain("3");
+  });
+
+  it("opens a pane on click, including one this chat cannot use yet", () => {
+    const onAction = vi.fn();
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true, onAction });
+    click(stops().find(stop => stop.getAttribute("aria-label") === "Terminal")!);
+    expect(onAction).toHaveBeenCalledWith({ type: "open-pane", pane: "terminal" });
+    const github = stops().find(stop => stop.getAttribute("aria-label") === "GitHub")!;
+    expect(github.closest("[data-tip]")?.getAttribute("data-tip") ?? github.dataset.tip).toBe("GitHub needs a repository.");
+    click(github);
+    expect(onAction).toHaveBeenCalledWith({ type: "open-pane", pane: "github" });
+  });
+
+  it("moves one roving stop with the arrows, Home and End", () => {
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true });
+    const all = stops();
+    expect(all.filter(stop => stop.tabIndex === 0)).toHaveLength(1);
+    act(() => all[0].focus());
+    press("ArrowDown");
+    expect(document.activeElement).toBe(all[1]);
+    press("ArrowRight");
+    expect(document.activeElement).toBe(all[2]);
+    press("ArrowUp");
+    expect(document.activeElement).toBe(all[1]);
+    press("End");
+    expect(document.activeElement).toBe(all[all.length - 1]);
+    press("ArrowDown");
+    expect(document.activeElement).toBe(all[0]);
+    press("ArrowLeft");
+    expect(document.activeElement).toBe(all[all.length - 1]);
+    press("Home");
+    expect(document.activeElement).toBe(all[0]);
+    expect(stops().filter(stop => stop.tabIndex === 0)).toEqual([all[0]]);
+  });
+
+  it("lists this chat's pull requests with their state, and hands the rest to Work", () => {
+    const onOpenPullRequest = vi.fn();
+    const onAction = vi.fn();
+    const prs = [pr(12), pr(11, "merged"), pr(10, "closed"), pr(9), pr(8)];
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true, pullRequests: prs, onOpenPullRequest, onAction });
+    const section = card()!.querySelector<HTMLElement>('section[aria-label="Pull requests"]')!;
+    expect(section.querySelectorAll("button[aria-label^='Pull request']")).toHaveLength(4);
+    expect(section.textContent).toContain("5");
+    expect(section.querySelector(".lucide-git-merge")!.getAttribute("class")).toContain("text-pr-merged");
+    expect(section.querySelector(".lucide-git-pull-request-closed")!.getAttribute("class")).toContain("text-pr-closed");
+    click(section.querySelector("button[aria-label='Pull request #11: Change 11']")!);
+    expect(onOpenPullRequest).toHaveBeenCalledWith(11);
+    click([...section.querySelectorAll("button")].find(button => button.textContent === "See all")!);
+    expect(onAction).toHaveBeenCalledWith({ type: "open-pane", pane: "work" });
+  });
+
+  it("steps aside for an open dock, a sheet, fullscreen, or when hidden", () => {
+    const onHideOverview = vi.fn();
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true, onHideOverview });
+    click(card()!.querySelector('button[aria-label="Hide overview"]')!);
+    expect(onHideOverview).toHaveBeenCalled();
+    mount({ state: open(), panes: OVERVIEW_PANES, overview: true });
+    expect(card()).toBeNull();
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true, sheet: true });
+    expect(card()).toBeNull();
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true, concealed: true });
+    expect(card()).toBeNull();
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: false });
+    expect(card()).toBeNull();
+  });
+
+  it("keeps the dock's pane container mounted while the card shows", () => {
+    mount({ state: { ...open({ visited: ["changes"] }), open: false }, panes: OVERVIEW_PANES, overview: true });
+    expect(card()).not.toBeNull();
+    expect(body("changes")).not.toBeNull();
+    expect(hidden(body("changes"))).toBe(true);
   });
 });

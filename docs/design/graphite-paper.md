@@ -17,17 +17,18 @@ Both modes are renderings of the same token names, defined in [`src/index.css`](
 
 |                | Light · paper | Dark · graphite |
 | -------------- | ------------- | --------------- |
-| `--sidebar`    | `#F4F4F3`     | `#09090A`       |
-| `--background` | `#FBFBFA`     | `#0C0C0D`       |
-| `--card`       | `#FFFFFF`     | `#141416`       |
+| `--sidebar`    | `#F4F4F3`     | `#0B0B0C`       |
+| `--background` | `#FBFBFA`     | `#0B0B0C`       |
+| `--card`       | `#FFFFFF`     | `#141417`       |
 | `--popover`    | `#FFFFFF`     | `#19191C`       |
-| `--border`     | `#E7E7E4`     | `#1D1D20`       |
+| `--border`     | `#E7E7E4`     | `#222225`       |
 | `--foreground` | `#18181A`     | `#EDEDEF`       |
-| `--muted-foreground` | `#66666B` | `#8E8E94`      |
-| `--primary`    | `#18181A`     | `#EDEDEF`       |
-| `--ring`       | `#5B63D3`     | `#8B91F0`       |
+| `--muted-foreground` | `#66666B` | `#80818A`      |
+| `--primary`    | `#18181A`     | `#FFFFFF`       |
+| `--ring`       | `#5B63D3`     | `#5F95C4`       |
 | `--success`    | `#2F7D4F`     | `#5DB872`       |
-| `--info`       | `#3D6FA5`     | `#6A9BCC`       |
+| `--info`       | `#3D6FA5`     | `#5F95C4`       |
+| `--code-ink`   | `--foreground` | `#819BCD`      |
 | `--destructive`| `#BE3D3D`     | `#E5695E`       |
 
 Four rules hold the system together:
@@ -58,7 +59,23 @@ Every UI size comes from one scale:
 | `text-title` | 24px | page titles |
 
 Labels are sentence case: no all-caps, no positive letter-spacing. Large type tightens instead
-(about -0.02em to -0.03em). Corners come from the radius scale (`rounded-sm` to `rounded-2xl`).
+(about -0.02em to -0.03em).
+
+Corners come from fixed steps, the same in both modes:
+
+| Step | Size | For |
+| --- | --- | --- |
+| `rounded-sm` | 6px | inline code, key caps |
+| `rounded-md` | 10px | sidebar rows, menu items, list rows |
+| `rounded-lg` | 14px | cards, panes, popovers, code blocks, approvals |
+| `rounded-xl` | 18px | the user's bubble, dialogs |
+| `rounded-2xl` | 24px | the composer |
+| `rounded-control`, `rounded-chip`, `rounded-badge` | pill | buttons, fields, toggles, tabs, segmented controls, badges |
+
+Mission Control and the New chat screen keep the look they had before this scale and the soft
+graphite palette (issue #1252): the canvas hosting them carries `data-look="classic"`, and
+`index.css` re-declares every retuned token inside it. The Omarchy skin keeps the old shapes,
+because its palette sets `--radius` and every corner used to follow it.
 
 ## Session view
 

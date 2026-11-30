@@ -345,6 +345,34 @@ describe("the dock in the session view", () => {
     expect(container.textContent).not.toContain("CHANGES");
   });
 
+  // Contract: testing/feat-soft-graphite.md. The Overview card holds the
+  // panes while the dock is shut, and the toggle swaps the two.
+  it("swaps the Overview card for the dock, and brings a hidden card back", async () => {
+    localStorage.removeItem("bridge.dock.overview");
+    await mountApp();
+    await openWorkspaceSession("2 files");
+    const overview = () => container.querySelector('nav[aria-label="Overview"]');
+    expect(overview()).not.toBeNull();
+    expect(dockToggle()!.getAttribute("aria-pressed")).toBe("false");
+
+    await click(dockToggle()!);
+    expect(overview()).toBeNull();
+    expect(dockToggle()!.getAttribute("aria-pressed")).toBe("true");
+    await click(dockToggle()!);
+    expect(overview()).not.toBeNull();
+
+    await click(overview()!.querySelector('button[aria-label="Hide overview"]')!);
+    expect(overview()).toBeNull();
+    expect(localStorage.getItem("bridge.dock.overview")).toBe("hidden");
+    await click(dockToggle()!);
+    expect(overview()).not.toBeNull();
+    expect(dockToggle()!.getAttribute("aria-pressed")).toBe("false");
+
+    await click([...overview()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === "Terminal")!);
+    expect(overview()).toBeNull();
+    expect(dockToggle()!.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("conceals the dock in fullscreen without destroying it", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
