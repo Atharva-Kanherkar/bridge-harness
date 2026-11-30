@@ -16,8 +16,8 @@ import { formatElapsed, harnessLabel } from "../utils";
 import { AgentConversation } from "./AgentConversation";
 import { ComposerPill } from "./ComposerPill";
 import { HarnessMark } from "./harnessMarks";
-import { waitingDetail, workerStatus, type WorkerStatus, type WorkerTone } from "./workerStatus";
-import { agentName, agentRole, agentTopic } from "./agentIdentity";
+import { type WorkerStatus, type WorkerTone } from "./workerStatus";
+import { isActiveSession, offBoardWorkers, forestRootsFor, tileStatus, workerEntriesFor, type WorkerEntry } from "./missionControl/workerEntries";
 import { displayOrder, moveInOrder, moveToEnd, moveToFront, planBoard, readLayout, reconcileOrder, STAGE_LIMITS, writeLayout, type DropPlace, type MissionLayout, type StageLimit } from "./missionControl/layout";
 import { isChatDrag, readChatDrag, SIDEBAR_CHAT_DRAG, TILE_DRAG } from "./missionControl/drag";
 import { askText, displayTitle, latestAsk, projectLabel } from "./missionControl/identity";
@@ -48,7 +48,7 @@ export type MissionControlProps = {
   onStageChange?: (sessionIds: string[]) => void;
 };
 
-const ACTIVE_STATUSES = new Set<Session["status"]>(["working", "waiting", "starting", "resuming", "checkpointing"]);
+export { isActiveSession };
 const FOREST_DEBOUNCE_MS = 300;
 
 // one signal pops: a tile that needs you is the only inverted ink on the board.
@@ -65,53 +65,30 @@ const TONE_INK: Record<WorkerTone, { text: string; dot: string }> = {
   idle: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
 };
 
-export function isActiveSession(session: Session): boolean {
-  // Session updates are live; forest runtime snapshots can outlive a worker's turn.
-  return ACTIVE_STATUSES.has(session.status) || session.activeTurnId != null;
-}
-
-// a worker tile can render before any forest has carried its runtime; the live
-// session status is a better answer than "status unavailable" meanwhile.
-function tileStatus(session: Session, runtime?: WorkerRuntimeRecord): WorkerStatus {
-  return workerStatus(runtime || !session.parentSessionId ? session : { ...session, parentSessionId: null }, runtime);
-}
 
 // a waiting lifecycle is an approval or a question addressed to you. a worker's
 // blocked or unreadable result goes back to its orchestrator, so counting it here
 // would dilute the one signal the board has (and why `isWaiting` is too broad).
 const needsYou = (status: WorkerStatus) => status.tone === "waiting";
 const sentenceCase = (label: string) => label.charAt(0) + label.slice(1).toLowerCase();
-const NO_WORKERS: Session[] = [];
+
 const STRIP_VISIBLE = 3;
+const NO_ENTRIES: WorkerEntry[] = [];
+const FULL_STRIP = "max-h-24 flex-wrap overflow-y-auto";
 
-type WorkerEntry = { session: Session; status: WorkerStatus; name: string; role: string; reason?: string };
-
-// one entry per worker, those that need you first, then the ones still running.
-function workerEntries(workers: Session[], actions: TileActions): WorkerEntry[] {
-  const rank = (tone: WorkerTone) => tone === "waiting" ? 0 : isActiveTone(tone) ? 1 : 2;
-  return workers
-    .map(session => {
-      const runtime = actions.runtimeOf(session.id);
-      const status = tileStatus(session, runtime);
-      const subagent = session.kind === "harness_subagent";
-      return { session, status, name: agentName(session.id), role: (subagent ? session.title : agentTopic(session)) || (subagent ? "subagent" : agentRole(session.label)), reason: status.tone === "waiting" ? waitingDetail(runtime) : undefined };
-    })
-    .sort((a, b) => rank(a.status.tone) - rank(b.status.tone));
-}
-const isActiveTone = (tone: WorkerTone) => tone === "working" || tone === "waiting" || tone === "warm";
-
-// the workers of this chat, one line: it never grows past a row, so the
-// conversation below keeps its room. "+N more" opens the rest in a scrolling block.
-function WorkerStrip({ workers, actions }: { workers: Session[]; actions: TileActions }) {
+// workers, one row: it never grows past a row, so what sits below it keeps its
+// room. "+N more" opens the rest in a block that scrolls. An entry truncates, so
+// its tooltip and accessible name carry everything it says.
+function WorkerStrip({ entries, onJump, label = "Workers", className }: { entries: WorkerEntry[]; onJump: (sessionId: string) => void; label?: string; className?: string }) {
   const [open, setOpen] = useState(false);
-  if (!workers.length) return null;
-  const entries = workerEntries(workers, actions);
+  if (!entries.length) return null;
   const shown = open ? entries : entries.slice(0, STRIP_VISIBLE);
   const hidden = entries.length - shown.length;
-  return <div role="group" aria-label="Workers" data-worker-strip className={cn("flex shrink-0 gap-1 border-b border-border bg-card px-2 py-1", open ? "max-h-24 flex-wrap overflow-y-auto" : "items-center overflow-hidden")}>
-    {shown.map(({ session, status, name, role, reason }) => <Button key={session.id} variant="quiet" size="2xs" data-worker-entry={session.id} data-worker-tone={status.tone}
-      tooltip={`Go to ${name}`} aria-label={`Go to worker ${name}`} onClick={() => actions.onFocusSession(session.id)} className="min-w-0 max-w-56 shrink">
+  return <div role="group" aria-label={label} data-worker-strip className={cn("flex shrink-0 gap-1 px-2 py-1", open ? FULL_STRIP : "items-center overflow-hidden", className)}>
+    {shown.map(({ session, status, name, role, reason, from, text }) => <Button key={session.id} variant="quiet" size="2xs" data-worker-entry={session.id} data-worker-tone={status.tone}
+      tooltip={text} aria-label={text} onClick={() => onJump(session.id)} className="min-w-0 max-w-64 shrink">
       <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_INK[status.tone].dot)} />
+      {from && <span data-worker-from className="max-w-24 shrink-0 truncate text-muted-foreground">{from}</span>}
       <span className="shrink-0 font-medium text-foreground">{name}</span>
       <span className="min-w-0 truncate text-muted-foreground">{role}</span>
       <span className={cn("shrink-0", TONE_INK[status.tone].text)}>{sentenceCase(status.label)}</span>
@@ -121,13 +98,24 @@ function WorkerStrip({ workers, actions }: { workers: Session[]; actions: TileAc
   </div>;
 }
 
+// a queue card is one button and cannot hold buttons, so its workers are text:
+// the first two with their status (waiting ones lead, with the reason), then +N.
+function queueWorkerLine(entries: WorkerEntry[], compact: boolean): string | null {
+  if (!entries.length) return null;
+  const waiting = entries.filter(entry => entry.status.tone === "waiting").length;
+  if (compact) return `${entries.length} ${entries.length === 1 ? "worker" : "workers"}${waiting ? ` · ${waiting} needs you` : ""}`;
+  const parts = entries.slice(0, 2).map(entry => [entry.name, entry.reason ?? entry.status.label.toLowerCase()].join(" "));
+  if (entries.length > 2) parts.push(`+${entries.length - 2}`);
+  return parts.join(" · ");
+}
+
 type TileActions = {
   sessions: Map<string, Session>;
   workspaces: Map<string, Workspace>;
   events: AgentEvent[];
   statusOf: (id: string) => WorkerStatus | undefined;
   /** The sessions whose parent is this one, shown or not as tiles. */
-  workersOf: (id: string) => Session[];
+  workerEntriesOf: (id: string) => WorkerEntry[];
   runtimeOf: (id: string) => WorkerRuntimeRecord | undefined;
   projectOf: (id: string) => string | null;
   highlightedProject: string | null;
@@ -215,9 +203,10 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const unnamed = !session.title?.trim() && PLACEHOLDER_LABELS.has(session.label.trim().toLowerCase());
   const title = unnamed && ask ? ask : displayTitle(stored, project);
   const subtitle = !unnamed && ask ? ask : [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
-  // only what the runtime recorded: a waiting reason, else the progress summary.
+  // a worker's own tile says only what its runtime recorded: the waiting reason, then the progress summary.
+  // any other tile has no runtime, so it has no note.
   const runtime = actions.runtimeOf(id);
-  const note = (attention ? status.detail : undefined) ?? runtime?.progressSummary?.trim() ?? undefined;
+  const note = isWorker ? [attention ? status.detail : undefined, runtime?.progressSummary?.trim()].filter(Boolean).join(" · ") || undefined : undefined;
 
   const resolve = (eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(session.id, eventId, decision, optionId);
   const answer = (eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(session.id, eventId, action, answers);
@@ -296,7 +285,7 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
       </p>
       {note && <p data-tile-note className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground"><Tip label={note}><span className="min-w-0 truncate font-mono">{note}</span></Tip></p>}
     </header>
-    <WorkerStrip workers={actions.workersOf(id)} actions={actions} />
+    <WorkerStrip entries={actions.workerEntriesOf(id)} onJump={actions.onFocusSession} className="border-b border-border bg-card" />
     <div className="relative min-h-0 flex-1 overflow-hidden">
       <AgentConversation
         session={session}
@@ -371,12 +360,7 @@ function QueueCard({ id, actions, strip, onPromote }: QueueCardProps) {
   const unnamed = !session.title?.trim() && PLACEHOLDER_LABELS.has(session.label.trim().toLowerCase());
   const title = unnamed && ask ? ask : displayTitle(stored, project);
   const activity = status.detail ?? actions.runtimeOf(id)?.progressSummary?.trim() ?? ask ?? [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
-  const workers = workerEntries(actions.workersOf(id), actions);
-  const workersWaiting = workers.filter(worker => worker.status.tone === "waiting");
-  // the card is one button, so its workers are text; the board's tile carries the clickable strip.
-  const workerLine = workers.length === 0 ? null
-    : workersWaiting.length > 0 ? workersWaiting.map(worker => `${worker.name} ${worker.reason ?? "needs you"}`).join(" · ")
-    : `${workers.length} ${workers.length === 1 ? "worker" : "workers"}`;
+  const workerLine = queueWorkerLine(actions.workerEntriesOf(id), strip);
   const dimmed = !!actions.highlightedProject && actions.highlightedProject !== project;
   const pill = attention
     ? <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-1.5 py-px text-micro font-medium text-primary-foreground"><Hand size={10} aria-hidden="true" />{sentenceCase(status.label)}</span>
@@ -394,6 +378,7 @@ function QueueCard({ id, actions, strip, onPromote }: QueueCardProps) {
       <HarnessMark harness={session.harness} size={11} />
       <span className="min-w-0 truncate text-meta font-medium text-foreground">{title}</span>
       {pill}
+      {workerLine && <span data-queue-workers className="min-w-0 shrink-0 truncate text-micro text-muted-foreground">{workerLine}</span>}
     </> : <>
       <span className="flex min-w-0 items-center gap-1.5">
         {project && <span className="max-w-[45%] shrink-0 truncate rounded bg-accent px-1.5 py-px text-micro font-medium leading-4 text-muted-foreground">{project}</span>}
@@ -443,12 +428,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const projectMap = useMemo(() => new Map(sessions.map(session => [session.id, projectLabel(session, session.workspaceId ? workspaceMap.get(session.workspaceId) : undefined, projects)])), [sessions, workspaceMap, projects]);
   const projectOf = useCallback((id: string) => projectMap.get(id) ?? null, [projectMap]);
   const [showWorkerChats, setShowWorkerChats] = useShowWorkerChatsInMissionControl();
-  const workersByParent = useMemo(() => {
-    const map = new Map<string, Session[]>();
-    for (const session of sessions) if (session.parentSessionId) map.set(session.parentSessionId, [...map.get(session.parentSessionId) ?? [], session]);
-    return map;
-  }, [sessions]);
-  const workersOf = useCallback((id: string) => workersByParent.get(id) ?? NO_WORKERS, [workersByParent]);
+  const runtimeList = useMemo(() => [...runtimes.values()], [runtimes]);
   const runtimeOf = useCallback((id: string) => runtimes.get(id), [runtimes]);
   const isActive = useCallback((id: string) => { const session = sessionMap.get(id); return !!session && isActiveSession(session); }, [sessionMap]);
   // a closed chat only needs remembering while it would otherwise come back by
@@ -482,6 +462,16 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   // oxlint-disable-next-line react/set-state-in-effect -- keeps state and storage in step; sameLayout stops it at one pass
   useEffect(() => { setStored(prev => sameLayout(prev, layout) ? prev : layout); writeLayout(layout); }, [layout]);
 
+  // the active workers under each chat on the board, worked out once per change and per chat.
+  const entriesByChat = useMemo(() => {
+    const pinned = new Set(pinnedSessionIds);
+    return new Map(order.map(id => [id, workerEntriesFor(id, sessions, runtimeList, pinned)] as const));
+  }, [order, sessions, runtimeList, pinnedSessionIds]);
+  const workerEntriesOf = useCallback((id: string) => entriesByChat.get(id) ?? NO_ENTRIES, [entriesByChat]);
+  const offBoard = useMemo(() => offBoardWorkers(sessions, runtimeList, new Set(pinnedSessionIds), new Set(order)), [sessions, runtimeList, pinnedSessionIds, order]);
+  const offBoardEntries = useMemo(() => offBoard.flatMap(group => group.entries), [offBoard]);
+  const hasActiveWorkers = useMemo(() => sessions.some(session => session.parentSessionId && isActiveSession(session)), [sessions]);
+
   const statuses = useMemo(() => new Map(order.flatMap(id => { const session = sessionMap.get(id); return session ? [[id, tileStatus(session, runtimes.get(id))] as const] : []; })), [order, sessionMap, runtimes]);
   const statusOf = useCallback((id: string) => statuses.get(id), [statuses]);
   const waits = useCallback((id: string) => { const status = statuses.get(id); return !!status && needsYou(status); }, [statuses]);
@@ -508,6 +498,15 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const onStageChangeRef = useLatest(onStageChange);
   useEffect(() => { onStageChangeRef.current?.(stageKey ? stageKey.split("\u0000") : []); }, [stageKey, onStageChangeRef]);
   useEffect(() => () => onStageChangeRef.current?.([]), [onStageChangeRef]);
+  // a tile loads its own forest; a chat with active workers but no tile has none,
+  // so its workers' waiting reasons would be missing. Load those, and reload when
+  // one of the workers changes status.
+  const offStage = useMemo(() => forestRootsFor(sessions, new Set(stageIds)), [sessions, stageKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let cancelled = false;
+    for (const id of offStage.roots) bridgeApi.sessionForest(id).then(next => { if (!cancelled) onForest(id, next); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [offStage.key, onForest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const update = (change: (prev: MissionLayout) => Partial<MissionLayout>) => setStored(prev => ({ ...prev, order, pinnedSessionIds, dismissedSessionIds, expandedId, ...change({ ...prev, order, pinnedSessionIds, dismissedSessionIds, expandedId }) }));
 
@@ -555,7 +554,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   }, [jumpTarget]);
 
   const actions: TileActions = {
-    sessions: sessionMap, workspaces: workspaceMap, events, statusOf, workersOf, runtimeOf, projectOf, highlightedProject, activeSessionId, expandedId, dragging, now, onFocusSession, onStopWorker, onOpenWork, onForest,
+    sessions: sessionMap, workspaces: workspaceMap, events, statusOf, workerEntriesOf, runtimeOf, projectOf, highlightedProject, activeSessionId, expandedId, dragging, now, onFocusSession, onStopWorker, onOpenWork, onForest,
     toggleExpanded: id => update(prev => ({ expandedId: prev.expandedId === id ? null : id })),
     dropChat, setDragging, move, canMove: (id, step) => !expandedId && !!neighbour(id, step), pinnedSessionIds, drafts,
     setDraft: (id, draft) => setDrafts(prev => ({ ...prev, [id]: draft })),
@@ -587,7 +586,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
     className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar", dropOnCanvas && !hasBoard && "ring-2 ring-inset ring-ring")}>
     {/* the window title already reads "Mission Control"; this bar is the board's state. */}
     <h1 className="sr-only">Mission Control</h1>
-    {(hasBoard || showRuns) && <div role="toolbar" aria-label="Board" className="@container flex h-10 shrink-0 items-center gap-3 border-b border-border bg-background px-3 text-xs">
+    {(hasBoard || showRuns || hasActiveWorkers) && <div role="toolbar" aria-label="Board" className="@container flex h-10 shrink-0 items-center gap-3 border-b border-border bg-background px-3 text-xs">
       {hasBoard && <div className="relative flex shrink-0 items-center gap-3">
         {/* announces only what needs you; the working count changes too often to speak. */}
         <span aria-live="polite" className="sr-only">{waitingIds.length > 0 ? `${waitingIds.length} needs you` : ""}</span>
@@ -608,7 +607,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
         </Button>)}
       </div>}
       {/* the same preference as Settings, Appearance; off by default so workers stay inside their orchestrator's tile. */}
-      {hasBoard && <Button variant="quiet" size="2xs" aria-pressed={showWorkerChats} onClick={() => setShowWorkerChats(!showWorkerChats)}
+      {(hasBoard || hasActiveWorkers) && <Button variant="chip" size="2xs" aria-pressed={showWorkerChats} onClick={() => setShowWorkerChats(!showWorkerChats)}
         tooltip={showWorkerChats ? "Stop showing worker chats as their own tiles" : "Show worker chats as their own tiles"} className="shrink-0">
         <Users aria-hidden="true" /><span className="@max-[480px]:sr-only">Worker chats</span>
       </Button>}
@@ -634,6 +633,8 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
         </MenuPanel>
       </>}
     </div>}
+    {/* active workers whose chat has no tile or card: nothing else on the board shows them. */}
+    {hasBoard && <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers of other chats" className="border-b border-border bg-background" />}
     <div className="flex min-h-0 min-w-0 flex-1 p-2">
       <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
         {hasBoard ? <>
@@ -646,7 +647,12 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
           {plan.queue === "rail" && queue}
         </> : <div role="status" className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
           <LayoutGrid size={28} strokeWidth={1.2} className="text-muted-foreground" aria-hidden="true" />
-          <h2 className="text-lg font-medium">Nothing running</h2>
+          {offBoardEntries.length > 0 || hasActiveWorkers
+            ? <>
+              <h2 className="text-lg font-medium">Workers are running</h2>
+              <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers of other chats" className="max-w-full justify-center" />
+            </>
+            : <h2 className="text-lg font-medium">Nothing running</h2>}
         </div>}
       </div>
     </div>

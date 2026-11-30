@@ -8,6 +8,7 @@ import { MISSION_LAYOUT_KEY, parseLayout } from "./missionControl/layout";
 import { SIDEBAR_CHAT_DRAG, TILE_DRAG } from "./missionControl/drag";
 import type { PaneNode } from "../terminal/layout";
 import { SHOW_WORKER_CHATS_STORAGE_KEY } from "../missionControlSettings";
+import { agentName, agentRole } from "./agentIdentity";
 
 vi.mock("../api", () => ({
   bridgeApi: {
@@ -698,56 +699,81 @@ it("keeps the view title out of the board toolbar", async () => {
 
 describe("worker strip and the Worker chats control", () => {
   const family = [session("o", "working"), session("w1", "working", { parentSessionId: "o", title: "Port the grid" }), session("w2", "waiting", { parentSessionId: "o" })];
-  const withRuntimes = () => vi.mocked(bridgeApi.sessionForest).mockImplementation(async id => ({ ...forest(id), workerRuntimes: [
-    { sessionId: "w1", lifecycleState: "working", resultStatus: "pending", progressSummary: "editing grid.rs" },
-    { sessionId: "w2", lifecycleState: "waiting", resultStatus: "pending", waitingReason: "approval_pending", progressSummary: "needs to write src/api" },
-  ] } as unknown as SessionForestSnapshot));
+  const waitingRuntime = { sessionId: "w2", lifecycleState: "waiting", resultStatus: "pending", waitingReason: "permission_requested", progressSummary: "needs to write src/api" };
+  const workingRuntime = { sessionId: "w1", lifecycleState: "working", resultStatus: "pending", progressSummary: "editing grid.rs" };
+  const withRuntimes = (...list: Record<string, unknown>[]) => vi.mocked(bridgeApi.sessionForest).mockImplementation(async id => ({ ...forest(id), workerRuntimes: list } as unknown as SessionForestSnapshot));
   const entries = () => [...host.querySelectorAll<HTMLElement>("[data-worker-entry]")];
+  const entry = (id: string) => host.querySelector<HTMLElement>(`[data-worker-entry='${id}']`);
+  const toggle = () => [...host.querySelectorAll<HTMLButtonElement>("[role=toolbar] button")].find(button => button.textContent === "Worker chats");
 
-  it("lists one entry per worker inside the orchestrator tile while worker tiles stay hidden", async () => {
-    withRuntimes();
+  it("lists one entry per active worker inside the orchestrator tile while worker tiles stay hidden", async () => {
+    withRuntimes(workingRuntime, waitingRuntime);
     await render({ sessions: family });
     expect(tiles()).toEqual(["o"]);
-    expect(entries().map(entry => entry.dataset.workerEntry)).toEqual(["w2", "w1"]);
+    expect(entries().map(item => item.dataset.workerEntry)).toEqual(["w2", "w1"]);
   });
 
-  it("shows why a waiting worker waits", async () => {
-    withRuntimes();
+  it("gives each entry an accessible name with its role, status and reason", async () => {
+    withRuntimes(workingRuntime, waitingRuntime);
     await render({ sessions: family });
-    expect(host.querySelector("[data-worker-reason]")?.textContent).toBe("waiting: approval pending");
+    expect(host.querySelector("[data-worker-reason]")?.textContent).toBe("waiting: permission requested");
+    expect(entry("w2")!.getAttribute("aria-label")).toBe(`${agentName("w2")}, ${agentRole("Chat w2")}, needs you, waiting: permission requested`);
+    expect(entry("w1")!.getAttribute("aria-label")).toBe(`${agentName("w1")}, Port the grid, working`);
   });
 
-  it("shows no reason when the runtime recorded none", async () => {
+  it("shows no reason when a loaded runtime recorded none", async () => {
+    withRuntimes({ ...waitingRuntime, waitingReason: null });
     await render({ sessions: family });
-    expect(entries()).toHaveLength(2);
+    expect(entry("w2")!.dataset.workerTone).toBe("waiting");
     expect(host.querySelector("[data-worker-reason]")).toBeNull();
+    expect(entry("w2")!.getAttribute("aria-label")).toMatch(/needs you$/);
   });
 
   it("jumps to the worker with the same navigation as Focus chat", async () => {
-    withRuntimes();
+    withRuntimes(waitingRuntime);
     const onFocusSession = vi.fn();
     await render({ sessions: family, onFocusSession });
-    await act(async () => host.querySelector<HTMLButtonElement>("[data-worker-entry='w2']")!.click());
+    await act(async () => entry("w2")!.click());
     expect(onFocusSession).toHaveBeenCalledWith("w2");
   });
 
-  it("stays one row with many workers and opens the rest on request", async () => {
+  it("stays one row with many workers, opens the rest on request and collapses again", async () => {
     const many = [session("o", "working"), ...Array.from({ length: 6 }, (_, i) => session(`m${i}`, "working", { parentSessionId: "o" }))];
     await render({ sessions: many });
+    const strip = () => host.querySelector<HTMLElement>("[data-worker-strip]")!;
+    const button = (label: string) => [...strip().querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === label)!;
     expect(entries()).toHaveLength(3);
-    const more = [...host.querySelectorAll<HTMLButtonElement>("[data-worker-strip] button")].find(button => button.textContent === "+3 more")!;
-    await act(async () => more.click());
+    await act(async () => button("+3 more").click());
     expect(entries()).toHaveLength(6);
+    await act(async () => button("Show fewer").click());
+    expect(entries()).toHaveLength(3);
+    expect(button("+3 more")).toBeTruthy();
+  });
+
+  it("lists active workers only, at any depth: not finished workers or finished subagents", async () => {
+    const tree = [session("o", "working"), session("done", "completed", { parentSessionId: "o" }), session("failed", "failed", { parentSessionId: "o" }),
+      session("sub", "completed", { parentSessionId: "o", kind: "harness_subagent" }), session("live-sub", "working", { parentSessionId: "o", kind: "harness_subagent" }),
+      session("grand", "working", { parentSessionId: "done" })];
+    await render({ sessions: tree });
+    expect(entries().map(item => item.dataset.workerEntry).sort()).toEqual(["grand", "live-sub"]);
+  });
+
+  it("trusts the live session over a stale cached runtime", async () => {
+    withRuntimes(waitingRuntime, workingRuntime);
+    await render({ sessions: [session("o", "working"), session("w1", "completed", { parentSessionId: "o" }), session("w2", "completed", { parentSessionId: "o" })] });
+    expect(entries()).toHaveLength(0);
+    await render({ sessions: [session("o", "working"), session("w2", "working", { parentSessionId: "o" })] });
+    expect(entry("w2")!.dataset.workerTone).toBe("working");
+    expect(host.querySelector("[data-worker-reason]")).toBeNull();
   });
 
   it("the header control surfaces worker tiles and writes the same preference as Settings", async () => {
     await render({ sessions: family });
-    const toggle = () => [...host.querySelectorAll<HTMLButtonElement>("[role=toolbar] button")].find(button => button.textContent === "Worker chats")!;
-    expect(toggle().getAttribute("aria-pressed")).toBe("false");
-    await act(async () => toggle().click());
+    expect(toggle()!.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => toggle()!.click());
     expect(localStorage.getItem(SHOW_WORKER_CHATS_STORAGE_KEY)).toBe("true");
     expect(tiles().sort()).toEqual(["o", "w1", "w2"]);
-    await act(async () => toggle().click());
+    await act(async () => toggle()!.click());
     expect(tiles()).toEqual(["o"]);
   });
 
@@ -755,6 +781,75 @@ describe("worker strip and the Worker chats control", () => {
     await render({ sessions: family });
     await dragEvent(host.querySelector("main")!, "drop", transfer(SIDEBAR_CHAT_DRAG, "w1"));
     expect(tiles().sort()).toEqual(["o", "w1"]);
+  });
+
+  it("a worker's own tile says why it waits, then its progress summary; an orchestrator tile has no note", async () => {
+    localStorage.setItem(SHOW_WORKER_CHATS_STORAGE_KEY, "true");
+    withRuntimes(waitingRuntime);
+    await render({ sessions: family });
+    expect(host.querySelector("[data-session-id='w2'] [data-tile-note]")?.textContent).toBe("waiting: permission requested · needs to write src/api");
+    expect(host.querySelector("[data-session-id='o'] [data-tile-note]")).toBeNull();
+  });
+
+  describe("a chat that is not working has no tile", () => {
+    const idle = [session("p", "ready", { title: "Release prep" }), session("w", "working", { parentSessionId: "p" })];
+
+    it("shows its working worker in a board-level strip labelled with the chat", async () => {
+      await render({ sessions: [session("x", "working"), ...idle] });
+      expect(tiles()).toEqual(["x"]);
+      const strip = host.querySelector("[aria-label='Workers of other chats']")!;
+      expect(strip.querySelector("[data-worker-entry='w']")).toBeTruthy();
+      expect(strip.querySelector("[data-worker-from]")?.textContent).toBe("Release prep");
+      expect(entry("w")!.getAttribute("aria-label")).toContain("in Release prep");
+    });
+
+    it("shows its waiting worker with the reason once the chat's forest has loaded", async () => {
+      withRuntimes({ ...waitingRuntime, sessionId: "w" });
+      await render({ sessions: [session("x", "working"), session("p", "ready", { title: "Release prep" }), session("w", "waiting", { parentSessionId: "p" })] });
+      expect(host.querySelector("[aria-label='Workers of other chats'] [data-worker-reason]")?.textContent).toBe("waiting: permission requested");
+    });
+
+    it("on an empty board shows the strip and the toggle instead of Nothing running", async () => {
+      await render({ sessions: idle });
+      expect(tiles()).toEqual([]);
+      expect(host.textContent).not.toContain("Nothing running");
+      expect(entry("w")).toBeTruthy();
+      expect(toggle()).toBeTruthy();
+      await act(async () => toggle()!.click());
+      expect(tiles()).toEqual(["w"]);
+    });
+
+    it("says Nothing running again, with no toggle, when no worker is active", async () => {
+      await render({ sessions: [session("p", "ready"), session("w", "completed", { parentSessionId: "p" })] });
+      expect(host.textContent).toContain("Nothing running");
+      expect(toggle()).toBeUndefined();
+    });
+  });
+
+  describe("on a queue card", () => {
+    const board = () => [...["a", "b", "c", "d", "e", "f"].map(id => session(id, "working")), session("g", "working"), session("gw1", "waiting", { parentSessionId: "g" }), session("gw2", "working", { parentSessionId: "g" }), session("gw3", "working", { parentSessionId: "g" })];
+    let observers: ResizeObserverCallback[] = [];
+    beforeEach(() => {
+      observers = [];
+      vi.stubGlobal("ResizeObserver", class { constructor(private callback: ResizeObserverCallback) {} observe() { observers.push(this.callback); } unobserve() {} disconnect() {} });
+      withRuntimes({ sessionId: "gw1", lifecycleState: "waiting", resultStatus: "pending", waitingReason: "permission_requested" });
+    });
+    const resize = async (width: number, height: number) => { await act(async () => { for (const callback of observers) callback([{ contentRect: { width, height } } as ResizeObserverEntry], {} as ResizeObserver); }); };
+    const line = () => host.querySelector("[data-queue-id='g'] [data-queue-workers]")?.textContent;
+
+    it("names the waiting worker with its reason, then counts the rest", async () => {
+      await render({ sessions: board() });
+      await resize(1116, 694);
+      if (!line()) await resize(1116, 1200);
+      expect(queued()).toContain("g");
+      expect(line()).toBe(`${agentName("gw1")} waiting: permission requested · ${agentName("gw2")} working · +1`);
+    });
+
+    it("keeps a short form in the compact layout", async () => {
+      await render({ sessions: board() });
+      await resize(400, 200);
+      expect(line()).toBe("3 workers · 1 needs you");
+    });
   });
 });
 

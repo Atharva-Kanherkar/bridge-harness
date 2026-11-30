@@ -86,8 +86,8 @@ it("reads harness child status without inventing a worker runtime", () => {
 
 describe("waiting detail", () => {
   it("carries the runtime's waiting reason, worded as the Agents pane words it", () => {
-    expect(workerStatus(session({ status: "waiting" }), runtime({ lifecycleState: "waiting", waitingReason: "approval_pending" })))
-      .toMatchObject({ tone: "waiting", label: "NEEDS YOU", detail: "waiting: approval pending" });
+    expect(workerStatus(session({ status: "waiting" }), runtime({ lifecycleState: "waiting", waitingReason: "permission_requested" })))
+      .toMatchObject({ tone: "waiting", label: "NEEDS YOU", detail: "waiting: permission requested" });
   });
 
   it("never invents a reason when the runtime recorded none", () => {
