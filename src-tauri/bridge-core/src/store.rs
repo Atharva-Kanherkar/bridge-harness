@@ -957,6 +957,13 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
     Ok(migration_backup)
 }
 
+/// The hidden kinds `idx_sessions_app_visible` is built over. A literal, not
+/// `HIDDEN_KINDS_SQL`: a shipped migration must not change, and SQLite only
+/// uses a partial index when the query's predicate matches the index's text.
+/// When the hidden list changes, a new migration has to rebuild the index over
+/// it; `the_app_visible_index_matches_the_hidden_kinds` fails until one does.
+const MIGRATION_114_HIDDEN_KINDS_SQL: &str = "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
+
 fn migration_114_sessions_visibility_indexes(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
@@ -970,8 +977,7 @@ fn migration_114_sessions_visibility_indexes(
          CREATE INDEX IF NOT EXISTS idx_sessions_app_visible
              ON sessions(archived_at)
              WHERE archived_at IS NULL
-               AND coalesce(kind, 'direct') NOT IN ({});",
-        crate::chat_search::index::HIDDEN_KINDS_SQL
+               AND coalesce(kind, 'direct') NOT IN ({MIGRATION_114_HIDDEN_KINDS_SQL});"
     ))?;
     Ok(())
 }
@@ -3450,6 +3456,47 @@ pub fn session(db: &Connection, session_id: &str) -> Result<Option<Session>, Bri
         .optional()?)
 }
 
+/// The count and page queries behind [`list_sessions`]. Each filter is
+/// written only when it applies: `(?1 IS NULL OR s.kind=?1)` reads as an OR to
+/// SQLite, which then scans every session instead of seeking
+/// `idx_sessions_kind_archived` and the cursor's rowid range. Placeholders bind
+/// in order: kind, then (page only) the cursor rowid and the row limit.
+fn session_page_sql(kind: bool, include_archived: bool, cursor: bool) -> (String, String) {
+    let mut filters = Vec::new();
+    if kind {
+        filters.push("s.kind=?");
+    }
+    let archived_cte = if include_archived {
+        ""
+    } else {
+        filters.push("s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)");
+        "WITH RECURSIVE archived(id) AS (
+             SELECT id FROM sessions WHERE archived_at IS NOT NULL
+             UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
+         ) "
+    };
+    let where_sql = |filters: &[&str]| {
+        if filters.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", filters.join(" AND "))
+        }
+    };
+    let count = format!("{archived_cte}SELECT COUNT(*) FROM sessions s{}", where_sql(&filters));
+    if cursor {
+        filters.push("s.rowid < ?");
+    }
+    let page = format!(
+        "{archived_cte}SELECT {SESSION_COLUMNS}, s.rowid
+         FROM sessions s
+         LEFT JOIN session_heads h ON h.session_id=s.id{}
+         ORDER BY s.rowid DESC
+         LIMIT ?",
+        where_sql(&filters)
+    );
+    (count, page)
+}
+
 /// Page through sessions newest-first, optionally narrowed to one `kind`.
 pub fn list_sessions(
     db: &Connection,
@@ -3466,40 +3513,24 @@ pub fn list_sessions(
         None => None,
     };
 
-    let (archived_cte, archived_filter) = if include_archived {
-        ("", "")
-    } else {
-        (
-            "WITH RECURSIVE archived(id) AS (
-                 SELECT id FROM sessions WHERE archived_at IS NOT NULL
-                 UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
-             ) ",
-            "AND s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)",
-        )
-    };
-
+    let (count_sql, page_sql) =
+        session_page_sql(kind.is_some(), include_archived, before_rowid.is_some());
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(kind) = kind {
+        values.push(kind.to_owned().into());
+    }
     let total: i64 = db.query_row(
-        &format!(
-            "{archived_cte}SELECT COUNT(*) FROM sessions s
-             WHERE (?1 IS NULL OR s.kind=?1) {archived_filter}"
-        ),
-        params![kind],
+        &count_sql,
+        rusqlite::params_from_iter(values.iter()),
         |row| row.get(0),
     )?;
-
-    let fetch = (page_size + 1) as i64;
-    let mut stmt = db.prepare(&format!(
-        "{archived_cte}SELECT {SESSION_COLUMNS}, s.rowid
-         FROM sessions s
-         LEFT JOIN session_heads h ON h.session_id=s.id
-         WHERE (?1 IS NULL OR s.kind=?1)
-           AND (?2 IS NULL OR s.rowid < ?2)
-           {archived_filter}
-         ORDER BY s.rowid DESC
-         LIMIT ?3"
-    ))?;
+    if let Some(before_rowid) = before_rowid {
+        values.push(before_rowid.into());
+    }
+    values.push(((page_size + 1) as i64).into());
+    let mut stmt = db.prepare(&page_sql)?;
     let mut rows: Vec<(Session, i64)> = stmt
-        .query_map(params![kind, before_rowid, fetch], |row| {
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
             Ok((session_from_row(row)?, row.get::<_, i64>(27)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -3521,6 +3552,29 @@ pub fn list_sessions(
         total,
         next_cursor,
     })
+}
+
+/// The session query behind [`state`] (and, with `background_runs`,
+/// [`state_with_background_runs`]). The app-state predicate repeats
+/// `idx_sessions_app_visible`'s `WHERE` verbatim so SQLite can read that
+/// partial index instead of scanning every background run.
+fn state_sessions_sql(background_runs: bool) -> String {
+    let where_clause = if background_runs {
+        "WHERE NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)".to_owned()
+    } else {
+        format!(
+            "WHERE s.archived_at IS NULL AND coalesce(s.kind,'direct') NOT IN ({}) AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)",
+            crate::chat_search::index::HIDDEN_KINDS_SQL
+        )
+    };
+    format!(
+        "WITH RECURSIVE archived(id) AS (
+             SELECT id FROM sessions WHERE archived_at IS NOT NULL
+             UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
+         ) SELECT {SESSION_COLUMNS} FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id
+         {where_clause}
+         ORDER BY s.rowid"
+    )
 }
 
 /// The app's state: every project, workspace and session a person can open.
@@ -3571,26 +3625,7 @@ fn state_including(db: &Connection, background_runs: bool) -> Result<BridgeState
         &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces ORDER BY created_at"),
         workspace_from_row,
     )?;
-    let where_clause = if background_runs {
-        "WHERE NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)".to_owned()
-    } else {
-        format!(
-            "WHERE s.archived_at IS NULL AND coalesce(s.kind,'direct') NOT IN ({}) AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)",
-            crate::chat_search::index::HIDDEN_KINDS_SQL
-        )
-    };
-    let sessions = query(
-        db,
-        &format!(
-            "WITH RECURSIVE archived(id) AS (
-                 SELECT id FROM sessions WHERE archived_at IS NOT NULL
-                 UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
-             ) SELECT {SESSION_COLUMNS} FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id
-             {where_clause}
-             ORDER BY s.rowid"
-        ),
-        session_from_row,
-    )?;
+    let sessions = query(db, &state_sessions_sql(background_runs), session_from_row)?;
     let events = query(
         db,
         // Latency rows are measurements, not activity: the app's recent-events
@@ -7764,25 +7799,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir.path().join("bridge.db")).unwrap();
         assert!(current_schema_version(&db).unwrap() >= 114);
-        let plan: Vec<String> = db
-            .prepare(&format!(
-                "EXPLAIN QUERY PLAN
-                 WITH RECURSIVE archived(id) AS (
-                     SELECT id FROM sessions WHERE archived_at IS NOT NULL
-                     UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
-                 )
-                 SELECT {SESSION_COLUMNS} FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id
-                 WHERE s.archived_at IS NULL
-                   AND coalesce(s.kind,'direct') NOT IN ({})
-                   AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)
-                 ORDER BY s.rowid",
-                crate::chat_search::index::HIDDEN_KINDS_SQL
-            ))
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(3))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
+        let plan = query_plan(&db, &state_sessions_sql(false), &[]);
         assert!(
             plan.iter().any(|step| step.contains("idx_sessions_app_visible")),
             "expected idx_sessions_app_visible in plan: {plan:?}"
@@ -7791,6 +7808,55 @@ mod tests {
             plan.iter().any(|step| step.contains("idx_sessions_archived")),
             "expected idx_sessions_archived in plan: {plan:?}"
         );
+    }
+
+    /// The partial index is only read while its `WHERE` matches the query's,
+    /// so a new hidden kind needs a migration that rebuilds it.
+    #[test]
+    fn the_app_visible_index_matches_the_hidden_kinds() {
+        let db = open(Path::new(":memory:")).unwrap();
+        let index: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_sessions_app_visible'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            index.contains(&format!("NOT IN ({})", crate::chat_search::index::HIDDEN_KINDS_SQL)),
+            "the hidden session kinds changed: add a migration that recreates idx_sessions_app_visible over them, or the app state scans every background run. Index: {index}"
+        );
+    }
+
+    #[test]
+    fn list_sessions_seeks_its_kind_index_and_cursor() {
+        let db = open(Path::new(":memory:")).unwrap();
+        for include_archived in [false, true] {
+            let (count, page) = session_page_sql(true, include_archived, true);
+            let count_plan = query_plan(&db, &count, &["workflow".to_owned().into()]);
+            let page_plan = query_plan(&db, &page, &["workflow".to_owned().into(), 10_i64.into(), 51_i64.into()]);
+            for plan in [&count_plan, &page_plan] {
+                assert!(
+                    plan.iter().any(|step| step.starts_with("SEARCH s USING") && step.contains("idx_sessions_kind_archived")),
+                    "a kind filter must seek idx_sessions_kind_archived: {plan:?}"
+                );
+            }
+        }
+        let (_, unfiltered) = session_page_sql(false, true, true);
+        let plan = query_plan(&db, &unfiltered, &[10_i64.into(), 51_i64.into()]);
+        assert!(
+            plan.iter().any(|step| step.starts_with("SEARCH s USING INTEGER PRIMARY KEY (rowid<?)")),
+            "a cursor must seek the rowid range: {plan:?}"
+        );
+    }
+
+    fn query_plan(db: &Connection, sql: &str, values: &[rusqlite::types::Value]) -> Vec<String> {
+        db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     #[test]
