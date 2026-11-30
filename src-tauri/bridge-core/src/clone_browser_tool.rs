@@ -488,10 +488,10 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
                 return Err("the person turned off screenshots for this clone; use read_page".into());
             }
             let mut shot = self.screenshot(session, &clone_id)?;
-            scrub_screenshot_reply(
-                &guard.lock().map_err(|_| "clone guard unavailable")?,
-                &mut shot,
-            );
+            {
+                let guard = guard.lock().map_err(|_| "clone guard unavailable")?;
+                scrub_screenshot_reply(&guard, &mut shot);
+            }
             self.add_sign_in_help(&clone_id, &mut shot);
             return Ok(shot);
         }
