@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../../content/seo";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import SiteFooter from "../../components/SiteFooter";
@@ -15,7 +16,7 @@ export async function generateMetadata({ params }: PageProps<"/docs/[slug]">): P
   const { slug } = await params;
   const entry = docBySlug(slug);
   if (!entry) return {};
-  return { title: entry.title, description: entry.summary };
+  return pageMetadata(`/docs/${entry.slug}`);
 }
 
 export default async function DocPage({ params }: PageProps<"/docs/[slug]">) {

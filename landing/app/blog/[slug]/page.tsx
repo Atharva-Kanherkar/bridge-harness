@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../../content/seo";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import PostBody from "../../components/PostBody";
@@ -14,7 +15,7 @@ export async function generateMetadata({ params }: PageProps<"/blog/[slug]">): P
   const { slug } = await params;
   const post = postBySlug(slug);
   if (!post) return {};
-  return { title: post.title, description: post.summary };
+  return pageMetadata(`/blog/${post.slug}`);
 }
 
 export default async function BlogPost({ params }: PageProps<"/blog/[slug]">) {

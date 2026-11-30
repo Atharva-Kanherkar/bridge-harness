@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../content/seo";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
 import { releases } from "../content/changelog";
 import { releaseNotesUrl, releasesUrl } from "../content/site";
 
-export const metadata: Metadata = {
-  title: "Changelog",
-  description: "New features, fixes, and release notes for Bridge.",
-};
+export const metadata: Metadata = pageMetadata("/changelog");
 
 export default function Changelog() {
   return (
