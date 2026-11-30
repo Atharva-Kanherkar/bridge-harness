@@ -156,6 +156,7 @@ import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
+import { pinsClassicLook } from "./classicLook";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
 import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } from "./lastWorkspace";
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
@@ -4020,7 +4021,7 @@ function AppContent() {
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
-    <div className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && <AppTitleBar
       flush
       hideBrand
