@@ -1,0 +1,524 @@
+//! The sync tables (migration 114). Local first: everything here is the
+//! engine's own bookkeeping, next to data that collections keep elsewhere.
+//! No column holds a token.
+
+use crate::BridgeError;
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+
+pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "-- This install as each person's device. The cloud binds a device id
+        -- to one person, so a second person on the same Mac gets their own.
+        CREATE TABLE IF NOT EXISTS sync_device (
+            person_id TEXT PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        -- The person's own switch per collection. A different person on the
+        -- same install has no rows, so everything starts off for them.
+        CREATE TABLE IF NOT EXISTS sync_collections (
+            person_id TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            last_synced_at TEXT,
+            last_error TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (person_id, collection)
+        );
+        -- The cursor per owner and collection. `enabled` is the owner's side
+        -- of the switch (always on until organization policy exists);
+        -- `person_id` is who synced it, so status counts only their rows.
+        CREATE TABLE IF NOT EXISTS sync_state (
+            owner_id TEXT NOT NULL,
+            owner_kind TEXT NOT NULL CHECK (owner_kind IN ('person', 'team', 'org')),
+            collection TEXT NOT NULL,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            local_watermark TEXT,
+            person_id TEXT NOT NULL,
+            PRIMARY KEY (owner_id, collection)
+        );
+        -- One queued change per record: a newer local change replaces the
+        -- queued one and keeps its base_rev.
+        CREATE TABLE IF NOT EXISTS sync_outbox (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            base_rev INTEGER NOT NULL,
+            payload TEXT,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'parked')),
+            last_error TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (owner_id, collection, record_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sync_outbox_due ON sync_outbox(owner_id, status, next_attempt_at);
+        -- The last rev seen per record, for the next push's base_rev, and a
+        -- fingerprint of the last synced state (scope and payload), so an
+        -- echo is not pushed back.
+        CREATE TABLE IF NOT EXISTS sync_record_revs (
+            owner_id TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            rev INTEGER NOT NULL,
+            synced_hash TEXT,
+            PRIMARY KEY (owner_id, collection, record_id)
+        );
+        -- A local change that was not sent (a secret, too large, a bad id or
+        -- scope). No payload is kept. Its collection keeps its error until the
+        -- record is written cleanly, deleted, or replaced by a pulled version.
+        CREATE TABLE IF NOT EXISTS sync_local_refusals (
+            owner_id TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            PRIMARY KEY (owner_id, collection, record_id)
+        );",
+    )?;
+    Ok(())
+}
+
+/// One timestamp format everywhere, so text comparison orders correctly.
+pub(crate) fn stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A fingerprint of a record's state: its scope and its canonical JSON, or a
+/// tombstone. Keys are sorted first: this workspace keeps JSON objects in
+/// insertion order, and two devices may write the same record with its keys
+/// in another order. The scope is part of it, so a record that only moved
+/// scope still counts as changed.
+pub(crate) fn fingerprint(scope_key: &str, payload: Option<&serde_json::Value>) -> String {
+    let mut text = String::from(scope_key);
+    text.push('\u{0}');
+    match payload {
+        Some(value) => canonical(value, &mut text),
+        None => text.push_str("\u{0}tombstone"),
+    }
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn canonical(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::Value::String(key.clone()).to_string());
+                out.push(':');
+                if let Some(inner) = map.get(key) {
+                    canonical(inner, out);
+                }
+            }
+            out.push('}');
+        }
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical(item, out);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------- device
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+/// This install as `person_id`'s device, made the first time it is asked for.
+pub(crate) fn device(db: &Connection, person_id: &str) -> Result<Device, BridgeError> {
+    let read = |db: &Connection| {
+        db.query_row("SELECT id, name FROM sync_device WHERE person_id = ?1", [person_id], |row| {
+            Ok(Device { id: row.get(0)?, name: row.get(1)? })
+        })
+        .optional()
+    };
+    if let Some(device) = read(db)? {
+        return Ok(device);
+    }
+    db.execute(
+        "INSERT INTO sync_device(person_id, id, name, created_at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(person_id) DO NOTHING",
+        params![person_id, new_device_id(), device_name(), stamp(Utc::now())],
+    )?;
+    read(db)?.ok_or_else(|| BridgeError::Invalid("Bridge could not record this device.".into()))
+}
+
+pub(crate) fn new_device_id() -> String {
+    format!("dev_{}", uuid::Uuid::new_v4().simple())
+}
+
+/// The cloud revoked this person's device id: from now on this install is a
+/// new device for them, under `id`.
+pub(crate) fn replace_device(db: &Connection, person_id: &str, id: &str) -> Result<(), BridgeError> {
+    db.execute("UPDATE sync_device SET id = ?2, created_at = ?3 WHERE person_id = ?1", params![person_id, id, stamp(Utc::now())])?;
+    Ok(())
+}
+
+/// What the person will recognise in a device list: the computer's name.
+fn device_name() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer is valid for its length; gethostname writes at most
+    // that many bytes and the result is read up to the first NUL.
+    let ok = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
+    let host = ok
+        .then(|| {
+            let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+            String::from_utf8_lossy(&buffer[..end]).trim_end_matches(".local").to_owned()
+        })
+        .unwrap_or_default();
+    let printable: String = host.chars().filter(|ch| !ch.is_control()).take(100).collect();
+    if printable.trim().is_empty() {
+        format!("Bridge on {}", std::env::consts::OS)
+    } else {
+        printable
+    }
+}
+
+// ---------------------------------------------------------------- the person's switches
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CollectionSwitch {
+    pub collection: String,
+    pub enabled: bool,
+    pub last_synced_at: Option<String>,
+    pub last_error: Option<String>,
+}
+
+pub(crate) fn switches(db: &Connection, person_id: &str) -> Result<Vec<CollectionSwitch>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT collection, enabled, last_synced_at, last_error FROM sync_collections WHERE person_id = ?1 ORDER BY collection",
+    )?;
+    let rows = statement.query_map([person_id], |row| {
+        Ok(CollectionSwitch {
+            collection: row.get(0)?,
+            enabled: row.get::<_, i64>(1)? != 0,
+            last_synced_at: row.get(2)?,
+            last_error: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn set_enabled(db: &Connection, person_id: &str, collection: &str, enabled: bool) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_collections(person_id, collection, enabled, updated_at) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(person_id, collection) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+        params![person_id, collection, enabled, stamp(Utc::now())],
+    )?;
+    Ok(())
+}
+
+/// A collection finished a pass: when, and (unless the pass itself found a
+/// problem with it) no error any more.
+pub(crate) fn mark_synced(db: &Connection, person_id: &str, collection: &str, at: DateTime<Utc>, clear_error: bool) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE sync_collections SET last_synced_at = ?3, last_error = CASE WHEN ?4 THEN NULL ELSE last_error END
+         WHERE person_id = ?1 AND collection = ?2",
+        params![person_id, collection, stamp(at), clear_error],
+    )?;
+    Ok(())
+}
+
+/// A collection's own problem, in plain words: a refused change, a record
+/// that could not be applied.
+pub(crate) fn mark_error(db: &Connection, person_id: &str, collection: &str, error: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE sync_collections SET last_error = ?3 WHERE person_id = ?1 AND collection = ?2",
+        params![person_id, collection, error],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- cursors
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cursor {
+    pub last_seq: u64,
+    pub watermark: Option<String>,
+    pub enabled: bool,
+}
+
+pub(crate) fn cursor(db: &Connection, owner_id: &str, collection: &str) -> Result<Option<Cursor>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT last_seq, local_watermark, enabled FROM sync_state WHERE owner_id = ?1 AND collection = ?2",
+            params![owner_id, collection],
+            |row| {
+                Ok(Cursor {
+                    last_seq: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                    watermark: row.get(1)?,
+                    enabled: row.get::<_, i64>(2)? != 0,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Start tracking an owner and collection, at seq 0 with no watermark.
+pub(crate) fn track(db: &Connection, owner_id: &str, owner_kind: &str, collection: &str, person_id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_state(owner_id, owner_kind, collection, person_id) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(owner_id, collection) DO UPDATE SET owner_kind = excluded.owner_kind, person_id = excluded.person_id",
+        params![owner_id, owner_kind, collection, person_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn set_watermark(db: &Connection, owner_id: &str, collection: &str, watermark: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE sync_state SET local_watermark = ?3 WHERE owner_id = ?1 AND collection = ?2",
+        params![owner_id, collection, watermark],
+    )?;
+    Ok(())
+}
+
+/// Move a cursor forward, never back.
+pub(crate) fn advance(db: &Connection, owner_id: &str, collection: &str, seq: u64) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE sync_state SET last_seq = MAX(last_seq, ?3) WHERE owner_id = ?1 AND collection = ?2",
+        params![owner_id, collection, i64::try_from(seq).unwrap_or(i64::MAX)],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- record revs
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordRev {
+    pub rev: u64,
+    pub synced_hash: Option<String>,
+}
+
+pub(crate) fn record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<RecordRev>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT rev, synced_hash FROM sync_record_revs WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+            params![owner_id, collection, record_id],
+            |row| Ok(RecordRev { rev: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0), synced_hash: row.get(1)? }),
+        )
+        .optional()?)
+}
+
+/// What the cloud now has for a record: its rev and fingerprint.
+pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str, rev: u64, hash: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_record_revs(owner_id, collection, record_id, rev, synced_hash) VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET rev = excluded.rev, synced_hash = excluded.synced_hash",
+        params![owner_id, collection, record_id, i64::try_from(rev).unwrap_or(i64::MAX), hash],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- local refusals
+
+pub(crate) fn refuse_locally(db: &Connection, owner_id: &str, collection: &str, record_id: &str, reason: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_local_refusals(owner_id, collection, record_id, reason) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET reason = excluded.reason",
+        params![owner_id, collection, record_id, reason],
+    )?;
+    Ok(())
+}
+
+/// The record was written cleanly, deleted or replaced: no longer refused.
+pub(crate) fn clear_refusal(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "DELETE FROM sync_local_refusals WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+        params![owner_id, collection, record_id],
+    )?;
+    Ok(())
+}
+
+/// Local changes still refused for one person's owners in one collection.
+pub(crate) fn refusal_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM sync_local_refusals
+         WHERE collection = ?2
+           AND owner_id IN (SELECT owner_id FROM sync_state WHERE person_id = ?1 AND collection = ?2)",
+        params![person_id, collection],
+        |row| row.get(0),
+    )?)
+}
+
+// ---------------------------------------------------------------- outbox
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutboxRow {
+    pub id: String,
+    pub owner_id: String,
+    pub collection: String,
+    pub record_id: String,
+    pub scope_key: String,
+    pub schema_version: u32,
+    pub base_rev: u64,
+    /// JSON text, or `None` for a delete.
+    pub payload: Option<String>,
+    pub attempt_count: u32,
+    /// The cloud refused it; it waits for a newer local change.
+    pub parked: bool,
+}
+
+impl OutboxRow {
+    pub fn payload_value(&self) -> Option<serde_json::Value> {
+        self.payload.as_deref().and_then(|text| serde_json::from_str(text).ok())
+    }
+
+    pub fn hash(&self) -> String {
+        fingerprint(&self.scope_key, self.payload_value().as_ref())
+    }
+}
+
+pub(crate) struct Queued<'a> {
+    pub owner_id: &'a str,
+    pub collection: &'a str,
+    pub record_id: &'a str,
+    pub scope_key: &'a str,
+    pub schema_version: u32,
+    pub base_rev: u64,
+    pub payload: Option<&'a serde_json::Value>,
+}
+
+/// Queue a change, replacing a queued change for the same record. The
+/// replacement keeps the first `base_rev`: the local state it builds on did
+/// not change. A parked row becomes pending again.
+pub(crate) fn queue(db: &Connection, change: &Queued<'_>, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    let at = stamp(now);
+    db.execute(
+        "INSERT INTO sync_outbox(id, owner_id, collection, record_id, scope_key, schema_version, base_rev, payload, deleted, next_attempt_at, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET
+            scope_key = excluded.scope_key, schema_version = excluded.schema_version,
+            payload = excluded.payload, deleted = excluded.deleted,
+            status = 'pending', last_error = NULL, attempt_count = 0, next_attempt_at = excluded.next_attempt_at",
+        params![
+            format!("sync_{}", uuid::Uuid::new_v4().simple()),
+            change.owner_id,
+            change.collection,
+            change.record_id,
+            change.scope_key,
+            change.schema_version,
+            i64::try_from(change.base_rev).unwrap_or(i64::MAX),
+            change.payload.map(serde_json::Value::to_string),
+            change.payload.is_none(),
+            at,
+        ],
+    )?;
+    Ok(())
+}
+
+const OUTBOX_COLUMNS: &str = "id, owner_id, collection, record_id, scope_key, schema_version, base_rev, payload, attempt_count, status";
+
+fn outbox_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
+    Ok(OutboxRow {
+        id: row.get(0)?,
+        owner_id: row.get(1)?,
+        collection: row.get(2)?,
+        record_id: row.get(3)?,
+        scope_key: row.get(4)?,
+        schema_version: row.get(5)?,
+        base_rev: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
+        payload: row.get(7)?,
+        attempt_count: row.get(8)?,
+        parked: row.get::<_, String>(9)? == "parked",
+    })
+}
+
+/// The queued change for a record, pending or parked.
+pub(crate) fn queued(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<OutboxRow>, BridgeError> {
+    Ok(db
+        .query_row(
+            &format!("SELECT {OUTBOX_COLUMNS} FROM sync_outbox WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3"),
+            params![owner_id, collection, record_id],
+            outbox_row,
+        )
+        .optional()?)
+}
+
+/// Pending rows for one owner whose time has come, oldest first.
+pub(crate) fn due(db: &Connection, owner_id: &str, collections: &[&str], now: DateTime<Utc>, limit: usize) -> Result<Vec<OutboxRow>, BridgeError> {
+    let mut statement = db.prepare(&format!(
+        "SELECT {OUTBOX_COLUMNS} FROM sync_outbox
+         WHERE owner_id = ?1 AND status = 'pending' AND next_attempt_at <= ?2
+         ORDER BY created_at, id"
+    ))?;
+    let rows = statement.query_map(params![owner_id, stamp(now)], outbox_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row = row?;
+        if collections.contains(&row.collection.as_str()) {
+            out.push(row);
+            if out.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn remove(db: &Connection, id: &str) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM sync_outbox WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub(crate) fn set_base_rev(db: &Connection, id: &str, rev: u64) -> Result<(), BridgeError> {
+    db.execute("UPDATE sync_outbox SET base_rev = ?2 WHERE id = ?1", params![id, i64::try_from(rev).unwrap_or(i64::MAX)])?;
+    Ok(())
+}
+
+/// The cloud refused it: keep it, with the reason, and stop sending it.
+pub(crate) fn park(db: &Connection, id: &str, reason: &str) -> Result<(), BridgeError> {
+    db.execute("UPDATE sync_outbox SET status = 'parked', last_error = ?2 WHERE id = ?1", params![id, reason])?;
+    Ok(())
+}
+
+/// Try again later: one more attempt counted, the next one at `next`.
+pub(crate) fn back_off(db: &Connection, id: &str, next: DateTime<Utc>) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE sync_outbox SET attempt_count = attempt_count + 1, next_attempt_at = ?2 WHERE id = ?1",
+        params![id, stamp(next)],
+    )?;
+    Ok(())
+}
+
+/// Changes still to send for one person's owners in one collection.
+pub(crate) fn pending_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM sync_outbox
+         WHERE collection = ?2 AND status = 'pending'
+           AND owner_id IN (SELECT owner_id FROM sync_state WHERE person_id = ?1 AND collection = ?2)",
+        params![person_id, collection],
+        |row| row.get(0),
+    )?)
+}
+
+/// Refused changes for one person's owners in one collection.
+pub(crate) fn parked_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM sync_outbox
+         WHERE collection = ?2 AND status = 'parked'
+           AND owner_id IN (SELECT owner_id FROM sync_state WHERE person_id = ?1 AND collection = ?2)",
+        params![person_id, collection],
+        |row| row.get(0),
+    )?)
+}

@@ -1284,6 +1284,36 @@ async fn get_app_state(state: State<'_, Arc<BridgeCore>>) -> Result<BridgeState,
 }
 
 #[tauri::command]
+async fn get_session(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::store::SessionLookup, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Session read", move || api::get_session(&core, &session_id)).await
+}
+
+#[tauri::command]
+async fn list_sessions(
+    kind: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+    include_archived: Option<bool>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::store::SessionPage, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Session list", move || {
+        api::list_sessions(
+            &core,
+            kind.as_deref(),
+            cursor.as_deref(),
+            limit,
+            include_archived.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_session_forest(
     session_id: String,
     limit: Option<u32>,
@@ -1471,6 +1501,12 @@ async fn begin_account_sign_in(state: State<'_, Arc<BridgeCore>>) -> Result<brid
 async fn cancel_account_sign_in(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AccountStatus, BridgeError> { api::cancel_account_sign_in(state.inner()) }
 #[tauri::command]
 async fn sign_out_account(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AccountStatus, BridgeError> { api::sign_out_account(state.inner()) }
+#[tauri::command]
+async fn sync_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::sync_status(state.inner()) }
+#[tauri::command]
+async fn set_sync_collection(collection: String, enabled: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::set_sync_collection(state.inner(), &bridge_protocol::messages::SetSyncCollectionParams { collection, enabled }) }
+#[tauri::command]
+async fn run_sync_now(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::run_sync_now(state.inner()) }
 #[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
@@ -4078,6 +4114,7 @@ fn setup_embedded(
     bridge_core::reviews::start_review_maintenance(core.clone());
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
+    bridge_core::cloud_sync::start_cloud_sync(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
@@ -4256,6 +4293,8 @@ pub fn run() -> i32 {
             save_review_job_settings,
             get_state,
             get_app_state,
+            get_session,
+            list_sessions,
             get_session_forest,
             get_session_forest_digest,
             get_context_breakdown,
@@ -4281,6 +4320,9 @@ pub fn run() -> i32 {
             begin_account_sign_in,
             cancel_account_sign_in,
             sign_out_account,
+            sync_status,
+            set_sync_collection,
+            run_sync_now,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,

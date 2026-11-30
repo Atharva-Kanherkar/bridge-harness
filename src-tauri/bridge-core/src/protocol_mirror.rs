@@ -1634,3 +1634,67 @@ fn notes_database_records_mirror_their_wire_shapes() {
     .unwrap();
     assert_eq!(crate::notes::wire::view_input(&input, None).unwrap().1, view);
 }
+
+#[test]
+fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
+    let core_hidden = [
+        crate::work_briefing_config::BRIEFING_SESSION_KIND,
+        crate::suggestion_engine::SUGGESTION_SESSION_KIND,
+        crate::memory_extraction::EXTRACTION_SESSION_KIND,
+        crate::routing_evaluation::EVALUATION_SESSION_KIND,
+        crate::memory_consolidation::CONSOLIDATION_SESSION_KIND,
+        crate::connector_runs_live::CONNECTOR_SESSION_KIND,
+        crate::chat_search::CHAT_SEARCH_SESSION_KIND,
+        crate::workflow_run::WORKFLOW_SESSION_KIND,
+        crate::workflow_draft::DRAFT_SESSION_KIND,
+    ];
+    assert_eq!(
+        core_hidden,
+        bridge_protocol::HIDDEN_SESSION_KINDS,
+        "core hidden kind constants must match bridge_protocol::HIDDEN_SESSION_KINDS"
+    );
+
+    let sample = model::Session {
+        id: "run-1".into(),
+        workspace_id: None,
+        harness: model::Harness::Claude,
+        label: "Workflow".into(),
+        status: model::SessionStatus::Completed,
+        started_at: Some("2026-11-29T00:00:00Z".into()),
+        ended_at: Some("2026-11-29T00:01:00Z".into()),
+        context_percent: Some(12),
+        usage_percent: None,
+        metric_source: "reported".into(),
+        provider_session_id: None,
+        active_turn_id: None,
+        model: Some("claude-sonnet-4-6".into()),
+        requested_tier: Some(model::CapabilityTier::Standard),
+        effort: Some("medium".into()),
+        parent_session_id: None,
+        depth: Some(0),
+        restoration_mode: model::RestorationMode::Fresh,
+        continuation_fidelity: model::ContinuationFidelity::Native,
+        title: Some("Daily digest".into()),
+        kind: crate::workflow_run::WORKFLOW_SESSION_KIND.into(),
+        cwd: None,
+        fork_parent_session_id: None,
+        fork_parent_entry_id: None,
+        account: None,
+        title_ladder: vec![],
+        speed: None,
+    };
+    assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup {
+        session: Some(sample.clone()),
+    });
+    assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup { session: None });
+    assert_mirrors::<wire::ListSessionsResult>(&crate::store::SessionPage {
+        sessions: vec![sample],
+        total: 1,
+        next_cursor: Some("cursor-1".into()),
+    });
+    assert_mirrors::<wire::ListSessionsResult>(&crate::store::SessionPage {
+        sessions: vec![],
+        total: 0,
+        next_cursor: None,
+    });
+}

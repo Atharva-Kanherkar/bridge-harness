@@ -48,7 +48,7 @@ import type { ClosePersonalAppSurfaceResult, ListPersonalAppsResult, PersonalApp
 import type { ListAppsResult } from "./protocol/generated/protocol";
 import { MOCK_OUTGOING_ID, mockCopyOutgoing, mockDiscardOutgoing, mockListOutgoing, mockReadOutgoingAttachment, mockSendOutgoing, mockUpdateOutgoing, onMockOutgoingChanged } from "./outgoingMock";
 import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, ReadOutgoingAttachmentResult, SendOutgoingResult, UpdateOutgoingResult } from "./protocol/generated/protocol";
-import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ResolveReferenceResult } from "./protocol/generated/protocol";
+import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
 import type { TurnImage, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
 import type { CloneSnapshot as WireCloneSnapshot, CloneBrowserKind, CloneInputEvent } from "./protocol/generated/protocol";
 import type { VoiceCapabilitiesResult, VoiceLocalStatusResult, VoiceStartResult, VoiceProviderId, VoiceTranscriptEvent } from "./protocol/generated/protocol";
@@ -2862,8 +2862,28 @@ export const bridgeApi = {
     return adapter ? Promise.resolve(structuredClone(adapter)) : Promise.reject(new Error(`Unknown coding agent: ${agentId}`));
   },
   // The app's own read: no background runs (connector polls, suggestions,
-  // briefings). `state/get_state` still answers other clients with them.
+  // briefings, workflows). `state/get_state` still answers other clients with them.
   state: (): Promise<BridgeState> => hasBackend() ? call("state/get_app_state") : Promise.resolve(snapshot()),
+  /** Fetch one session by id on demand, including background runs omitted from `state()`. */
+  getSession: (sessionId: string): Promise<WireSession | null> => hasBackend()
+    ? call("sessions/get_session", { sessionId }).then(result => result.session ?? null)
+    : Promise.resolve(structuredClone(mockState.sessions.find(item => item.id === sessionId) ?? null)),
+  /** Page through sessions newest-first, optionally narrowed to one `kind`. */
+  listSessions: (params: ListSessionsParams = {}): Promise<ListSessionsResult> => {
+    if (hasBackend()) return call("sessions/list_sessions", params);
+    const filtered = [...mockState.sessions]
+      .reverse()
+      .filter(item => !params.kind || item.kind === params.kind);
+    const offset = params.cursor ? Number(params.cursor) : 0;
+    const limit = Math.max(1, Math.min(200, params.limit ?? 50));
+    const page = filtered.slice(offset, offset + limit);
+    const nextCursor = offset + page.length < filtered.length ? String(offset + page.length) : null;
+    return Promise.resolve({
+      sessions: structuredClone(page),
+      total: filtered.length,
+      ...(nextCursor ? { nextCursor } : {}),
+    });
+  },
   modelSetup: (): Promise<ModelSetupState> => hasBackend() ? call("models/get_model_setup") as Promise<ModelSetupState> : Promise.resolve(structuredClone(mockModelSetup)),
   recommendedModelProfiles: (): Promise<ModelProfileDraft[]> => hasBackend() ? call("models/recommended_model_profiles") : Promise.resolve(recommendedProfileDrafts(mockHealth.adapters)),
   saveModelProfiles: (profiles: ModelProfileDraft[]): Promise<ModelSetupState> => hasBackend() ? call("models/save_model_profiles", { profiles }) as Promise<ModelSetupState> : Promise.resolve(saveMockProfiles(profiles)),

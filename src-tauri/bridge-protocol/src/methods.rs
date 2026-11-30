@@ -98,6 +98,8 @@ methods![
     (WorkspaceChanges, "workspaces", "workspace_changes"),
     (SessionChanges, "workspaces", "session_changes"),
     // sessions
+    (GetSession, "sessions", "get_session"),
+    (ListSessions, "sessions", "list_sessions"),
     (GetSessionForest, "sessions", "get_session_forest"),
     (GetSessionForestDigest, "sessions", "get_session_forest_digest"),
     (GetContextBreakdown, "sessions", "get_context_breakdown"),
@@ -367,6 +369,10 @@ methods![
     (BeginAccountSignIn, "account", "begin_account_sign_in"),
     (CancelAccountSignIn, "account", "cancel_account_sign_in"),
     (SignOutAccount, "account", "sign_out_account"),
+    // sync — Bridge Cloud sync; no method carries a token or a record payload
+    (SyncStatus, "sync", "sync_status"),
+    (SetSyncCollection, "sync", "set_sync_collection"),
+    (RunSyncNow, "sync", "run_sync_now"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),

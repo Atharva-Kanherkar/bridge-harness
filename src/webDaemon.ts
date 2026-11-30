@@ -410,6 +410,8 @@ export class WebDaemonClient {
     this.emit("config/app_preferences_changed", null);
     // Who is signed in is one small read; a gap costs one reread.
     this.emit("account/changed", null);
+    // Sync's status is one small read too.
+    this.emit("sync/changed", null);
     this.emit("stream-lagged", null);
   }
 

@@ -373,6 +373,20 @@
       "resultSchema": "session-changes-result.json"
     },
     {
+      "command": "get_session",
+      "domain": "sessions",
+      "method": "sessions/get_session",
+      "paramsSchema": "get-session-params.json",
+      "resultSchema": "get-session-result.json"
+    },
+    {
+      "command": "list_sessions",
+      "domain": "sessions",
+      "method": "sessions/list_sessions",
+      "paramsSchema": "list-sessions-params.json",
+      "resultSchema": "list-sessions-result.json"
+    },
+    {
       "command": "get_session_forest",
       "domain": "sessions",
       "method": "sessions/get_session_forest",
@@ -2018,6 +2032,27 @@
       "resultSchema": "account-status.json"
     },
     {
+      "command": "sync_status",
+      "domain": "sync",
+      "method": "sync/sync_status",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
+      "command": "set_sync_collection",
+      "domain": "sync",
+      "method": "sync/set_sync_collection",
+      "paramsSchema": "set-sync-collection-params.json",
+      "resultSchema": "sync-status.json"
+    },
+    {
+      "command": "run_sync_now",
+      "domain": "sync",
+      "method": "sync/run_sync_now",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2755,7 +2790,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 65
+    "minor": 67
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -1160,6 +1160,31 @@ fn a_daemon_nobody_signed_in_to_answers_signed_out_and_never_a_token() {
 }
 
 #[test]
+fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameters() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    let mut client = Client::connect(&running.socket_path);
+    assert!(client.handshake(&running.token).get("result").is_some());
+    for (id, method) in ["sync/sync_status", "sync/run_sync_now"].into_iter().enumerate() {
+        let (answer, _) = client.call(id as i64 + 1, method, None);
+        let status = &answer["result"];
+        assert_eq!(status["available"], json!(false), "{method}");
+        assert!(status["reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{method} gives a reason");
+        assert_eq!(status["syncing"], json!(false), "{method}");
+        let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(keys.iter().all(|key| ["available", "reason", "syncing", "lastError", "collections"].contains(key)), "{method} answered {keys:?}");
+    }
+    let (turned_on, _) = client.call(5, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true})));
+    assert!(turned_on.get("error").is_some(), "nothing syncs while nobody is signed in: {turned_on}");
+    let (extra, _) = client.call(6, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true, "ownerId": "own_x"})));
+    assert_eq!(extra["error"]["code"], -32602, "unknown fields are refused");
+    let (params, _) = client.call(7, "sync/sync_status", Some(json!({"token": "x"})));
+    assert_eq!(params["error"]["code"], -32602, "the status takes no parameters");
+    drop(client);
+    running.stop();
+}
+
+#[test]
 fn app_preferences_merge_announce_and_survive_daemon_restart() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());

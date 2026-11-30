@@ -578,10 +578,10 @@ const SEND_PATH_METHODS: &[&str] = &[
     "sessions/start_chat",
     "sessions/submit_input",
 ];
-/// The full-state read. Every `state-changed` triggers one, so it is counted
-/// on every call but written as one `latency.rpc_window` row per minute rather
-/// than a row per call.
-const STATE_METHOD: &str = "state/get_state";
+/// The state-read methods. Every `state-changed` triggers one, so both are
+/// counted on every call and written as one `latency.rpc_window` row per
+/// minute per method rather than a row per call.
+const STATE_METHODS: &[&str] = &["state/get_state", "state/get_app_state"];
 /// Any other request this slow is counted in its method's window.
 const SLOW_REQUEST: Duration = Duration::from_millis(250);
 const WINDOW: Duration = Duration::from_secs(60);
@@ -623,7 +623,8 @@ fn observe_request(
     // Cheap reject before parsing: a fast request naming none of these costs a
     // few substring scans.
     let send_path = SEND_PATH_METHODS.iter().any(|method| mentions(line, method));
-    if !send_path && total < SLOW_REQUEST && !mentions(line, STATE_METHOD) {
+    let state_read = STATE_METHODS.iter().any(|method| mentions(line, method));
+    if !send_path && total < SLOW_REQUEST && !state_read {
         return;
     }
     let Ok(peek) = serde_json::from_slice::<Peek>(line) else {
@@ -646,7 +647,7 @@ fn observe_request(
         bridge_core::latency::record(&db, "latency.rpc", session_id.as_deref().unwrap_or("-"), &body);
         return;
     }
-    if peek.method != STATE_METHOD && total < SLOW_REQUEST {
+    if !STATE_METHODS.contains(&peek.method.as_str()) && total < SLOW_REQUEST {
         return;
     }
     if let Some(body) = count_in_window(&peek.method, total, bytes, Instant::now()) {
@@ -706,6 +707,15 @@ mod request_window_tests {
         assert_eq!(row["maxMs"], 300);
         assert_eq!(row["maxBytes"], 30);
         assert!(count_in_window(method, Duration::from_millis(5), 1, start + WINDOW + Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn state_methods_include_both_get_state_and_get_app_state() {
+        assert!(STATE_METHODS.contains(&"state/get_state"));
+        assert!(STATE_METHODS.contains(&"state/get_app_state"));
+        assert!(STATE_METHODS
+            .iter()
+            .any(|method| mentions(br#"{"jsonrpc":"2.0","id":1,"method":"state/get_app_state"}"#, method)));
     }
 }
 
