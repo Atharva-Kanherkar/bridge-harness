@@ -179,3 +179,33 @@ fn you_can_pause_resume_and_pin_a_rule() {
     crate::memory_ledger::review_batch(&db, SCOPE, &[], &[rejected.clone()]).unwrap();
     assert!(set_state(&db, &rejected, Some("active"), None).is_err(), "a rejected rule is not resumed");
 }
+
+#[test]
+fn recompute_never_moves_last_confirmed_back() {
+    let (_scratch, db) = open();
+    let rule = learned(&db, "review_prefer", "Flag bounds checks", fixture::day(0.0), &[]);
+    shaped(&db, 1, 10.0, &[&rule], Decision::Kept);
+    // Another Mac confirmed it later; that arrives through sync.
+    let later = super::super::signals::instant(&fixture::day(40.0).to_rfc3339());
+    db.execute("UPDATE memory_records SET last_confirmed_at=?2 WHERE id=?1", params![rule, later]).unwrap();
+    recompute(&db, fixture::day(45.0)).unwrap();
+    let stored: String = db.query_row("SELECT last_confirmed_at FROM memory_records WHERE id=?1", params![rule], |row| row.get(0)).unwrap();
+    assert_eq!(stored, later, "a local confirmation from day 10 does not replace day 40");
+    shaped(&db, 2, 50.0, &[&rule], Decision::Kept);
+    recompute(&db, fixture::day(55.0)).unwrap();
+    let stored: String = db.query_row("SELECT last_confirmed_at FROM memory_records WHERE id=?1", params![rule], |row| row.get(0)).unwrap();
+    assert!(stored > later, "a newer local confirmation moves it forward: {stored}");
+}
+
+#[test]
+fn a_rule_confirmed_recently_elsewhere_is_not_expired() {
+    let (_scratch, db) = open();
+    let rule = learned(&db, "code_prefer", "No unwrap outside tests", fixture::day(0.0), &[]);
+    let elsewhere = super::super::signals::instant(&fixture::day(60.0).to_rfc3339());
+    db.execute("UPDATE memory_records SET last_confirmed_at=?2 WHERE id=?1", params![rule, elsewhere]).unwrap();
+    let done = recompute(&db, fixture::day(95.0)).unwrap();
+    assert!(done.expired.is_empty(), "confirmed at day 60 on another Mac, so not quiet for 90 days");
+    assert_eq!(status(&db, &rule).0, "active");
+    let done = recompute(&db, fixture::day(151.0)).unwrap();
+    assert_eq!(done.expired, [rule.clone()], "90 days after that confirmation it expires");
+}

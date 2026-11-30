@@ -469,6 +469,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "schemars 0.8.22",
  "security-framework",
  "security-framework-sys",
  "semver",

@@ -14,11 +14,13 @@ mod client;
 pub mod collection;
 mod config;
 pub(crate) mod engine;
+pub(crate) mod settings;
 mod status;
 pub(crate) mod store;
+pub(crate) mod taste_rules;
 mod worker;
 
-pub use collection::{Collection, LocalChange, LocalChanges, PulledRecord};
+pub use collection::{Applied, Collection, LocalChange, LocalChanges, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};
 pub use status::{run_now, set_collection, status};
 pub use worker::{notify_local_change, register_collection, start_cloud_sync, wake, SyncRuntime};

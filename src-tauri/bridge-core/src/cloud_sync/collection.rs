@@ -2,6 +2,7 @@
 //! implement this for settings and taste rules; the engine never learns what
 //! a payload means.
 
+use crate::runtime::BridgeCore;
 use crate::BridgeError;
 use rusqlite::{Connection, Transaction};
 
@@ -36,6 +37,16 @@ pub struct PulledRecord<'a> {
     pub payload: &'a serde_json::Value,
 }
 
+/// What became of a pulled record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// Written, or nothing to write (a key this build does not know).
+    Done,
+    /// Not written: this build cannot use it. The reason, in plain words,
+    /// becomes the collection's error; the rest of the page still applies.
+    Refused(String),
+}
+
 pub trait Collection: Send + Sync {
     /// Matches `^[a-z][a-z0-9_]{1,31}$`, the cloud's rule.
     fn name(&self) -> &'static str;
@@ -45,9 +56,13 @@ pub trait Collection: Send + Sync {
     /// the engine drops a change that equals what it last synced.
     fn changes_since(&self, db: &Connection, watermark: Option<&str>) -> Result<LocalChanges, BridgeError>;
     /// Write a pulled record locally. Runs inside the transaction that also
-    /// advances the cursor, so a failure undoes both.
-    fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<(), BridgeError>;
-    fn apply_tombstone(&self, tx: &Transaction<'_>, record_id: &str) -> Result<(), BridgeError>;
+    /// advances the cursor, so an error undoes both; a record this build
+    /// cannot use is `Applied::Refused` instead, which does not.
+    fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, BridgeError>;
+    fn apply_tombstone(&self, tx: &Transaction<'_>, record_id: &str) -> Result<Applied, BridgeError>;
+    /// After a page that wrote this collection's records committed: tell
+    /// clients what to read again.
+    fn applied(&self, _core: &BridgeCore) {}
 }
 
 /// The cloud's collection name rule.

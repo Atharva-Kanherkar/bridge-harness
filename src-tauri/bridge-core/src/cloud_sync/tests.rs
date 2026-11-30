@@ -158,6 +158,7 @@ fn the_fingerprint_tells_a_tombstone_from_any_payload_and_one_scope_from_another
 
 // ---------------------------------------------------------------- engine, against a fake cloud
 
+mod collections;
 mod fake;
 
 use crate::runtime::BridgeCore;
@@ -230,17 +231,17 @@ impl Collection for TestItems {
         })
     }
 
-    fn apply_record(&self, tx: &rusqlite::Transaction<'_>, record: &PulledRecord<'_>) -> Result<(), crate::BridgeError> {
+    fn apply_record(&self, tx: &rusqlite::Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, crate::BridgeError> {
         if self.fail_on.lock().unwrap().as_deref() == Some(record.record_id) {
             return Err(crate::BridgeError::Invalid("this test record cannot be applied".into()));
         }
         write_item_in(tx, record.record_id, record.scope_key, Some(record.payload));
-        Ok(())
+        Ok(Applied::Done)
     }
 
-    fn apply_tombstone(&self, tx: &rusqlite::Transaction<'_>, record_id: &str) -> Result<(), crate::BridgeError> {
+    fn apply_tombstone(&self, tx: &rusqlite::Transaction<'_>, record_id: &str) -> Result<Applied, crate::BridgeError> {
         write_item(tx, record_id, None);
-        Ok(())
+        Ok(Applied::Done)
     }
 }
 
@@ -798,11 +799,11 @@ fn a_collection_name_the_cloud_refuses_is_not_registered() {
         fn changes_since(&self, _: &rusqlite::Connection, _: Option<&str>) -> Result<LocalChanges, crate::BridgeError> {
             Ok(LocalChanges::default())
         }
-        fn apply_record(&self, _: &rusqlite::Transaction<'_>, _: &PulledRecord<'_>) -> Result<(), crate::BridgeError> {
-            Ok(())
+        fn apply_record(&self, _: &rusqlite::Transaction<'_>, _: &PulledRecord<'_>) -> Result<Applied, crate::BridgeError> {
+            Ok(Applied::Done)
         }
-        fn apply_tombstone(&self, _: &rusqlite::Transaction<'_>, _: &str) -> Result<(), crate::BridgeError> {
-            Ok(())
+        fn apply_tombstone(&self, _: &rusqlite::Transaction<'_>, _: &str) -> Result<Applied, crate::BridgeError> {
+            Ok(Applied::Done)
         }
     }
     let mac1 = Install::new(None, "tok");

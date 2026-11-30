@@ -78,3 +78,6 @@ core-foundation = "0.10"
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The statement trace of a test that proves a path reads no history.
 rusqlite = { workspace = true, features = ["trace"] }
+# Every field a settings record can hold, so a new setting cannot go
+# undecided about Bridge Cloud sync. The protocol crate's own version.
+schemars = "0.8"

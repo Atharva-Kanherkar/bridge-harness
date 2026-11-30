@@ -135,13 +135,18 @@ impl FakeCloud {
 
     /// Put a record straight into an owner, as another member would have.
     pub fn seed(&self, owner: &str, collection: &str, id: &str, payload: Value) {
+        self.seed_in(owner, collection, id, "account", payload);
+    }
+
+    /// Another device's record, already in the cloud, in `scope_key`.
+    pub fn seed_in(&self, owner: &str, collection: &str, id: &str, scope_key: &str, payload: Value) {
         let mut state = self.state.lock().unwrap();
         let seq = {
             let counter = state.seq.entry(owner.to_owned()).or_default();
             *counter += 1;
             *counter
         };
-        let rec = Rec { rev: 1, seq, payload, deleted: false, scope_key: "account".into(), schema_version: 1 };
+        let rec = Rec { rev: 1, seq, payload, deleted: false, scope_key: scope_key.into(), schema_version: 1 };
         state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), id.to_owned()), rec);
     }
 
