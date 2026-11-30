@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 114;
+const LATEST_SCHEMA_VERSION: i64 = 115;
 const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -938,10 +938,14 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             112 => crate::taste::permissions::install(&transaction)?,
             // Each workflow step has its own session and outcome.
             113 => crate::workflow_steps::install_store(&transaction)?,
+            // Bridge Cloud sync: this device, the person's switch per
+            // collection, cursors, the outbox and record revs. No token
+            // column. See `cloud_sync`.
+            114 => crate::cloud_sync::store::install(&transaction)?,
             // Index visible sessions, kind/archived filtering, and parent links
             // so `state/get_app_state` and `sessions/list_sessions` never scan
             // tens of thousands of background runs.
-            114 => migration_114_sessions_visibility_indexes(&transaction)?,
+            115 => migration_115_sessions_visibility_indexes(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -962,9 +966,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
 /// uses a partial index when the query's predicate matches the index's text.
 /// When the hidden list changes, a new migration has to rebuild the index over
 /// it; `the_app_visible_index_matches_the_hidden_kinds` fails until one does.
-const MIGRATION_114_HIDDEN_KINDS_SQL: &str = "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
+const MIGRATION_115_HIDDEN_KINDS_SQL: &str = "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
 
-fn migration_114_sessions_visibility_indexes(
+fn migration_115_sessions_visibility_indexes(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
     transaction.execute_batch(&format!(
@@ -977,7 +981,7 @@ fn migration_114_sessions_visibility_indexes(
          CREATE INDEX IF NOT EXISTS idx_sessions_app_visible
              ON sessions(archived_at)
              WHERE archived_at IS NULL
-               AND coalesce(kind, 'direct') NOT IN ({MIGRATION_114_HIDDEN_KINDS_SQL});"
+               AND coalesce(kind, 'direct') NOT IN ({MIGRATION_115_HIDDEN_KINDS_SQL});"
     ))?;
     Ok(())
 }
@@ -7795,10 +7799,10 @@ mod tests {
     }
 
     #[test]
-    fn migration_114_indexes_visible_sessions_so_state_avoids_scanning_hidden_runs() {
+    fn migration_115_indexes_visible_sessions_so_state_avoids_scanning_hidden_runs() {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir.path().join("bridge.db")).unwrap();
-        assert!(current_schema_version(&db).unwrap() >= 114);
+        assert!(current_schema_version(&db).unwrap() >= 115);
         let plan = query_plan(&db, &state_sessions_sql(false), &[]);
         assert!(
             plan.iter().any(|step| step.contains("idx_sessions_app_visible")),

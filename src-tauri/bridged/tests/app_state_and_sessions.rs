@@ -172,8 +172,8 @@ fn session_ids(reply: &Value) -> TestResult<Vec<String>> {
 fn app_state_omits_all_hidden_kinds_while_get_state_keeps_them() -> TestResult {
     let running = RunningDaemon::start()?;
 
-    // A 1.65 client still pairs and receives every session on state/get_state.
-    let mut legacy = running.connect(65)?;
+    // A 1.66 client still pairs and receives every session on state/get_state.
+    let mut legacy = running.connect(66)?;
     let legacy_ids = session_ids(&legacy.call("state/get_state", None)?)?;
     for kind in bridge_protocol::HIDDEN_SESSION_KINDS {
         assert!(
@@ -184,7 +184,7 @@ fn app_state_omits_all_hidden_kinds_while_get_state_keeps_them() -> TestResult {
     assert!(legacy_ids.contains(&"chat-worker".into()));
     assert!(legacy_ids.contains(&"chat-subagent".into()));
 
-    // A 1.66 client reads state/get_app_state without any hidden kinds, keeping
+    // A 1.67 client reads state/get_app_state without any hidden kinds, keeping
     // workers and harness subagents.
     let mut client = running.connect(bridge_protocol::PROTOCOL_VERSION.minor)?;
     let app_ids = session_ids(&client.call("state/get_app_state", None)?)?;

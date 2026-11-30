@@ -1,0 +1,318 @@
+//! A stand-in for the Cloud API (`cloud/` in this repo) that speaks its
+//! contract: sessions and devices bound to one person, a revoked device and
+//! its session refused on every route, push with base_rev, pull after seq.
+//! It counts every request, so a test can assert that none was made.
+
+use crate::cloud_sync::Config;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rec {
+    pub rev: u64,
+    pub seq: u64,
+    pub payload: Value,
+    pub deleted: bool,
+    pub scope_key: String,
+    pub schema_version: u64,
+}
+
+struct FakeDevice {
+    person: String,
+    session: String,
+    revoked: bool,
+}
+
+#[derive(Default)]
+pub struct State {
+    /// token -> (person, session)
+    tokens: HashMap<String, (String, String)>,
+    blocked_sessions: HashSet<String>,
+    devices: HashMap<String, FakeDevice>,
+    records: HashMap<String, BTreeMap<(String, String), Rec>>,
+    seq: HashMap<String, u64>,
+    pub requests: Vec<String>,
+    /// Requests as they arrive, before any delay: a test can act while one
+    /// is in flight.
+    pub arrived: Vec<String>,
+    /// The token and device id each request carried, with its path.
+    pub credentials: Vec<(Option<String>, Option<String>, String)>,
+    /// Answer every request with this status.
+    pub fail_with: Option<u16>,
+    /// Apply pushes, then answer 500 as if the process died before the ack.
+    pub lose_push_acks: bool,
+    pub delay: Duration,
+    /// Record ids every push of which is refused.
+    pub refuse_ids: HashSet<String>,
+    /// Refuse any change whose payload contains this text.
+    pub refuse_marker: Option<String>,
+    /// Team owners every person belongs to, listed before their own owner.
+    pub team_owners: Vec<String>,
+    /// Answer 404 to every push, as if the owner were gone.
+    pub push_not_found: bool,
+}
+
+pub struct FakeCloud {
+    pub config: Config,
+    pub state: Arc<Mutex<State>>,
+}
+
+pub fn owner_of(person: &str) -> String {
+    format!("own_{person}")
+}
+
+impl FakeCloud {
+    pub fn start() -> Self {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let state = Arc::new(Mutex::new(State::default()));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).ok();
+                let header = |name: &str| {
+                    request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.as_str().as_str().eq_ignore_ascii_case(name))
+                        .map(|header| header.value.as_str().to_owned())
+                };
+                let call = Call {
+                    method: request.method().as_str().to_owned(),
+                    url: request.url().to_owned(),
+                    token: header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned)),
+                    device: header("x-bridge-device"),
+                    body: serde_json::from_str(&body).unwrap_or(Value::Null),
+                };
+                let delay = {
+                    let mut state = shared.lock().unwrap();
+                    state.arrived.push(format!("{} {}", call.method, call.url));
+                    state.delay
+                };
+                std::thread::sleep(delay);
+                let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
+                request
+                    .respond(
+                        tiny_http::Response::from_string(answer.to_string())
+                            .with_status_code(status)
+                            .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
+                    )
+                    .ok();
+            }
+        });
+        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
+    }
+
+    /// A WorkOS session for `person`, reachable with `token`.
+    pub fn sign_in(&self, person: &str, token: &str, session: &str) {
+        self.state.lock().unwrap().tokens.insert(token.into(), (person.into(), session.into()));
+    }
+
+    /// Revoke a device, as another of the person's devices would: the device
+    /// id and the session it last used are refused from now on.
+    pub fn revoke_device(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let session = state.devices.get_mut(id).map(|device| {
+            device.revoked = true;
+            device.session.clone()
+        });
+        if let Some(session) = session {
+            state.blocked_sessions.insert(session);
+        }
+    }
+
+    pub fn devices_of(&self, person: &str) -> Vec<(String, bool)> {
+        let state = self.state.lock().unwrap();
+        let mut out: Vec<(String, bool)> =
+            state.devices.iter().filter(|(_, device)| device.person == person).map(|(id, device)| (id.clone(), device.revoked)).collect();
+        out.sort();
+        out
+    }
+
+    /// Put a record straight into an owner, as another member would have.
+    pub fn seed(&self, owner: &str, collection: &str, id: &str, payload: Value) {
+        let mut state = self.state.lock().unwrap();
+        let seq = {
+            let counter = state.seq.entry(owner.to_owned()).or_default();
+            *counter += 1;
+            *counter
+        };
+        let rec = Rec { rev: 1, seq, payload, deleted: false, scope_key: "account".into(), schema_version: 1 };
+        state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), id.to_owned()), rec);
+    }
+
+    pub fn records(&self, owner: &str) -> BTreeMap<String, Rec> {
+        let state = self.state.lock().unwrap();
+        state
+            .records
+            .get(owner)
+            .map(|records| records.iter().map(|((_, id), rec)| (id.clone(), rec.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.state.lock().unwrap().requests.len()
+    }
+
+    pub fn arrived_matching(&self, needle: &str) -> usize {
+        self.state.lock().unwrap().arrived.iter().filter(|line| line.contains(needle)).count()
+    }
+
+    pub fn requests_matching(&self, needle: &str) -> usize {
+        self.state.lock().unwrap().requests.iter().filter(|line| line.contains(needle)).count()
+    }
+
+    pub fn with<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        change(&mut self.state.lock().unwrap())
+    }
+}
+
+struct Call {
+    method: String,
+    url: String,
+    token: Option<String>,
+    device: Option<String>,
+    body: Value,
+}
+
+fn handle(state: &mut State, call: &Call) -> (u16, Value) {
+    state.requests.push(format!("{} {}", call.method, call.url));
+    state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
+    if let Some(status) = state.fail_with {
+        return (status, json!({ "error": "fake_failure" }));
+    }
+    let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
+        return (401, json!({ "error": "unauthorized" }));
+    };
+    if state.blocked_sessions.contains(&session) {
+        return (401, json!({ "error": "unauthorized" }));
+    }
+    let Some(device_id) = call.device.clone() else { return (400, json!({ "error": "bad_request" })) };
+    let device = state.devices.get(&device_id).map(|device| (device.person.clone(), device.revoked));
+    if let Some((owner, revoked)) = &device {
+        if owner != &person || *revoked {
+            return (401, json!({ "error": "unauthorized" }));
+        }
+    }
+    let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/me") => {
+            let devices: Vec<Value> = state
+                .devices
+                .iter()
+                .filter(|(_, device)| device.person == person)
+                .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
+                .collect();
+            (
+                200,
+                json!({
+                    "person": { "id": person },
+                    "owners": state.team_owners.iter()
+                        .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" }))
+                        .chain([json!({ "id": owner_of(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
+                        .collect::<Vec<_>>(),
+                    "devices": devices,
+                }),
+            )
+        }
+        ("POST", "/v1/devices") => {
+            if call.body["id"].as_str() != Some(device_id.as_str()) {
+                return (400, json!({ "error": "bad_request" }));
+            }
+            let created = !state.devices.contains_key(&device_id);
+            state.devices.insert(device_id.clone(), FakeDevice { person, session, revoked: false });
+            (if created { 201 } else { 200 }, json!({ "device": { "id": device_id } }))
+        }
+        _ => owner_route(state, call, &person, &device, path, query),
+    }
+}
+
+fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(String, bool)>, path: &str, query: &str) -> (u16, Value) {
+    let Some(rest) = path.strip_prefix("/v1/owners/") else { return (404, json!({ "error": "not_found" })) };
+    let (owner, action) = rest.split_once('/').unwrap_or((rest, ""));
+    if owner != owner_of(person) && !state.team_owners.iter().any(|team| team == owner) {
+        return (404, json!({ "error": "not_found" }));
+    }
+    if device.is_none() {
+        return (403, json!({ "error": "device_not_registered" }));
+    }
+    match (call.method.as_str(), action) {
+        ("POST", "records:push") => push(state, owner, call),
+        ("GET", "records") => {
+            let param = |name: &str| {
+                query.split('&').find_map(|pair| pair.strip_prefix(&format!("{name}="))).and_then(|value| value.parse::<u64>().ok())
+            };
+            let after = param("after").unwrap_or(0);
+            let limit = usize::try_from(param("limit").unwrap_or(500)).unwrap();
+            let mut all: Vec<(&(String, String), &Rec)> =
+                state.records.get(owner).map(|records| records.iter().filter(|(_, rec)| rec.seq > after).collect()).unwrap_or_default();
+            all.sort_by_key(|(_, rec)| rec.seq);
+            let has_more = all.len() > limit;
+            let page: Vec<Value> = all
+                .iter()
+                .take(limit)
+                .map(|((collection, id), rec)| {
+                    json!({
+                        "collection": collection, "id": id, "scope_key": rec.scope_key, "schema_version": rec.schema_version,
+                        "payload": if rec.deleted { Value::Null } else { rec.payload.clone() },
+                        "rev": rec.rev, "seq": rec.seq, "deleted": rec.deleted,
+                    })
+                })
+                .collect();
+            let next_after = page.last().and_then(|rec| rec["seq"].as_u64()).unwrap_or(after);
+            (200, json!({ "records": page, "next_after": next_after, "has_more": has_more }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
+    if state.push_not_found {
+        return (404, json!({ "error": "not_found" }));
+    }
+    if call.body["device_id"].as_str() != call.device.as_deref() {
+        return (400, json!({ "error": "bad_request" }));
+    }
+    let changes = call.body["changes"].as_array().cloned().unwrap_or_default();
+    let mut results = Vec::new();
+    for change in changes {
+        let collection = change["collection"].as_str().unwrap_or_default().to_owned();
+        let id = change["id"].as_str().unwrap_or_default().to_owned();
+        let marked = state.refuse_marker.as_ref().is_some_and(|marker| change["payload"].to_string().contains(marker.as_str()));
+        if state.refuse_ids.contains(&id) || marked {
+            results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": "payload_too_large" }));
+            continue;
+        }
+        let base_rev = change["base_rev"].as_u64().unwrap_or(0);
+        let key = (collection.clone(), id.clone());
+        let current = state.records.get(owner).and_then(|records| records.get(&key)).map_or(0, |rec| rec.rev);
+        if base_rev != current {
+            results.push(json!({ "status": "stale", "collection": collection, "id": id, "rev": current }));
+            continue;
+        }
+        let seq = {
+            let counter = state.seq.entry(owner.to_owned()).or_default();
+            *counter += 1;
+            *counter
+        };
+        let deleted = change["deleted"].as_bool().unwrap_or(false);
+        let rec = Rec {
+            rev: current + 1,
+            seq,
+            payload: if deleted { Value::Null } else { change["payload"].clone() },
+            deleted,
+            scope_key: change["scope_key"].as_str().unwrap_or("account").to_owned(),
+            schema_version: change["schema_version"].as_u64().unwrap_or(1),
+        };
+        state.records.entry(owner.to_owned()).or_default().insert(key, rec.clone());
+        results.push(json!({ "status": "applied", "collection": collection, "id": id, "rev": rec.rev, "seq": seq }));
+    }
+    if state.lose_push_acks {
+        return (500, json!({ "error": "internal" }));
+    }
+    (200, json!({ "results": results }))
+}
