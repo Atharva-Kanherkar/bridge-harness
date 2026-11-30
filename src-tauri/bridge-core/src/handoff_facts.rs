@@ -106,12 +106,17 @@ pub fn tool_output_line() -> String {
     format!("tool output: not in this handoff; call {} to read it.", crate::history_tools::HISTORY)
 }
 
-/// The facts of a branch, oldest entry first.
+/// The facts of a branch, oldest entry first. Only entries the projector
+/// would admit count, so imported history never leaks into a handoff.
 pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
+    let branch = branch
+        .iter()
+        .filter(|entry| crate::context::admits_visibility(entry))
+        .collect::<Vec<_>>();
     let users = branch
         .iter()
         .filter(|entry| entry.kind == "user.message")
-        .filter_map(|entry| crate::restoration::entry_text(entry).map(|text| (entry, text)))
+        .filter_map(|entry| crate::restoration::entry_text(entry).map(|text| (*entry, text)))
         .collect::<Vec<_>>();
     let goal = users.last().map(|(_, text)| one_line(text, GOAL_BYTES));
     let first_ask = (users.len() > 1)
@@ -119,7 +124,7 @@ pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
         .flatten()
         .map(|(entry, text)| (entry.sequence, one_line(text, GOAL_BYTES)));
 
-    let started = StartedIndex::new(branch.iter());
+    let started = StartedIndex::new(branch.iter().copied());
     let mut files = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |path: &str| {
@@ -155,13 +160,13 @@ pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
     let files = files.iter().map(|path| one_line(path, PATH_BYTES)).collect();
 
     let has_tool_calls = branch.iter().any(|entry| tool_facts::is_completed_tool(&entry.kind));
-    HandoffFacts { goal, first_ask, files, more_files, links: links(branch), has_tool_calls }
+    HandoffFacts { goal, first_ask, files, more_files, links: links(&branch), has_tool_calls }
 }
 
 /// The newest [`MAX_LINKS`] distinct pull request and issue links, reading
 /// messages, worker results and tool calls newest first, within
 /// [`LINK_SCAN_BYTES`].
-fn links(branch: &[SessionEntry]) -> Vec<String> {
+fn links(branch: &[&SessionEntry]) -> Vec<String> {
     let Some(pattern) = LINK.as_ref() else {
         return Vec::new();
     };
@@ -287,6 +292,22 @@ mod tests {
             token_estimate: None,
             created_at: "now".into(),
         }
+    }
+
+    #[test]
+    fn entries_the_projector_never_sends_make_no_facts() {
+        let mut branch = vec![
+            entry(1, "user.message", json!({"text": "imported ask https://github.com/acme/app/pull/1"})),
+            entry(2, "file_change.completed", json!({"itemId": "x", "data": {"changes": [{"path": "src/imported.rs"}]}})),
+            entry(3, "session.tool_selection_changed", json!({"text": "control https://github.com/acme/app/pull/2"})),
+        ];
+        branch[0].context_visibility = "visible".into();
+        branch[1].context_visibility = "visible".into();
+        branch[2].context_visibility = "hidden".into();
+        let facts = collect(&branch);
+        assert_eq!(facts.goal, None);
+        assert!(facts.files.is_empty() && facts.links.is_empty() && !facts.has_tool_calls, "{facts:?}");
+        assert!(facts.lines(false, None).is_empty());
     }
 
     #[test]
