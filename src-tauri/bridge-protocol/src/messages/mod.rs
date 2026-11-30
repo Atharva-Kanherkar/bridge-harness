@@ -256,6 +256,8 @@ typed_methods![
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
     // sessions
+    (GetSession, GetSessionParams, GetSessionResult),
+    (ListSessions, ListSessionsParams, ListSessionsResult),
     (GetSessionForest, GetSessionForestParams, SessionForestSnapshot),
     (GetSessionForestDigest, GetSessionForestDigestParams, SessionForestDigestResult),
     (GetContextBreakdown, GetContextBreakdownParams, ContextBreakdownResult),

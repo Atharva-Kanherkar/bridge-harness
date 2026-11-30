@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 114;
+const LATEST_SCHEMA_VERSION: i64 = 115;
 const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -942,6 +942,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // collection, cursors, the outbox and record revs. No token
             // column. See `cloud_sync`.
             114 => crate::cloud_sync::store::install(&transaction)?,
+            // Index visible sessions, kind/archived filtering, and parent links
+            // so `state/get_app_state` and `sessions/list_sessions` never scan
+            // tens of thousands of background runs.
+            115 => migration_115_sessions_visibility_indexes(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -955,6 +959,31 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         transaction.commit()?;
     }
     Ok(migration_backup)
+}
+
+/// The hidden kinds `idx_sessions_app_visible` is built over. A literal, not
+/// `HIDDEN_KINDS_SQL`: a shipped migration must not change, and SQLite only
+/// uses a partial index when the query's predicate matches the index's text.
+/// When the hidden list changes, a new migration has to rebuild the index over
+/// it; `the_app_visible_index_matches_the_hidden_kinds` fails until one does.
+const MIGRATION_115_HIDDEN_KINDS_SQL: &str = "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
+
+fn migration_115_sessions_visibility_indexes(
+    transaction: &Transaction<'_>,
+) -> Result<(), BridgeError> {
+    transaction.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_archived
+             ON sessions(id) WHERE archived_at IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_sessions_parent
+             ON sessions(parent_session_id) WHERE parent_session_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_sessions_kind_archived
+             ON sessions(kind, archived_at);
+         CREATE INDEX IF NOT EXISTS idx_sessions_app_visible
+             ON sessions(archived_at)
+             WHERE archived_at IS NULL
+               AND coalesce(kind, 'direct') NOT IN ({MIGRATION_115_HIDDEN_KINDS_SQL});"
+    ))?;
+    Ok(())
 }
 
 fn migration_95_second_opinion(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -3311,14 +3340,254 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
         .optional()?)
 }
 
+const SESSION_COLUMNS: &str = "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed";
+
+fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: r.get(0)?,
+        workspace_id: r.get(1)?,
+        harness: harness(&r.get::<_, String>(2)?),
+        label: r.get(3)?,
+        status: status(&r.get::<_, String>(4)?),
+        started_at: r.get(5)?,
+        ended_at: r.get(6)?,
+        context_percent: r.get(7)?,
+        usage_percent: r.get(8)?,
+        metric_source: r.get(9)?,
+        provider_session_id: r.get(10)?,
+        active_turn_id: r.get(11)?,
+        model: r.get(12)?,
+        requested_tier: capability_tier(r.get::<_, Option<String>>(13)?),
+        effort: r.get(14)?,
+        parent_session_id: r.get(15)?,
+        depth: r.get(16)?,
+        restoration_mode: restoration_mode(&r.get::<_, String>(17)?),
+        continuation_fidelity: continuation_fidelity(&r.get::<_, String>(18)?),
+        title: r.get(19)?,
+        kind: r.get(20)?,
+        cwd: r.get(21)?,
+        fork_parent_session_id: r.get(22)?,
+        fork_parent_entry_id: r.get(23)?,
+        account: r.get(24)?,
+        title_ladder: crate::title_jobs::read_ladder(r.get::<_, Option<String>>(25)?.as_deref()),
+        speed: r.get(26)?,
+    })
+}
+
+/// Wire-compatible response for `sessions/get_session`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLookup {
+    pub session: Option<Session>,
+}
+
+/// Wire-compatible page returned by `sessions/list_sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPage {
+    pub sessions: Vec<Session>,
+    pub total: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionPageCursor {
+    kind: Option<String>,
+    include_archived: bool,
+    before_rowid: i64,
+}
+
+fn encode_session_cursor(
+    kind: Option<&str>,
+    include_archived: bool,
+    before_rowid: i64,
+) -> Result<String, BridgeError> {
+    use base64::Engine;
+    let payload = serde_json::to_vec(&SessionPageCursor {
+        kind: kind.map(str::to_owned),
+        include_archived,
+        before_rowid,
+    })
+    .map_err(|error| BridgeError::Invalid(format!("Session page cursor: {error}")))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload))
+}
+
+fn decode_session_cursor(
+    raw: &str,
+    kind: Option<&str>,
+    include_archived: bool,
+) -> Result<i64, BridgeError> {
+    use base64::Engine;
+    let refused = || {
+        BridgeError::Invalid(
+            "That session page cursor is not valid. Reload the list from its first page.".into(),
+        )
+    };
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(raw.trim())
+        .map_err(|_| refused())?;
+    let cursor: SessionPageCursor = serde_json::from_slice(&bytes).map_err(|_| refused())?;
+    if cursor.before_rowid <= 0 {
+        return Err(refused());
+    }
+    if cursor.kind.as_deref() != kind {
+        return Err(BridgeError::Invalid(
+            "That session page cursor belongs to a different kind filter.".into(),
+        ));
+    }
+    if cursor.include_archived != include_archived {
+        return Err(BridgeError::Invalid(
+            "That session page cursor belongs to a different archive filter.".into(),
+        ));
+    }
+    Ok(cursor.before_rowid)
+}
+
+/// One session row by id, including background runs and archived chats that
+/// [`state`] leaves out.
+pub fn session(db: &Connection, session_id: &str) -> Result<Option<Session>, BridgeError> {
+    Ok(db
+        .query_row(
+            &format!(
+                "SELECT {SESSION_COLUMNS} FROM sessions s
+                 LEFT JOIN session_heads h ON h.session_id=s.id
+                 WHERE s.id=?1"
+            ),
+            params![session_id],
+            session_from_row,
+        )
+        .optional()?)
+}
+
+/// The count and page queries behind [`list_sessions`]. Each filter is
+/// written only when it applies: `(?1 IS NULL OR s.kind=?1)` reads as an OR to
+/// SQLite, which then scans every session instead of seeking
+/// `idx_sessions_kind_archived` and the cursor's rowid range. Placeholders bind
+/// in order: kind, then (page only) the cursor rowid and the row limit.
+fn session_page_sql(kind: bool, include_archived: bool, cursor: bool) -> (String, String) {
+    let mut filters = Vec::new();
+    if kind {
+        filters.push("s.kind=?");
+    }
+    let archived_cte = if include_archived {
+        ""
+    } else {
+        filters.push("s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)");
+        "WITH RECURSIVE archived(id) AS (
+             SELECT id FROM sessions WHERE archived_at IS NOT NULL
+             UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
+         ) "
+    };
+    let where_sql = |filters: &[&str]| {
+        if filters.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", filters.join(" AND "))
+        }
+    };
+    let count = format!("{archived_cte}SELECT COUNT(*) FROM sessions s{}", where_sql(&filters));
+    if cursor {
+        filters.push("s.rowid < ?");
+    }
+    let page = format!(
+        "{archived_cte}SELECT {SESSION_COLUMNS}, s.rowid
+         FROM sessions s
+         LEFT JOIN session_heads h ON h.session_id=s.id{}
+         ORDER BY s.rowid DESC
+         LIMIT ?",
+        where_sql(&filters)
+    );
+    (count, page)
+}
+
+/// Page through sessions newest-first, optionally narrowed to one `kind`.
+pub fn list_sessions(
+    db: &Connection,
+    kind: Option<&str>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+    include_archived: bool,
+) -> Result<SessionPage, BridgeError> {
+    let page_size = limit
+        .unwrap_or(bridge_protocol::messages::DEFAULT_LIST_SESSIONS_LIMIT)
+        .clamp(1, bridge_protocol::messages::MAX_LIST_SESSIONS_LIMIT) as usize;
+    let before_rowid = match cursor {
+        Some(raw) => Some(decode_session_cursor(raw, kind, include_archived)?),
+        None => None,
+    };
+
+    let (count_sql, page_sql) =
+        session_page_sql(kind.is_some(), include_archived, before_rowid.is_some());
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(kind) = kind {
+        values.push(kind.to_owned().into());
+    }
+    let total: i64 = db.query_row(
+        &count_sql,
+        rusqlite::params_from_iter(values.iter()),
+        |row| row.get(0),
+    )?;
+    if let Some(before_rowid) = before_rowid {
+        values.push(before_rowid.into());
+    }
+    values.push(((page_size + 1) as i64).into());
+    let mut stmt = db.prepare(&page_sql)?;
+    let mut rows: Vec<(Session, i64)> = stmt
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok((session_from_row(row)?, row.get::<_, i64>(27)?))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let has_more = rows.len() > page_size;
+    if has_more {
+        rows.truncate(page_size);
+    }
+    let next_cursor = if has_more {
+        rows.last()
+            .map(|(_, rowid)| encode_session_cursor(kind, include_archived, *rowid))
+            .transpose()?
+    } else {
+        None
+    };
+    let sessions = rows.into_iter().map(|(session, _)| session).collect();
+    Ok(SessionPage {
+        sessions,
+        total,
+        next_cursor,
+    })
+}
+
+/// The session query behind [`state`] (and, with `background_runs`,
+/// [`state_with_background_runs`]). The app-state predicate repeats
+/// `idx_sessions_app_visible`'s `WHERE` verbatim so SQLite can read that
+/// partial index instead of scanning every background run.
+fn state_sessions_sql(background_runs: bool) -> String {
+    let where_clause = if background_runs {
+        "WHERE NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)".to_owned()
+    } else {
+        format!(
+            "WHERE s.archived_at IS NULL AND coalesce(s.kind,'direct') NOT IN ({}) AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)",
+            crate::chat_search::index::HIDDEN_KINDS_SQL
+        )
+    };
+    format!(
+        "WITH RECURSIVE archived(id) AS (
+             SELECT id FROM sessions WHERE archived_at IS NOT NULL
+             UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
+         ) SELECT {SESSION_COLUMNS} FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id
+         {where_clause}
+         ORDER BY s.rowid"
+    )
+}
+
 /// The app's state: every project, workspace and session a person can open.
 ///
-/// Bridge's own background runs (connector polls, suggestions, briefings,
-/// extractions, evaluations, consolidations, chat searches) are left out.
-/// They are minted on timers, so on a lived-in install they were two thirds
-/// of the sessions (58,344 of 87,686) and most of a 59 MB document that the
-/// app filtered out again after paying to build, send and parse it. Workflow
-/// runs stay: the Workflows page opens them by id.
+/// Every kind in [`bridge_protocol::HIDDEN_SESSION_KINDS`] (connector polls,
+/// suggestions, briefings, extractions, evaluations, consolidations, chat
+/// searches, workflow runs and workflow drafts) is left out. Screens that
+/// inspect a background run fetch it on demand through `sessions/get_session`
+/// or `sessions/list_sessions`.
 pub fn state(db: &Connection) -> Result<BridgeState, BridgeError> {
     state_including(db, false)
 }
@@ -3360,20 +3629,7 @@ fn state_including(db: &Connection, background_runs: bool) -> Result<BridgeState
         &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces ORDER BY created_at"),
         workspace_from_row,
     )?;
-    let background = if background_runs {
-        String::new()
-    } else {
-        format!(
-            "AND coalesce(s.kind,'direct') NOT IN ({})",
-            crate::chat_search::index::HIDDEN_KINDS_SQL
-        )
-    };
-    let sessions = query(db, &format!("WITH RECURSIVE archived(id) AS (
-             SELECT id FROM sessions WHERE archived_at IS NOT NULL
-             UNION SELECT s.id FROM sessions s JOIN archived a ON s.parent_session_id=a.id
-         ) SELECT s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id
-         WHERE NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id) {background}
-         ORDER BY s.rowid"), |r| Ok(Session { id:r.get(0)?, workspace_id:r.get(1)?, harness:harness(&r.get::<_,String>(2)?), label:r.get(3)?, status:status(&r.get::<_,String>(4)?), started_at:r.get(5)?, ended_at:r.get(6)?, context_percent:r.get(7)?, usage_percent:r.get(8)?, metric_source:r.get(9)?, provider_session_id:r.get(10)?, active_turn_id:r.get(11)?, model:r.get(12)?, requested_tier:capability_tier(r.get::<_,Option<String>>(13)?), effort:r.get(14)?, parent_session_id:r.get(15)?, depth:r.get(16)?, restoration_mode:restoration_mode(&r.get::<_,String>(17)?), continuation_fidelity:continuation_fidelity(&r.get::<_,String>(18)?), title:r.get(19)?, kind:r.get(20)?, cwd:r.get(21)?, fork_parent_session_id:r.get(22)?, fork_parent_entry_id:r.get(23)?, account:r.get(24)?, title_ladder:crate::title_jobs::read_ladder(r.get::<_,Option<String>>(25)?.as_deref()), speed:r.get(26)? }))?;
+    let sessions = query(db, &state_sessions_sql(background_runs), session_from_row)?;
     let events = query(
         db,
         // Latency rows are measurements, not activity: the app's recent-events
@@ -7516,12 +7772,9 @@ mod tests {
     #[test]
     fn the_app_state_leaves_out_background_runs_and_get_state_keeps_them() {
         let db = open(Path::new(":memory:")).unwrap();
-        let hidden: Vec<String> = crate::chat_search::index::HIDDEN_KINDS_SQL
-            .split(',')
-            .map(|kind| kind.trim_matches('\'').to_owned())
-            .collect();
-        let shown = ["direct", "orchestrator", "harness_subagent", "imported", "workflow", "workflow_draft"];
-        for kind in hidden.iter().map(String::as_str).chain(shown) {
+        let hidden = bridge_protocol::HIDDEN_SESSION_KINDS;
+        let shown = ["direct", "orchestrator", "worker", "harness_subagent", "imported"];
+        for kind in hidden.into_iter().chain(shown) {
             db.execute(
                 "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES(?1,NULL,'claude','Run','ready','reported',?1)",
                 params![kind],
@@ -7538,11 +7791,128 @@ mod tests {
         let app: Vec<String> = state(&db).unwrap().sessions.into_iter().map(|session| session.id).collect();
         let mut expected: Vec<String> = shown.iter().map(|kind| kind.to_string()).collect();
         expected.push("untyped".into());
-        assert_eq!(app, expected, "the app state keeps every kind a person can open");
+        assert_eq!(app, expected, "the app state excludes every hidden kind and keeps every visible kind");
 
         let full = state_with_background_runs(&db).unwrap().sessions;
         assert_eq!(full.len(), hidden.len() + shown.len() + 1, "get_state is unchanged");
-        assert!(hidden.iter().all(|kind| full.iter().any(|session| &session.id == kind)));
+        assert!(hidden.iter().all(|kind| full.iter().any(|session| session.id == *kind)));
+    }
+
+    #[test]
+    fn migration_115_indexes_visible_sessions_so_state_avoids_scanning_hidden_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        assert!(current_schema_version(&db).unwrap() >= 115);
+        let plan = query_plan(&db, &state_sessions_sql(false), &[]);
+        assert!(
+            plan.iter().any(|step| step.contains("idx_sessions_app_visible")),
+            "expected idx_sessions_app_visible in plan: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.contains("idx_sessions_archived")),
+            "expected idx_sessions_archived in plan: {plan:?}"
+        );
+    }
+
+    /// The partial index is only read while its `WHERE` matches the query's,
+    /// so a new hidden kind needs a migration that rebuilds it.
+    #[test]
+    fn the_app_visible_index_matches_the_hidden_kinds() {
+        let db = open(Path::new(":memory:")).unwrap();
+        let index: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_sessions_app_visible'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            index.contains(&format!("NOT IN ({})", crate::chat_search::index::HIDDEN_KINDS_SQL)),
+            "the hidden session kinds changed: add a migration that recreates idx_sessions_app_visible over them, or the app state scans every background run. Index: {index}"
+        );
+    }
+
+    #[test]
+    fn list_sessions_seeks_its_kind_index_and_cursor() {
+        let db = open(Path::new(":memory:")).unwrap();
+        for include_archived in [false, true] {
+            let (count, page) = session_page_sql(true, include_archived, true);
+            let count_plan = query_plan(&db, &count, &["workflow".to_owned().into()]);
+            let page_plan = query_plan(&db, &page, &["workflow".to_owned().into(), 10_i64.into(), 51_i64.into()]);
+            for plan in [&count_plan, &page_plan] {
+                assert!(
+                    plan.iter().any(|step| step.starts_with("SEARCH s USING") && step.contains("idx_sessions_kind_archived")),
+                    "a kind filter must seek idx_sessions_kind_archived: {plan:?}"
+                );
+            }
+        }
+        let (_, unfiltered) = session_page_sql(false, true, true);
+        let plan = query_plan(&db, &unfiltered, &[10_i64.into(), 51_i64.into()]);
+        assert!(
+            plan.iter().any(|step| step.starts_with("SEARCH s USING INTEGER PRIMARY KEY (rowid<?)")),
+            "a cursor must seek the rowid range: {plan:?}"
+        );
+    }
+
+    fn query_plan(db: &Connection, sql: &str, values: &[rusqlite::types::Value]) -> Vec<String> {
+        db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn get_session_and_list_sessions_read_background_runs_with_strict_cursors() {
+        let db = open(Path::new(":memory:")).unwrap();
+        for (id, kind, archived) in [
+            ("chat-1", "direct", None),
+            ("wf-1", "workflow", None),
+            ("wf-2", "workflow", None),
+            ("wf-3", "workflow", None),
+            ("wf-archived", "workflow", Some("2026-11-01T00:00:00Z")),
+            ("conn-1", "connector", None),
+        ] {
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,archived_at)
+                 VALUES(?1,NULL,'claude','Run','ready','reported',?2,?3)",
+                params![id, kind, archived],
+            )
+            .unwrap();
+        }
+
+        // get_session returns hidden and archived runs by id, and None when absent.
+        assert_eq!(session(&db, "wf-2").unwrap().map(|s| s.kind), Some("workflow".into()));
+        assert_eq!(session(&db, "wf-archived").unwrap().map(|s| s.id), Some("wf-archived".into()));
+        assert!(session(&db, "missing").unwrap().is_none());
+
+        // list_sessions filters by kind, excludes archived by default, and pages newest-first.
+        let first = list_sessions(&db, Some("workflow"), None, Some(2), false).unwrap();
+        assert_eq!(first.total, 3);
+        assert_eq!(
+            first.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["wf-3", "wf-2"]
+        );
+        let cursor = first.next_cursor.as_deref().expect("page 1 has next cursor");
+
+        let second = list_sessions(&db, Some("workflow"), Some(cursor), Some(2), false).unwrap();
+        assert_eq!(second.total, 3);
+        assert_eq!(
+            second.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["wf-1"]
+        );
+        assert!(second.next_cursor.is_none());
+
+        // Cursors reject corruption or filter mismatches rather than falling back to page 1.
+        assert!(list_sessions(&db, Some("workflow"), Some("not-a-cursor"), Some(2), false).is_err());
+        assert!(list_sessions(&db, Some("connector"), Some(cursor), Some(2), false).is_err());
+        assert!(list_sessions(&db, Some("workflow"), Some(cursor), Some(2), true).is_err());
+
+        // include_archived includes archived runs.
+        let with_archived = list_sessions(&db, Some("workflow"), None, Some(10), true).unwrap();
+        assert_eq!(with_archived.total, 4);
+        assert!(with_archived.sessions.iter().any(|s| s.id == "wf-archived"));
     }
 
     #[test]

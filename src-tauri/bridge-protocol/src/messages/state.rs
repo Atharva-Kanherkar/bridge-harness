@@ -8,6 +8,73 @@ use serde::{Deserialize, Serialize};
 
 use super::common::{JsSafeI64, StoredHarnessId};
 
+/// Session kinds Bridge runs for itself rather than for a person to open from
+/// the chat list.
+///
+/// Single source of truth: `bridge-core` filters app-state reads and chat
+/// search against this list, and `tsgen` exports `HIDDEN_SESSION_KINDS` and
+/// `HiddenSessionKind` so clients never mirror it by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HiddenSessionKind {
+    Briefing,
+    Suggestion,
+    Extraction,
+    OutcomeEvaluation,
+    Consolidation,
+    Connector,
+    ChatSearch,
+    Workflow,
+    WorkflowDraft,
+}
+
+impl HiddenSessionKind {
+    /// Every hidden session kind, in canonical order.
+    pub const ALL: &'static [Self] = &[
+        Self::Briefing,
+        Self::Suggestion,
+        Self::Extraction,
+        Self::OutcomeEvaluation,
+        Self::Consolidation,
+        Self::Connector,
+        Self::ChatSearch,
+        Self::Workflow,
+        Self::WorkflowDraft,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Briefing => "briefing",
+            Self::Suggestion => "suggestion",
+            Self::Extraction => "extraction",
+            Self::OutcomeEvaluation => "outcome_evaluation",
+            Self::Consolidation => "consolidation",
+            Self::Connector => "connector",
+            Self::ChatSearch => "chat_search",
+            Self::Workflow => "workflow",
+            Self::WorkflowDraft => "workflow_draft",
+        }
+    }
+}
+
+/// Wire names of every session kind omitted from `state/get_app_state`.
+pub const HIDDEN_SESSION_KINDS: [&str; 9] = [
+    HiddenSessionKind::Briefing.as_str(),
+    HiddenSessionKind::Suggestion.as_str(),
+    HiddenSessionKind::Extraction.as_str(),
+    HiddenSessionKind::OutcomeEvaluation.as_str(),
+    HiddenSessionKind::Consolidation.as_str(),
+    HiddenSessionKind::Connector.as_str(),
+    HiddenSessionKind::ChatSearch.as_str(),
+    HiddenSessionKind::Workflow.as_str(),
+    HiddenSessionKind::WorkflowDraft.as_str(),
+];
+
+/// Whether `kind` belongs to Bridge's own background runs.
+pub fn is_hidden_session_kind(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| HIDDEN_SESSION_KINDS.contains(&kind))
+}
+
 /// Mirrors `bridge_core::model::SessionStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -633,5 +700,28 @@ mod tests {
         let parsed: HealthResult = serde_json::from_value(wire).unwrap();
         assert!(parsed.warnings.is_empty());
         assert_eq!(parsed.deployment, DeploymentInfo::default());
+    }
+
+    #[test]
+    fn hidden_session_kinds_round_trip_and_match_the_const_list() {
+        assert_eq!(HiddenSessionKind::ALL.len(), HIDDEN_SESSION_KINDS.len());
+        for (variant, expected) in HiddenSessionKind::ALL.iter().zip(HIDDEN_SESSION_KINDS) {
+            assert_eq!(variant.as_str(), expected);
+            let encoded = serde_json::to_value(variant).unwrap();
+            assert_eq!(encoded, json!(expected));
+            assert_eq!(serde_json::from_value::<HiddenSessionKind>(encoded).unwrap(), *variant);
+            assert!(is_hidden_session_kind(Some(expected)));
+        }
+        for visible in [
+            None,
+            Some(""),
+            Some("direct"),
+            Some("orchestrator"),
+            Some("worker"),
+            Some("harness_subagent"),
+            Some("imported"),
+        ] {
+            assert!(!is_hidden_session_kind(visible), "{visible:?} must stay visible");
+        }
     }
 }

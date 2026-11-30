@@ -284,9 +284,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/set_sync_collection`, `sync/run_sync_now` and the `sync/changed`
 /// hint. No method carries a token or a record payload. A 1.65 client still
 /// pairs: it never calls `sync/*` and ignores the hint.
+///
+/// **1.67 adds on-demand background-run reads**: `sessions/get_session` and
+/// `sessions/list_sessions`, and exports `HIDDEN_SESSION_KINDS` so clients
+/// share one canonical list with the daemon. `state/get_app_state` now omits
+/// `workflow` and `workflow_draft` alongside the other background kinds (no
+/// client read them from app state); `state/get_state` stays unchanged.
+/// Additive: a 1.66 client still pairs with a 1.67 daemon; a 1.66 daemon
+/// refuses a 1.67 client, which needs the new session read methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 66,
+    minor: 67,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -709,6 +717,26 @@ mod tests {
     }
 
     #[test]
+    fn on_demand_session_reads_are_additive_over_1_66() {
+        let before = ProtocolVersion { major: 1, minor: 66 };
+        let on_demand = ProtocolVersion { major: 1, minor: 67 };
+        assert_eq!(PROTOCOL_VERSION, on_demand);
+        assert!(
+            on_demand.accepts(before),
+            "a 1.66 client never calls sessions/get_session or sessions/list_sessions"
+        );
+        assert!(
+            !before.accepts(on_demand),
+            "a 1.67 client needs sessions/get_session and sessions/list_sessions"
+        );
+        assert!(on_demand.accepts(on_demand));
+        assert!(
+            !on_demand.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.67 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
     fn a_1_57_client_pairs_with_a_reviewer_activity_daemon() {
         let before = ProtocolVersion { major: 1, minor: 57 };
         let activity = ProtocolVersion { major: 1, minor: 58 };
@@ -775,7 +803,6 @@ mod tests {
     fn a_1_65_client_pairs_with_a_daemon_that_syncs() {
         let before = ProtocolVersion { major: 1, minor: 65 };
         let sync = ProtocolVersion { major: 1, minor: 66 };
-        assert_eq!(PROTOCOL_VERSION, sync);
         assert!(sync.accepts(before), "a 1.65 client never calls sync/* and ignores the hint");
         assert!(!before.accepts(sync), "a 1.66 client needs the sync domain");
         assert!(MethodName::domains().contains(&"sync"));

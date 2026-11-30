@@ -98,6 +98,8 @@ methods![
     (WorkspaceChanges, "workspaces", "workspace_changes"),
     (SessionChanges, "workspaces", "session_changes"),
     // sessions
+    (GetSession, "sessions", "get_session"),
+    (ListSessions, "sessions", "list_sessions"),
     (GetSessionForest, "sessions", "get_session_forest"),
     (GetSessionForestDigest, "sessions", "get_session_forest_digest"),
     (GetContextBreakdown, "sessions", "get_context_breakdown"),

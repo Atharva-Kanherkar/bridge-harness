@@ -117,6 +117,30 @@ pub fn get_app_state(core: &Arc<BridgeCore>) -> Result<BridgeState, BridgeError>
     core.state_snapshot()
 }
 
+/// Fetch one session by id, including background runs omitted from
+/// [`get_app_state`].
+pub fn get_session(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+) -> Result<store::SessionLookup, BridgeError> {
+    let db = core.try_db()?;
+    Ok(store::SessionLookup {
+        session: store::session(&db, session_id)?,
+    })
+}
+
+/// Page through sessions newest-first, optionally narrowed to one `kind`.
+pub fn list_sessions(
+    core: &Arc<BridgeCore>,
+    kind: Option<&str>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+    include_archived: bool,
+) -> Result<store::SessionPage, BridgeError> {
+    let db = core.try_db()?;
+    store::list_sessions(&db, kind, cursor, limit, include_archived)
+}
+
 /// A daemon-issued discovery, keyed by the id the caller must reference it
 /// by. Neither `preview` nor `commit` accepts a client-supplied
 /// `DiscoveryResult`: a compromised renderer, or any local client holding the
