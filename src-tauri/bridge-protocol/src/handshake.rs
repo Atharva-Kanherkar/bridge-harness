@@ -278,9 +278,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// be read, instead of failing the whole list. Every field is optional and
 /// only in results: a 1.64 client ignores them, and a 1.65 client reads
 /// their absence as an older daemon.
+///
+/// **1.66 adds multi-step workflows**: per-step servers and files on workflow
+/// definitions and per-step runs on workflow run snapshots. Bidirectional
+/// boundary: an older client would drop a step's servers and files on save,
+/// and a 1.66 client's steps would be refused by an older daemon.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 65,
+    minor: 66,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -301,7 +306,7 @@ impl ProtocolVersion {
         const TRAIL_ISSUES_MINOR: u32 = 35;
         const WORKFLOW_EVENTS_MINOR: u32 = 54;
         const MORE_TRIGGERS_MINOR: u32 = 55;
-        const MULTI_STEP_MINOR: u32 = 65;
+        const MULTI_STEP_MINOR: u32 = 66;
         self.major == client.major
             && client.minor <= self.minor
             && !(self.major == 1
@@ -694,12 +699,13 @@ mod tests {
 
     #[test]
     fn multi_step_workflows_pair_only_with_a_matching_daemon_and_client() {
-        let before = ProtocolVersion { major: 1, minor: 64 };
-        let steps = ProtocolVersion { major: 1, minor: 65 };
+        let before = ProtocolVersion { major: 1, minor: 65 };
+        let steps = ProtocolVersion { major: 1, minor: 66 };
         assert_eq!(PROTOCOL_VERSION, steps);
-        assert!(!steps.accepts(before), "a 1.64 client would save every step's servers and files away");
+        assert!(!steps.accepts(before), "a 1.65 client would save every step's servers and files away");
+        assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 64 }));
         assert!(!steps.accepts(ProtocolVersion { major: 1, minor: 56 }));
-        assert!(!before.accepts(steps), "a 1.65 client's steps would be refused by a 1.64 daemon");
+        assert!(!before.accepts(steps), "a 1.66 client's steps would be refused by a 1.65 daemon");
         assert!(steps.accepts(steps));
     }
 
@@ -779,7 +785,6 @@ mod tests {
     fn a_1_64_client_pairs_with_a_daemon_that_names_app_connections() {
         let before = ProtocolVersion { major: 1, minor: 64 };
         let identity = ProtocolVersion { major: 1, minor: 65 };
-        assert_eq!(PROTOCOL_VERSION, identity);
         assert!(identity.accepts(before), "a 1.64 client ignores the optional connection fields");
     }
 
