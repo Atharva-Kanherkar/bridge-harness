@@ -96,15 +96,30 @@ fn db_dump(db: &Connection) -> String {
     out
 }
 
-/// Active, archived, forked and subagent chats from the v1 fixture import with
-/// titles, cwd, model, tool calls, fork branch linkage, and idempotent re-import.
-#[test]
-fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join(".codex");
-    copy_dir(&fixture_v1(), &home);
-    create_memories_sqlite(&home, true);
-    // Add files that must NEVER be read, plus an out-of-scope goals database.
+const FORBIDDEN_DISCOVERY_SECRETS: &[&str] = &[
+    "SENTINEL_AUTH_JSON_ACCESS",
+    "SENTINEL_AUTH_JSON_REFRESH",
+    "SENTINEL_OAUTH_LOCK_SECRET",
+    "SENTINEL_LOGS_SQLITE_SECRET",
+    "SENTINEL_GOALS_SQLITE",
+];
+
+const FORBIDDEN_ALL_SECRETS: &[&str] = &[
+    "SENTINEL_AUTH_JSON_ACCESS",
+    "SENTINEL_AUTH_JSON_REFRESH",
+    "SENTINEL_OAUTH_LOCK_SECRET",
+    "SENTINEL_LOGS_SQLITE_SECRET",
+    "SENTINEL_PROFILE_API_KEY_VALUE",
+    "SENTINEL_GITHUB_ENV_VALUE",
+    "SENTINEL_GITHUB_ORG_VALUE",
+    "SENTINEL_URL_PASS",
+    "SENTINEL_URL_QUERY_TOKEN",
+    "SENTINEL_HTTP_HEADER_VALUE",
+    "SENTINEL_CUSTOM_HEADER_VALUE",
+    "SENTINEL_ENV_HEADER_REF",
+];
+
+fn write_forbidden_files(home: &Path) {
     fs::write(
         home.join("auth.json"),
         r#"{"tokens":{"access_token":"SENTINEL_AUTH_JSON_ACCESS","refresh_token":"SENTINEL_AUTH_JSON_REFRESH"}}"#,
@@ -118,82 +133,40 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
     .unwrap();
     fs::write(home.join("logs_2.sqlite"), b"SENTINEL_LOGS_SQLITE_SECRET").unwrap();
     fs::write(home.join("goals_1.sqlite"), b"SENTINEL_GOALS_SQLITE").unwrap();
+}
 
-    let discovery = CodexImporter
-        .discover_with_homes(&request(&home), std::slice::from_ref(&home))
-        .unwrap();
-    assert!(
-        discovery
-            .diagnostics
-            .iter()
-            .any(|diag| diag.code == "codex_automations_not_imported"),
-        "expected goals/automations diagnostic: {:?}",
-        discovery.diagnostics
-    );
-    let discovery_json = serde_json::to_string(&discovery).unwrap();
-    for forbidden in [
-        "SENTINEL_AUTH_JSON_ACCESS",
-        "SENTINEL_AUTH_JSON_REFRESH",
-        "SENTINEL_OAUTH_LOCK_SECRET",
-        "SENTINEL_LOGS_SQLITE_SECRET",
-        "SENTINEL_GOALS_SQLITE",
-    ] {
-        assert!(!discovery_json.contains(forbidden), "leaked {forbidden} in discovery");
+fn assert_no_secrets_leaked(haystack: &str, secrets: &[&str], where_checked: &str) {
+    for forbidden in secrets {
+        assert!(!haystack.contains(forbidden), "leaked {forbidden} in {where_checked}");
     }
+}
 
-    let selection = DiscoverySelection {
-        artifact_ids: discovery
-            .artifacts
-            .iter()
-            .map(|artifact| artifact.artifact_id.clone())
-            .collect(),
-    };
-    let preview = CodexImporter.preview(&discovery, &selection).unwrap();
-    assert!(
-        preview.iter().all(|candidate| candidate.kind != CandidateKind::Unsupported),
-        "unexpected unsupported candidates: {preview:#?}"
-    );
-    let preview_json = serde_json::to_string(&preview).unwrap();
-    for forbidden in [
-        "SENTINEL_AUTH_JSON_ACCESS",
-        "SENTINEL_AUTH_JSON_REFRESH",
-        "SENTINEL_OAUTH_LOCK_SECRET",
-        "SENTINEL_LOGS_SQLITE_SECRET",
-        "SENTINEL_PROFILE_API_KEY_VALUE",
-        "SENTINEL_GITHUB_ENV_VALUE",
-        "SENTINEL_GITHUB_ORG_VALUE",
-        "SENTINEL_URL_PASS",
-        "SENTINEL_URL_QUERY_TOKEN",
-        "SENTINEL_HTTP_HEADER_VALUE",
-        "SENTINEL_CUSTOM_HEADER_VALUE",
-        "SENTINEL_ENV_HEADER_REF",
-    ] {
-        assert!(!preview_json.contains(forbidden), "leaked {forbidden} in preview");
-    }
+type SessionRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
 
-    let normalized: Vec<_> = preview
-        .into_iter()
-        .map(|candidate| CodexImporter.normalize(candidate).unwrap())
-        .collect();
-    let db = crate::store::open(Path::new(":memory:")).unwrap();
-    let plan = plan_for(&normalized, ConflictPolicy::ImportAlongside, Some("account:local"));
-    let commit = commit_import(&db, &normalized, &plan).unwrap();
-    assert_eq!(commit.imported as usize, normalized.len(), "{commit:?}");
+fn session_by_native(db: &Connection, key: &str) -> SessionRow {
+    db.query_row(
+        "SELECT s.id, s.title, s.cwd, s.model, s.parent_session_id, s.fork_parent_session_id, s.archived_at, COALESCE(s.depth,0)
+         FROM sessions s
+         JOIN import_native_sessions n ON n.session_id = s.id
+         WHERE n.native_key = ?1",
+        params![key],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+    )
+    .unwrap()
+}
 
-    // 1. Active + archived + fork + subagent chats
-    let session_by_native = |key: &str| -> (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, i64) {
-        db.query_row(
-            "SELECT s.id, s.title, s.cwd, s.model, s.parent_session_id, s.fork_parent_session_id, s.archived_at, COALESCE(s.depth,0)
-             FROM sessions s
-             JOIN import_native_sessions n ON n.session_id = s.id
-             WHERE n.native_key = ?1",
-            params![key],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
-        )
-        .unwrap()
-    };
+fn assert_v1_chats(db: &Connection) {
     let (main_id, main_title, main_cwd, main_model, main_parent, main_fork, main_archived, main_depth) =
-        session_by_native("codex:11111111-1111-4111-8111-111111111111");
+        session_by_native(db, "codex:11111111-1111-4111-8111-111111111111");
     assert_eq!(main_title.as_deref(), Some("Fix invoice rounding"));
     assert_eq!(main_cwd.as_deref(), Some("/work/invoice-app"));
     assert_eq!(main_model.as_deref(), Some("gpt-5.4"));
@@ -208,29 +181,27 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
         .unwrap();
     assert_eq!(tool_count, 6, "2 commands + file change + mcp + image view + web search");
 
-    // Fork appears as a top-level branch of its parent (`fork_parent_session_id`), NOT a subagent.
     let (_, fork_title, _, _, fork_parent_agent, fork_parent_branch, fork_archived, fork_depth) =
-        session_by_native("codex:22222222-2222-4222-8222-222222222222");
+        session_by_native(db, "codex:22222222-2222-4222-8222-222222222222");
     assert_eq!(fork_title.as_deref(), Some("Try banker rounding"));
     assert_eq!(fork_parent_agent, None, "a fork is not a delegated worker/subagent");
     assert_eq!(fork_parent_branch.as_deref(), Some(main_id.as_str()), "fork links to parent session");
     assert_eq!((fork_archived, fork_depth), (None, 0));
 
-    // Subagent links via parent_session_id with depth=1.
     let (_, sub_title, _, _, sub_parent_agent, sub_fork_parent, _, sub_depth) =
-        session_by_native("codex:33333333-3333-4333-8333-333333333333");
+        session_by_native(db, "codex:33333333-3333-4333-8333-333333333333");
     assert_eq!(sub_title.as_deref(), Some("Auditor"));
     assert_eq!(sub_parent_agent.as_deref(), Some(main_id.as_str()));
     assert_eq!((sub_fork_parent, sub_depth), (None, 1));
 
-    // Archived thread imports as archived.
     let (_, _, arch_cwd, arch_model, _, _, arch_at, _) =
-        session_by_native("codex:44444444-4444-4444-8444-444444444444");
+        session_by_native(db, "codex:44444444-4444-4444-8444-444444444444");
     assert_eq!(arch_cwd.as_deref(), Some("/work/billing-api"));
     assert_eq!(arch_model.as_deref(), Some("gpt-5.3"));
     assert!(arch_at.is_some(), "archived session must be archived");
+}
 
-    // 2. Memories import into memory_records with Codex provenance.
+fn assert_v1_memories(db: &Connection) {
     let memories_rows: Vec<(String, String)> = db
         .prepare("SELECT provenance, body FROM memory_records ORDER BY body")
         .unwrap()
@@ -242,8 +213,9 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
     assert!(memories_rows.iter().all(|(prov, _)| prov == "codex:memory"));
     assert!(memories_rows[0].1.contains("half-up rounding"));
     assert!(memories_rows[1].1.contains("invoice-app repository"));
+}
 
-    // 3. Setup and config candidates all land disabled in import_setup_candidates.
+fn assert_v1_setup(db: &Connection) {
     let setup_rows: Vec<(String, String, String, String)> = db
         .prepare("SELECT candidate_kind, title, activation_state, payload FROM import_setup_candidates ORDER BY candidate_kind, title")
         .unwrap()
@@ -270,8 +242,6 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
             ("skill", "deploy"),
         ]
     );
-
-    // Check MCP server env/header redaction: names kept, values absent.
     let mcp_payload = |name: &str| -> Value {
         let raw = &setup_rows
             .iter()
@@ -290,27 +260,67 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
         remote_cfg["headerKeys"],
         json!(["Authorization", "X-Custom-Header", "X-Env-Auth"])
     );
+}
 
-    // 4. Zero secret values anywhere in the entire SQLite DB.
-    let dump = db_dump(&db);
-    for forbidden in [
-        "SENTINEL_AUTH_JSON_ACCESS",
-        "SENTINEL_AUTH_JSON_REFRESH",
-        "SENTINEL_OAUTH_LOCK_SECRET",
-        "SENTINEL_LOGS_SQLITE_SECRET",
-        "SENTINEL_PROFILE_API_KEY_VALUE",
-        "SENTINEL_GITHUB_ENV_VALUE",
-        "SENTINEL_GITHUB_ORG_VALUE",
-        "SENTINEL_URL_PASS",
-        "SENTINEL_URL_QUERY_TOKEN",
-        "SENTINEL_HTTP_HEADER_VALUE",
-        "SENTINEL_CUSTOM_HEADER_VALUE",
-        "SENTINEL_ENV_HEADER_REF",
-    ] {
-        assert!(!dump.contains(forbidden), "leaked {forbidden} into Bridge DB");
-    }
+/// Active, archived, forked and subagent chats from the v1 fixture import with
+/// titles, cwd, model, tool calls, fork branch linkage, and idempotent re-import.
+#[test]
+fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join(".codex");
+    copy_dir(&fixture_v1(), &home);
+    create_memories_sqlite(&home, true);
+    write_forbidden_files(&home);
 
-    // 5. Idempotency: re-importing writes nothing.
+    let discovery = CodexImporter
+        .discover_with_homes(&request(&home), std::slice::from_ref(&home))
+        .unwrap();
+    assert!(
+        discovery
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == "codex_automations_not_imported"),
+        "expected goals/automations diagnostic: {:?}",
+        discovery.diagnostics
+    );
+    assert_no_secrets_leaked(
+        &serde_json::to_string(&discovery).unwrap(),
+        FORBIDDEN_DISCOVERY_SECRETS,
+        "discovery",
+    );
+
+    let selection = DiscoverySelection {
+        artifact_ids: discovery
+            .artifacts
+            .iter()
+            .map(|artifact| artifact.artifact_id.clone())
+            .collect(),
+    };
+    let preview = CodexImporter.preview(&discovery, &selection).unwrap();
+    assert!(
+        preview.iter().all(|candidate| candidate.kind != CandidateKind::Unsupported),
+        "unexpected unsupported candidates: {preview:#?}"
+    );
+    assert_no_secrets_leaked(
+        &serde_json::to_string(&preview).unwrap(),
+        FORBIDDEN_ALL_SECRETS,
+        "preview",
+    );
+
+    let normalized: Vec<_> = preview
+        .into_iter()
+        .map(|candidate| CodexImporter.normalize(candidate).unwrap())
+        .collect();
+    let db = crate::store::open(Path::new(":memory:")).unwrap();
+    let plan = plan_for(&normalized, ConflictPolicy::ImportAlongside, Some("account:local"));
+    let commit = commit_import(&db, &normalized, &plan).unwrap();
+    assert_eq!(commit.imported as usize, normalized.len(), "{commit:?}");
+
+    assert_v1_chats(&db);
+    assert_v1_memories(&db);
+    assert_v1_setup(&db);
+    assert_no_secrets_leaked(&db_dump(&db), FORBIDDEN_ALL_SECRETS, "Bridge DB");
+
     let again = commit_import(&db, &normalized, &plan).unwrap();
     assert_eq!((again.imported, again.skipped), (0, normalized.len() as u32));
 }
@@ -378,48 +388,50 @@ fn fork_in_a_later_batch_attaches_to_existing_parent() {
     assert_eq!(fork_parent_id.as_deref(), Some(parent_id.as_str()));
 }
 
+fn write_external_import_fixture(root: &Path) -> (PathBuf, PathBuf) {
+    let claude = root.join(".claude");
+    let claude_session = claude.join("projects/-work-app/claude-sess-1.jsonl");
+    fs::create_dir_all(claude_session.parent().unwrap()).unwrap();
+    let claude_lines = [
+        json!({"type":"user","uuid":"cu1","sessionId":"claude-sess-1","timestamp":"2026-11-01T10:00:00Z","cwd":"/work/app","message":{"role":"user","content":"Fix the auth bug"}}).to_string(),
+        json!({"type":"assistant","uuid":"ca1","sessionId":"claude-sess-1","timestamp":"2026-11-01T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Fixed auth."}]}}).to_string(),
+    ]
+    .join("\n");
+    fs::write(&claude_session, claude_lines).unwrap();
+
+    let codex = root.join(".codex");
+    let codex_rollout = codex.join("sessions/2026/11/01/rollout-2026-11-01T10-05-00-55555555-5555-4555-8555-555555555555.jsonl");
+    fs::create_dir_all(codex_rollout.parent().unwrap()).unwrap();
+    let codex_lines = [
+        json!({"timestamp":"2026-11-01T10:05:00Z","type":"session_meta","payload":{"id":"55555555-5555-4555-8555-555555555555","cwd":"/work/app","timestamp":"2026-11-01T10:05:00Z","source":"cli"}}).to_string(),
+        json!({"timestamp":"2026-11-01T10:05:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Fix the auth bug"}]}}}).to_string(),
+        json!({"timestamp":"2026-11-01T10:05:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"text","text":"Fixed auth."}]}}}).to_string(),
+    ]
+    .join("\n");
+    fs::write(&codex_rollout, codex_lines).unwrap();
+    fs::write(
+        codex.join("external_agent_session_imports.json"),
+        json!({
+            "records": [{
+                "imported_thread_id": "55555555-5555-4555-8555-555555555555",
+                "source_path": claude_session.canonicalize().unwrap().to_string_lossy(),
+                "content_sha256": "abc123",
+                "imported_at": 1762000000
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    (claude, codex)
+}
+
 /// External-import deduplication: a Codex thread listed in
 /// `external_agent_session_imports.json` whose Claude Code source is also
 /// imported becomes exactly one Bridge chat in either order.
 #[test]
 fn external_import_dedupe_produces_one_chat_in_either_import_order() {
-    let make_fixture = |root: &Path| -> (PathBuf, PathBuf) {
-        let claude = root.join(".claude");
-        let claude_session = claude.join("projects/-work-app/claude-sess-1.jsonl");
-        fs::create_dir_all(claude_session.parent().unwrap()).unwrap();
-        let claude_lines = [
-            json!({"type":"user","uuid":"cu1","sessionId":"claude-sess-1","timestamp":"2026-11-01T10:00:00Z","cwd":"/work/app","message":{"role":"user","content":"Fix the auth bug"}}).to_string(),
-            json!({"type":"assistant","uuid":"ca1","sessionId":"claude-sess-1","timestamp":"2026-11-01T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Fixed auth."}]}}).to_string(),
-        ].join("\n");
-        fs::write(&claude_session, claude_lines).unwrap();
-
-        let codex = root.join(".codex");
-        let codex_rollout = codex.join("sessions/2026/11/01/rollout-2026-11-01T10-05-00-55555555-5555-4555-8555-555555555555.jsonl");
-        fs::create_dir_all(codex_rollout.parent().unwrap()).unwrap();
-        let codex_lines = [
-            json!({"timestamp":"2026-11-01T10:05:00Z","type":"session_meta","payload":{"id":"55555555-5555-4555-8555-555555555555","cwd":"/work/app","timestamp":"2026-11-01T10:05:00Z","source":"cli"}}).to_string(),
-            json!({"timestamp":"2026-11-01T10:05:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Fix the auth bug"}]}}}).to_string(),
-            json!({"timestamp":"2026-11-01T10:05:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"text","text":"Fixed auth."}]}}}).to_string(),
-        ].join("\n");
-        fs::write(&codex_rollout, codex_lines).unwrap();
-        fs::write(
-            codex.join("external_agent_session_imports.json"),
-            json!({
-                "records": [{
-                    "imported_thread_id": "55555555-5555-4555-8555-555555555555",
-                    "source_path": claude_session.canonicalize().unwrap().to_string_lossy(),
-                    "content_sha256": "abc123",
-                    "imported_at": 1762000000
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        (claude, codex)
-    };
-
     let tmp = tempfile::tempdir().unwrap();
-    let (claude_dir, codex_dir) = make_fixture(tmp.path());
+    let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path());
 
     let claude_disc = ClaudeCodeImporter
         .discover_with_homes(
