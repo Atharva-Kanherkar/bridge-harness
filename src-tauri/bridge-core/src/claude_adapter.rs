@@ -44,6 +44,7 @@ pub const ULTRACODE_EFFORT: &str = "ultracode";
 pub const FAST_MODE_SPEED: &str = "fast";
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
+    crate::runtime::assert_not_holding_db_for_process("adapter");
     let node = binary::resolve("node").ok_or_else(|| BridgeError::Invalid("Node.js is required to discover Claude models".into()))?;
     let sidecar = sidecar_entry()?;
     let mut command = Command::new(node);

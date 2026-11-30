@@ -41,7 +41,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,12 @@ pub const MAX_CONNECTIONS: usize = 32;
 /// How long a fresh connection may take to complete its handshake before the
 /// slot is reclaimed.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a frame write (response or notification) may make no progress
+/// before the connection is closed and its slot is reclaimed. The clock
+/// restarts whenever the peer accepts bytes, so it bounds a peer that stopped
+/// reading, not the time a large frame takes on a slow link.
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a graceful shutdown waits for in-flight connections to finish
 /// before proceeding to adapter teardown anyway.
@@ -120,12 +126,44 @@ pub struct DaemonState {
     pub connections: AtomicUsize,
     pub auth_token: String,
     pub handshake_timeout: Duration,
+    /// How long a response or notification write may stall, in
+    /// milliseconds. Stored atomically so tests can tighten it without
+    /// changing [`DaemonConfig`].
+    write_timeout_ms: AtomicU64,
     /// This process's executable identity, computed once at startup — while
     /// the file at `current_exe()` is still the binary that is running — and
     /// reported in every handshake so a launcher can refuse mismatched code
     /// without interrupting this daemon's active work. `None` when the read
     /// failed; a launcher with a known binary identity also refuses that case.
     pub build_id: Option<String>,
+}
+
+impl DaemonState {
+    /// How long a response or notification write may go without progress.
+    pub fn write_timeout(&self) -> Duration {
+        Duration::from_millis(self.write_timeout_ms.load(Ordering::Relaxed).max(1))
+    }
+
+    /// Override the write stall timeout (clamped to at least 1 ms so
+    /// socket write timeouts are never zero).
+    pub fn set_write_timeout(&self, timeout: Duration) {
+        let millis = timeout.as_millis().clamp(1, u64::MAX as u128) as u64;
+        self.write_timeout_ms.store(millis, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(write_timeout: Duration) -> Arc<DaemonState> {
+        let millis = write_timeout.as_millis().clamp(1, u64::MAX as u128) as u64;
+        Arc::new(DaemonState {
+            ready: AtomicBool::new(true),
+            shutting_down: AtomicBool::new(false),
+            connections: AtomicUsize::new(0),
+            auth_token: "0".repeat(64),
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            write_timeout_ms: AtomicU64::new(millis),
+            build_id: None,
+        })
+    }
 }
 
 /// The running daemon, as far as `main` is concerned.
@@ -258,6 +296,7 @@ impl Daemon {
             connections: AtomicUsize::new(0),
             auth_token,
             handshake_timeout: config.handshake_timeout,
+            write_timeout_ms: AtomicU64::new(DEFAULT_WRITE_TIMEOUT.as_millis() as u64),
             build_id: bridge_core::binary::self_identity().ok(),
         });
 
@@ -291,6 +330,7 @@ impl Daemon {
         bridge_core::reviews::start_review_maintenance(core.clone());
         bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
         bridge_core::bridge_account::start_account_refresh(core.clone());
+        bridge_core::cloud_sync::start_cloud_sync(core.clone());
         bridge_core::notes::live::start_note_maintenance(core.clone());
         bridge_core::live_turn::start_queued_input_maintenance(core.clone());
         bridge_core::live_turn::start_worktree_maintenance(core.clone());

@@ -1588,7 +1588,7 @@ while (defined(my $raw = <$in>)) {
     } elsif ($method eq 'Extensions.loadUnpacked') {
         $result = { id => 'fixture-extension' };
     } elsif ($method eq 'Page.captureScreenshot') {
-        $result = { data => 'fixture-person-only-image' };
+        $result = { data => 'iVBORw0KGgo=' };
     } elsif ($method eq 'Accessibility.getFullAXTree') {
         $result = { nodes => [{ nodeId => '1', role => { value => 'textField' }, value => { value => $typed } }, { nodeId => '2', role => { value => 'StaticText' }, name => { value => "echo:$typed" } }] };
     } elsif ($method eq 'Input.insertText') {

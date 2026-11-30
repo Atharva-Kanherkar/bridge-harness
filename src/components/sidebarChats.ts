@@ -1,3 +1,4 @@
+import { HIDDEN_SESSION_KINDS, type HiddenSessionKind } from "../protocol/generated/protocol";
 import type { Session, SessionStatus, Workspace } from "../types";
 import { harnessLabel } from "../utils";
 
@@ -6,57 +7,28 @@ import { harnessLabel } from "../utils";
 // problem, not a scrolling problem — this module owns that logic so the
 // component stays presentation.
 
-/** The session kind a briefing run uses. Mirrors
- * `bridge_core::work_briefing_config::BRIEFING_SESSION_KIND`. */
-export const BRIEFING_SESSION_KIND = "briefing";
-/** Mirrors `bridge_core::memory_extraction::EXTRACTION_SESSION_KIND`. */
-export const EXTRACTION_SESSION_KIND = "extraction";
+// Canonical list generated from Rust (`bridge_protocol::HIDDEN_SESSION_KINDS`).
+export { HIDDEN_SESSION_KINDS, type HiddenSessionKind };
 
-/** The session kind the composer typeahead's hidden warm session uses. Mirrors
- * `bridge_core::suggestion_engine::SUGGESTION_SESSION_KIND`. */
-export const SUGGESTION_SESSION_KIND = "suggestion";
+export const BRIEFING_SESSION_KIND: HiddenSessionKind = "briefing";
+export const EXTRACTION_SESSION_KIND: HiddenSessionKind = "extraction";
+export const SUGGESTION_SESSION_KIND: HiddenSessionKind = "suggestion";
+export const EVALUATION_SESSION_KIND: HiddenSessionKind = "outcome_evaluation";
+export const CONSOLIDATION_SESSION_KIND: HiddenSessionKind = "consolidation";
+export const CONNECTOR_SESSION_KIND: HiddenSessionKind = "connector";
+export const CHAT_SEARCH_SESSION_KIND: HiddenSessionKind = "chat_search";
+export const WORKFLOW_SESSION_KIND: HiddenSessionKind = "workflow";
+export const WORKFLOW_DRAFT_SESSION_KIND: HiddenSessionKind = "workflow_draft";
 
-/** The session kind a bounded outcome evaluation runs in. Mirrors
- * `bridge_core::routing_evaluation::EVALUATION_SESSION_KIND`. */
-export const EVALUATION_SESSION_KIND = "outcome_evaluation";
-
-/** The session kind a memory consolidation run uses. Mirrors
- * `bridge_core::memory_consolidation::CONSOLIDATION_SESSION_KIND`. */
-export const CONSOLIDATION_SESSION_KIND = "consolidation";
-
-/** Mirrors `bridge_core::connector_runs_live::CONNECTOR_SESSION_KIND`. One is
- * minted per connector poll, so these outnumber real chats by thousands. */
-export const CONNECTOR_SESSION_KIND = "connector";
-
-/** Mirrors `bridge_core::chat_search::CHAT_SEARCH_SESSION_KIND`. */
-export const CHAT_SEARCH_SESSION_KIND = "chat_search";
+const HIDDEN_SESSION_KIND_SET: ReadonlySet<string> = new Set(HIDDEN_SESSION_KINDS);
 
 /** Is this a session Bridge runs for itself, that a human should never meet in a list?
  *
  * A predicate rather than an ordering rule: a run that merely sorted last would
  * still be one keystroke from being opened, resumed, or sent a turn. Its
  * transcript exists to be inspected after a run, not joined during one. */
-/** Mirrors `workflow_run::WORKFLOW_SESSION_KIND`. */
-export const WORKFLOW_SESSION_KIND = "workflow";
-
-/** Mirrors `workflow_draft::DRAFT_SESSION_KIND`: one tool-less turn per drafted workflow. */
-export const WORKFLOW_DRAFT_SESSION_KIND = "workflow_draft";
-
-const HIDDEN_SESSION_KINDS = [
-  BRIEFING_SESSION_KIND,
-  SUGGESTION_SESSION_KIND,
-  EXTRACTION_SESSION_KIND,
-  EVALUATION_SESSION_KIND,
-  CONSOLIDATION_SESSION_KIND,
-  CONNECTOR_SESSION_KIND,
-  CHAT_SEARCH_SESSION_KIND,
-  // A workflow run opens from the Workflows page, never from the chat list.
-  WORKFLOW_SESSION_KIND,
-  WORKFLOW_DRAFT_SESSION_KIND,
-];
-
 export function isHiddenSession(chat: Pick<Session, "kind">): boolean {
-  return !!chat.kind && HIDDEN_SESSION_KINDS.includes(chat.kind);
+  return !!chat.kind && HIDDEN_SESSION_KIND_SET.has(chat.kind);
 }
 
 /** Everything a human may see, from everything Bridge is running. */

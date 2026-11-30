@@ -26,11 +26,11 @@ pub const SUMMARY_CHARS: i64 = 1_000;
 const SUMMARY_KINDS: &str = "'compaction','checkpoint','branch.summary'";
 
 /// Session kinds nobody sees in a list, as a SQL list. Mirrors
-/// `work_briefing_config::is_hidden_session_kind`; a test holds them equal.
+/// [`bridge_protocol::HIDDEN_SESSION_KINDS`]; a test holds them equal.
 /// The digest triggers bake this list in when migration 63 runs, so a kind
 /// added later is still filtered at query time but may keep stale digests.
 pub const HIDDEN_KINDS_SQL: &str =
-    "'briefing','suggestion','extraction','outcome_evaluation','consolidation','chat_search','connector'";
+    "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
 
 /// Upsert the digest for the session whose id is the SQL expression `id`.
 fn rebuild_sql(id: &str) -> String {
@@ -224,8 +224,16 @@ mod tests {
 
     #[test]
     fn hidden_kind_list_matches_the_core_predicate() {
-        for kind in HIDDEN_KINDS_SQL.split(',') {
-            let kind = kind.trim_matches('\'');
+        let sql_kinds: Vec<&str> = HIDDEN_KINDS_SQL
+            .split(',')
+            .map(|kind| kind.trim_matches('\''))
+            .collect();
+        assert_eq!(
+            sql_kinds,
+            bridge_protocol::HIDDEN_SESSION_KINDS,
+            "HIDDEN_KINDS_SQL must match bridge_protocol::HIDDEN_SESSION_KINDS exactly"
+        );
+        for kind in &sql_kinds {
             assert!(
                 crate::work_briefing_config::is_hidden_session_kind(Some(kind)),
                 "{kind} is listed hidden here but not in core"
@@ -237,8 +245,10 @@ mod tests {
             crate::memory_extraction::EXTRACTION_SESSION_KIND,
             crate::routing_evaluation::EVALUATION_SESSION_KIND,
             crate::memory_consolidation::CONSOLIDATION_SESSION_KIND,
-            super::super::CHAT_SEARCH_SESSION_KIND,
             crate::connector_runs_live::CONNECTOR_SESSION_KIND,
+            super::super::CHAT_SEARCH_SESSION_KIND,
+            crate::workflow_run::WORKFLOW_SESSION_KIND,
+            crate::workflow_draft::DRAFT_SESSION_KIND,
         ] {
             assert!(HIDDEN_KINDS_SQL.contains(&format!("'{kind}'")), "{kind} missing from the SQL list");
         }

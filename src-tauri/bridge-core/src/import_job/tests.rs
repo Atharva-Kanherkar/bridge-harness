@@ -629,6 +629,40 @@ mod codex {
         ).unwrap();
         assert_eq!(parent.as_deref(), Some("bridge-chat"), "the subagent joins the chat Bridge ran");
     }
+
+    #[test]
+    fn codex_job_imports_setup_disabled_and_redacted_while_leaving_memories_out() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = codex_home(root.path());
+        let codex = &roots[0];
+        write(&codex.join("AGENTS.md"), "Always run tests.");
+        write(&codex.join("rules/default.rules"), "prefix_rule(pattern=[\"cargo\"], decision=\"allow\")");
+        write(&codex.join("prompts/review.md"), "Check the diff.");
+        write(&codex.join("skills/deploy/SKILL.md"), "# Deploy\nRun checks.");
+        write(&codex.join("memories/note.md"), "Codex memory stays with Codex in background job.");
+        write(
+            &codex.join("config.toml"),
+            "model = \"gpt-5.4\"\nmodel_reasoning_effort = \"high\"\n[mcp_servers.docs]\ncommand = \"npx\"\n[mcp_servers.docs.env]\nDOCS_KEY = \"SENTINEL_JOB_SECRET\"\n",
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+
+        let job = run_codex(&core, &roots);
+
+        assert_eq!(job.status, "done", "{job:?}");
+        assert_eq!(job.failed, 0, "{job:?}");
+        let db = core.db.lock().unwrap();
+        let setup_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM import_setup_candidates WHERE activation_state='disabled'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(setup_count, 7, "AGENTS.md + rule + prompt + skill + mcp + model + effort");
+        let memory_count: i64 = db.query_row("SELECT COUNT(*) FROM memory_records", [], |r| r.get(0)).unwrap();
+        assert_eq!(memory_count, 0, "memories stay out of the scope-less background job");
+        let leaked: i64 = db
+            .query_row("SELECT COUNT(*) FROM import_setup_candidates WHERE payload LIKE '%SENTINEL_JOB_SECRET%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leaked, 0, "env values must never land in the database");
+    }
 }
 
 mod opencode {

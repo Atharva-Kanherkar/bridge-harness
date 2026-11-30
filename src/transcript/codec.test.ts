@@ -81,7 +81,7 @@ const VOCABULARY: [kind: string, type: string][] = [
   ["session.model_changed", "model.change"],
   ["provider.unknown", "raw"],
   ["workspace.stale_base", "notice"],
-  ["model.rerouted", "notice"],
+  ["model.rerouted", "model.change"],
   ["mode.updated", "notice"],
   ["commands.updated", "notice"],
   ["config.updated", "notice"],

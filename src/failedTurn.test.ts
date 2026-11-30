@@ -25,6 +25,13 @@ describe("failedTurn", () => {
     expect(failedTurn(items)).toEqual({ errorKey: failure.key, prompt });
   });
 
+  it("ends on the failure, not on the provider's own reconnect rows", () => {
+    const prompt = user("go");
+    const failure = error("stream disconnected before completion");
+    expect(failedTurn([prompt, error("Reconnecting... 1/5", "retrying"), failure, error("Reconnecting... 2/5", "retrying")])).toEqual({ errorKey: failure.key, prompt });
+    expect(failedTurn([prompt, error("Reconnecting... 1/5", "retrying")])).toBeNull();
+  });
+
   it("offers nothing once a reply follows the error", () => {
     expect(failedTurn([user("go"), error(), reply("recovered")])).toBeNull();
   });

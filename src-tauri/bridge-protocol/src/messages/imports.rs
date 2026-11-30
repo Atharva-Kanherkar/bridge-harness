@@ -343,6 +343,10 @@ pub struct ImportJob {
     pub current_project: Option<String>,
     #[serde(default)]
     pub not_carried: Vec<ImportNotCarried>,
+    /// One-time notices emitted during this import (for example, warning that
+    /// archiving an adopted workspace in the other app deletes the directory).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(default)]
     pub errors: Vec<String>,
     pub started_at: String,

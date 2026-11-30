@@ -394,3 +394,120 @@ fn a_peer_flooding_pings_before_authenticating_is_reclaimed_at_the_deadline() {
     wait_for_released_slots(&running);
     running.stop();
 }
+
+#[test]
+fn a_non_reading_websocket_client_times_out_and_releases_its_slot() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = Running::start(fixture.path());
+    running.daemon.state.set_write_timeout(Duration::from_millis(400));
+
+    let mut socket = connect(running.addr, Some(ALLOWED_ORIGIN)).unwrap();
+    send(&mut socket, handshake_frame(&running.token));
+    assert!(recv(&mut socket).get("result").is_some());
+    assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
+
+    let chunk = "w".repeat(64 * 1024);
+    for index in 0..512 {
+        if running.daemon.state.connections.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        running.daemon.core.events.publish(bridge_core::events::CoreEvent::SessionOutput {
+            session_id: "slow-ws".into(),
+            terminal_id: format!("t-{index}"),
+            data: chunk.clone(),
+        });
+        if index % 64 == 63 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    wait_for_released_slots(&running);
+    drop(socket);
+    running.stop();
+}
+
+#[test]
+fn daemon_shutdown_unblocks_a_non_reading_websocket_client() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = Running::start(fixture.path());
+    running.daemon.state.set_write_timeout(Duration::from_secs(30));
+
+    let mut socket = connect(running.addr, Some(ALLOWED_ORIGIN)).unwrap();
+    send(&mut socket, handshake_frame(&running.token));
+    assert!(recv(&mut socket).get("result").is_some());
+    assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
+
+    let chunk = "z".repeat(64 * 1024);
+    for index in 0..256 {
+        running.daemon.core.events.publish(bridge_core::events::CoreEvent::SessionOutput {
+            session_id: "slow-ws-shutdown".into(),
+            terminal_id: format!("t-{index}"),
+            data: chunk.clone(),
+        });
+        if index % 64 == 63 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
+
+    let daemon = running.daemon.clone();
+    let started = std::time::Instant::now();
+    running.stop();
+
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "websocket shutdown stalled on non-reading client: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(daemon.state.connections.load(Ordering::SeqCst), 0);
+    drop(socket);
+}
+
+#[test]
+fn a_slow_websocket_client_that_keeps_reading_receives_a_large_frame() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = Running::start(fixture.path());
+    let timeout = Duration::from_millis(700);
+    running.daemon.state.set_write_timeout(timeout);
+
+    let mut socket = connect(running.addr, Some(ALLOWED_ORIGIN)).unwrap();
+    send(&mut socket, handshake_frame(&running.token));
+    assert!(recv(&mut socket).get("result").is_some());
+
+    // One notification far larger than the socket buffers. The client reads a
+    // burst, then pauses for longer than one write slice and well short of
+    // the timeout: the daemon keeps seeing a full buffer, but the client never
+    // stops reading for anything near the timeout. The pauses alone add up to
+    // more than two timeouts.
+    let burst = 2 * 1024 * 1024;
+    let size = 8 * burst;
+    running.daemon.core.events.publish(bridge_core::events::CoreEvent::SessionOutput {
+        session_id: "slow-but-reading".into(),
+        terminal_id: "t".into(),
+        data: "k".repeat(size),
+    });
+    socket.get_mut().0.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let started = std::time::Instant::now();
+    let mut chunk = vec![0u8; 256 * 1024];
+    let mut received = 0;
+    let mut next_pause = burst;
+    while received < size {
+        let count = std::io::Read::read(&mut socket.get_mut().0, &mut chunk)
+            .expect("the daemon keeps writing to a client that keeps reading");
+        assert!(count > 0, "the daemon closed the connection after {received} of {size} bytes");
+        received += count;
+        if received >= next_pause {
+            next_pause += burst;
+            std::thread::sleep(Duration::from_millis(180));
+        }
+    }
+    assert!(
+        started.elapsed() > timeout,
+        "the frame must outlast one timeout to prove anything: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
+    drop(socket);
+    running.stop();
+}
