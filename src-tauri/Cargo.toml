@@ -90,14 +90,15 @@ incremental = false
 debug = 0
 incremental = false
 
-# Optimize only the four hot-path dependencies in dev (and inherited test)
-# builds. Measured offline in `perf_bench::perf_bench_build_profile` (see
-# `docs/latency.md`): these four crates capture ~85–95% of the dependency
-# speedup (3.8x faster app-state build, 3.0x faster forest snapshot, 2.0x
-# faster entry append) for +19 s on a clean `bridged` build, whereas
-# `[profile.dev.package."*"] opt-level = 2` adds +142 s to clean builds for
-# ~1–2 ms further gain because `#[derive(Serialize)]` and normalization run in
-# workspace crates. For daily-driver speed, run a release build.
+# The four dependencies on Bridge's hot paths are optimized in dev builds, and
+# in test builds, which inherit these overrides: every database read and write,
+# every response encoded, every history snapshot hashed. Unoptimized, the app
+# state read was 3.8x slower and hashing an 8 GB snapshot took 8.5 minutes.
+# Optimizing every dependency (`[profile.dev.package."*"] opt-level = 2`) adds
+# 142 s to a clean `bridged` build for 1 to 7 ms on state reads and about
+# 1.6 us per normalized frame; `docs/latency.md` has the measurements and
+# `perf_bench::perf_bench_build_profile` reproduces them. Bridge's own crates
+# stay unoptimized for quick rebuilds, so run a release build day to day.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 

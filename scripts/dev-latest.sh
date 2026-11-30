@@ -12,17 +12,17 @@ set -eu
 case "${1:-}" in
   -h|--help)
     cat <<'EOF'
-Usage: sh scripts/dev-latest.sh
+Usage: bun run dev:app   (or: sh scripts/dev-latest.sh)
 
-Pulls latest main (if clean), installs deps when bun.lock changed, and runs
-`bun run tauri dev` for local development.
+On a clean main checkout: fast-forwards main, runs `bun install` when bun.lock
+changed, then runs `bun run tauri dev`. Exits without pulling on any other
+branch or when the working tree has uncommitted changes.
 
 Daily-driver guidance:
   Do not use dev builds day to day; debug workspace crates spend ~20x longer
   encoding state responses than release builds (see docs/latency.md).
   - macOS release bundle: bun run release:dmg:adhoc
   - Linux release bundle: bun run tauri build --config src-tauri/tauri.linux.conf.json --ci
-  - Release daemon only:  bun run prepare:daemon
 EOF
     exit 0
     ;;

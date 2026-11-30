@@ -1,7 +1,9 @@
 //! Load benchmarks for "many chats at once", run by hand against real data.
 //!
-//! Every test here is `#[ignore]` and skips unless its input is named, so the
-//! normal suite never pays for them:
+//! Every benchmark here is `#[ignore]` and skips unless its input is named, so
+//! the normal suite never pays for them. Only `perf_bench_build_profile_smoke`
+//! runs by default, against a tiny fixture, to keep the benchmark compiling and
+//! its rollback honest:
 //!
 //! ```text
 //! BRIDGE_PERF_DB=<copy of bridge.db> \
@@ -356,7 +358,10 @@ struct BuildProfileMetrics {
     append_p50_ms: f64,
     append_p95_ms: f64,
     normalize_frames: usize,
-    normalize_events: usize,
+    /// Events produced per provider (Claude, Codex, OpenCode). A provider at
+    /// zero means its sample frames no longer parse, and the timing would only
+    /// measure the reject path.
+    normalize_events: [usize; 3],
     normalize_total_ms: f64,
 }
 
@@ -573,26 +578,26 @@ fn bench_entry_appends(db: &Connection, session_id: &str, count: usize) -> Bench
     Ok((percentile(&samples, 0.5), percentile(&samples, 0.95)))
 }
 
-fn bench_frame_normalization(rounds: usize) -> (usize, usize, f64) {
+fn bench_frame_normalization(rounds: usize) -> (usize, [usize; 3], f64) {
     let (claude, codex, opencode) = sample_frames();
     let per_round = claude.len() + codex.len() + opencode.len();
-    let mut total_events = 0usize;
+    let mut events = [0usize; 3];
     let started = Instant::now();
     for _ in 0..rounds {
         let mut claude_state = crate::agent::ClaudeStreamState::default();
         for frame in &claude {
-            total_events += crate::agent::normalize_claude_message_with_state(frame, &mut claude_state).len();
+            events[0] += crate::agent::normalize_claude_message_with_state(frame, &mut claude_state).len();
         }
         let mut codex_state = crate::agent::CodexStreamState::default();
         for frame in &codex {
-            total_events += crate::agent::normalize_codex_message_with_state(frame, &mut codex_state).len();
+            events[1] += crate::agent::normalize_codex_message_with_state(frame, &mut codex_state).len();
         }
         let mut opencode_state = crate::agent::OpenCodeStreamState::default();
         for frame in &opencode {
-            total_events += crate::agent::normalize_opencode_message_with_state(frame, &mut opencode_state).len();
+            events[2] += crate::agent::normalize_opencode_message_with_state(frame, &mut opencode_state).len();
         }
     }
-    (rounds * per_round, total_events, ms(started.elapsed()))
+    (rounds * per_round, events, ms(started.elapsed()))
 }
 
 fn measure_build_profile(
@@ -746,20 +751,42 @@ fn seed_synthetic_db(
     Ok(())
 }
 
-/// Generates a deterministic large `bridge.db` copy for offline build-profile
-/// benchmarks when no copied live database is available.
+/// Seeds a new `bridge.db` at `path`. Refuses an existing file: a mistyped
+/// path could be a live `bridge.db`, and a leftover `-wal` would be replayed
+/// into the new database.
+fn write_synthetic_fixture(
+    path: &std::path::Path,
+    chats: i64,
+    background: i64,
+    chat_entries: i64,
+    deep_chat_entries: i64,
+) -> BenchResult {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut candidate = path.as_os_str().to_owned();
+        candidate.push(suffix);
+        let candidate = PathBuf::from(candidate);
+        if candidate.exists() {
+            return Err(format!(
+                "{} already exists; BRIDGE_PERF_OUT must name a new file",
+                candidate.display()
+            )
+            .into());
+        }
+    }
+    let db = store::open(path)?;
+    seed_synthetic_db(&db, chats, background, chat_entries, deep_chat_entries)
+}
+
+/// Generates a deterministic large synthetic `bridge.db` for offline
+/// build-profile benchmarks when no copied live database is available.
 #[test]
-#[ignore = "benchmark helper: set BRIDGE_PERF_OUT to a scratch bridge.db path"]
+#[ignore = "benchmark helper: set BRIDGE_PERF_OUT to a new scratch bridge.db path"]
 fn perf_bench_generate_fixture() -> BenchResult {
     let Some(path) = std::env::var_os("BRIDGE_PERF_OUT").map(PathBuf::from) else {
         return Ok(());
     };
-    if path.exists() {
-        std::fs::remove_file(&path)?;
-    }
-    let db = store::open(&path)?;
-    seed_synthetic_db(
-        &db,
+    write_synthetic_fixture(
+        &path,
         SYNTHETIC_CHATS,
         SYNTHETIC_BACKGROUND,
         SYNTHETIC_CHAT_ENTRIES,
@@ -799,7 +826,7 @@ fn perf_bench_build_profile() -> BenchResult {
         BUILD_PROFILE_APPENDS, metrics.append_p50_ms, metrics.append_p95_ms
     );
     println!(
-        "P4 frame normalization     frames={:<8} total={:>8.2} ms  per_frame={:>6.2} us  events={}",
+        "P4 frame normalization     frames={:<8} total={:>8.2} ms  per_frame={:>6.2} us  events={:?}",
         metrics.normalize_frames, metrics.normalize_total_ms, us_per_frame, metrics.normalize_events
     );
     Ok(())
@@ -809,17 +836,31 @@ fn perf_bench_build_profile() -> BenchResult {
 fn perf_bench_build_profile_smoke() -> BenchResult {
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("bridge.db");
+    write_synthetic_fixture(&db_path, 2, 3, 4, 8)?;
     let db = store::open(&db_path)?;
-    seed_synthetic_db(&db, 2, 3, 4, 8)?;
-    let before_entries: i64 =
-        db.query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))?;
+    let fingerprint = |db: &Connection| -> rusqlite::Result<(i64, String)> {
+        let entries = db.query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))?;
+        let heads = db.query_row(
+            "SELECT group_concat(session_id || '=' || active_entry_id, ',') FROM
+               (SELECT session_id, active_entry_id FROM session_heads ORDER BY session_id)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((entries, heads))
+    };
+    let before = fingerprint(&db)?;
     let metrics = measure_build_profile(&db, 3, 2)?;
-    let after_entries: i64 =
-        db.query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))?;
+    assert_eq!(fingerprint(&db)?, before, "append benchmark must roll back");
     assert_eq!(metrics.app_state_sessions, 2);
     assert_eq!(metrics.full_state_sessions, 5);
     assert_eq!(metrics.snapshot_entries, 8);
-    assert!(metrics.normalize_events > 0);
-    assert_eq!(before_entries, after_entries, "append benchmark must roll back");
+    for (provider, events) in ["claude", "codex", "opencode"].iter().zip(metrics.normalize_events) {
+        assert!(events > 0, "{provider} sample frames produced no events");
+    }
+
+    let error = write_synthetic_fixture(&db_path, 1, 0, 1, 1)
+        .expect_err("an existing database must not be overwritten");
+    assert!(error.to_string().contains("already exists"), "{error}");
+    assert_eq!(fingerprint(&db)?, before, "a refused fixture leaves the file alone");
     Ok(())
 }

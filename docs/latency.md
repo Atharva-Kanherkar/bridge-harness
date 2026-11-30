@@ -78,9 +78,9 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 
 ## Build profiles and daily driver
 
-Development builds (`bun run tauri dev` and `bun run dev:app`) leave Bridge's workspace crates unoptimized so incremental rebuilds stay fast (~44 s vs ~182 s in release). Four hot-path dependencies (`libsqlite3-sys`, `rusqlite`, `serde_json`, `sha2`) are compiled at `opt-level = 3` in [`src-tauri/Cargo.toml`](../src-tauri/Cargo.toml).
+Development builds (`bun run tauri dev` and `bun run dev:app`) leave Bridge's workspace crates unoptimized so incremental rebuilds stay short (about 44 s, against 182 s for release). Four hot-path dependencies (`libsqlite3-sys`, `rusqlite`, `serde_json`, `sha2`) are compiled at `opt-level = 3` in [`src-tauri/Cargo.toml`](../src-tauri/Cargo.toml), and `[profile.test]` inherits them.
 
-Measured offline on THINKBOOK (Linux x86-64, 2026-11-29) against a 134 MB database copy (1,500 visible chats, 50,000 background runs, 300,900 session entries; deepest chat 1,000 entries) through `store::open` without booting `BridgeCore` or `bridged`:
+Measured offline on a Linux x86-64 machine (2026-11-29) against a 134 MB synthetic database from `perf_bench_generate_fixture` (1,500 visible chats, 50,000 background runs, 300,900 session entries; deepest chat 1,000 entries), opened through `store::open` without booting `BridgeCore` or `bridged`. Each runtime figure is the best of 3 to 5 repetitions in a single benchmark run, so treat differences under about 10% as noise. Entry appends are rolled back and exclude commit and fsync.
 
 | Build | Clean `bridged` | Incr `bridged` | `store::state` app build / encode | `store::state` full build / encode | Forest snapshot (1k) build / encode | Entry append p50 / p95 | Frame normalize (6k frames) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -90,15 +90,16 @@ Measured offline on THINKBOOK (Linux x86-64, 2026-11-29) against a 134 MB databa
 | Dev (`package."*".opt-level = 3`) | 290.31 s | 43.99 s | 17.20 / 19.61 ms | 164.88 / 689.07 ms | 11.21 / 8.22 ms | 0.198 / 0.218 ms | 33.64 ms (5.61 us/f) |
 | Release (`--release`) | 331.80 s | 182.39 s | 15.16 / 0.76 ms | 94.86 / 33.37 ms | 9.25 / 0.32 ms | 0.165 / 0.176 ms | 9.80 ms (1.63 us/f) |
 
-**Why the targeted 4-crate override wins for dev:** optimizing all dependencies at `opt-level = 2` more than doubles clean `bridged` build time (+142 s on every fresh worktree or cold cache) for only 1–2 ms faster state/snapshot builds, while JSON encoding (`19.67 ms` vs `0.76 ms` in release) and frame normalization (`43.92 ms` vs `9.80 ms` in release) remain bound by `#[derive(Serialize)]` and normalization code inside workspace crates. `[profile.test]` inherits the same four overrides and stays untouched.
+**Why the four-crate override stays:** optimizing every dependency at `opt-level = 2` adds 142 s to every clean `bridged` build (each fresh worktree or cold cache). In return, state and snapshot builds gain 1 to 7 ms and an entry append about 0.03 ms. Frame normalization gains the most, 43.9 to 34.1 ms per 6,000 frames (about 1.6 us a frame), and release is still 3.5 times faster than that, so most of its cost sits in workspace crates. JSON encoding does not move at all (19.67 against 19.64 ms) because `#[derive(Serialize)]` code is compiled into workspace crates; only release fixes it (0.76 ms). `opt-level = 3` for every dependency measures no faster than `opt-level = 2`. `sha2` stays in the list for history snapshot hashing, which this benchmark does not exercise.
 
-**Daily-driver recommendation:** do not use `bun run dev:app` or `bun run tauri dev` as your daily driver. Even with optimized dependencies, a debug `bridged` spends ~20–26x longer encoding JSON responses and ~4.5x longer normalizing frames than a release build. Run a packaged release app (or a release-built `bridged`):
+**Daily driver:** do not use `bun run dev:app` or `bun run tauri dev` day to day. Even with the optimized dependencies, a debug `bridged` takes 20 to 26 times longer to encode JSON responses and about 4.5 times longer to normalize provider frames than a release build. Run a release bundle instead:
 
-- **macOS:** install a release DMG or build a local ad-hoc release bundle with `bun run release:dmg:adhoc`.
+- **macOS:** install a release DMG, or build a local ad-hoc bundle with `bun run release:dmg:adhoc`.
 - **Linux:** build a release package with `bun run tauri build --config src-tauri/tauri.linux.conf.json --ci` (see [`docs/linux-release.md`](./linux-release.md)).
-- **Release daemon binary only:** `bun run prepare:daemon` builds and stages `target/release/bridged` and `bridge`.
 
-Re-run the offline build-profile benchmark on any copied `bridge.db` (never pass a live database; take a copy with `sqlite3 -readonly live.db ".backup /tmp/bridge-copy.db"` first):
+`bun run prepare:daemon` is not a substitute: it only stages a release `bridged` in `src-tauri/binaries/` for bundling, and the next `bun run tauri dev` stages a debug one over it.
+
+Re-run the runtime benchmark on a copied `bridge.db` (never the live file; take a copy with `sqlite3 -readonly live.db ".backup /tmp/bridge-copy.db"` first):
 
 ```bash
 BRIDGE_PERF_DB=/tmp/bridge-copy.db \
@@ -106,4 +107,16 @@ BRIDGE_PERF_DB=/tmp/bridge-copy.db \
   perf_bench::perf_bench_build_profile -- --exact --ignored --nocapture --test-threads=1
 ```
 
-Add `--release` to time the release profile on the same copy. On a machine without a live database copy, generate a matching synthetic fixture first with `BRIDGE_PERF_OUT=/tmp/bridge-perf-fixture.db cargo test --manifest-path src-tauri/Cargo.toml --locked -p bridge-core --lib perf_bench::perf_bench_generate_fixture -- --exact --ignored --nocapture --test-threads=1`.
+That times the chosen dev profile. For the other rows, add one of these before `--`:
+
+- Release: `--release`.
+- Every dependency optimized: `--config 'profile.dev.package."*".opt-level=2'` (or `=3`). The four named crates keep their own `opt-level = 3`, because a named override wins over `"*"`.
+- No overrides: `--config profile.dev.package.libsqlite3-sys.opt-level=0` and the same for `rusqlite`, `serde_json` and `sha2`.
+
+Without a database copy, generate the synthetic fixture first. It refuses to overwrite an existing file:
+
+```bash
+BRIDGE_PERF_OUT=/tmp/bridge-perf-fixture.db \
+  cargo test --manifest-path src-tauri/Cargo.toml --locked -p bridge-core --lib \
+  perf_bench::perf_bench_generate_fixture -- --exact --ignored --nocapture --test-threads=1
+```
