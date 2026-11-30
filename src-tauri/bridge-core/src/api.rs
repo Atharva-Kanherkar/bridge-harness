@@ -6510,9 +6510,9 @@ pub fn adopt_worker_worktree(
             return Err(error);
         }
     };
-    let binding = {
+    let (settled, ticket) = {
         let db = core.db.lock().unwrap();
-        let binding = worker_adoption::settle_plan(
+        let (binding, ticket) = worker_adoption::settle_plan_db(
             &db,
             &plan,
             worker_adoption::STATE_ADOPTED,
@@ -6523,7 +6523,15 @@ pub fn adopt_worker_worktree(
             worker_adoption::supersede_stale_proof(&db, &plan, &outcome)?;
         }
         completion::reconcile_parent_readiness(&db, &binding.parent_session_id)?;
-        binding
+        (binding, ticket)
+    };
+    let release = worker_adoption::execute_worktree_release(&ticket);
+    let binding = {
+        let db = core
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker_adoption::record_worktree_release(&db, &settled, &release)?
     };
     core.events.publish(CoreEvent::StateChanged);
     Ok(binding)
@@ -6560,12 +6568,20 @@ pub fn discard_worker_worktree(
         let db = core.db.lock().unwrap();
         worker_adoption::plan_discard(&db, session_id)?
     };
-    let binding = {
+    let (settled, ticket) = {
         let db = core.db.lock().unwrap();
-        let binding =
-            worker_adoption::settle_plan(&db, &plan, worker_adoption::STATE_DISCARDED, reason)?;
+        let (binding, ticket) =
+            worker_adoption::settle_plan_db(&db, &plan, worker_adoption::STATE_DISCARDED, reason)?;
         completion::reconcile_parent_readiness(&db, &binding.parent_session_id)?;
-        binding
+        (binding, ticket)
+    };
+    let release = worker_adoption::execute_worktree_release(&ticket);
+    let binding = {
+        let db = core
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker_adoption::record_worktree_release(&db, &settled, &release)?
     };
     core.events.publish(CoreEvent::StateChanged);
     Ok(binding)
@@ -9088,6 +9104,199 @@ mod tests {
             crate::BridgeError::Invalid(_) => {}
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn slow_git_during_adopt_and_discard_worktree_cleanup_keeps_unrelated_api_responsive() {
+        let scratch = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let task = scratch.path().join("task");
+        let workers = scratch.path().join("workers");
+        std::fs::create_dir(&task).unwrap();
+        let run_git = |cwd: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run_git(&task, &["init", "-q", "-b", "main"]);
+        run_git(&task, &["config", "user.email", "bridge-test@example.invalid"]);
+        run_git(&task, &["config", "user.name", "Bridge Test"]);
+        run_git(&task, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(task.join("base.txt"), "base\n").unwrap();
+        run_git(&task, &["add", "."]);
+        run_git(&task, &["commit", "-q", "-m", "base"]);
+
+        {
+            let db = core.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')",
+                rusqlite::params![task.to_string_lossy()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at)
+                 VALUES('w','p','Oslo','Task','main',?1,'ready','now')",
+                rusqlite::params![task.to_string_lossy()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth)
+                 VALUES('parent','w','codex','Parent','ready','reported',0)",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth)
+                 VALUES('other','w','codex','Unrelated','ready','reported',0)",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth)
+                 VALUES('child-adopt','w','claude','Adopt','stopped','reported','parent',1)",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth)
+                 VALUES('child-discard','w','claude','Discard','stopped','reported','parent',1)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let adopt_wt = crate::git::create_child_worktree(
+            &task,
+            &workers,
+            "child-adopt",
+            "main-worker-child-adopt",
+            &["src/**".to_owned()],
+            &[],
+        )
+        .unwrap();
+        std::fs::create_dir_all(adopt_wt.path.join("src")).unwrap();
+        std::fs::write(adopt_wt.path.join("src/adopted.txt"), "adopted\n").unwrap();
+        run_git(&adopt_wt.path, &["add", "."]);
+        run_git(&adopt_wt.path, &["commit", "-q", "-m", "adopted change"]);
+
+        let discard_wt = crate::git::create_child_worktree(
+            &task,
+            &workers,
+            "child-discard",
+            "main-worker-child-discard",
+            &["docs/**".to_owned()],
+            &[],
+        )
+        .unwrap();
+        std::fs::create_dir_all(discard_wt.path.join("docs")).unwrap();
+        std::fs::write(discard_wt.path.join("docs/discarded.txt"), "discarded\n").unwrap();
+        run_git(&discard_wt.path, &["add", "."]);
+        run_git(&discard_wt.path, &["commit", "-q", "-m", "discarded change"]);
+
+        {
+            let db = core.db.lock().unwrap();
+            crate::worker_adoption::record_binding(
+                &db,
+                "child-adopt",
+                "parent",
+                "w",
+                &adopt_wt.path.to_string_lossy(),
+                &adopt_wt.branch,
+                &task.to_string_lossy(),
+                true,
+            )
+            .unwrap();
+            crate::worker_adoption::record_binding(
+                &db,
+                "child-discard",
+                "parent",
+                "w",
+                &discard_wt.path.to_string_lossy(),
+                &discard_wt.branch,
+                &task.to_string_lossy(),
+                true,
+            )
+            .unwrap();
+        }
+
+        // Gate `git worktree remove` during adopt_worker_worktree.
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) = crate::git::test_overrides::write_gated_git_wrapper(
+            wrapper_dir.path(),
+            "api-adopt",
+            "worktree",
+        );
+        let _override = crate::git::test_overrides::install(scratch.path(), Some(script), None);
+
+        let adopt_core = core.clone();
+        let handle =
+            std::thread::spawn(move || super::adopt_worker_worktree(&adopt_core, "child-adopt"));
+        crate::git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
+
+        let started = std::time::Instant::now();
+        let pending = super::pending_worker_adoptions(&core, "parent").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].session_id, "child-discard");
+        {
+            let db = core.db.lock().unwrap();
+            crate::store::event(&db, "session", "session.ping", "other", "during adopt").unwrap();
+            db.execute("UPDATE sessions SET status='working' WHERE id='other'", [])
+                .unwrap();
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "unrelated reads/writes/session control stalled during adopt worktree removal: {:?}",
+            started.elapsed()
+        );
+
+        release.release();
+        let adopted = handle.join().unwrap().unwrap();
+        assert_eq!(adopted.state, crate::worker_adoption::STATE_ADOPTED);
+        assert!(task.join("src/adopted.txt").exists());
+        assert!(!adopt_wt.path.exists());
+        drop(_override);
+
+        // Repeat for discard_worker_worktree.
+        let (script2, entered2, release2) = crate::git::test_overrides::write_gated_git_wrapper(
+            wrapper_dir.path(),
+            "api-discard",
+            "worktree",
+        );
+        let _override2 = crate::git::test_overrides::install(scratch.path(), Some(script2), None);
+
+        let discard_core = core.clone();
+        let handle2 = std::thread::spawn(move || {
+            super::discard_worker_worktree(&discard_core, "child-discard", "not needed")
+        });
+        crate::git::test_overrides::wait_for_marker(&entered2, std::time::Duration::from_secs(5));
+
+        let started = std::time::Instant::now();
+        assert!(super::pending_worker_adoptions(&core, "parent")
+            .unwrap()
+            .is_empty());
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("UPDATE sessions SET status='ready' WHERE id='other'", [])
+                .unwrap();
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "unrelated reads/writes/session control stalled during discard worktree removal: {:?}",
+            started.elapsed()
+        );
+
+        release2.release();
+        let discarded = handle2.join().unwrap().unwrap();
+        assert_eq!(discarded.state, crate::worker_adoption::STATE_DISCARDED);
+        assert!(!discard_wt.path.exists());
     }
 
     fn stub_import_plan(
