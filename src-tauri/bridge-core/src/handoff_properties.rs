@@ -138,7 +138,7 @@ fn apply(db: &Connection, session: &str, steps: &[Step]) {
                 event.text = data.get("text").and_then(Value::as_str).map(str::to_owned);
                 event.data = data.clone();
                 // An event the envelope refuses is one no adapter could write.
-                let _ = crate::store::session_event(db, session, &event, &json!({}));
+                drop(crate::store::session_event(db, session, &event, &json!({})));
             }
             _ => {}
         }

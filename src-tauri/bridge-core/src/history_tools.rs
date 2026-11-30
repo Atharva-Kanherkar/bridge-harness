@@ -494,7 +494,8 @@ fn history(db: &Connection, caller: &str, args: &Value) -> Result<Value, ToolErr
         .map_err(|error| internal(BridgeError::Invalid(error.to_string())))?;
     let started = crate::tool_facts::StartedIndex::new(branch.iter());
     let readable = |entry: &&crate::model::SessionEntry| {
-        entry.sequence < before && matches!(entry.context_visibility.as_str(), "eligible" | "visible")
+        entry.sequence < before
+            && (crate::context::admits_visibility(entry) || entry.context_visibility == "visible")
     };
     let mut page = Vec::new();
     let mut used = 0usize;
@@ -505,7 +506,7 @@ fn history(db: &Connection, caller: &str, args: &Value) -> Result<Value, ToolErr
                 "sequence": entry.sequence,
                 "at": entry.created_at,
                 "role": role(&entry.kind),
-                "text": scrub_clip(text, usize::MAX, HISTORY_TEXT_CHARS),
+                "text": scrub_clip(text, HISTORY_SCRUB_BYTES, HISTORY_TEXT_CHARS),
             })
         } else if let Some(fact) = crate::tool_facts::fact(entry, &started) {
             json!({

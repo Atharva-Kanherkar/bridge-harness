@@ -61,7 +61,7 @@ pub enum ToolFact {
     /// A shell command: its first line and how it ended.
     Ran { command: String, status: Option<String> },
     /// Files a tool wrote.
-    Edited { paths: Vec<String>, more: usize, failed: bool },
+    Edited { paths: Vec<String>, failed: bool },
     /// Any other tool, by name, with what it acted on.
     Called { name: String, target: Option<String>, failed: bool },
 }
@@ -73,9 +73,10 @@ impl ToolFact {
         match self {
             Self::Ran { command, status: Some(status) } => format!("ran `{}` ({status})", clip(command)),
             Self::Ran { command, status: None } => format!("ran `{}`", clip(command)),
-            Self::Edited { paths, more, failed: did_fail } => {
-                let more = if *more > 0 { format!(" (+{more})") } else { String::new() };
-                let paths = paths.iter().map(|path| clip(path)).collect::<Vec<_>>();
+            Self::Edited { paths, failed: did_fail } => {
+                let more = paths.len().saturating_sub(MAX_PATHS_PER_FACT);
+                let more = if more > 0 { format!(" (+{more})") } else { String::new() };
+                let paths = paths.iter().take(MAX_PATHS_PER_FACT).map(|path| clip(path)).collect::<Vec<_>>();
                 format!("edited {}{more}{}", paths.join(", "), failed(*did_fail))
             }
             Self::Called { name, target: Some(target), failed: did_fail } => {
@@ -186,9 +187,7 @@ pub fn fact(entry: &SessionEntry, started: &StartedIndex<'_>) -> Option<ToolFact
                     seen.push(path);
                 }
             }
-            let more = seen.len().saturating_sub(MAX_PATHS_PER_FACT);
-            seen.truncate(MAX_PATHS_PER_FACT);
-            Some(ToolFact::Edited { paths: seen, more, failed })
+            Some(ToolFact::Edited { paths: seen, failed })
         }
         _ => called(completed, started, input, failed),
     }

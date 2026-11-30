@@ -183,6 +183,7 @@ fn conversation_since(
     Ok(branch
         .into_iter()
         .filter(|entry| entry.sequence > sequence)
+        .filter(|entry| crate::context::admits_visibility(entry))
         .filter(|entry| {
             is_said(entry)
                 || crate::tool_facts::is_completed_tool(&entry.kind)
@@ -327,6 +328,23 @@ mod tests {
         let tools = delta.find("tools: ran `cargo test retry` (exit 0); edited src/retry.rs").unwrap_or_else(|| panic!("{delta}"));
         assert!(delta.find("fix the flaky test").unwrap() < tools && tools < delta.find("fixed and green").unwrap(), "{delta}");
         assert!(!delta.contains("OUTPUT") && !delta.contains("did not fit"), "{delta}");
+    }
+
+    #[test]
+    fn the_delta_skips_entries_the_projector_never_sends() {
+        let db = db();
+        say(&db, EntryKind::UserMessage, "already in the thread");
+        record_left(&db, "s", "claude", None, "k", "thread-1").unwrap();
+        say(&db, EntryKind::UserMessage, "imported visible line");
+        db.execute("UPDATE session_entries SET context_visibility='visible' WHERE payload LIKE '%imported visible line%'", []).unwrap();
+        crate::restoration::tests::tool_event(&db, "s", "command.completed", "hidden-cmd", None, None, json!({"command": "secret-cmd", "exitCode": 0}));
+        db.execute("UPDATE session_entries SET context_visibility='hidden' WHERE payload LIKE '%hidden-cmd%'", []).unwrap();
+        say(&db, EntryKind::UserMessage, "real follow-up");
+        mark_returned(&db, "s", "k").unwrap();
+        assert_eq!(entries_since(&db, "s", find(&db, "s", "k").unwrap().unwrap().left_at_sequence).unwrap(), 1);
+        let delta = owed_delta(&db, "s", "thread-1", 200_000).unwrap().unwrap();
+        assert!(delta.contains("real follow-up"), "{delta}");
+        assert!(!delta.contains("imported visible line") && !delta.contains("secret-cmd"), "{delta}");
     }
 
     #[test]

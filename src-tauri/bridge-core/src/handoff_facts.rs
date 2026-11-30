@@ -144,8 +144,16 @@ pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
                 }
             }
             "checkpoint" | "compaction" => {
-                strings(&entry.payload, "filesTouched").for_each(&mut add);
-                break;
+                let mut had_files = false;
+                for path in strings(&entry.payload, "filesTouched") {
+                    if !path.trim().is_empty() {
+                        had_files = true;
+                        add(path);
+                    }
+                }
+                if had_files {
+                    break;
+                }
             }
             kind if tool_facts::is_completed_tool(kind) => {
                 if let Some(fact) = tool_facts::fact(entry, &started) {
@@ -188,7 +196,7 @@ fn links(branch: &[&SessionEntry]) -> Vec<String> {
         };
         // Newest first within the entry too, so the cut keeps the newest links.
         let mut in_entry = Vec::new();
-        for text in texts {
+        'texts: for text in texts {
             for window in scan_windows(&text) {
                 let cost = window.len().min(budget);
                 budget -= cost;
@@ -196,7 +204,7 @@ fn links(branch: &[&SessionEntry]) -> Vec<String> {
                     in_entry.push(link.as_str().to_owned());
                 }
                 if budget == 0 {
-                    break;
+                    break 'texts;
                 }
             }
         }
@@ -392,5 +400,26 @@ mod tests {
         let ends = format!("https://github.com/acme/app/pull/1 {middle} https://github.com/acme/app/pull/2");
         let facts = collect(&[entry(1, "command.completed", json!({"itemId": "c", "text": ends, "data": {"command": "gh pr list"}}))]);
         assert_eq!(facts.links, vec!["https://github.com/acme/app/pull/2", "https://github.com/acme/app/pull/1"]);
+    }
+
+    #[test]
+    fn a_multi_file_edit_and_an_empty_checkpoint_keep_all_touched_files() {
+        let branch = vec![
+            entry(
+                1,
+                "file_change.completed",
+                json!({"itemId": "c1", "data": {"changes": [
+                    {"path": "src/a.rs"},
+                    {"path": "src/b.rs"},
+                    {"path": "src/c.rs"},
+                    {"path": "src/d.rs"},
+                    {"path": "src/e.rs"},
+                ]}}),
+            ),
+            entry(2, "checkpoint", json!({"schemaVersion": 1, "summary": "s", "filesTouched": []})),
+        ];
+        let facts = collect(&branch);
+        assert_eq!(facts.files, vec!["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"]);
+        assert_eq!(facts.file_count(), 5);
     }
 }
