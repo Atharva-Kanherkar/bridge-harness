@@ -6108,19 +6108,45 @@ pub fn launch_worker_outcome(
     // the recorded base revision is also what makes committed work visible in
     // the evidence derived after the result.
     if directive.write_mode != delegation::WriteMode::ReadOnly {
-        let binding = worker_adoption::record_binding(
-            &state.db.lock().unwrap(),
-            &reservation.session_id,
-            parent_session_id,
-            &reservation.workspace_id,
-            &reservation.path,
-            &reservation.branch,
-            &task_worktree_path,
-            // A resumed isolated worker keeps its existing child worktree, so
-            // isolation is a property of the write mode, not of whether this
-            // launch created the worktree.
-            requires_child_worktree || directive.write_mode == delegation::WriteMode::Isolated,
+        // A resumed isolated worker keeps its existing child worktree, so
+        // isolation is a property of the write mode, not of whether this
+        // launch created the worktree.
+        let isolated =
+            requires_child_worktree || directive.write_mode == delegation::WriteMode::Isolated;
+        let launch_snapshot = worker_adoption::capture_launch_snapshot(
+            Path::new(&reservation.path),
+            Path::new(&task_worktree_path),
+            isolated,
         );
+        let binding = {
+            let db = state
+                .db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = worker_adoption::record_binding_with_snapshot(
+                &db,
+                &reservation.session_id,
+                parent_session_id,
+                &reservation.workspace_id,
+                &reservation.path,
+                &reservation.branch,
+                &task_worktree_path,
+                isolated,
+                &launch_snapshot,
+            );
+            if result.is_ok() {
+                let _ = db.execute(
+                    "UPDATE worker_runtime SET worktree_path=?2,worktree_branch=?3,updated_at=?4 WHERE session_id=?1",
+                    params![
+                        reservation.session_id,
+                        reservation.path,
+                        reservation.branch,
+                        Utc::now().to_rfc3339()
+                    ],
+                );
+            }
+            result
+        };
         if let Err(error) = binding {
             fail_reserved_worker(
                 core,
@@ -6130,15 +6156,6 @@ pub fn launch_worker_outcome(
             );
             return WorkerLaunchOutcome::Failed;
         }
-        let _ = state.db.lock().unwrap().execute(
-            "UPDATE worker_runtime SET worktree_path=?2,worktree_branch=?3,updated_at=?4 WHERE session_id=?1",
-            params![
-                reservation.session_id,
-                reservation.path,
-                reservation.branch,
-                Utc::now().to_rfc3339()
-            ],
-        );
     }
     let model = reservation.actual_model.clone();
     let effort = directive.effort.as_str().to_owned();
@@ -11328,13 +11345,11 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
 
     // A worker that was warm when its output was adopted keeps its worktree, so
     // resuming it does not land in a deleted directory. Collect those once the
-    // worker can no longer be resumed. The collector runs Git in each candidate
-    // worktree while holding the database, and a stopped worker with real
-    // changes stays a candidate forever — so it runs on its own slow cadence,
-    // not on every one-second tick, or live streams stall behind `git status`.
+    // worker can no longer be resumed. All filesystem and Git checks run outside
+    // the database mutex, and the pass still runs on a slow cadence so stopped
+    // workers with real changes aren't re-scanned every second.
     if worktree_release_due() {
-        let db = state.db.lock().unwrap();
-        let _ = worker_adoption::release_terminal_worktrees(&db);
+        let _ = worker_adoption::release_terminal_worktrees_unlocked(&state.db);
     }
 
     // A reported failure is terminal. Unreported failures may be between the

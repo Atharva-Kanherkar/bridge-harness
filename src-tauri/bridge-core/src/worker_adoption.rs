@@ -26,6 +26,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// Worker writes directly into the task worktree; there is nothing to adopt.
 pub const STATE_IN_PLACE: &str = "in_place";
@@ -119,11 +120,48 @@ const SELECT: &str =
      diffstat,dirty,detail,created_at,updated_at
      FROM worker_worktree_adoptions";
 
-/// Record where a worker writes, at launch. Called for every non-read-only
-/// worker so a claim can always be checked against a known checkout, and so an
-/// isolated worker's base revision is known before it changes anything.
+/// Repository metadata gathered at worker launch with no database lock held.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LaunchRepositorySnapshot {
+    pub base_commit: Option<String>,
+    pub base_branch: Option<String>,
+    pub baseline_dirty_paths: Vec<String>,
+}
+
+/// Observe the worker and task checkouts at launch. **Git only** — safe to call
+/// with no database lock held.
+pub fn capture_launch_snapshot(
+    worktree_path: &Path,
+    task_worktree_path: &Path,
+    isolated: bool,
+) -> LaunchRepositorySnapshot {
+    let (base_commit, baseline_dirty_paths) = if isolated {
+        // Isolated workers run in their own checkout and never inherit baseline
+        // dirty paths, so only HEAD is needed — skip the untracked-file and
+        // diffstat scans.
+        (git::head_commit(worktree_path), Vec::new())
+    } else {
+        let launch_state = git::derive_repository_evidence(worktree_path, None).ok();
+        (
+            launch_state.as_ref().map(|evidence| evidence.head.clone()),
+            launch_state
+                .as_ref()
+                .map(|evidence| evidence.dirty_paths.clone())
+                .unwrap_or_default(),
+        )
+    };
+    let base_branch = git::current_branch(task_worktree_path);
+    LaunchRepositorySnapshot {
+        base_commit,
+        base_branch,
+        baseline_dirty_paths,
+    }
+}
+
+/// Record where a worker writes, at launch, using a repository snapshot already
+/// captured outside the database lock. **DB only**.
 #[allow(clippy::too_many_arguments)]
-pub fn record_binding(
+pub fn record_binding_with_snapshot(
     db: &Connection,
     session_id: &str,
     parent_session_id: &str,
@@ -132,25 +170,20 @@ pub fn record_binding(
     worktree_branch: &str,
     task_worktree_path: &str,
     isolated: bool,
+    snapshot: &LaunchRepositorySnapshot,
 ) -> Result<(), BridgeError> {
     if worktree_path.trim().is_empty() || task_worktree_path.trim().is_empty() {
         return Err(BridgeError::Invalid(
             "a worker repository binding requires both the worker and task worktree paths".into(),
         ));
     }
-    let launch_state = git::derive_repository_evidence(Path::new(worktree_path), None).ok();
-    let base_commit = launch_state.as_ref().map(|evidence| evidence.head.clone());
     // An in-place writer shares the checkout with the user and with siblings, so
     // whatever is already dirty at launch is not its doing.
-    let baseline_dirty = if isolated {
-        Vec::new()
+    let baseline_dirty: &[String] = if isolated {
+        &[]
     } else {
-        launch_state
-            .as_ref()
-            .map(|evidence| evidence.dirty_paths.clone())
-            .unwrap_or_default()
+        &snapshot.baseline_dirty_paths
     };
-    let base_branch = git::current_branch(Path::new(task_worktree_path));
     let now = Utc::now().to_rfc3339();
     db.execute(
         "INSERT INTO worker_worktree_adoptions(session_id,parent_session_id,workspace_id,worktree_path,worktree_branch,task_worktree_path,state,base_commit,base_branch,baseline_dirty_paths,changed_paths,dirty,created_at,updated_at)
@@ -175,14 +208,51 @@ pub fn record_binding(
             worktree_branch,
             task_worktree_path,
             if isolated { STATE_PENDING } else { STATE_IN_PLACE },
-            base_commit,
-            base_branch,
-            serde_json::to_string(&baseline_dirty)
+            snapshot.base_commit.as_deref(),
+            snapshot.base_branch.as_deref(),
+            serde_json::to_string(baseline_dirty)
                 .map_err(|error| BridgeError::Invalid(error.to_string()))?,
             now,
         ],
     )?;
     Ok(())
+}
+
+/// Record where a worker writes, at launch. Single-connection convenience used
+/// by tests; production calls [`capture_launch_snapshot`] outside the database
+/// lock and then [`record_binding_with_snapshot`] inside it.
+#[allow(clippy::too_many_arguments)]
+pub fn record_binding(
+    db: &Connection,
+    session_id: &str,
+    parent_session_id: &str,
+    workspace_id: &str,
+    worktree_path: &str,
+    worktree_branch: &str,
+    task_worktree_path: &str,
+    isolated: bool,
+) -> Result<(), BridgeError> {
+    if worktree_path.trim().is_empty() || task_worktree_path.trim().is_empty() {
+        return Err(BridgeError::Invalid(
+            "a worker repository binding requires both the worker and task worktree paths".into(),
+        ));
+    }
+    let snapshot = capture_launch_snapshot(
+        Path::new(worktree_path),
+        Path::new(task_worktree_path),
+        isolated,
+    );
+    record_binding_with_snapshot(
+        db,
+        session_id,
+        parent_session_id,
+        workspace_id,
+        worktree_path,
+        worktree_branch,
+        task_worktree_path,
+        isolated,
+        &snapshot,
+    )
 }
 
 pub fn binding(
@@ -681,21 +751,140 @@ pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
     })
 }
 
-/// Record a terminal adoption/discard state and release the worktree. Database
-/// phase; the worktree is removed only once the state is durably terminal, so a
-/// crash between the two leaves recoverable work rather than a lost merge.
+/// Everything needed to remove a settled worker's child worktree and scratch
+/// branch with no database lock held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeReleaseTicket {
+    pub binding: WorkerRepositoryBinding,
+    pub worker_active: bool,
+    pub live_borrowers: Vec<String>,
+}
+
+/// Outcome of deleting a settled worker's scratch branch (Git only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchReleaseOutcome {
+    Skipped,
+    Deleted { branch: String, tip: String },
+    Retained { branch: String, error: String },
+}
+
+/// Outcome of removing a settled worker's child worktree (FS + Git only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeReleaseOutcome {
+    /// Non-isolated binding or worktree already absent on disk.
+    NotApplicable,
+    /// Removed on disk, along with scratch branch cleanup result.
+    Removed { branch: BranchReleaseOutcome },
+    /// Left on disk with a reason to record in the event log.
+    Retained(String),
+}
+
+/// Record a terminal adoption/discard state and snapshot the facts needed to
+/// release the child worktree once the database lock is dropped. **DB only**;
+/// the worktree is removed only once the state is durably terminal, so a crash
+/// between the two leaves recoverable work rather than a lost merge.
+pub fn settle_plan_db(
+    db: &Connection,
+    plan: &AdoptionPlan,
+    state: &str,
+    detail: &str,
+) -> Result<(WorkerRepositoryBinding, WorktreeReleaseTicket), BridgeError> {
+    if !plan.already_settled {
+        settle(db, &plan.binding.session_id, state, detail)?;
+    }
+    let current = binding(db, &plan.binding.session_id)?
+        .ok_or_else(|| BridgeError::Invalid("settled worker binding disappeared".into()))?;
+    let borrowers = if current.is_isolated() {
+        live_borrowers(db, &current)?
+    } else {
+        Vec::new()
+    };
+    let ticket = WorktreeReleaseTicket {
+        binding: current.clone(),
+        worker_active: plan.worker_active,
+        live_borrowers: borrowers,
+    };
+    Ok((current, ticket))
+}
+
+/// Remove a settled worker's child worktree and scratch branch. **FS + Git
+/// only** — safe to call with no database lock held.
+///
+/// A dirty worktree is left in place (`safe_remove_worker_worktree` refuses
+/// it), and so is a worktree another live worker is running in (see
+/// [`live_borrowers`]).
+pub fn execute_worktree_release(ticket: &WorktreeReleaseTicket) -> WorktreeReleaseOutcome {
+    if !ticket.binding.is_isolated() {
+        return WorktreeReleaseOutcome::NotApplicable;
+    }
+    let worker = Path::new(&ticket.binding.worktree_path);
+    if !worker.exists() {
+        return WorktreeReleaseOutcome::NotApplicable;
+    }
+    if !ticket.live_borrowers.is_empty() {
+        return WorktreeReleaseOutcome::Retained(format!(
+            "cannot remove worker worktree while {} is still running in it",
+            ticket.live_borrowers.join(", ")
+        ));
+    }
+    match git::safe_remove_worker_worktree(
+        Path::new(&ticket.binding.task_worktree_path),
+        worker,
+        ticket.worker_active,
+    ) {
+        Ok(()) => WorktreeReleaseOutcome::Removed {
+            branch: delete_worker_branch(&ticket.binding),
+        },
+        Err(error) => WorktreeReleaseOutcome::Retained(error.to_string()),
+    }
+}
+
+/// Persist the outcome of [`execute_worktree_release`]. **DB only**.
+pub fn record_worktree_release(
+    db: &Connection,
+    binding_row: &WorkerRepositoryBinding,
+    outcome: &WorktreeReleaseOutcome,
+) -> Result<WorkerRepositoryBinding, BridgeError> {
+    match outcome {
+        WorktreeReleaseOutcome::NotApplicable => {}
+        WorktreeReleaseOutcome::Removed { branch } => {
+            db.execute(
+                "UPDATE worker_worktree_adoptions SET updated_at=?2 WHERE session_id=?1",
+                params![binding_row.session_id, Utc::now().to_rfc3339()],
+            )?;
+            let _ = crate::worktree_registry::mark_removed(
+                db,
+                Path::new(&binding_row.worktree_path),
+                "released on settlement",
+            );
+            record_branch_release(db, &binding_row.session_id, branch);
+        }
+        WorktreeReleaseOutcome::Retained(reason) => {
+            let _ = store::event(
+                db,
+                "worktree",
+                "worker.worktree_retained",
+                &binding_row.session_id,
+                reason,
+            );
+        }
+    }
+    binding(db, &binding_row.session_id)?
+        .ok_or_else(|| BridgeError::Invalid("settled worker binding disappeared".into()))
+}
+
+/// Single-connection convenience for settling a plan and releasing its
+/// worktree. Production calls [`settle_plan_db`], drops the lock for
+/// [`execute_worktree_release`], then calls [`record_worktree_release`].
 pub fn settle_plan(
     db: &Connection,
     plan: &AdoptionPlan,
     state: &str,
     detail: &str,
 ) -> Result<WorkerRepositoryBinding, BridgeError> {
-    if !plan.already_settled {
-        settle(db, &plan.binding.session_id, state, detail)?;
-    }
-    release_worktree(db, &plan.binding, plan.worker_active)?;
-    binding(db, &plan.binding.session_id)?
-        .ok_or_else(|| BridgeError::Invalid("settled worker binding disappeared".into()))
+    let (settled, ticket) = settle_plan_db(db, plan, state, detail)?;
+    let outcome = execute_worktree_release(&ticket);
+    record_worktree_release(db, &settled, &outcome)
 }
 
 /// 10: a warm worker is idle, not finished — it can be resumed into this exact
@@ -715,28 +904,216 @@ fn worker_is_reusable(db: &Connection, session_id: &str) -> Result<bool, BridgeE
         .unwrap_or(true))
 }
 
-/// Collect child worktrees whose binding is terminal and whose worker can no
-/// longer be resumed. Runs on the maintenance pass, because a worker that was
-/// warm at adoption time becomes collectable later.
-pub fn release_terminal_worktrees(db: &Connection) -> Result<usize, BridgeError> {
+fn lock_db(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
+    db.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn list_terminal_isolated_bindings(
+    db: &Connection,
+) -> Result<Vec<WorkerRepositoryBinding>, BridgeError> {
+    let mut statement = db.prepare(&format!("{SELECT} WHERE state IN (?1,?2,?3)"))?;
+    let rows = statement.query_map(
+        params![STATE_ADOPTED, STATE_DISCARDED, STATE_EMPTY],
+        map_binding,
+    )?;
+    Ok(rows
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(WorkerRepositoryBinding::is_isolated)
+        .collect())
+}
+
+fn list_pending_isolated_bindings(
+    db: &Connection,
+) -> Result<Vec<WorkerRepositoryBinding>, BridgeError> {
+    let mut statement = db.prepare(&format!("{SELECT} WHERE state=?1"))?;
+    let rows = statement.query_map(params![STATE_PENDING], map_binding)?;
+    Ok(rows
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|row| row.is_isolated() && row.base_commit.is_some())
+        .collect())
+}
+
+/// Probe whether a pending worktree is clean and has zero commits past `base`.
+/// **FS + Git only**. Both questions must answer "nothing here"; an
+/// unanswerable one counts as work.
+fn worktree_holds_no_changes(worktree: &Path, base: &str) -> bool {
+    worktree.exists()
+        && !git::worktree_is_dirty(worktree).unwrap_or(true)
+        && git::commits_ahead_of(worktree, base).unwrap_or(1) == 0
+}
+
+fn prepare_terminal_release(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<WorktreeReleaseTicket>, BridgeError> {
+    let Some(current) = binding(db, session_id)? else {
+        return Ok(None);
+    };
+    if !current.is_isolated() || !current.is_terminal() {
+        return Ok(None);
+    }
+    if worker_is_reusable(db, &current.session_id)? {
+        return Ok(None);
+    }
+    let borrowers = live_borrowers(db, &current)?;
+    Ok(Some(WorktreeReleaseTicket {
+        binding: current,
+        worker_active: false,
+        live_borrowers: borrowers,
+    }))
+}
+
+fn claim_spent_empty_candidate(
+    db: &Connection,
+    session_id: &str,
+    expected_base: &str,
+) -> Result<Option<WorkerRepositoryBinding>, BridgeError> {
+    let Some(current) = binding(db, session_id)? else {
+        return Ok(None);
+    };
+    if current.state != STATE_PENDING
+        || !current.is_isolated()
+        || current.base_commit.as_deref() != Some(expected_base)
+    {
+        return Ok(None);
+    }
+    if worker_is_reusable(db, &current.session_id)? || !live_borrowers(db, &current)?.is_empty() {
+        return Ok(None);
+    }
+    if claim_for_settling(db, &current.session_id, "empty cleanup").is_err() {
+        return Ok(None);
+    }
+    Ok(Some(current))
+}
+
+fn finish_spent_empty_candidate(
+    db: &Connection,
+    candidate: &WorkerRepositoryBinding,
+    outcome: &WorktreeReleaseOutcome,
+) -> Result<bool, BridgeError> {
+    match outcome {
+        WorktreeReleaseOutcome::Removed { .. } | WorktreeReleaseOutcome::NotApplicable => {
+            settle(
+                db,
+                &candidate.session_id,
+                STATE_EMPTY,
+                "the worker stopped without changing anything in its worktree",
+            )?;
+            record_worktree_release(db, candidate, outcome)?;
+            Ok(matches!(outcome, WorktreeReleaseOutcome::Removed { .. }))
+        }
+        WorktreeReleaseOutcome::Retained(reason) => {
+            if release_claim(db, &candidate.session_id, reason).is_err() {
+                // Recovery handles any row left in settling.
+            }
+            record_worktree_release(db, candidate, outcome)?;
+            Ok(false)
+        }
+    }
+}
+
+/// Collect child worktrees whose binding is terminal (or stopped with zero
+/// changes) and whose worker can no longer be resumed, running every filesystem
+/// check and Git command outside the shared database mutex.
+pub fn release_terminal_worktrees_unlocked(db: &Mutex<Connection>) -> Result<usize, BridgeError> {
     let terminal = {
-        let mut statement = db.prepare(&format!("{SELECT} WHERE state IN (?1,?2,?3)"))?;
-        let rows = statement.query_map(
-            params![STATE_ADOPTED, STATE_DISCARDED, STATE_EMPTY],
-            map_binding,
-        )?;
-        rows.collect::<Result<Vec<_>, _>>()?
+        let guard = lock_db(db);
+        list_terminal_isolated_bindings(&guard)?
     };
     let mut released = 0;
     for row in terminal {
-        if !row.is_isolated() || !Path::new(&row.worktree_path).exists() {
-            continue;
-        }
-        if worker_is_reusable(db, &row.session_id)? {
-            continue;
-        }
-        release_worktree(db, &row, false)?;
         if !Path::new(&row.worktree_path).exists() {
+            continue;
+        }
+        let ticket = {
+            let guard = lock_db(db);
+            prepare_terminal_release(&guard, &row.session_id)?
+        };
+        let Some(ticket) = ticket else {
+            continue;
+        };
+        let outcome = execute_worktree_release(&ticket);
+        {
+            let guard = lock_db(db);
+            record_worktree_release(&guard, &ticket.binding, &outcome)?;
+        }
+        if matches!(outcome, WorktreeReleaseOutcome::Removed { .. })
+            && !Path::new(&ticket.binding.worktree_path).exists()
+        {
+            released += 1;
+        }
+    }
+    released += settle_spent_empty_workers_unlocked(db)?;
+    Ok(released)
+}
+
+fn settle_spent_empty_workers_unlocked(db: &Mutex<Connection>) -> Result<usize, BridgeError> {
+    let pending = {
+        let guard = lock_db(db);
+        list_pending_isolated_bindings(&guard)?
+    };
+    let mut released = 0;
+    for row in pending {
+        let worktree = Path::new(&row.worktree_path);
+        if !worktree.exists() {
+            continue;
+        }
+        let Some(base) = row.base_commit.as_deref() else {
+            continue;
+        };
+        let eligible = {
+            let guard = lock_db(db);
+            !worker_is_reusable(&guard, &row.session_id)?
+                && live_borrowers(&guard, &row)?.is_empty()
+        };
+        if !eligible || !worktree_holds_no_changes(worktree, base) {
+            continue;
+        }
+        let claimed = {
+            let guard = lock_db(db);
+            claim_spent_empty_candidate(&guard, &row.session_id, base)?
+        };
+        let Some(claimed) = claimed else {
+            continue;
+        };
+        let outcome = execute_worktree_release(&WorktreeReleaseTicket {
+            binding: claimed.clone(),
+            worker_active: false,
+            live_borrowers: Vec::new(),
+        });
+        let removed = {
+            let guard = lock_db(db);
+            finish_spent_empty_candidate(&guard, &claimed, &outcome)?
+        };
+        if removed && !worktree.exists() {
+            released += 1;
+        }
+    }
+    Ok(released)
+}
+
+/// Collect child worktrees whose binding is terminal and whose worker can no
+/// longer be resumed. Single-connection convenience for tests; production calls
+/// [`release_terminal_worktrees_unlocked`] so Git never runs under the shared
+/// database mutex.
+pub fn release_terminal_worktrees(db: &Connection) -> Result<usize, BridgeError> {
+    let terminal = list_terminal_isolated_bindings(db)?;
+    let mut released = 0;
+    for row in terminal {
+        if !Path::new(&row.worktree_path).exists() {
+            continue;
+        }
+        let Some(ticket) = prepare_terminal_release(db, &row.session_id)? else {
+            continue;
+        };
+        let outcome = execute_worktree_release(&ticket);
+        record_worktree_release(db, &ticket.binding, &outcome)?;
+        if matches!(outcome, WorktreeReleaseOutcome::Removed { .. })
+            && !Path::new(&ticket.binding.worktree_path).exists()
+        {
             released += 1;
         }
     }
@@ -754,43 +1131,31 @@ pub fn release_terminal_worktrees(db: &Connection) -> Result<usize, BridgeError>
 /// A worker that stopped with real changes is a different case entirely and is
 /// left exactly where it is, for the user to adopt or discard.
 fn settle_spent_empty_workers(db: &Connection) -> Result<usize, BridgeError> {
-    let pending = {
-        let mut statement = db.prepare(&format!("{SELECT} WHERE state=?1"))?;
-        let rows = statement.query_map(params![STATE_PENDING], map_binding)?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
+    let pending = list_pending_isolated_bindings(db)?;
     let mut released = 0;
     for row in pending {
         let worktree = Path::new(&row.worktree_path);
-        if !row.is_isolated() || !worktree.exists() {
-            continue;
-        }
-        if worker_is_reusable(db, &row.session_id)? {
-            continue;
-        }
-        if !live_borrowers(db, &row)?.is_empty() {
+        if !worktree.exists() {
             continue;
         }
         let Some(base) = row.base_commit.as_deref() else {
             continue;
         };
-        // Both questions must answer "nothing here", and an unanswerable one
-        // counts as work.
-        if git::worktree_is_dirty(worktree).unwrap_or(true) {
+        if worker_is_reusable(db, &row.session_id)? || !live_borrowers(db, &row)?.is_empty() {
             continue;
         }
-        if git::commits_ahead_of(worktree, base).unwrap_or(1) != 0 {
+        if !worktree_holds_no_changes(worktree, base) {
             continue;
         }
-        settle(
-            db,
-            &row.session_id,
-            STATE_EMPTY,
-            "the worker stopped without changing anything in its worktree",
-        )?;
-        let settled = binding(db, &row.session_id)?.unwrap_or(row);
-        release_worktree(db, &settled, false)?;
-        if !Path::new(&settled.worktree_path).exists() {
+        let Some(claimed) = claim_spent_empty_candidate(db, &row.session_id, base)? else {
+            continue;
+        };
+        let outcome = execute_worktree_release(&WorktreeReleaseTicket {
+            binding: claimed.clone(),
+            worker_active: false,
+            live_borrowers: Vec::new(),
+        });
+        if finish_spent_empty_candidate(db, &claimed, &outcome)? && !worktree.exists() {
             released += 1;
         }
     }
@@ -903,65 +1268,9 @@ fn live_borrowers(
         .map_err(BridgeError::from)
 }
 
-/// Remove a child worktree whose state is terminal. A dirty worktree is left in
-/// place: `safe_remove_worker_worktree` refuses it, and silently discarding
-/// uncommitted work would be worse than leaking a directory. So is a worktree
-/// another live worker is running in — see [`live_borrowers`].
-fn release_worktree(
-    db: &Connection,
-    binding_row: &WorkerRepositoryBinding,
-    worker_active: bool,
-) -> Result<(), BridgeError> {
-    if !binding_row.is_isolated() {
-        return Ok(());
-    }
-    let worker = Path::new(&binding_row.worktree_path);
-    if !worker.exists() {
-        return Ok(());
-    }
-    let borrowers = live_borrowers(db, binding_row)?;
-    if !borrowers.is_empty() {
-        let _ = store::event(
-            db,
-            "worktree",
-            "worker.worktree_retained",
-            &binding_row.session_id,
-            &format!(
-                "cannot remove worker worktree while {} is still running in it",
-                borrowers.join(", ")
-            ),
-        );
-        return Ok(());
-    }
-    match git::safe_remove_worker_worktree(
-        Path::new(&binding_row.task_worktree_path),
-        worker,
-        worker_active,
-    ) {
-        Ok(()) => {
-            db.execute(
-                "UPDATE worker_worktree_adoptions SET updated_at=?2 WHERE session_id=?1",
-                params![binding_row.session_id, Utc::now().to_rfc3339()],
-            )?;
-            let _ = crate::worktree_registry::mark_removed(db, worker, "released on settlement");
-            release_worker_branch(db, binding_row);
-            Ok(())
-        }
-        Err(error) => {
-            let _ = store::event(
-                db,
-                "worktree",
-                "worker.worktree_retained",
-                &binding_row.session_id,
-                &error.to_string(),
-            );
-            Ok(())
-        }
-    }
-}
-
 /// Delete the scratch branch a worker was given, once its checkout is gone and
-/// its commits are provably somewhere else.
+/// its commits are provably somewhere else. **Git only** — safe to call with no
+/// database lock held.
 ///
 /// These refs accumulate invisibly: 30 `*-worker-<uuid>` branches were sitting
 /// in one repository when this was written, every one of them a worker that had
@@ -983,31 +1292,18 @@ fn release_worktree(
 ///
 /// Best effort throughout: a branch that cannot be deleted is left alone and
 /// recorded. Losing a ref would be worse than keeping one.
-/// Release the scratch branch of one worker by session id.
-///
-/// The retention sweep reclaims a checkout through
-/// [`crate::worktree_registry`], which removes the directory itself rather than
-/// going through [`release_worktree`] — so without this entry point a swept
-/// worker kept the very ref settlement would have dropped, and the two paths
-/// disagreed about the same worker.
-pub(crate) fn release_branch_for(db: &Connection, session_id: &str) {
-    if let Ok(Some(row)) = binding(db, session_id) {
-        release_worker_branch(db, &row);
-    }
-}
-
-fn release_worker_branch(db: &Connection, binding_row: &WorkerRepositoryBinding) {
+pub(crate) fn delete_worker_branch(binding_row: &WorkerRepositoryBinding) -> BranchReleaseOutcome {
     let branch = binding_row.worktree_branch.trim();
     let Some(base_branch) = binding_row.base_branch.as_deref() else {
-        return;
+        return BranchReleaseOutcome::Skipped;
     };
     let expected = format!("{base_branch}-worker-{}", git::slug(&binding_row.session_id));
     if branch.is_empty() || branch != expected {
-        return;
+        return BranchReleaseOutcome::Skipped;
     }
     let task = Path::new(&binding_row.task_worktree_path);
     let Some(tip) = git::branch_commit(task, branch) else {
-        return;
+        return BranchReleaseOutcome::Skipped;
     };
     let unmoved = binding_row.base_commit.as_deref() == Some(tip.as_str());
     let merged = || {
@@ -1016,24 +1312,43 @@ fn release_worker_branch(db: &Connection, binding_row: &WorkerRepositoryBinding)
             .unwrap_or(false)
     };
     if !unmoved && !merged() {
-        return;
+        return BranchReleaseOutcome::Skipped;
     }
     match git::delete_merged_branch(task, branch) {
-        Ok(()) => {
+        Ok(()) => BranchReleaseOutcome::Deleted {
+            branch: branch.to_owned(),
+            tip,
+        },
+        Err(error) => BranchReleaseOutcome::Retained {
+            branch: branch.to_owned(),
+            error: error.to_string(),
+        },
+    }
+}
+
+/// Record the event produced by [`delete_worker_branch`]. **DB only**.
+pub(crate) fn record_branch_release(
+    db: &Connection,
+    session_id: &str,
+    outcome: &BranchReleaseOutcome,
+) {
+    match outcome {
+        BranchReleaseOutcome::Skipped => {}
+        BranchReleaseOutcome::Deleted { branch, tip } => {
             let _ = store::event(
                 db,
                 "worktree",
                 "worker.branch_deleted",
-                &binding_row.session_id,
+                session_id,
                 &format!("Deleted settled worker branch {branch} ({tip})"),
             );
         }
-        Err(error) => {
+        BranchReleaseOutcome::Retained { branch, error } => {
             let _ = store::event(
                 db,
                 "worktree",
                 "worker.branch_retained",
-                &binding_row.session_id,
+                session_id,
                 &format!("Kept worker branch {branch}: {error}"),
             );
         }
@@ -2091,6 +2406,238 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(fixture.task.join("base.txt")).unwrap(),
             "task version\n"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn slow_git_in_periodic_worktree_release_keeps_db_responsive_for_reads_writes_and_session_control()
+    {
+        let fixture = fixture();
+        fixture
+            .db
+            .execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth)
+                 VALUES('other','w','codex','Unrelated','ready','reported',0)",
+                [],
+            )
+            .unwrap();
+        let empty_worker = isolated_worker(&fixture);
+        // Second isolated worker already settled as adopted, awaiting terminal removal.
+        fixture
+            .db
+            .execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth)
+                 VALUES('child-done','w','claude','Done','stopped','reported','parent',1)",
+                [],
+            )
+            .unwrap();
+        let done_worker = git::create_child_worktree(
+            &fixture.task,
+            &fixture.workers,
+            "child-done",
+            "main-worker-child-done",
+            &["docs/**".to_owned()],
+            &[],
+        )
+        .unwrap();
+        record_binding(
+            &fixture.db,
+            "child-done",
+            "parent",
+            "w",
+            &done_worker.path.to_string_lossy(),
+            &done_worker.branch,
+            &fixture.task.to_string_lossy(),
+            true,
+        )
+        .unwrap();
+        settle(&fixture.db, "child-done", STATE_ADOPTED, "already adopted").unwrap();
+
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) =
+            git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "periodic", "status");
+        let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
+
+        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let collector_db = db.clone();
+        let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
+
+        git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
+
+        // While slow Git is blocked mid-cleanup, unrelated DB reads, writes,
+        // and session control must acquire the mutex immediately.
+        let started = std::time::Instant::now();
+        {
+            let guard = lock_db(&db);
+            let status: String = guard
+                .query_row("SELECT status FROM sessions WHERE id='other'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(status, "ready");
+            store::event(&guard, "session", "session.ping", "other", "responsive").unwrap();
+            guard
+                .execute("UPDATE sessions SET status='working' WHERE id='other'", [])
+                .unwrap();
+            let updated: String = guard
+                .query_row("SELECT status FROM sessions WHERE id='other'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(updated, "working");
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "unrelated DB operations stalled behind slow Git: {:?}",
+            started.elapsed()
+        );
+
+        release.release();
+        let released = handle.join().unwrap().unwrap();
+        assert_eq!(released, 2);
+        assert!(!empty_worker.exists());
+        assert!(!done_worker.path.exists());
+        let guard = lock_db(&db);
+        assert_eq!(
+            binding(&guard, "child").unwrap().unwrap().state,
+            STATE_EMPTY
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn slow_git_in_launch_snapshot_keeps_db_responsive() {
+        let fixture = fixture();
+        fixture
+            .db
+            .execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth)
+                 VALUES('other','w','codex','Unrelated','ready','reported',0)",
+                [],
+            )
+            .unwrap();
+        let worker = git::create_child_worktree(
+            &fixture.task,
+            &fixture.workers,
+            "child",
+            "main-worker-child",
+            &["src/**".to_owned()],
+            &[],
+        )
+        .unwrap();
+
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) =
+            git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "launch", "rev-parse");
+        let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
+
+        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let launch_db = db.clone();
+        let worker_path = worker.path.clone();
+        let worker_branch = worker.branch.clone();
+        let task_path = fixture.task.clone();
+        let handle = std::thread::spawn(move || {
+            let snapshot = capture_launch_snapshot(&worker_path, &task_path, true);
+            let guard = lock_db(&launch_db);
+            record_binding_with_snapshot(
+                &guard,
+                "child",
+                "parent",
+                "w",
+                &worker_path.to_string_lossy(),
+                &worker_branch,
+                &task_path.to_string_lossy(),
+                true,
+                &snapshot,
+            )
+        });
+
+        git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
+
+        let started = std::time::Instant::now();
+        {
+            let guard = lock_db(&db);
+            guard
+                .execute("UPDATE sessions SET status='working' WHERE id='other'", [])
+                .unwrap();
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "DB stalled behind launch snapshot: {:?}",
+            started.elapsed()
+        );
+
+        release.release();
+        handle.join().unwrap().unwrap();
+        let guard = lock_db(&db);
+        let row = binding(&guard, "child").unwrap().unwrap();
+        assert_eq!(row.state, STATE_PENDING);
+        assert!(row.base_commit.is_some());
+        assert_eq!(row.base_branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn concurrent_decision_wins_over_empty_worker_collector_without_clobbering_state() {
+        let fixture = fixture();
+        let _worker = isolated_worker(&fixture);
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) =
+            git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "race-cas", "rev-list");
+        let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
+
+        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let collector_db = db.clone();
+        let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
+
+        // Collector is mid-Git-probe (`commits_ahead_of`), before re-acquiring the DB lock.
+        git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
+        {
+            let guard = lock_db(&db);
+            let plan = plan_discard(&guard, "child").unwrap();
+            let _ = settle_plan_db(&guard, &plan, STATE_DISCARDED, "user decided").unwrap();
+        }
+
+        release.release();
+        let released = handle.join().unwrap().unwrap();
+        assert_eq!(released, 0);
+        let guard = lock_db(&db);
+        let row = binding(&guard, "child").unwrap().unwrap();
+        assert_eq!(row.state, STATE_DISCARDED);
+        assert_eq!(row.detail.as_deref(), Some("user decided"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn worktree_dirtied_between_probe_and_removal_returns_to_pending_instead_of_empty() {
+        let fixture = fixture();
+        let worker = isolated_worker(&fixture);
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) = git::test_overrides::write_gated_git_wrapper(
+            wrapper_dir.path(),
+            "race-dirty",
+            "rev-list",
+        );
+        let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
+
+        let db = std::sync::Arc::new(Mutex::new(fixture.db));
+        let collector_db = db.clone();
+        let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
+
+        // After `worktree_is_dirty` passed, dirty the worktree while `commits_ahead_of` is paused.
+        git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
+        std::fs::write(worker.join("late-edit.txt"), "do not lose\n").unwrap();
+
+        release.release();
+        let released = handle.join().unwrap().unwrap();
+        assert_eq!(released, 0);
+        assert!(worker.join("late-edit.txt").exists());
+        let guard = lock_db(&db);
+        let row = binding(&guard, "child").unwrap().unwrap();
+        assert_eq!(
+            row.state, STATE_PENDING,
+            "dirty refusal must restore pending_adoption rather than settling as empty"
         );
     }
 }

@@ -1546,29 +1546,42 @@ fn remove_recorded_worktree(
     if path.is_dir() {
         return Ok(false);
     }
-    let db = db.lock().unwrap();
-    // An unsettled binding that outlives its checkout is worse than a stale
-    // directory: `pending_for_parent` keeps offering the user an adopt-or-discard
-    // decision about a path that no longer exists, and the worker-side collector
-    // skips it precisely because the path is missing. Only an *empty* checkout
-    // ever reaches this line, so `empty` is the truthful terminal state.
-    settle_empty_binding(&db, &record.path)?;
-    mark_removed(&db, path, disposition.label())?;
-    let _ = store::event(
-        &db,
-        "worktree",
-        "worktree.reclaimed",
-        &record.path,
-        &format!(
-            "Reclaimed {} worktree {} (branch {}, head {}, {}) — freed {}",
-            record.kind,
-            record.path,
-            record.branch.as_deref().unwrap_or("detached"),
-            head,
-            disposition.label(),
-            human_bytes(bytes),
-        ),
-    );
+    let settled_bindings = {
+        let db = db.lock().unwrap();
+        // An unsettled binding that outlives its checkout is worse than a stale
+        // directory: `pending_for_parent` keeps offering the user an adopt-or-discard
+        // decision about a path that no longer exists, and the worker-side collector
+        // skips it precisely because the path is missing. Only an *empty* checkout
+        // ever reaches this line, so `empty` is the truthful terminal state.
+        let settled = settle_empty_binding(&db, &record.path)?;
+        mark_removed(&db, path, disposition.label())?;
+        let _ = store::event(
+            &db,
+            "worktree",
+            "worktree.reclaimed",
+            &record.path,
+            &format!(
+                "Reclaimed {} worktree {} (branch {}, head {}, {}) — freed {}",
+                record.kind,
+                record.path,
+                record.branch.as_deref().unwrap_or("detached"),
+                head,
+                disposition.label(),
+                human_bytes(bytes),
+            ),
+        );
+        settled
+    };
+    // Release scratch branches outside the database lock, then record outcomes.
+    for row in settled_bindings {
+        let outcome = crate::worker_adoption::delete_worker_branch(&row);
+        if !matches!(outcome, crate::worker_adoption::BranchReleaseOutcome::Skipped) {
+            let db = db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::worker_adoption::record_branch_release(&db, &row.session_id, &outcome);
+        }
+    }
     Ok(true)
 }
 
@@ -1631,7 +1644,10 @@ fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> R
 /// Matched by canonical path in Rust rather than SQL: a binding records
 /// whatever path its creator held, which need not be the normalized form the
 /// inventory stores.
-fn settle_empty_binding(db: &Connection, canonical_path: &str) -> Result<(), BridgeError> {
+fn settle_empty_binding(
+    db: &Connection,
+    canonical_path: &str,
+) -> Result<Vec<crate::worker_adoption::WorkerRepositoryBinding>, BridgeError> {
     let pending = {
         let mut statement = db.prepare(
             "SELECT session_id,worktree_path FROM worker_worktree_adoptions
@@ -1642,6 +1658,7 @@ fn settle_empty_binding(db: &Connection, canonical_path: &str) -> Result<(), Bri
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    let mut settled = Vec::new();
     for (session_id, recorded) in pending {
         if canonical_key(Path::new(&recorded)) != canonical_path {
             continue;
@@ -1652,12 +1669,11 @@ fn settle_empty_binding(db: &Connection, canonical_path: &str) -> Result<(), Bri
             crate::worker_adoption::STATE_EMPTY,
             "the worktree held nothing to adopt and was reclaimed",
         )?;
-        // Same treatment settlement would have given it, under the same guard:
-        // the checkout is gone and its commits are provably elsewhere, so the
-        // scratch ref goes too.
-        crate::worker_adoption::release_branch_for(db, &session_id);
+        if let Ok(Some(row)) = crate::worker_adoption::binding(db, &session_id) {
+            settled.push(row);
+        }
     }
-    Ok(())
+    Ok(settled)
 }
 
 /// What an explicit reclaim did, or why it did not.
