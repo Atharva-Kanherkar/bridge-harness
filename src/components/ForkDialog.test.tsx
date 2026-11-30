@@ -57,7 +57,7 @@ describe("ForkDialog", () => {
       (radios[1] as HTMLButtonElement).click();
     });
     expect(container.textContent).toContain("A Git worktree on a new");
-    expect(container.textContent?.replace(/\s+/g, " ")).toContain("Starts from the latest commit of this chat's working directory; uncommitted changes are not copied.");
+    expect(container.textContent?.replace(/\s+/g, " ")).toContain("Starts from the commit checked out in this chat's working directory; uncommitted changes are not copied.");
     await click("Create fork");
     expect(onFork).toHaveBeenCalledWith("Agentic tangent", "new");
   });

@@ -117,7 +117,7 @@ export function ForkDialog({
         ) : (
           <p className="mt-2 text-caption leading-4 text-muted-foreground">
             A Git worktree on a new <span className="font-mono">bridge/fork/</span> branch. The parent repo is untouched.
-            Starts from the latest commit of this chat's working directory; uncommitted changes are not copied.
+            Starts from the commit checked out in this chat's working directory; uncommitted changes are not copied.
           </p>
         )}
       </fieldset>
