@@ -453,7 +453,7 @@ pub fn resolve(
         sources,
     })
 }
-fn validate_access(
+pub(crate) fn validate_access(
     harness: &str,
     access: ChatAccess,
     descriptors: &[AdapterDescriptor],

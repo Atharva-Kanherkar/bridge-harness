@@ -35,6 +35,13 @@
             "backup"
           ],
           "type": "string"
+        },
+        {
+          "description": "Automatically select an eligible alternate harness according to routing and user configuration and continue immediately. Pauses cleanly with an explanation when no eligible fallback exists.",
+          "enum": [
+            "failover"
+          ],
+          "type": "string"
         }
       ]
     },
@@ -89,6 +96,13 @@
             "failed"
           ],
           "type": "string"
+        },
+        {
+          "description": "No eligible fallback harness was available; paused cleanly with `outcome` explaining why and what action is needed.",
+          "enum": [
+            "paused"
+          ],
+          "type": "string"
         }
       ]
     },
@@ -135,6 +149,17 @@
         "dueAt": {
           "description": "When Bridge will act, RFC 3339.",
           "type": "string"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LimitRecoveryTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the chat was running on when the limit stopped it."
         },
         "mode": {
           "$ref": "#/definitions/LimitRecoveryMode"

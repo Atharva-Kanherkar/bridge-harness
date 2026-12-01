@@ -16,11 +16,14 @@ import { useResetOnChange } from "../useResetOnChange";
 /** How long a silent CLI may take to start before the pane says so. */
 const SLOW_START_MS = 12_000;
 
-export function ProviderLoginPane({ provider, label, account, onClose, onExited, bare = false }: {
-  provider: UsageProvider | "github" | "grok";
+export function ProviderLoginPane({ provider, label, account, method, onClose, onExited, bare = false }: {
+  /** A built-in provider, or the id of an agent installed from the ACP Registry. */
+  provider: UsageProvider | "github" | "grok" | (string & {});
   label: string;
   /** An account stored in Settings, whose isolated folder Bridge resolves. */
   account?: string;
+  /** For an agent from the ACP Registry, which terminal sign-in to run. */
+  method?: string;
   onClose: () => void;
   onExited?: (output: string) => void;
   bare?: boolean;
@@ -61,7 +64,7 @@ export function ProviderLoginPane({ provider, label, account, onClose, onExited,
       });
       if (!alive) { unlistenOutput?.(); unlistenExit?.(); return; }
       try {
-        await (account ? bridgeApi.startProviderLogin(provider, account) : bridgeApi.startProviderLogin(provider));
+        await (method ? bridgeApi.startProviderLogin(provider, account, method) : account ? bridgeApi.startProviderLogin(provider, account) : bridgeApi.startProviderLogin(provider));
         launched = true;
         if (alive) setLaunched(true);
         if (!alive && !exited) void (account ? bridgeApi.cancelProviderLogin(provider, account) : bridgeApi.cancelProviderLogin(provider)).catch(() => undefined);
@@ -75,7 +78,7 @@ export function ProviderLoginPane({ provider, label, account, onClose, onExited,
       unlistenExit?.();
       if (launched && !exited) void (account ? bridgeApi.cancelProviderLogin(provider, account) : bridgeApi.cancelProviderLogin(provider)).catch(() => undefined);
     };
-  }, [provider, account, terminalId, label, closeRef, exitedRef]);
+  }, [provider, account, method, terminalId, label, closeRef, exitedRef]);
   useResetOnChange([terminalId], () => {
     setLaunched(false);
     setSlow(false);

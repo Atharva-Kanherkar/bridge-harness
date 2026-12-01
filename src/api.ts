@@ -50,7 +50,7 @@ import type { ListAppsResult } from "./protocol/generated/protocol";
 import { MOCK_OUTGOING_ID, mockCopyOutgoing, mockDiscardOutgoing, mockListOutgoing, mockReadOutgoingAttachment, mockSendOutgoing, mockUpdateOutgoing, onMockOutgoingChanged } from "./outgoingMock";
 import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, ReadOutgoingAttachmentResult, SendOutgoingResult, UpdateOutgoingResult } from "./protocol/generated/protocol";
 import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
-import type { TurnImage, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
+import type { TurnImage, ArchiveProjectResult, ArchivedProjectsResult, UnarchiveProjectResult, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
 import type { CloneSnapshot as WireCloneSnapshot, CloneBrowserKind, CloneInputEvent } from "./protocol/generated/protocol";
 import type { VoiceCapabilitiesResult, VoiceLocalStatusResult, VoiceStartResult, VoiceProviderId, VoiceTranscriptEvent } from "./protocol/generated/protocol";
 import type {
@@ -69,6 +69,8 @@ import type {
   PreviewExternalImportParams,
 } from "./protocol/generated/protocol";
 import type { ComposerAttachment } from "./pasteAttachments";
+import type { AcpRegistrySnapshot } from "./protocol/generated/protocol";
+import { mockAcpRegistry, rememberRegistryAgents } from "./acpRegistry";
 import { accountsOf, normalizeAccount, supportsAccounts } from "./providerAccounts";
 import { providerLoginTerminalId } from "./providerLoginPresentation";
 import type { GithubCiFinishedPayload } from "./githubSurface";
@@ -632,7 +634,7 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(7, "session-1w", "message.completed", { itemId: "assistant-1w", role: "assistant", status: "completed", text: "Refactor done. The typed result suggests a separate verification worker." }),
     agentEvent(8, "session-1", "delegation.spawned", { itemId: "spawn-1w2", role: "system", status: "working", title: "Delegated to Verification · strong", text: "Run the auth test suite and confirm the token store migration is correct.", data: { childSessionId: "session-1w2", harness: "codex", requestedTier: "strong", model: "gpt-5.6-sol", modelLabel: "GPT Sol", effort: "xhigh", depth: 1 } }),
     agentEvent(9, "session-1w2", "message.completed", { itemId: "assistant-1w2", role: "assistant", status: "completed", text: "All 42 auth tests pass. Token store migration verified." }),
-    agentEvent(10, "session-1", "delegation.result", { itemId: "result-1w2", role: "system", status: "completed", title: "Worker result", text: "[worker result] Verification · strong (STRONG TIER, runtime GPT Sol, effort xhigh) finished:\n\nAll 42 auth tests pass. Token store migration verified.", data: { childSessionId: "session-1w2", delivered: true } }),
+    agentEvent(10, "session-1", "delegation.result", { itemId: "result-1w2", role: "system", status: "completed", title: "Worker result", text: "[worker result] Verification · strong (STRONG TIER, runtime GPT Sol, effort xhigh) finished:\n\nAll 42 auth tests pass. Token store migration verified.", data: { childSessionId: "session-1w2", delivered: true, status: "completed" } }),
     agentEvent(11, "session-1", "delegation.result", { itemId: "result-1w", role: "system", status: "completed", title: "Worker result", text: "[worker result] Implementation · strong (STRONG TIER, runtime Fable, effort high) finished:\n\nAuth module refactored to the new token store.", data: { childSessionId: "session-1w", delivered: true } }),
     // A second turn, so the demo carries the things the transcript pane exists
     // to show: a turn boundary with its stamped ordinal, a thought, a tool
@@ -997,7 +999,7 @@ const mockForests: Record<string, SessionForestSnapshot> = {
     ],
     workerRuntimes: [
       { sessionId: "session-1w", parentSessionId: "session-1", lifecycleState: "working", taskFamily: "implementation", compatibilityKey: "demo", resultStatus: "pending", retryCount: 0, warmUntil: null, worktreePath: "/tmp/bridge/worker-1w", worktreeBranch: "bridge/worker-1w", lastResult: null, lastActivityAt: now, progressSummary: "editing src/auth/store.rs", updatedAt: now },
-      { sessionId: "session-1w2", parentSessionId: "session-1", lifecycleState: "completed", taskFamily: "verification", compatibilityKey: "demo", resultStatus: "reported", retryCount: 0, warmUntil: null, worktreePath: null, worktreeBranch: null, lastResult: { status: "completed", summary: "All 42 auth tests pass and the token store migration is verified. The old serializer is gone from every call site, the migration is idempotent on a second run, and the two fixtures that pinned the previous column order have been rewritten against the new one.", filesChanged: ["src/auth/store.rs", "src/auth/mod.rs", "testing/fixtures/tokens.json"], tests: [{ command: "cargo test auth", status: "passed" }, { command: "bun run test", status: "passed" }] }, lastActivityAt: now, updatedAt: now }
+      { sessionId: "session-1w2", parentSessionId: "session-1", lifecycleState: "completed", taskFamily: "verification", compatibilityKey: "demo", resultStatus: "reported", retryCount: 0, warmUntil: null, worktreePath: null, worktreeBranch: null, lastResult: { status: "completed", summary: "All 42 auth tests pass and the token store migration is verified. The old serializer is gone from every call site, the migration is idempotent on a second run, and the two fixtures that pinned the previous column order have been rewritten against the new one.", filesChanged: ["src/auth/store.rs", "src/auth/mod.rs", "testing/fixtures/tokens.json"], tests: [{ command: "cargo test auth", status: "passed" }, { command: "bun run test", status: "passed" }], decisions: ["Kept the old column order readable for one release so a rollback does not lose tokens."], risks: ["The migration rewrites every token row; a crash mid-run leaves the table half converted until it is run again."], remainingWork: ["Remove the legacy serializer shim after the next release."], suggestedNextAction: "follow_up", suggestedRole: "documentation", suggestedTask: "Document the token store migration for operators." }, lastActivityAt: now, updatedAt: now }
     ],
     workerQueue: [{ id: "queue-1", parentSessionId: "session-1", workspaceId: "demo-1", turnId: "mock-turn-1", request: { role: "implementation", objective: "Update the auth serializer", ownedPaths: ["src/auth/**"], writeMode: "isolated", reason: "owned_path_conflict" }, actualModel: "gpt-5.6-terra", queueStatus: "queued", sequence: 1, attemptCount: 0, dispatchedSessionId: null, expiresAt: now, createdAt: now, updatedAt: now }],
     usage: [
@@ -1350,6 +1352,11 @@ function mockChildRuntimes(sessionId: string): SessionForestSnapshot["workerRunt
     .filter(item => item.parentSessionId === sessionId && item.kind === "worker")
     .map(item => ({ sessionId: item.id, parentSessionId: sessionId, lifecycleState: item.status === "working" ? "working" : "completed", taskFamily: "documentation", compatibilityKey: "demo", resultStatus: "pending", retryCount: 0, warmUntil: null, worktreePath: `/tmp/bridge/${item.id}`, worktreeBranch: `bridge/${item.id}`, lastResult: null, lastActivityAt: now, progressSummary: "editing docs/deck/shell.md", updatedAt: now }));
 }
+/** An opened worker's own runtime row, as its parent's forest carries it, so the worker's pane can show the result it reported. */
+function mockOwnRuntime(session: BridgeState["sessions"][number] | undefined): SessionForestSnapshot["workerRuntimes"] {
+  const parent = session?.parentSessionId ? mockForests[session.parentSessionId] : undefined;
+  return parent?.workerRuntimes.filter(runtime => runtime.sessionId === session?.id) ?? [];
+}
 /** The mock backend's `limit`: the newest entries, with the window it
  * reports, exactly as the daemon pages them. */
 function mockForestPage(forest: SessionForestSnapshot, limit?: number): SessionForestSnapshot {
@@ -1363,7 +1370,7 @@ function mockForest(sessionId: string): SessionForestSnapshot {
   if (existing) return structuredClone(existing);
   const session = mockState.sessions.find(item => item.id === sessionId);
   const entry = forestEntry(`${sessionId}-root`, sessionId, 1, "branch.summary", { summary: "Session started" }, null);
-  const created: SessionForestSnapshot = { sessionId, entries: [entry], head: { sessionId, activeEntryId: entry.id, nativeProviderSessionId: session?.providerSessionId ?? null, restorationMode: session?.restorationMode ?? "fresh", resumeEligibility: session?.providerSessionId ? "native" : "fresh", latestCheckpointEntryId: null, updatedAt: now }, leaves: [entry], workerLeases: [], workerRuntimes: mockChildRuntimes(sessionId), workerQueue: [], usage: [], reasons: [], policyLimits: { maxWorkersPerTurn: 3, maxStrongWorkersPerTurn: 1,maxCapabilityUnitsPerTurn: 24 }, repositoryDivergence: { status:"unknown", selectedState:null, currentState:{status:"unavailable"} }, completion: null, entryWindow: { returned: 1, total: 1, trimmedPayloads: 0 } };
+  const created: SessionForestSnapshot = { sessionId, entries: [entry], head: { sessionId, activeEntryId: entry.id, nativeProviderSessionId: session?.providerSessionId ?? null, restorationMode: session?.restorationMode ?? "fresh", resumeEligibility: session?.providerSessionId ? "native" : "fresh", latestCheckpointEntryId: null, updatedAt: now }, leaves: [entry], workerLeases: [], workerRuntimes: [...mockChildRuntimes(sessionId), ...mockOwnRuntime(session)], workerQueue: [], usage: [], reasons: [], policyLimits: { maxWorkersPerTurn: 3, maxStrongWorkersPerTurn: 1,maxCapabilityUnitsPerTurn: 24 }, repositoryDivergence: { status:"unknown", selectedState:null, currentState:{status:"unavailable"} }, completion: null, entryWindow: { returned: 1, total: 1, trimmedPayloads: 0 } };
   mockForests[sessionId] = created;
   return structuredClone(created);
 }
@@ -1508,6 +1515,10 @@ function mockContextBreakdown(sessionId: string): ContextBreakdownResult {
   };
 }
 function snapshot() { return structuredClone(mockState); }
+
+/** Mock project archive: each archived project with the chats (and their
+ *  workers) its archive put away, kept so Restore can bring them back. */
+let mockArchivedProjects: { workspace: BridgeState["workspaces"][number]; archivedAt: string; chats: number; sessions: BridgeState["sessions"] }[] = [];
 function emitState() { stateListeners.forEach(listener => listener()); }
 function emitMemoryChanged(scopeKey: string) { memoryListeners.forEach(listener => listener({ scopeKey })); }
 function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent> = {}) {
@@ -2912,6 +2923,21 @@ export const bridgeApi = {
     hasBackend() ? call("agents/repair_managed_agent", { agentId }) : mockManagedOperation(agentId, "repair"),
   uninstallManagedAgent: (agentId: string): Promise<ManagedAgentOperationResult> =>
     hasBackend() ? call("agents/uninstall_managed_agent", { agentId }) : mockManagedOperation(agentId, "uninstall"),
+
+  // ── agents: the ACP Registry ───────────────────────────────────────────────
+  //
+  // Every snapshot also teaches the app the logos and names of installed
+  // registry agents, so a chat on one draws its mark everywhere.
+  acpRegistry: (): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
+  refreshAcpRegistry: (): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/refresh_acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
+  installAcpAgent: (agentId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/install_acp_agent", { agentId }) : mockRegistryInstall(agentId)),
+  uninstallAcpAgent: (agentId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/uninstall_acp_agent", { agentId }) : mockRegistryUninstall(agentId)),
+  authenticateAcpAgent: (agentId: string, methodId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/authenticate_acp_agent", { agentId, methodId }) : Promise.resolve(structuredClone(mockRegistry))),
 
   health: (): Promise<Health> => hasBackend() ? call("health/health") : Promise.resolve(structuredClone(mockHealth)),
   refreshModelCatalogs: (): Promise<Health> => hasBackend() ? call("health/refresh_model_catalogs") : Promise.resolve(structuredClone(mockHealth)),
@@ -4513,8 +4539,9 @@ export const bridgeApi = {
     emitState();
     return { disposition: "resolved", interactionKind: "question", status: action === "answer" ? "answered" : action, resolvedBy: "human", decision: action };
   },
-  startProviderLogin: (provider: string, account?: string): Promise<{ workspaceId: string; terminalId: string }> =>
-    hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
+  /** `method` picks one terminal sign-in of an agent from the ACP Registry. */
+  startProviderLogin: (provider: string, account?: string, method?: string): Promise<{ workspaceId: string; terminalId: string }> =>
+    hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}), ...(method ? { method } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
   cancelProviderLogin: (provider: string, account?: string): Promise<void> =>
     hasBackend() ? unit(call("auth/cancel_provider_login", { provider, ...(account ? { account } : {}) })) : Promise.resolve(),
   createTerminal: async (params: CreateTerminalParams): Promise<TerminalRecord> => hasBackend() ? call("terminal/create_terminal", { ...params, restart: params.restart ?? false }) : mockCreateTerminal(params),
@@ -4583,6 +4610,51 @@ export const bridgeApi = {
     void import("@tauri-apps/api/event").then(({ emit }) => {
       void emit("bridge-layout-fullscreen", on);
     });
+  },
+  /** Put a project away with every chat in it. Each chat goes through the
+   *  chat archive: history kept, its own worktree reclaimed only when clean.
+   *  The project's folder is never touched. Restore with `unarchiveProject`. */
+  archiveProject: async (workspaceId: string): Promise<ArchiveProjectResult> => {
+    if (hasBackend()) return call("workspaces/archive_project", { workspaceId });
+    const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+    if (!workspace) throw new Error("That project no longer exists");
+    const roots = mockState.sessions.filter(item => item.workspaceId === workspaceId && !item.parentSessionId).map(item => item.id);
+    const family = new Set(roots);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const item of mockState.sessions) {
+        if (item.parentSessionId && family.has(item.parentSessionId) && !family.has(item.id)) { family.add(item.id); grew = true; }
+      }
+    }
+    let bytesFreed = 0;
+    let worktreesKept = 0;
+    for (const id of roots) {
+      const owned = mockWorktrees.find(item => item.ownerSessionId === id);
+      if (!owned) continue;
+      if (owned.disposition === "reclaimable") { bytesFreed += owned.sizeBytes ?? 0; mockWorktrees = mockWorktrees.filter(item => item.id !== owned.id); }
+      else worktreesKept += 1;
+    }
+    mockArchivedProjects = [{ workspace, archivedAt: new Date().toISOString(), chats: roots.length, sessions: mockState.sessions.filter(item => family.has(item.id)) }, ...mockArchivedProjects];
+    mockState.sessions = mockState.sessions.filter(item => !family.has(item.id));
+    mockState.workspaces = mockState.workspaces.filter(item => item.id !== workspaceId);
+    emitState();
+    return { archivedChats: roots.length, bytesFreed, worktreesKept };
+  },
+  /** Bring an archived project back with the chats its archive put away. No
+   *  worktree is restored and no model starts. */
+  unarchiveProject: async (workspaceId: string): Promise<UnarchiveProjectResult> => {
+    if (hasBackend()) return call("workspaces/unarchive_project", { workspaceId });
+    const archived = mockArchivedProjects.find(item => item.workspace.id === workspaceId);
+    if (!archived) throw new Error("That project no longer exists");
+    mockArchivedProjects = mockArchivedProjects.filter(item => item !== archived);
+    mockState.workspaces = [...mockState.workspaces, archived.workspace];
+    mockState.sessions = [...mockState.sessions, ...archived.sessions];
+    emitState();
+    return { restoredChats: archived.chats };
+  },
+  listArchivedProjects: async (): Promise<ArchivedProjectsResult> => {
+    if (hasBackend()) return call("workspaces/list_archived_projects");
+    return { projects: mockArchivedProjects.map(item => ({ id: item.workspace.id, title: item.workspace.title, path: item.workspace.path ?? null, archivedAt: item.archivedAt, chats: item.chats })) };
   },
   archiveWorkspace: async (workspaceId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("workspaces/archive_workspace", { workspaceId });
@@ -5211,6 +5283,37 @@ function mockWorkspaceChanges(): WorkspaceChangesResult {
 /// Treated as immutable. An operation returns a fresh status rather than mutating
 /// these, so a browser session does not accumulate state that a real daemon would
 /// never report.
+let mockRegistry: AcpRegistrySnapshot = structuredClone(mockAcpRegistry);
+
+function remembered(snapshot: Promise<AcpRegistrySnapshot>): Promise<AcpRegistrySnapshot> {
+  return snapshot.then(value => { rememberRegistryAgents(value); return value; });
+}
+
+function mockRegistryInstall(agentId: string): Promise<AcpRegistrySnapshot> {
+  const entry = mockRegistry.agents.find(agent => agent.id === agentId);
+  if (!entry || entry.builtIn || !entry.installMethod) return Promise.reject(new Error(`${agentId} cannot be installed here`));
+  entry.installed = {
+    version: entry.version,
+    distribution: entry.installMethod,
+    installedAt: new Date().toISOString(),
+    updateAvailable: false,
+    signInMethods: entry.installed?.signInMethods ?? [],
+  };
+  return Promise.resolve(structuredClone(mockRegistry));
+}
+
+function mockRegistryUninstall(agentId: string): Promise<AcpRegistrySnapshot> {
+  const entry = mockRegistry.agents.find(agent => agent.id === agentId);
+  if (!entry?.installed) return Promise.reject(new Error(`${agentId} is not installed`));
+  entry.installed = null;
+  return Promise.resolve(structuredClone(mockRegistry));
+}
+
+/** Restore the mock registry between tests. */
+export function resetMockAcpRegistry(): void {
+  mockRegistry = structuredClone(mockAcpRegistry);
+}
+
 const mockManagedAgents: ManagedAgentList = {
   agents: [
     {
