@@ -28,6 +28,14 @@ export type CompareTable = { id: string; title: string; text: string; rows: Comp
 
 const unverified = "Not verified";
 
+/**
+ * A cell that states an absence, so the table can dim it. "Not verified" is not one: it says we
+ * could not confirm the cell, which is not the same as the product lacking the feature.
+ */
+export function readsAsAbsence(value: string) {
+  return /^(No|Not offered|Not published|Not applicable|Closed source|Limits apply)$/.test(value);
+}
+
 export const licenseTable: CompareTable = {
   id: "open-source",
   title: "Open source, checked line by line",
@@ -67,9 +75,9 @@ export const licenseTable: CompareTable = {
       cells: [
         "Only to your model provider; sign-in sync is opt in",
         "Cloud workspaces store chats on its servers",
-        "Only to machines and accounts you control",
+        "Phone pairing prefers Orca Relay, which needs sign-in",
         "Remote access on Pro, cloud workspaces on Team",
-        "Opt in through a T3 Connect tunnel",
+        "Opt in through T3 Connect",
       ],
     },
   ],
@@ -90,26 +98,26 @@ export const controlTable: CompareTable = {
       hint: "An orchestrator hands a typed objective to a worker, inside a scope you approved.",
       cells: [
         "Yes",
-        "Through its API, in beta",
+        "An API creates workspaces and sends prompts, in beta",
         "Orchestration with coordinator and workers, experimental",
         "Agents orchestrate others through its CLI and MCP server",
         "The delegate_task tool",
       ],
     },
     {
-      label: "A different model family must verify the work",
+      label: "A different model family can be required to verify the work",
       hint: "The completion gate excludes the harness that wrote the code from passing it.",
       cells: ["Yes", unverified, unverified, unverified, unverified],
     },
     {
       label: "Approvals rendered as app UI",
       hint: "Risky commands, out-of-scope writes, and delegation pause for one click.",
-      cells: ["Yes", "A tool approvals setting", "Pre-fills each CLI's permission-bypass flag", unverified, "Permission modes per thread"],
+      cells: ["Yes", "Tool approval, an enterprise setting", "Pre-fills each CLI's permission-bypass flag", unverified, "Permission modes per thread"],
     },
     {
       label: "Routing can never widen a permission",
       hint: "Model choice ranks what policy already allows. It cannot grant anything.",
-      cells: ["By design", unverified, unverified, unverified, unverified],
+      cells: ["By design", unverified, unverified, unverified, "A delegated subagent never exceeds its parent's permission mode"],
     },
   ],
 };
@@ -138,7 +146,7 @@ export const workTable: CompareTable = {
     {
       label: "Cost, rate limits, and context pressure per provider",
       hint: "Cost per harness and per model, plus what the cache saved you.",
-      cells: ["Built in", unverified, "Usage and rate limits in the status bar", unverified, "A Usage view with cost, tokens and limits"],
+      cells: ["Built in", unverified, "Usage and rate limits in the status bar", unverified, "A Usage view with tokens, cost and subscription quotas"],
     },
     {
       label: "Memory that carries across agents and repositories",
@@ -148,7 +156,7 @@ export const workTable: CompareTable = {
     {
       label: "Lend an agent a logged-in browser tab",
       hint: "You approve one tab. No password, cookie, or profile is ever copied.",
-      cells: ["Yes", unverified, unverified, unverified, unverified],
+      cells: ["Yes", unverified, unverified, unverified, "Agents drive its preview browser; signed-in cookies can be imported"],
     },
     {
       label: "Typed protocol with generated schemas",

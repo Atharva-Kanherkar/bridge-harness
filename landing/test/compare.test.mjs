@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comparedOn, edges, products, tables } from "../app/content/compare.ts";
+import { comparedOn, edges, products, readsAsAbsence, tables } from "../app/content/compare.ts";
 
 test("every row carries one cell per product", () => {
   for (const table of tables) {
@@ -40,6 +40,13 @@ test("no cell claims an absence about another product, which a product page cann
       for (const cell of row.cells.slice(1)) assert.ok(!absence.test(cell), `${table.id}: ${row.label}: ${cell}`);
     }
   }
+});
+
+test("a Not verified cell is not classed as an absence", () => {
+  assert.equal(readsAsAbsence("Not verified"), false);
+  assert.equal(readsAsAbsence("No"), true);
+  const cells = tables.flatMap((table) => table.rows.flatMap((row) => row.cells.slice(1)));
+  assert.ok(cells.includes("Not verified"), "the table still has unconfirmed cells to classify");
 });
 
 test("the checked-on date names a month and a year", () => {
