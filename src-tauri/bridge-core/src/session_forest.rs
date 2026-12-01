@@ -863,7 +863,7 @@ impl From<rusqlite::Error> for ForestError {
 impl From<BridgeError> for ForestError {
     fn from(value: BridgeError) -> Self {
         match value {
-            BridgeError::Db(error) => Self::Database(error.to_string()),
+            BridgeError::Db(error) | BridgeError::DatabaseDamaged(error) => Self::Database(error.to_string()),
             other => Self::Storage(other.to_string()),
         }
     }

@@ -97,6 +97,7 @@ pub mod credential_broker;
 pub mod credential_policy;
 pub mod cursor_adapter;
 pub mod grok_adapter;
+pub mod database_recovery;
 pub mod delegation;
 pub mod diagnostics;
 pub mod early_compaction;
@@ -286,6 +287,12 @@ pub enum BridgeError {
     Git(String),
     #[error("Database: {0}")]
     Db(#[from] rusqlite::Error),
+    /// Opening or migrating `bridge.db` failed because the file is not a
+    /// database or is malformed. Same message and wire code as `Db`; hosts
+    /// match on it to offer recovery instead of a bare failure. See
+    /// `database_recovery`.
+    #[error("Database: {0}")]
+    DatabaseDamaged(rusqlite::Error),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("Adapter: {0}")]
@@ -311,7 +318,9 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
         match error {
             BridgeError::Invalid(_) => bridge_protocol::ErrorCode::Invalid,
             BridgeError::Git(_) => bridge_protocol::ErrorCode::Git,
-            BridgeError::Db(_) => bridge_protocol::ErrorCode::Database,
+            BridgeError::Db(_) | BridgeError::DatabaseDamaged(_) => {
+                bridge_protocol::ErrorCode::Database
+            }
             BridgeError::Io(_) => bridge_protocol::ErrorCode::Io,
             BridgeError::Adapter(_) => bridge_protocol::ErrorCode::Adapter,
             BridgeError::Pty(_) => bridge_protocol::ErrorCode::Pty,
