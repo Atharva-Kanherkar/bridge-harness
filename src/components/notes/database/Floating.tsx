@@ -48,6 +48,6 @@ export function Floating({ anchor, label, onClose, width = "w-72", children }: {
     aria-label={label}
     style={place}
     onKeyDown={event => event.stopPropagation()}
-    className={clsx("fixed z-50 rounded-xl bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border", width)}
+    className={clsx("fixed z-50 rounded-panel bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border", width)}
   >{children}</div>, document.body);
 }

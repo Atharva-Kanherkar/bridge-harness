@@ -179,7 +179,7 @@ function Row({ fill, label, detail, tokens, share, relative }: { fill: string; l
 }
 
 function RowList({ children }: { children: React.ReactNode }) {
-  return <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">{children}</ul>;
+  return <ul className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{children}</ul>;
 }
 
 function BridgeShare({ bridge }: { bridge: ContextBridgeContribution }) {
@@ -191,7 +191,7 @@ function BridgeShare({ bridge }: { bridge: ContextBridgeContribution }) {
   return <>
     <SectionTitle aside={<StateBadge state="estimated" />}>What Bridge adds</SectionTitle>
     <div className="grid gap-2 @md:grid-cols-2">
-      {tiles.map(tile => <div key={tile.label} className="rounded-xl border border-border bg-card px-3 py-2.5">
+      {tiles.map(tile => <div key={tile.label} className="rounded-panel border border-border bg-card px-3 py-2.5">
         <p className="truncate text-caption text-muted-foreground">{tile.label}</p>
         <p className="mt-0.5 font-mono text-message font-medium tabular-nums text-foreground">~{compactTokens(tile.tokens)}</p>
       </div>)}
@@ -203,7 +203,7 @@ function BridgeShare({ bridge }: { bridge: ContextBridgeContribution }) {
 function EarlierList({ earlier }: { earlier: EarlierContextWindow[] }) {
   return <>
     <SectionTitle>Earlier in this chat</SectionTitle>
-    <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+    <ul className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">
       {earlier.map(window => <li key={`${window.harness}:${window.model}:${window.observedAt}`} className="flex items-center gap-2.5 px-3 py-2 text-meta">
         <ContextGauge percent={window.percent} size={18} />
         <HarnessMark harness={window.harness} size={12} />
@@ -277,7 +277,7 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
   </p>;
 
   if (!reading) {
-    return <section aria-label="Context pressure" className="overflow-hidden rounded-2xl border border-dashed border-border">
+    return <section aria-label="Context pressure" className="overflow-hidden rounded-card border border-dashed border-border">
       <div className="p-4 @md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {identity}
@@ -301,7 +301,7 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
     : "This harness does not compact its own window; Bridge checkpoints it when pressure is high.";
 
   return <div>
-    <section aria-label="Context pressure" className={cn("overflow-hidden rounded-2xl border transition-colors duration-300", PRESSURE_CARD[level])}>
+    <section aria-label="Context pressure" className={cn("overflow-hidden rounded-card border transition-colors duration-300", PRESSURE_CARD[level])}>
       <div className="p-4 @md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {identity}
@@ -332,7 +332,7 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
 
     <SectionTitle aside={<span className="text-caption text-muted-foreground">share of window</span>}>What fills it</SectionTitle>
     {composition.used.length === 0
-      ? <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-meta leading-relaxed text-muted-foreground">{harness} reports how full the window is but not what is in it.</p>
+      ? <p className="rounded-panel border border-dashed border-border px-3 py-2.5 text-meta leading-relaxed text-muted-foreground">{harness} reports how full the window is but not what is in it.</p>
       : <RowList>
         {composition.used.map((segment, index) => <Row key={segment.name} fill={segmentFill(index)} label={segment.name} tokens={segment.tokens} share={percentOf(segment.tokens, reading.windowTokens)} relative={(segment.tokens / largestSegment) * 100} />)}
         {composition.unattributed > 0 && <Row fill="ctx-hatch-neutral" label="Not attributed" tokens={composition.unattributed} share={percentOf(composition.unattributed, reading.windowTokens)} relative={(composition.unattributed / largestSegment) * 100} />}
@@ -386,13 +386,13 @@ export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey,
       <DialogPanel className="@container/lens">
         {!result
           ? (unavailable
-            ? <div role="alert" className="rounded-2xl border border-dashed border-border px-4 py-10 text-center">
+            ? <div role="alert" className="rounded-card border border-dashed border-border px-4 py-10 text-center">
               <p className="text-ui font-medium text-foreground">Context is unavailable</p>
               <p className="mt-1 text-meta text-muted-foreground">This Bridge daemon does not report context windows yet. Restart Bridge after updating.</p>
             </div>
             : <SkeletonRegion label="Reading context windows">
               <div className="flex flex-col gap-4">
-                <Skeleton className="h-44 rounded-2xl" />
+                <Skeleton className="h-44 rounded-card" />
                 <Skeleton index={1} className="h-3 w-full rounded-full" />
                 <SkeletonText index={2} lines={4} />
               </div>
@@ -404,14 +404,14 @@ export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey,
             {several && <div
               role="tablist"
               aria-label="Context windows"
-              className="grid max-h-44 shrink-0 grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-1 overflow-y-auto rounded-xl border border-border bg-muted p-1 @3xl/lens:sticky @3xl/lens:top-1 @3xl/lens:max-h-none @3xl/lens:w-60 @3xl/lens:grid-cols-1"
+              className="grid max-h-44 shrink-0 grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-1 overflow-y-auto rounded-panel border border-border bg-muted p-1 @3xl/lens:sticky @3xl/lens:top-1 @3xl/lens:max-h-none @3xl/lens:w-60 @3xl/lens:grid-cols-1"
             >
               {windows.map(window => <WindowTab key={window.sessionId} window={window} selected={window.sessionId === detail?.sessionId} onSelect={() => setSelected(window.sessionId)} />)}
             </div>}
             <div className="@container min-w-0 flex-1">
               {detail
                 ? <WindowDetail window={detail} bridge={result.bridge} earlier={result.earlier} onCompact={onCompact} />
-                : <p className="rounded-2xl border border-dashed border-border px-4 py-10 text-center text-meta text-muted-foreground">No window is live in this chat yet.</p>}
+                : <p className="rounded-card border border-dashed border-border px-4 py-10 text-center text-meta text-muted-foreground">No window is live in this chat yet.</p>}
             </div>
           </div>}
       </DialogPanel>

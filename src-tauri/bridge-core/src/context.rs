@@ -421,6 +421,12 @@ fn append_unique(target: &mut Vec<String>, values: impl IntoIterator<Item = Stri
     }
 }
 
+/// Whether an entry's visibility lets it reach a model at all. Imported
+/// history is `visible` (shown, never sent) and control records are `hidden`.
+pub(crate) fn admits_visibility(entry: &SessionEntry) -> bool {
+    entry.kind == "worker.result" || entry.context_visibility == "eligible"
+}
+
 fn project_render_entry(entry: &SessionEntry) -> Option<SessionEntry> {
     if matches!(
         entry.kind.as_str(),
@@ -428,7 +434,7 @@ fn project_render_entry(entry: &SessionEntry) -> Option<SessionEntry> {
     ) {
         return None;
     }
-    if entry.kind != "worker.result" && entry.context_visibility != "eligible" {
+    if !admits_visibility(entry) {
         return None;
     }
     if entry.kind != "worker.result" {

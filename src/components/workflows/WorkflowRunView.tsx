@@ -233,7 +233,7 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
     {run.status === "queued" && !run.sessionId && <Card className="mb-3"><p className="text-ui text-foreground">{queuedLine(queuePosition)}</p><p className="mt-0.5 text-caption text-muted-foreground">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Card>}
     {run.summary && <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{run.summary}</p>{run.failureCode && <p className="mt-1 font-mono text-caption text-muted-foreground">{run.failureCode}</p>}
       {run.failureCode === "connector_unavailable" && <Button size="xs" variant="secondary" className="mt-2" onClick={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}><ExternalLink size={11}/>Reconnect in Claude</Button>}</Card>}
-    {stepRows.length > 1 && <ol aria-label="Steps" className="mb-3 divide-y divide-border overflow-hidden rounded-xl border border-border">
+    {stepRows.length > 1 && <ol aria-label="Steps" className="mb-3 divide-y divide-border overflow-hidden rounded-panel border border-border">
       {stepRows.map(row => <li key={row.index}>
         <RowButton size="lg" shape="flush" disabled={!row.sessionId} aria-pressed={row.sessionId !== null && row.sessionId === sessionId}
           onClick={() => { if (row.sessionId) setChosen(row.sessionId === run.sessionId ? null : row.sessionId); }}
@@ -246,7 +246,7 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
         </RowButton>
       </li>)}
     </ol>}
-    <div className="rounded-xl border border-border bg-card px-4 py-2">
+    <div className="rounded-panel border border-border bg-card px-4 py-2">
       {!run.sessionId && <p className="py-3 text-caption text-muted-foreground">{run.status === "skipped" ? "Skipped: another run of this workflow was still going." : run.status === "queued" ? "It starts when a slot frees." : "This run has not started a conversation."}</p>}
       {sessionId && steps.length === 0 && (active
         ? <SkeletonRows label="Working" rows={3} lead="dot" framed={false} density="menu" />

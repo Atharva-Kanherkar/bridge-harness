@@ -66,6 +66,7 @@ methods![
     (GithubRepository, "github", "github_repository"),
     (GithubMergeConfig, "github", "github_merge_config"),
     (GithubMedia, "github", "github_media"),
+    (GithubPrepareAct, "github", "github_prepare_act"),
     (GithubAct, "github", "github_act"),
     (GithubReview, "github", "github_review"),
     (GithubCheckout, "github", "github_checkout"),
@@ -97,6 +98,9 @@ methods![
     (ArchiveWorkspace, "workspaces", "archive_workspace"),
     (WorkspaceChanges, "workspaces", "workspace_changes"),
     (SessionChanges, "workspaces", "session_changes"),
+    (CommitSessionChanges, "workspaces", "commit_session_changes"),
+    (PreparePushSessionBranch, "workspaces", "prepare_push_session_branch"),
+    (PushSessionBranch, "workspaces", "push_session_branch"),
     // sessions
     (GetSession, "sessions", "get_session"),
     (ListSessions, "sessions", "list_sessions"),

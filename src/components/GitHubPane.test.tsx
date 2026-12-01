@@ -212,7 +212,7 @@ describe("GitHubPane", () => {
     expect(document.body.textContent).toContain('gh pr edit 1 -R bridge/harness --add-label "enhancement"');
     expect(act).not.toHaveBeenCalled();
     await click(confirmButton());
-    expect(act).toHaveBeenCalledWith("w", { kind: "label", target: "pullRequest", number: 1, label: "enhancement", operation: "add" }, true);
+    expect(act).toHaveBeenCalledWith("w", { kind: "label", target: "pullRequest", number: 1, label: "enhancement", operation: "add" });
   });
 
   it("polls running checks and stops after they become terminal", async () => {
@@ -901,7 +901,7 @@ describe("GitHubPane", () => {
     expect(action).toHaveBeenCalledTimes(1);
     expect(action).toHaveBeenCalledWith("w", {
       kind: "merge", number: 1, strategy: "squash", subject: "Safe GitHub surface (#1)", body: undefined, deleteBranch: undefined,
-    }, true);
+    });
     // A second click during the flight cannot submit again.
     await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
     expect(action).toHaveBeenCalledTimes(1);
@@ -1030,7 +1030,7 @@ describe("GitHubPane", () => {
     await click(buttonByText("Restore branch"));
     expect(document.body.textContent).toContain("Recreates the deleted head branch");
     await click(confirmButton());
-    expect(action).toHaveBeenLastCalledWith("w", { kind: "restoreBranch", number: 1, branch: "feat/safe" }, true);
+    expect(action).toHaveBeenLastCalledWith("w", { kind: "restoreBranch", number: 1, branch: "feat/safe" });
   });
 
   it("posts a comment on its own button press and keeps the draft when GitHub refuses", async () => {
@@ -1043,7 +1043,7 @@ describe("GitHubPane", () => {
     await type(composer(), "This reads well now.");
     await click(exactButton("Comment"));
     // One press, one typed write, no second sheet.
-    expect(action).toHaveBeenCalledWith("w", { kind: "comment", target: "pullRequest", number: 1, body: "This reads well now." }, true);
+    expect(action).toHaveBeenCalledWith("w", { kind: "comment", target: "pullRequest", number: 1, body: "This reads well now." });
     expect(document.querySelector("button[data-confirm]")).toBeNull();
     // A refusal is shown where it was asked, and the words are still there.
     expect(host!.querySelector('[role="alert"]')?.textContent).toBe("GitHub said no.");
@@ -1064,7 +1064,7 @@ describe("GitHubPane", () => {
     const card = () => host!.querySelector('[data-thread="t"]') as HTMLElement;
 
     await click(exactButton("Resolve"));
-    expect(action).toHaveBeenCalledWith("w", { kind: "resolveThread", number: 1, threadId: "t", resolved: true }, true);
+    expect(action).toHaveBeenCalledWith("w", { kind: "resolveThread", number: 1, threadId: "t", resolved: true });
     // Refused: the card is back to open and says why.
     expect(card().hasAttribute("data-resolved")).toBe(false);
     expect(card().textContent).toContain("Resource not accessible.");
@@ -1080,7 +1080,7 @@ describe("GitHubPane", () => {
 
     read.mockResolvedValue(withThreads([thread({ viewerCanResolve: true })]));
     await click(exactButton("Unresolve"));
-    expect(action).toHaveBeenLastCalledWith("w", { kind: "resolveThread", number: 1, threadId: "t", resolved: false }, true);
+    expect(action).toHaveBeenLastCalledWith("w", { kind: "resolveThread", number: 1, threadId: "t", resolved: false });
     expect(card().hasAttribute("data-resolved")).toBe(false);
   });
 
@@ -1100,7 +1100,7 @@ describe("GitHubPane", () => {
     await click(exactButton("Reply…"));
     await type(host!.querySelector('textarea[aria-label="Reply"]') as HTMLTextAreaElement, "Fixed in the next push.");
     await click(exactButton("Reply"));
-    expect(action).toHaveBeenCalledWith("w", { kind: "reply", number: 1, commentId: 9, body: "Fixed in the next push." }, true);
+    expect(action).toHaveBeenCalledWith("w", { kind: "reply", number: 1, commentId: 9, body: "Fixed in the next push." });
     // The box folds back to one line once the reply is in.
     expect(host!.querySelector('textarea[aria-label="Reply"]')).toBeNull();
   });
@@ -1152,14 +1152,14 @@ describe("GitHubPane", () => {
     await click(added[1]);
     await type(host!.querySelector('textarea[aria-label="Comment on line 11"]') as HTMLTextAreaElement, "Why this?");
     await click(exactButton("Add comment"));
-    expect(action).toHaveBeenCalledWith("w", { kind: "reviewComment", number: 1, path: "src/api.ts", line: 11, side: "right", body: "Why this?" }, true);
+    expect(action).toHaveBeenCalledWith("w", { kind: "reviewComment", number: 1, path: "src/api.ts", line: 11, side: "right", body: "Why this?" });
     expect(host!.querySelector('textarea[aria-label="Comment on line 11"]')).toBeNull();
 
     // The deleted line is line 11 of the old file.
     await click(added[0]);
     await type(host!.querySelector('textarea[aria-label="Comment on line 11"]') as HTMLTextAreaElement, "Keep it?");
     await click(exactButton("Add comment"));
-    expect(action).toHaveBeenLastCalledWith("w", { kind: "reviewComment", number: 1, path: "src/api.ts", line: 11, side: "left", body: "Keep it?" }, true);
+    expect(action).toHaveBeenLastCalledWith("w", { kind: "reviewComment", number: 1, path: "src/api.ts", line: 11, side: "left", body: "Keep it?" });
   });
 
   it("does not offer line comments on a pull request that is not open", async () => {
@@ -1249,7 +1249,7 @@ describe("GitHubPane", () => {
     await click(buttonByText("Close"));
     expect(document.body.textContent).toContain("Close #1 without merging");
     await click(confirmButton());
-    expect(action).toHaveBeenCalledWith("w", { kind: "setState", target: "pullRequest", number: 1, operation: "close" }, true);
+    expect(action).toHaveBeenCalledWith("w", { kind: "setState", target: "pullRequest", number: 1, operation: "close" });
 
     // A draft offers the undraft transition instead.
     await act(async () => { root?.unmount(); }); host?.remove();
@@ -1263,7 +1263,7 @@ describe("GitHubPane", () => {
     await click(buttonByText("Ready for review"));
     expect(document.body.textContent).toContain("Mark #1 ready for review");
     await click(confirmButton());
-    expect(action).toHaveBeenLastCalledWith("w", { kind: "ready", number: 1 }, true);
+    expect(action).toHaveBeenLastCalledWith("w", { kind: "ready", number: 1 });
   });
 
   it("closes and reopens an issue, and comments on it", async () => {
@@ -1285,13 +1285,13 @@ describe("GitHubPane", () => {
     expect(document.body.textContent).toContain("Close #17");
     expect(document.body.textContent).toContain("gh issue close 17 -R bridge/harness");
     await click(confirmButton());
-    expect(action).toHaveBeenCalledWith("w", { kind: "setState", target: "issue", number: 17, operation: "close" }, true);
+    expect(action).toHaveBeenCalledWith("w", { kind: "setState", target: "issue", number: 17, operation: "close" });
 
     const composer = host!.querySelector('textarea[aria-label="New comment"]') as HTMLTextAreaElement;
     await type(composer, "On it.");
     await click(exactButton("Comment"));
     // A comment posts on its own button, exactly as on a PR.
-    expect(action).toHaveBeenLastCalledWith("w", { kind: "comment", target: "issue", number: 17, body: "On it." }, true);
+    expect(action).toHaveBeenLastCalledWith("w", { kind: "comment", target: "issue", number: 17, body: "On it." });
 
     // A closed issue offers Reopen rather than Close.
     issueRead.mockResolvedValue({ issue: { summary: { ...issueSummary, state: "closed" }, body: "Body", comments: [] } });

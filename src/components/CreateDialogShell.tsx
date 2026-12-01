@@ -109,7 +109,7 @@ function DialogSurface({
       {/* The panel travels a little further than the scrim fades, so the
           dialog reads as leaving rather than merely dimming. */}
       <motion.div
-        className="u-glass-popover flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl"
+        className="u-glass-popover flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-float"
         initial={{ opacity: 0, y: 10, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 6, scale: 0.99 }}
@@ -117,7 +117,7 @@ function DialogSurface({
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-muted">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-tile border border-border bg-muted">
               {icon}
             </span>
             <div className="min-w-0">

@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../content/seo";
 import Link from "next/link";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
 import { docGroups } from "../content/docs";
 
-export const metadata: Metadata = {
-  title: "Docs",
-  description: "Bridge design references: the session forest, delegation policy, worktrees, runtimes, and the protocol.",
-};
+export const metadata: Metadata = pageMetadata("/docs");
 
 export default function Docs() {
   return (

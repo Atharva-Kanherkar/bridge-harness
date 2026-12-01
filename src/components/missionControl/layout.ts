@@ -1,3 +1,5 @@
+import type { Session } from "../../types";
+
 export const MISSION_LAYOUT_KEY = "bridge.mission-control.layout";
 export const STAGE_LIMITS = [1, 2, 4, 6] as const;
 export type StageLimit = (typeof STAGE_LIMITS)[number];
@@ -103,6 +105,39 @@ export function reconcileOrder(order: readonly string[], options: { keep: (id: s
     placed.add(id);
   }
   return next;
+}
+
+const ACTIVE_STATUSES = new Set<Session["status"]>(["working", "waiting", "starting", "resuming", "checkpointing"]);
+
+export function isActiveSession(session: Pick<Session, "status" | "activeTurnId">): boolean {
+  // Session updates are live; forest runtime snapshots can outlive a worker's turn.
+  return ACTIVE_STATUSES.has(session.status) || session.activeTurnId != null;
+}
+
+export type BoardChats = Pick<MissionLayout, "order" | "pinnedSessionIds" | "dismissedSessionIds">;
+
+// the chats on the board, from what is running and the saved layout. Pure, so
+// the skeleton App draws while the board loads can count the same tiles.
+export function boardChats(sessions: readonly Session[], stored: MissionLayout, showWorkerChats: boolean): BoardChats {
+  const byId = new Map(sessions.map(session => [session.id, session]));
+  const isActive = (id: string) => { const session = byId.get(id); return !!session && isActiveSession(session); };
+  // a closed chat only needs remembering while it would otherwise come back by
+  // itself, so the list is bounded by what is running right now.
+  const dismissedSessionIds = stored.dismissedSessionIds.filter(isActive);
+  const visible = (id: string) => { const session = byId.get(id); return !!session && (showWorkerChats || !session.parentSessionId); };
+  const live = sessions.filter(session => isActiveSession(session) && visible(session.id) && !dismissedSessionIds.includes(session.id));
+  const pinnedSessionIds = stored.pinnedSessionIds.filter(id => byId.has(id) && !dismissedSessionIds.includes(id));
+  const incoming = [...new Set([...live.map(session => session.id), ...pinnedSessionIds])];
+  // the board is what is running: chats already on it keep their place while
+  // they work, and leave once they finish. Only a pinned chat, or the one you
+  // maximized to read, outlives its turn.
+  const order = reconcileOrder(stored.order, {
+    keep: id => byId.has(id) && !dismissedSessionIds.includes(id)
+      && (pinnedSessionIds.includes(id) || (visible(id) && (isActive(id) || id === stored.expandedId))),
+    incoming,
+    replaceable: id => !isActive(id) && !pinnedSessionIds.includes(id),
+  });
+  return { order, pinnedSessionIds, dismissedSessionIds };
 }
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0))] : [];

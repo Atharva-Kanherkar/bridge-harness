@@ -157,7 +157,7 @@ export function DatabaseBoard({ database, view, query, groups, run, host, onComm
       aria-label={`${column.label}, ${column.count}`}
       onDragOver={event => { if (dragging) event.preventDefault(); }}
       onDrop={event => { event.preventDefault(); if (dragging) void move(dragging.row, dragging.from, column.key); setDragging(null); }}
-      className="flex w-64 shrink-0 flex-col rounded-xl bg-muted/50 p-1.5"
+      className="flex w-64 shrink-0 flex-col rounded-panel bg-muted/50 p-1.5"
     >
       <header className="flex h-7 items-center gap-1.5 px-1 text-meta">
         <span className="min-w-0 truncate font-medium text-foreground">{column.label}</span>

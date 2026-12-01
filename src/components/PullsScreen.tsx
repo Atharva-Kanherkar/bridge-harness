@@ -63,7 +63,7 @@ export function PullsScreen({ workspaces, projects, onJumpToFile, onAddProject }
 
   if (!current) {
     return <div className="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
-      <span className="grid size-12 place-items-center rounded-2xl border border-border bg-card text-muted-foreground shadow-xs"><FolderGit2 size={19} strokeWidth={1.6} aria-hidden="true" /></span>
+      <span className="grid size-12 place-items-center rounded-card border border-border bg-card text-muted-foreground shadow-xs"><FolderGit2 size={19} strokeWidth={1.6} aria-hidden="true" /></span>
       <h2 className="mt-2 font-display text-message font-semibold text-foreground">Add a project with a GitHub remote</h2>
       <p className="max-w-sm text-ui text-muted-foreground">Pulls shows pull requests and issues for the projects Bridge knows about. None has a folder yet.</p>
       <Button variant="default" size="sm" className="mt-2" onClick={onAddProject}>Add a project</Button>
