@@ -23,32 +23,40 @@ One daemon owns a data directory. To share data with the desktop app, start the 
 
 ## From your phone
 
-The phone never talks to a public address. The daemon and the app both stay on loopback on your Mac, and a private tunnel makes them appear on loopback on the phone. Two things must be reachable from the phone's browser: the app (port 1420, from `bun run dev`) and the daemon (port 4319).
+This recipe has not been tested on a phone. The pieces that can be checked on a computer were: the daemon binds loopback only, a port forward carries the WebSocket handshake through to it, and the origin check and token check refuse what they should. Treat the phone steps as a plan, not a promise.
 
-**1. Start the daemon on loopback.** This is the same command as above. `--listen 127.0.0.1:4319` binds loopback only, and the daemon refuses any other address unless you also pass `--allow-remote-bind`. Do not pass it.
+The phone never talks to a public address. The daemon and the app both stay on loopback on your Mac, and an SSH port forward makes them appear on loopback on the phone. Two things must be reachable from the phone's browser: the app (port 1420, from `bun run dev`) and the daemon (port 4319).
+
+**1. Start the daemon and the app on loopback.** `--listen 127.0.0.1:4319` binds loopback only, and the daemon refuses any other address unless you also pass `--allow-remote-bind`. Do not pass it.
 
 ```bash
 bridged --data-dir ~/bridge-web --listen 127.0.0.1:4319 --allowed-origin http://127.0.0.1:1420
 bun run dev
 ```
 
-**2. Print the link.** The default link already names `http://127.0.0.1:1420` and `ws://127.0.0.1:4319`, which is exactly what the phone's browser will see through the tunnel, so the allowed origin above is the right one and no other origin is needed.
+**2. Turn on Remote Login, carefully.** SSH needs a server on the Mac. In System Settings, General, Sharing, Remote Login starts an SSH server that listens on every network interface of the Mac, not only the private tunnel. Before you turn it on, limit access to your own user, and use key login rather than a password. Turn it off again when you are done (step 6).
 
-```bash
-bun run web:link -- --data-dir ~/bridge-web
-```
-
-**3. Forward both ports to the phone with SSH.** Turn on Remote Login on the Mac (System Settings, General, Sharing), then use an SSH app on the phone that supports local port forwarding. Forward phone port 1420 to `127.0.0.1:1420` and phone port 4319 to `127.0.0.1:4319` on the Mac. The equivalent command, which you can run from any computer to check the setup, is:
+**3. Forward both ports from the phone.** Use an SSH app on the phone that supports local port forwarding. Forward the phone's port 1420 to `127.0.0.1:1420` and its port 4319 to `127.0.0.1:4319` on the Mac, bound to the phone's own loopback (`127.0.0.1`). The equivalent command, which you can run from a computer to check the setup, is:
 
 ```bash
 ssh -N -L 127.0.0.1:1420:127.0.0.1:1420 -L 127.0.0.1:4319:127.0.0.1:4319 you@your-mac
 ```
 
-Keep the forwards bound to the phone's own loopback (`127.0.0.1`). Then open the link from step 2 in the phone's browser, which sends the origin `http://127.0.0.1:1420`. If you chose other ports or a different app address, pass `--app` and `--daemon` to `web:link` and give the daemon the matching `--allowed-origin`; the origin must match exactly.
+The forward only lives while the SSH app does. Keep the SSH app's forward alive while the browser is in front of it. iOS usually stops a backgrounded SSH app within about half a minute, which drops both forwards and cuts the connection; the tab then shows the daemon as unreachable until the forward is back and the tab reconnects.
 
-**Reaching the Mac from outside your home network.** SSH needs a route to the Mac. A private-network product such as Tailscale provides one without opening a port on your router. Install it on both devices and sign in to the same tailnet, then use the Mac's tailnet name or address as `your-mac` above (`ssh you@100.64.0.1`, or the MagicDNS name). Tailscale's own documentation also describes `tailscale set --ssh`, which has Tailscale run the SSH server for you and lets `ssh device` work from another device on the tailnet; it needs the open source `tailscale` and `tailscaled` variant. Not run here: these Tailscale commands are quoted from its documentation and were not run while writing this page.
+**4. Print the link inside the phone's SSH session and copy it from there.** Open a shell in the same SSH session (or a second one) and run, in the Bridge checkout on the Mac:
 
-Do not use a tailnet web proxy (such as `tailscale serve`) to publish port 1420 as an HTTPS site. The dev server accepts only loopback host names unless it is configured otherwise, and a page served over HTTPS cannot open the plaintext `ws://` daemon connection. The SSH forward avoids both problems because the browser only ever sees loopback.
+```bash
+bun run web:link -- --data-dir ~/bridge-web
+```
+
+Copy the link from that terminal into the phone's browser. Do not send it through chat, email or notes. The default link names `http://127.0.0.1:1420` and `ws://127.0.0.1:4319`, which is exactly what the phone's browser sees through the forward, and the browser sends the origin `http://127.0.0.1:1420`, so the `--allowed-origin` in step 1 is the right one. If you chose other ports, pass `--app` and `--daemon` to `web:link` and give the daemon the matching `--allowed-origin`; the origin must match exactly.
+
+**5. Reaching the Mac from outside your home network.** SSH needs a route to the Mac. A private-network product such as Tailscale provides one without opening a port on your router. Install it on both devices and sign in to the same tailnet, then use the Mac's tailnet name or address as `your-mac` above (`ssh you@100.64.0.1`, or the MagicDNS name). Tailscale's own documentation also describes `tailscale set --ssh`, which has Tailscale run the SSH server for you and lets `ssh device` work from another device on the tailnet; it needs the open source `tailscale` and `tailscaled` variant. Not run here: these Tailscale commands are quoted from its documentation and were not run while writing this page.
+
+Do not use a tailnet web proxy (such as `tailscale serve`) to publish port 1420 as an HTTPS site. The dev server accepts only loopback host names unless it is configured otherwise, and some browsers refuse a plaintext `ws://` daemon connection from a page served over HTTPS (others treat loopback as trustworthy, so it may be refused). The SSH forward avoids both problems because the browser only ever sees loopback.
+
+**6. Clean up.** When you are done: stop `bridged` and the dev server, close the SSH session, and turn Remote Login off.
 
 **Warnings.**
 
