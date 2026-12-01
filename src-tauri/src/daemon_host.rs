@@ -498,6 +498,35 @@ fn daemon_is_stale(ours: Option<&str>, theirs: Option<&str>) -> bool {
     }
 }
 
+/// Why the launcher could not hand back a daemon connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchError {
+    /// The daemon exited during startup with
+    /// [`bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`]: its
+    /// `bridge.db` is damaged and it waits for a person's recovery choice.
+    DatabaseDamaged(String),
+    /// Every other failure, worded as before.
+    Other(String),
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LaunchError::DatabaseDamaged(message) | LaunchError::Other(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {}
+
+impl From<String> for LaunchError {
+    fn from(message: String) -> Self {
+        LaunchError::Other(message)
+    }
+}
+
 /// Attach-or-start: how the supervisor obtains connections.
 pub struct Launcher {
     data_dir: PathBuf,
@@ -506,6 +535,10 @@ pub struct Launcher {
     /// attach-only (a daemon must be managed externally).
     binary: Option<PathBuf>,
     child: Option<Child>,
+    /// A person's recovery choice for a damaged database, passed to the next
+    /// spawn only as `--recover-database` and then forgotten: a later
+    /// restart of the daemon never recovers again.
+    recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
 }
 
 impl Launcher {
@@ -515,21 +548,28 @@ impl Launcher {
             browser_extension,
             binary,
             child: None,
+            recovery: None,
         }
+    }
+
+    /// Recover a damaged database on the next daemon start (one start only).
+    pub fn with_recovery(mut self, choice: bridge_core::database_recovery::RecoveryChoice) -> Launcher {
+        self.recovery = Some(choice);
+        self
     }
 
     /// A connection pool to a daemon serving the data directory, attaching to
     /// a running one or starting the bundled binary. Fails with an
     /// actionable message — including the daemon's own words when it refused
     /// us or exited during startup.
-    pub fn ensure(&mut self) -> Result<Vec<Arc<DaemonClient>>, String> {
+    pub fn ensure(&mut self) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
         self.ensure_with_deadline(START_DEADLINE)
     }
 
     fn ensure_with_deadline(
         &mut self,
         start_deadline: Duration,
-    ) -> Result<Vec<Arc<DaemonClient>>, String> {
+    ) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
         self.ensure_with_stop(start_deadline, None)
     }
 
@@ -537,7 +577,7 @@ impl Launcher {
         &mut self,
         start_deadline: Duration,
         stop: Option<&AtomicBool>,
-    ) -> Result<Vec<Arc<DaemonClient>>, String> {
+    ) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
         bridge_client::socket_path_for_data_dir(&self.data_dir)
             .map_err(|error| error.to_string())?;
         let initial: Result<Vec<Arc<DaemonClient>>, ClientError> = match self.attach() {
@@ -553,10 +593,10 @@ impl Launcher {
             // protocol). Starting a second one cannot help — the socket is
             // owned. Surface its refusal verbatim.
             Err(ClientError::Handshake(error)) if !retryable_handshake(error) => {
-                return Err(format!(
+                return Err(LaunchError::Other(format!(
                     "a running bridged daemon refused this app ({}): {}",
                     error.code, error.message
-                ));
+                )));
             }
             Err(_) => {}
         }
@@ -568,10 +608,10 @@ impl Launcher {
             (Some(binary), _) => Some(binary),
             (None, true) => None,
             (None, false) => {
-                return Err(format!(
+                return Err(LaunchError::Other(format!(
                     "no bridged daemon is serving {} and no daemon binary is available to start",
                     self.data_dir.display()
-                ));
+                )));
             }
         };
         let already_running = matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)));
@@ -582,7 +622,7 @@ impl Launcher {
         loop {
             if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
                 self.terminate_child();
-                return Err("daemon startup cancelled".into());
+                return Err(LaunchError::Other("daemon startup cancelled".into()));
             }
             std::thread::sleep(Duration::from_millis(200));
             match self.attach() {
@@ -595,10 +635,10 @@ impl Launcher {
                 }
                 Err(ClientError::Handshake(error)) if !retryable_handshake(&error) => {
                     self.terminate_child();
-                    return Err(format!(
+                    return Err(LaunchError::Other(format!(
                         "the bridged daemon refused this app ({}): {}",
                         error.code, error.message
-                    ));
+                    )));
                 }
                 Err(ClientError::Handshake(_)) => {}
                 Err(_) if retrying_live_daemon && self.child.is_none() && binary.is_some() => {
@@ -619,17 +659,20 @@ impl Launcher {
                     continue;
                 }
                 self.reap_child();
-                return Err(format!(
-                    "bridged exited during startup ({status}): {}",
-                    self.log_tail()
-                ));
+                let message = format!("bridged exited during startup ({status}): {}", self.log_tail());
+                if status.code()
+                    == Some(i32::from(bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE))
+                {
+                    return Err(LaunchError::DatabaseDamaged(message));
+                }
+                return Err(LaunchError::Other(message));
             }
             if Instant::now() >= deadline {
                 self.terminate_child();
-                return Err(format!(
+                return Err(LaunchError::Other(format!(
                     "bridged did not become reachable within {start_deadline:?}: {}",
                     self.log_tail()
-                ));
+                )));
             }
         }
     }
@@ -703,7 +746,7 @@ impl Launcher {
         let log_err = log
             .try_clone()
             .map_err(|error| format!("could not open the daemon log: {error}"))?;
-        let child = daemon_command(binary, &self.data_dir, &self.browser_extension)
+        let child = daemon_command(binary, &self.data_dir, &self.browser_extension, self.recovery.take())
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
@@ -843,18 +886,25 @@ fn retryable_handshake(error: &bridge_protocol::RpcError) -> bool {
     )
 }
 
-fn daemon_command(binary: &Path, data_dir: &Path, browser_extension: &Path) -> Command {
-    bridge_core::adapters::supervised_command(
-        binary,
-        [
-            std::ffi::OsStr::new("--data-dir"),
-            data_dir.as_os_str(),
-            std::ffi::OsStr::new("--health-addr"),
-            std::ffi::OsStr::new("none"),
-            std::ffi::OsStr::new("--browser-extension"),
-            browser_extension.as_os_str(),
-        ],
-    )
+fn daemon_command(
+    binary: &Path,
+    data_dir: &Path,
+    browser_extension: &Path,
+    recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+) -> Command {
+    let mut args = vec![
+        std::ffi::OsStr::new("--data-dir"),
+        data_dir.as_os_str(),
+        std::ffi::OsStr::new("--health-addr"),
+        std::ffi::OsStr::new("none"),
+        std::ffi::OsStr::new("--browser-extension"),
+        browser_extension.as_os_str(),
+    ];
+    if let Some(choice) = recovery {
+        args.push(std::ffi::OsStr::new(bridge_core::database_recovery::RECOVERY_FLAG));
+        args.push(std::ffi::OsStr::new(choice.as_str()));
+    }
+    bridge_core::adapters::supervised_command(binary, args)
 }
 
 /// The bundled `bridged` binary. In a bundle Tauri places external binaries
@@ -1126,12 +1176,65 @@ mod tests {
             Ok(_) => panic!("an overlong daemon path was accepted"),
             Err(error) => error,
         };
-        assert!(error.contains("shorter absolute directory"), "{error}");
+        assert!(error.to_string().contains("shorter absolute directory"), "{error}");
         assert!(launcher.child.is_none());
         assert!(
             !data_dir.exists(),
             "preflight must not spawn or create a daemon log"
         );
+    }
+
+    #[test]
+    fn a_daemon_exiting_on_a_damaged_database_is_told_apart_and_recovery_is_one_shot() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path().join("data");
+        let arguments = fixture.path().join("arguments");
+        let binary = fixture.path().join("fake-bridged");
+        std::fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nexit {}\n",
+                arguments.display(),
+                bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut launcher = Launcher::new(data_dir, fixture.path().join("extension"), Some(binary))
+            .with_recovery(bridge_core::database_recovery::RecoveryChoice::StartFresh);
+        for _ in 0..2 {
+            match launcher.ensure_with_deadline(Duration::from_secs(10)) {
+                Err(LaunchError::DatabaseDamaged(message)) => {
+                    assert!(message.contains("exited during startup"), "{message}")
+                }
+                Err(other) => panic!("a damaged-database exit was not told apart: {other:?}"),
+                Ok(_) => panic!("the fake daemon cannot be attached to"),
+            }
+        }
+        let recorded = std::fs::read_to_string(&arguments).unwrap();
+        let runs: Vec<&str> = recorded.lines().collect();
+        assert_eq!(runs.len(), 2, "{recorded}");
+        assert!(runs[0].ends_with("--recover-database start-fresh"), "{recorded}");
+        assert!(!runs[1].contains("--recover-database"), "the choice applies to one start only: {recorded}");
+    }
+
+    #[test]
+    fn any_other_startup_exit_keeps_the_generic_failure() {
+        let fixture = tempfile::tempdir().unwrap();
+        let binary = fixture.path().join("fake-bridged");
+        std::fs::write(&binary, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut launcher = Launcher::new(
+            fixture.path().join("data"),
+            fixture.path().join("extension"),
+            Some(binary),
+        );
+        match launcher.ensure_with_deadline(Duration::from_secs(10)) {
+            Err(LaunchError::Other(message)) => {
+                assert!(message.contains("exited during startup"), "{message}")
+            }
+            other => panic!("expected the generic failure, got {:?}", other.err()),
+        }
     }
 
     #[test]
@@ -1242,6 +1345,7 @@ mod tests {
             Path::new("bridged"),
             Path::new("data"),
             Path::new("extension"),
+            None,
         );
         let args = command
             .get_args()
@@ -1258,6 +1362,21 @@ mod tests {
                 "extension"
             ]
         );
+    }
+
+    #[test]
+    fn daemon_command_passes_a_recovery_choice_as_the_flag() {
+        let command = daemon_command(
+            Path::new("bridged"),
+            Path::new("data"),
+            Path::new("extension"),
+            Some(bridge_core::database_recovery::RecoveryChoice::RestoreSnapshot),
+        );
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(&args[args.len() - 2..], ["--recover-database", "restore-snapshot"]);
     }
 
     #[test]
@@ -1465,8 +1584,8 @@ mod tests {
                 Ok(_) => panic!("mismatched backend was attached to"),
                 Err(error) => error,
             };
-            assert!(error.contains("different Bridge build"), "{error}");
-            assert!(error.contains("left untouched"), "{error}");
+            assert!(error.to_string().contains("different Bridge build"), "{error}");
+            assert!(error.to_string().contains("left untouched"), "{error}");
             drop(launcher);
             daemon.assert_untouched();
         }
@@ -1480,7 +1599,7 @@ mod tests {
             Ok(_) => panic!("retry attached to a mismatched backend"),
             Err(error) => error,
         };
-        assert!(error.contains("different Bridge build"), "{error}");
+        assert!(error.to_string().contains("different Bridge build"), "{error}");
         drop(launcher);
         daemon.assert_untouched();
     }
@@ -1615,7 +1734,7 @@ mod tests {
             Ok(_) => panic!("unreachable child unexpectedly accepted connections"),
             Err(error) => error,
         };
-        assert!(error.contains("did not become reachable"), "{error}");
+        assert!(error.to_string().contains("did not become reachable"), "{error}");
         assert!(launcher.child.is_none());
         assert_ne!(
             unsafe { libc::kill(pid, 0) },
@@ -1667,7 +1786,7 @@ mod tests {
             Err(error) => error,
         };
         server.join().unwrap();
-        assert!(error.contains("did not become reachable"), "{error}");
+        assert!(error.to_string().contains("did not become reachable"), "{error}");
         assert!(
             spawned.is_file(),
             "replacement binary was never started: {error}"
