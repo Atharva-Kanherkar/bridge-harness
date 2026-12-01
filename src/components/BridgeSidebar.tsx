@@ -49,6 +49,7 @@ import {
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { INTERRUPTED_EXPLANATION, isInterrupted } from "./InterruptedMarker";
 
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 400;
@@ -73,11 +74,14 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
 // Working, waiting, and failure states pair a status dot with readable text.
 // An unread request anywhere in the chat's tree reads as waiting too: workers
 // never get a row, so their approvals surface on the chat that started them.
-function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind): { label: string; dot: string } | null {
+// A chat Bridge closed mid-turn reads as cut off until its next turn starts,
+// with the same warning dot: it is waiting on a person to look at it.
+function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false): { label: string; dot: string } | null {
   const bucket = statusBucket(status);
   if (bucket === "waiting" || unread === "needsYou") return { label: "needs you", dot: "bg-warning" };
   if (bucket === "active") return { label: "working", dot: "bg-success" };
   if (bucket === "failed") return { label: "failed", dot: "bg-destructive" };
+  if (interrupted) return { label: "cut off", dot: "bg-warning" };
   // The orchestrator's turn is over but the agents it started are not. A
   // different dot, because the chat is busy without being the one working.
   if (liveAgents > 0) return { label: `${liveAgents} ${liveAgents === 1 ? "agent" : "agents"} working`, dot: "bg-info" };
@@ -154,8 +158,10 @@ function ChatRow({
   const name = chatName(chat);
   // The hover names the chat in full: the ladder's longest rung, whatever width shows.
   const full = chat.titleLadder?.at(-1) ?? name;
-  const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}`;
-  const status = rowStatus(chat.status, liveAgents, unread);
+  const interrupted = isInterrupted(chat);
+  // The row only has room for "cut off"; the hover carries the whole account.
+  const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
+  const status = rowStatus(chat.status, liveAgents, unread, interrupted);
   const pr = sidebarPrChip(pullRequests);
   const intent = usePrefetchIntent(active ? undefined : onPrefetch);
   return (
