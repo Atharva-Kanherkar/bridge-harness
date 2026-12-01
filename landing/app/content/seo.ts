@@ -27,7 +27,7 @@ const staticPages: PublicPage[] = [
   {
     path: downloadPath,
     title: "Download",
-    description: "Download the latest stable Bridge release for macOS and Linux.",
+    description: "Download Bridge for macOS (Apple Silicon).",
   },
   { path: changelogPath, title: "Changelog", description: "New features, fixes, and release notes for Bridge." },
   {

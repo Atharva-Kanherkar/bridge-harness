@@ -22,7 +22,7 @@ function detectPlatform(): Platform {
   const hint = (nav.userAgentData?.platform ?? navigator.platform ?? "").toLowerCase();
   const agent = navigator.userAgent.toLowerCase();
   if (hint.includes("mac") || agent.includes("macintosh")) return "macos";
-  // Android also reports Linux; only desktop Linux gets the AppImage.
+  // Android also reports Linux; only desktop Linux counts as Linux.
   if ((hint.includes("linux") || agent.includes("linux")) && !agent.includes("android")) return "linux";
   return "other";
 }

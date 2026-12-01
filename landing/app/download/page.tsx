@@ -3,7 +3,7 @@ import { pageMetadata } from "../content/seo";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
 import { platformStatement } from "../content/platform";
-import { changelogPath, latestReleaseUrl, macAdhocBuild, macDownloadPath, releasesUrl } from "../content/site";
+import { changelogPath, macAdhocBuild, macDownloadPath, releasesUrl } from "../content/site";
 
 export const metadata: Metadata = pageMetadata("/download");
 
@@ -17,7 +17,7 @@ const requirements = [
 
 const steps = [
   "Open the disk image and drag Bridge into Applications.",
-  "Launch it. If macOS blocks the first launch, follow the steps below.",
+  "Launch it. If macOS blocks the first launch, open System Settings > Privacy & Security and choose Open Anyway.",
   "Connect a local Git repository, then start a task.",
 ];
 
@@ -28,7 +28,7 @@ export default function Download() {
       <main className="mx-auto max-w-3xl px-6 pb-24 pt-16">
         <h1 className="font-display text-5xl font-semibold tracking-[-0.03em] sm:text-6xl">Get Bridge</h1>
         <p className="mt-4 text-[15px] leading-7 text-muted-foreground">
-          Choose your platform. Downloads follow the latest stable release.
+          Choose your platform.
         </p>
 
         <div className="mt-8 grid gap-4 sm:grid-cols-2">
@@ -55,8 +55,7 @@ export default function Download() {
           {platformStatement}
         </p>
         <div className="mt-4 flex flex-wrap gap-6 text-[13px]">
-          <a href={latestReleaseUrl} className="underline underline-offset-4 hover:no-underline">Latest stable release</a>
-          <a href={releasesUrl} className="text-muted-foreground hover:text-foreground">All releases</a>
+          <a href={releasesUrl} className="underline underline-offset-4 hover:no-underline">All releases</a>
         </div>
 
         <h2 className="mt-16 font-display text-2xl font-semibold tracking-[-0.03em]">Requirements</h2>
