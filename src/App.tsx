@@ -159,6 +159,7 @@ import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook } from "./classicLook";
 import { useOverviewPreference } from "./components/DockOverview";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
+import { MissionControlSkeleton } from "./components/missionControl/MissionControlSkeleton";
 import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } from "./lastWorkspace";
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
 import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel";
@@ -4104,7 +4105,7 @@ function AppContent() {
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         onOpenProjects={() => setView("projects")}
         onError={setError}
-      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<PanelLoading label="Loading Mission Control"/>}><MissionControl
+      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
         sessions={visibleSessions}
         workspaces={state.workspaces}
         projects={state.projects}
