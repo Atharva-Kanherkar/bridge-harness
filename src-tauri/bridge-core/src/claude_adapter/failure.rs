@@ -102,8 +102,9 @@ pub(crate) fn read(text: &str, data: &Value) -> Option<ProviderFailure> {
 /// The limit a Claude failure states by its code.
 ///
 /// A `rate_limit` API error whose words say the account is spent is a usage
-/// limit (a `rate_limit` that is only throttling is left to the wording, as
-/// the default reading does); `overloaded` is Claude busy for everyone. A
+/// limit; `overloaded` is Claude busy for everyone. The default reading runs
+/// first and reads the typed class before the wording, so this only speaks
+/// when that reading found nothing. A
 /// `billing_error` and a spent `max_budget_usd` are not limits a wait or a
 /// switch cures, so they stay plain failures. The API error carries no reset
 /// field: the reset is the one the banner states, as clock time

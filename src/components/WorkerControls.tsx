@@ -11,10 +11,22 @@ export type ReportedResult = {
   summary?: string;
   filesChanged: string[];
   tests: { command: string; status: string }[];
+  /** What the worker chose, what could go wrong, and what it left undone. */
+  decisions: string[];
+  risks: string[];
+  remainingWork: string[];
+  /** The host's next action for this result, as the wire names it. Only a suggested role or task is the worker's own suggestion. */
+  suggestedNextAction?: string;
+  suggestedRole?: string;
+  suggestedTask?: string;
 };
 
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
 function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  return Array.isArray(value) ? value.flatMap(entry => typeof entry === "string" && entry.trim() ? [entry.trim()] : []) : [];
 }
 
 function testList(value: unknown): { command: string; status: string }[] {
@@ -33,9 +45,15 @@ export function reportedResult(resultStatus: string | undefined, lastResult: Wor
   if (!last) return undefined;
   return {
     status: typeof last.status === "string" ? last.status : undefined,
-    summary: typeof last.summary === "string" && last.summary.trim() ? last.summary.trim() : undefined,
+    summary: text(last.summary),
     filesChanged: stringList(last.filesChanged),
     tests: testList(last.tests),
+    decisions: stringList(last.decisions),
+    risks: stringList(last.risks),
+    remainingWork: stringList(last.remainingWork),
+    suggestedNextAction: text(last.suggestedNextAction),
+    suggestedRole: text(last.suggestedRole),
+    suggestedTask: text(last.suggestedTask),
   };
 }
 
@@ -76,4 +94,31 @@ export function WorkerDiagnostics({ reasons, sessionId }: { reasons: BridgeEvent
     </summary>
     <ol className="mb-1 ml-[18px] mt-1 space-y-2 border-l border-border pl-3">{diagnostics.map(reason => <li key={reason.id}><p className="text-caption font-medium text-foreground">{reason.label}</p><p className="whitespace-pre-wrap break-words text-caption leading-relaxed text-muted-foreground">{reason.body}</p></li>)}</ol>
   </details>;
+}
+
+/// How a worker's checks went, in one wording for every surface. Passing is
+/// exactly "passed", failing exactly "failed", skipped exactly "skipped"; any
+/// other status is unknown and is never counted as passing.
+export type CheckSummary = { text: string; tone: "failing" | "passing" | "neutral" };
+
+export function summarizeChecks(tests: readonly { status: string }[]): CheckSummary | undefined {
+  if (tests.length === 0) return undefined;
+  const count = (status: string) => tests.filter(test => test.status === status).length;
+  const failing = count("failed");
+  const passing = count("passed");
+  const skipped = count("skipped");
+  const unknown = tests.length - failing - passing - skipped;
+  const checks = (n: number) => `${n} check${n === 1 ? "" : "s"}`;
+  const extras: string[] = [];
+  if (skipped > 0) extras.push(`${skipped} skipped`);
+  if (unknown > 0) extras.push(`${unknown} unknown`);
+  let head: string;
+  if (failing > 0) head = `${failing} of ${checks(tests.length)} failing`;
+  else if (passing > 0) head = `${checks(passing)} passing`;
+  else {
+    // Nothing passed and nothing failed: lead with what there is, once.
+    extras.shift();
+    head = skipped > 0 ? `${checks(skipped)} skipped` : `${checks(unknown)} unknown`;
+  }
+  return { text: [head, ...extras].join(" · "), tone: failing > 0 ? "failing" : unknown === 0 && skipped === 0 ? "passing" : "neutral" };
 }

@@ -180,6 +180,60 @@ pub struct ArchiveWorkspaceParams {
     pub workspace_id: String,
 }
 
+/// Put a project away with every chat in it. Soft, unlike
+/// `workspaces/archive_workspace`: no session, history or folder is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchiveProjectParams {
+    pub workspace_id: String,
+}
+
+/// What archiving a project did. Each chat went through the chat archive, so a
+/// worktree it could not prove expendable was kept rather than failing it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveProjectResult {
+    /// Top-level chats archived with the project. Their workers and side chats
+    /// went with them and are not counted.
+    pub archived_chats: u32,
+    pub bytes_freed: i64,
+    /// Chats whose worktree was kept because it held unsaved work or could not
+    /// be inspected.
+    pub worktrees_kept: u32,
+}
+
+/// Bring an archived project back, with the chats its archive put away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnarchiveProjectParams {
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnarchiveProjectResult {
+    /// Chats returned to history. No worktree is restored and no model starts.
+    pub restored_chats: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedProject {
+    pub id: String,
+    pub title: String,
+    pub path: Option<String>,
+    pub archived_at: String,
+    /// Chats its archive put away that are still archived.
+    pub chats: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedProjectsResult {
+    /// Newest archive first.
+    pub projects: Vec<ArchivedProject>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceChangesParams {

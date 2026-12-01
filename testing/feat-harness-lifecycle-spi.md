@@ -31,10 +31,12 @@ moves Codex and Claude onto native stages and has `live_turn.rs` consume
    sandbox, briefing and account an adapter's verb receives are the very
    values the host prepared. The host may narrow effort and speed, as before.
 5. **Outcome.** `resolve_outcome` turns a `TerminalSignal` into a
-   `TurnOutcome`. The default reads a safety block first, then the provider's
-   limit wording (`provider_limit::detect`), then the failure class
-   (`provider_failure::classify`), exactly as `live_turn` reads an error frame
-   today.
+   `TurnOutcome`. The default reads a limit through
+   `provider_limit::detect_from_failure` (the stamped failure class first,
+   then the provider's wording), then a safety block, then the failure class
+   (`provider_failure::classify`). For a stamped error event it finds exactly
+   the limit `provider_limit::detect_event` finds, with the same kind, reset
+   and phrase.
 6. **Failover eligibility.** `failover_eligible` is true only for a usage
    limit. A capacity limit, a safety block and every other ending are false.
 7. **Send and cleanup.** The default send routes images, trusted context and
@@ -80,16 +82,19 @@ moves Codex and Claude onto native stages and has `live_turn.rs` consume
     and `serverOverloaded` to a capacity limit. Claude resolves a `rate_limit`
     whose wording says the account is spent to a usage limit, and `overloaded`
     to a capacity limit. The reset and phrase come from the wording when it
-    states them, because neither frame has a typed reset field. A safety block
-    is still read first. Any other code gets the default reading, so a typed
-    code never drops a limit that the wording found.
+    states them, because neither frame has a typed reset field. The default
+    reading runs first and a limit it finds stands as it is; the native
+    reading only adds a limit the default missed, and never drops one or
+    changes its kind. A safety block is never a limit.
 11. **Capabilities.** Codex and Claude state `typed_failure_codes: true` and
     `images: Some(true)`. Their cleanup stays on the default, which is already
     their full teardown.
 12. **live_turn.** A failed `error` event is resolved through the registry.
-    `LimitReached` cools the harness down and, on a root chat, schedules
-    limit recovery. `SafetyBlock` does neither. The four shim harnesses
-    behave exactly as before.
+    `LimitReached` cools the harness down (`record_provider_limit`, with the
+    global scope when the chat has no workspace) and, on a root chat, is
+    handed to `limit_recovery::observe_with_descriptors` after the database
+    lock drops. `SafetyBlock` and every other outcome do neither. Every
+    harness records exactly the limits it recorded before.
 
 ### Unit Tests
 
@@ -98,6 +103,11 @@ moves Codex and Claude onto native stages and has `live_turn.rs` consume
 - [x] `claude_reads_its_limit_from_the_api_error_code`
 - [x] `a_native_reading_still_puts_a_safety_block_first`
 - [x] `the_registry_resolves_codex_and_claude_natively_and_the_rest_by_default`
+- [x] `every_limit_the_event_reading_finds_resolves_to_the_same_limit`: over
+  the recorded limit frames and the strings of the `provider_limit`,
+  `provider_failure` and lifecycle tests, stamped as the registry stamps
+  them, every limit `provider_limit::detect_event` finds resolves to the same
+  `LimitReached`, for every harness.
 
 **Rust (`bridge-core/src/live_turn.rs`, inline)**
 - [x] `a_typed_codex_limit_on_a_root_chat_schedules_limit_recovery`
@@ -116,5 +126,7 @@ moves Codex and Claude onto native stages and has `live_turn.rs` consume
 ## Out of scope
 
 - Routing `live_turn`'s turn sends through the `send` stage.
-- The failover candidate list in `limit_recovery`.
+- The failover candidate list in `limit_recovery`. Failover shipped in #1276
+  checking candidates against the adapter descriptors directly; moving that
+  check onto `host_capabilities` and `prepare` is the follow-up.
 - Any change to `bridge-protocol` or generated artifacts.

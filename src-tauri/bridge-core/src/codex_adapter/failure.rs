@@ -102,10 +102,12 @@ pub(crate) fn read(text: &str, data: &Value) -> Option<ProviderFailure> {
 /// The limit a Codex failure states by its code alone.
 ///
 /// `usageLimitExceeded` is the account out of quota; `serverOverloaded` is
-/// Codex busy for everyone. Every other code, a throttling `rateLimitExceeded`
-/// and a `sessionBudgetExceeded` among them, is left to the wording, as the
-/// default reading does. Codex's `TurnError` carries no reset field, so the
-/// reset is always the one its message states.
+/// Codex busy for everyone. The default reading, which runs first, already
+/// reads both from the typed class, and reads every other code (a
+/// throttling `rateLimitExceeded`, a `sessionBudgetExceeded`) by its class
+/// and then the wording; this only speaks when that reading found nothing.
+/// Codex's `TurnError` carries no reset field, so the reset is always the one
+/// its message states.
 fn typed_limit(failure: &ProviderFailure) -> Option<LimitKind> {
     if failure.source != Source::Typed {
         return None;

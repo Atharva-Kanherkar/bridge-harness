@@ -28,7 +28,7 @@ it has no setters, so an adapter can read it and say no, and nothing else.
 | prepare | `AdapterRegistry::prepare(id, LaunchPlan)`, then `HarnessAdapter::prepare(&PreparedLaunch)` | Runs the host gates (credential policy, availability, sandbox and briefing compatibility, native resume and fork, effort and speed narrowing), then the adapter's own check. No process is started and no provider session is touched. Safe to call on a candidate that is never started. |
 | start | `AdapterRegistry::launch(PreparedLaunch)` | Hands the prepared launch to the adapter verb it names (`start_chat`, `resume_chat`, `start_reviewer`, `start_completion`, `start_app_courier`). A plain resume that comes back on another session is stopped and refused. |
 | send | `HarnessAdapter::send(&dyn AdapterRuntime, TurnInput)` | Delivers one user turn. The default sends images through `send_turn_with_images`, trusted context through `send_turn_with_context`, plain text through `send_turn`. |
-| resolve_outcome | `HarnessAdapter::resolve_outcome(&TerminalSignal) -> TurnOutcome` | Says how a turn ended. The default reads a safety block first, then the provider's limit wording, then the failure class. A safety block is never retried or rerouted. |
+| resolve_outcome | `HarnessAdapter::resolve_outcome(&TerminalSignal) -> TurnOutcome` | Says how a turn ended. The default reads a limit through `provider_limit::detect_from_failure` (the stamped failure class first, then the provider's wording), then a safety block, then the failure class. A safety block or a typed non-limit code never reads as a limit, and a safety block is never retried or rerouted. |
 | cleanup | `HarnessAdapter::cleanup(&mut dyn AdapterRuntime, ShutdownReason)` | Lets go of a session. The default forgets its normalization state, then stops its process. |
 
 Every registry launch verb (`start`, `start_chat`, `resume`, `resume_chat`,
@@ -65,9 +65,14 @@ unchanged.
 
 ## Failover
 
-Automatic failover (issue 366) will use the contract like this. The seam is
-`limit_recovery::Actions`, whose backup mode today switches to one fixed
-target; failover replaces that target with a candidate list.
+Automatic failover across harnesses shipped in #1276. Its candidate list in
+`limit_recovery` checks each candidate against the adapter descriptors
+directly (`observe_with_descriptors`), not through this contract. It does sit
+behind the resolve stage: the limit it acts on is the `LimitReached` the
+harness resolved.
+
+Moving that candidate check onto `host_capabilities` and `prepare`, as below,
+is the follow-up. Until then the diagram is the target, not what runs.
 
 ```mermaid
 sequenceDiagram
@@ -120,13 +125,17 @@ before, and the resolve stage reads the same class.
 | Claude | `apiError.error: overloaded` | `LimitReached { kind: Capacity }` |
 | Both | a safety-block code (`cyberPolicy`, `bioPolicy`, `misalignmentPolicyViolation`, a Claude refusal) | `SafetyBlock`, read before any limit |
 
-Any other code falls back to the default reading. That includes a throttling
-`rateLimitExceeded` or `rate_limit`, a Codex `sessionBudgetExceeded`, and a
-Claude `billing_error`. A typed code can add a limit that the wording missed,
-but it never drops one that the wording found.
+The default reading runs first, and a limit it finds stands with its kind,
+reset and phrase. It reads the typed class before the wording, so it already
+finds most of the rows above, and it reads a typed `rateLimitExceeded` and a
+Codex `sessionBudgetExceeded` as usage limits too. A Claude `billing_error` is
+never a limit. A harness's own reading speaks only when the default found
+nothing: it can add a limit, never drop one or change its kind. The test
+`every_limit_the_event_reading_finds_resolves_to_the_same_limit` pins this
+over the recorded frames.
 
 Neither provider puts a reset time in a typed field of its error frame. The
-reset always comes from the wording through `provider_limit::detect`: Codex
+reset always comes from the wording: Codex
 writes "Try again at Sep 7th, 11:35 AM." on the local clock, and Claude writes
 "resets 6:20pm (Asia/Calcutta)" or an epoch after `|`. A typed limit whose
 wording states no reset has `reset_at: None`.
@@ -142,11 +151,12 @@ and checkpoint send sites in `live_turn.rs`, and is left for later.
 
 `live_turn.rs` builds a `TerminalSignal` from a failed `error` event and asks
 the registry to resolve it. It takes no lock to do so, because the registry is
-shared without a mutex. A `LimitReached` outcome feeds the harness cooldown,
-and on a root chat it also feeds `limit_recovery::observe`. A `SafetyBlock`
-or any other outcome feeds neither. For the four shim harnesses this is the
-same reading as before: a safety block first, then `provider_limit::detect`
-on the text.
+shared without a mutex. A `LimitReached` outcome feeds the harness cooldown
+(`record_provider_limit`), and on a root chat it is also handed to
+`limit_recovery::observe_with_descriptors` once the database lock is dropped.
+A `SafetyBlock` or any other outcome feeds neither. For every harness the
+limit read is the one `provider_limit::detect_event` gives for the stamped
+event.
 
 ## Prior art
 

@@ -308,9 +308,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `workspaces/push_session_branch { sessionId, approvalId }`. Additive: a
 /// 1.68 client still pairs with a 1.69 daemon; a 1.68 daemon refuses a 1.69
 /// client, which needs the new methods. See [`SESSION_PUSH_MINOR`].
+///
+/// **1.70 archives a project with its chats**: `workspaces/archive_project`,
+/// `workspaces/unarchive_project` and `workspaces/list_archived_projects`.
+/// App state omits an archived project. Additive: a 1.69 client still pairs
+/// and never calls them; a 1.69 daemon refuses a 1.70 client, which needs them.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 69,
+    minor: 70,
 };
 
 /// The first minor with the chat commit and push methods. Not a
@@ -737,6 +742,18 @@ mod tests {
     }
 
     #[test]
+    fn archived_projects_are_additive_over_1_69() {
+        let before = ProtocolVersion { major: 1, minor: 69 };
+        let archive = ProtocolVersion { major: 1, minor: 70 };
+        assert_eq!(PROTOCOL_VERSION, archive);
+        assert!(archive.accepts(before), "a 1.69 client never calls the project archive methods");
+        assert!(!before.accepts(archive), "a 1.70 client needs workspaces/archive_project");
+        for method in ["workspaces/archive_project", "workspaces/unarchive_project", "workspaces/list_archived_projects"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn on_demand_session_reads_are_additive_over_1_66() {
         let before = ProtocolVersion { major: 1, minor: 66 };
         let on_demand = ProtocolVersion { major: 1, minor: 67 };
@@ -771,7 +788,6 @@ mod tests {
     fn chat_commit_and_push_methods_are_additive_for_1_68_clients() {
         let before = ProtocolVersion { major: 1, minor: 68 };
         let push = ProtocolVersion { major: 1, minor: SESSION_PUSH_MINOR };
-        assert_eq!(PROTOCOL_VERSION, push);
         assert!(push.accepts(before), "a 1.68 client never calls the commit or push methods");
         assert!(!before.accepts(push), "a 1.69 client needs workspaces/push_session_branch");
         assert!(

@@ -524,8 +524,12 @@ impl TurnOutcome {
     }
 }
 
-/// The resolve stage as it was before the contract: a safety block first,
-/// then the provider's limit wording, then the failure class.
+/// The resolve stage every harness gets: the limit
+/// [`provider_limit::detect_from_failure`] reads from the signal's failure
+/// class (the one the registry stamped on `data.failure`) and then the
+/// provider's wording, then a safety block, then the failure class. A safety
+/// block or a typed non-limit code never reads as a limit, so neither can
+/// reach cooldown or recovery.
 pub fn resolve_default(signal: &TerminalSignal<'_>) -> TurnOutcome {
     resolve_default_at(signal, Utc::now())
 }
@@ -534,16 +538,17 @@ pub fn resolve_default(signal: &TerminalSignal<'_>) -> TurnOutcome {
 pub fn resolve_default_at(signal: &TerminalSignal<'_>, now: DateTime<Utc>) -> TurnOutcome {
     match signal {
         TerminalSignal::Error { text, failure, .. } => {
-            if failure.category == ProviderFailureCategory::SafetyBlock {
-                return TurnOutcome::SafetyBlock(failure.clone());
-            }
-            match text.and_then(|text| provider_limit::detect_at(text, now)) {
-                Some(limit) => TurnOutcome::LimitReached {
+            if let Some(limit) = provider_limit::detect_from_failure(Some(failure), *text, now) {
+                return TurnOutcome::LimitReached {
                     kind: limit.kind,
                     reset_at: limit.reset_at,
                     signal: limit.signal,
-                },
-                None => TurnOutcome::Failed(failure.clone()),
+                };
+            }
+            if failure.category == ProviderFailureCategory::SafetyBlock {
+                TurnOutcome::SafetyBlock(failure.clone())
+            } else {
+                TurnOutcome::Failed(failure.clone())
             }
         }
         TerminalSignal::TurnCompleted { status, failure, .. } => match *status {
@@ -564,17 +569,22 @@ pub fn resolve_default_at(signal: &TerminalSignal<'_>, now: DateTime<Utc>) -> Tu
 
 /// The resolve stage for a harness whose failures carry a typed limit code.
 ///
-/// A safety block is read first, as in the default. Then `typed_limit`, the
-/// harness's own reading of the failure class: a limit it names keeps that
-/// kind, and takes its reset and phrase from the wording when the wording
-/// states them. Anything it does not name gets the default reading, so a
-/// typed code can add a limit the wording missed and never drops one the
-/// wording found.
+/// The default reading comes first, and a limit it finds stands as it is:
+/// same kind, reset and phrase. Only when it finds none does `typed_limit`,
+/// the harness's own reading of the failure class, get a say: a limit it
+/// names keeps that kind, and takes its reset and phrase from the wording
+/// when the wording states them. So a typed code can add a limit the default
+/// missed, and never drops one or changes its kind. A safety block is never
+/// read as a limit.
 pub fn resolve_with_typed_limit_at(
     signal: &TerminalSignal<'_>,
     now: DateTime<Utc>,
     typed_limit: impl Fn(&ProviderFailure) -> Option<LimitKind>,
 ) -> TurnOutcome {
+    let default = resolve_default_at(signal, now);
+    if matches!(default, TurnOutcome::LimitReached { .. }) {
+        return default;
+    }
     if let TerminalSignal::Error { text, failure, .. } = signal {
         if failure.category != ProviderFailureCategory::SafetyBlock {
             if let Some(kind) = typed_limit(failure) {
@@ -588,7 +598,7 @@ pub fn resolve_with_typed_limit_at(
             }
         }
     }
-    resolve_default_at(signal, now)
+    default
 }
 
 /// The phrase a typed limit is recorded under when the wording names none:
@@ -993,12 +1003,17 @@ mod tests {
     #[test]
     fn the_default_reading_finds_codex_and_claude_limits_and_their_reset() {
         // The frame provider_limit's tests recorded, on the user's wall clock.
+        // A typed class names the limit by its code; the words give the reset.
         let codex_text = "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.";
         let data = codex_error("usageLimitExceeded", codex_text);
         let outcome = resolve_default_at(&TerminalSignal::error("codex", Some(codex_text), &data), now());
         let reset = Local.with_ymd_and_hms(2026, 9, 7, 11, 35, 0).single().map(|at| at.with_timezone(&Utc));
-        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usage limit".into() });
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usageLimitExceeded".into() });
         assert!(outcome.failover_eligible());
+
+        // With no typed class, the words alone.
+        let outcome = resolve_default_at(&TerminalSignal::error("cursor", Some(codex_text), &json!({})), now());
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usage limit".into() });
 
         // Claude states its reset as an epoch.
         let reset = Utc.with_ymd_and_hms(2026, 9, 6, 15, 0, 0).unwrap();
@@ -1049,17 +1064,17 @@ mod tests {
         let text = "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.";
         let outcome = codex_native(text, &codex_error("usageLimitExceeded", text));
         let reset = Local.with_ymd_and_hms(2026, 9, 7, 11, 35, 0).single().map(|at| at.with_timezone(&Utc));
-        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usage limit".into() });
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usageLimitExceeded".into() });
         assert!(outcome.failover_eligible());
 
-        // The code alone is enough. The default reading, which has only the
-        // words, sees a plain failure.
+        // The code alone is enough, and the default reading agrees: it reads
+        // the typed class before the words.
         let text = "Upgrade to Pro to keep going.";
         let data = codex_error("usageLimitExceeded", text);
         let outcome = codex_native(text, &data);
-        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: None, signal: "usage limit".into() });
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: None, signal: "usageLimitExceeded".into() });
         assert!(outcome.failover_eligible());
-        assert!(matches!(resolve_default_at(&TerminalSignal::error("codex", Some(text), &data), now()), TurnOutcome::Failed(_)));
+        assert_eq!(resolve_default_at(&TerminalSignal::error("codex", Some(text), &data), now()), outcome);
 
         // A failed turn/completed carries the same code under `turn.error`.
         let data = json!({"turn": {"status": "failed", "error": {"message": text, "codexErrorInfo": "usageLimitExceeded"}}});
@@ -1067,13 +1082,15 @@ mod tests {
 
         // Busy for everyone: a limit, never a reason to fail over.
         let outcome = codex_native("Codex is busy right now.", &codex_error("serverOverloaded", "Codex is busy right now."));
-        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Capacity, reset_at: None, signal: "overloaded".into() });
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Capacity, reset_at: None, signal: "serverOverloaded".into() });
         assert!(!outcome.failover_eligible());
 
-        // A session budget is the session's ceiling, not the account's: the
-        // code alone does not make it a limit.
+        // A session budget is classed a usage limit, and the typed reading
+        // `provider_limit::detect_from_failure` gives it is the one the host
+        // has always acted on, so the resolve stage reads it the same way.
         let text = "This session reached its budget.";
-        assert!(matches!(codex_native(text, &codex_error("sessionBudgetExceeded", text)), TurnOutcome::Failed(_)));
+        let outcome = codex_native(text, &codex_error("sessionBudgetExceeded", text));
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: None, signal: "sessionBudgetExceeded".into() });
     }
 
     #[test]
@@ -1083,7 +1100,7 @@ mod tests {
         let text = "You've hit your session limit · resets 6:20pm (Asia/Calcutta)";
         let outcome = claude_native(text, &json!({"apiError": {"error": "rate_limit", "text": text}}));
         let reset = Utc.with_ymd_and_hms(2026, 9, 6, 12, 50, 0).unwrap();
-        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: Some(reset), signal: "usage limit".into() });
+        assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: Some(reset), signal: "rate_limit".into() });
         assert!(outcome.failover_eligible());
 
         // The epoch form of the reset, from the recorded frames.
@@ -1120,6 +1137,151 @@ mod tests {
         let outcome = claude_native(text, &data);
         assert!(matches!(&outcome, TurnOutcome::SafetyBlock(failure) if failure.reason.as_deref() == Some("cyber")), "{outcome:?}");
         assert!(!outcome.failover_eligible());
+    }
+
+    fn limit_corpus() -> Value {
+        serde_json::from_str(include_str!("../../../testing/fixtures/limit-recovery/frames.json")).unwrap()
+    }
+
+    /// The recorded limit frames, and the strings the `provider_limit`,
+    /// `provider_failure` and lifecycle tests read.
+    fn equivalence_texts() -> Vec<String> {
+        let mut texts: Vec<String> = limit_corpus()["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["text"].as_str().unwrap().to_owned())
+            .collect();
+        let reset = Utc.with_ymd_and_hms(2026, 9, 6, 15, 0, 0).unwrap().timestamp();
+        texts.extend(
+            [
+                "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.",
+                "Error running remote compact task: You've hit your usage limit. Try again at Sep 7th, 11:35 AM.",
+                "You've hit your usage limit. This content was flagged for possible cybersecurity risk.",
+                "You've hit your session limit · resets 6:20pm (Asia/Calcutta)",
+                "You've hit your usage limit (429 rate limit exceeded, quota)",
+                "Claude usage limit reached|1788724800",
+                "API Error: Claude usage limit reached. Claude can't help with this. Learn more: https://www.anthropic.com/legal/aup",
+                "API Error: Request rejected (429) · too many requests",
+                "API Error: The API is at capacity. This is usually temporary.",
+                "API Error: overloaded",
+                "API Error: The service is busy.",
+                "Selected model is at capacity. Please try a different model.",
+                "Request failed: 429 Too Many Requests (retry-after: 900)",
+                "usage limit reached; retry-after: 9000000 seconds",
+                "quota exceeded, contact your administrator",
+                "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go",
+                "Go usage limit exceeded",
+                "Exceeded requests per minute",
+                "Insufficient balance. Top up at https://opencode.ai/console/wrk_x/billing?credits=1.",
+                "Credit balance is too low",
+                "401 unauthorized: 429 usage limit mentioned in body",
+                "Account cap reached for this window",
+                "Session budget reached",
+                "This session reached its budget.",
+                "Upgrade to Pro to keep going.",
+                "Codex is busy right now.",
+                "Please slow down",
+                "failed, request id req_4290abc",
+                "socket hang up",
+                "ECONNRESET while streaming",
+                "Flagged for cyber risk; usage limit 429",
+                "Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup).",
+                "",
+            ]
+            .map(str::to_owned),
+        );
+        texts.push(format!("{{\"type\":\"rate_limit_error\",\"message\":\"usage limit reached\",\"resets_at\":{reset}}}"));
+        texts.push(format!("Account budget reached; resets_at={reset}"));
+        texts
+    }
+
+    /// Error `data` shapes: none, Codex and Claude typed codes, and failure
+    /// classes stamped by hand.
+    fn equivalence_shapes() -> Vec<Box<dyn Fn(&str) -> Value>> {
+        let stamped = |category: &str, code: Option<&str>, reason: Option<&str>, source: &str| {
+            json!({"failure": {"category": category, "code": code, "reason": reason, "retryable": false, "source": source}})
+        };
+        let mut shapes: Vec<Box<dyn Fn(&str) -> Value>> = vec![Box::new(|_| json!({}))];
+        for info in ["usageLimitExceeded", "serverOverloaded", "rateLimitExceeded", "sessionBudgetExceeded", "cyberPolicy", "unauthorized", "contextWindowExceeded"] {
+            shapes.push(Box::new(move |text| codex_error(info, text)));
+        }
+        for code in ["rate_limit", "overloaded", "billing_error", "authentication_failed", "server_error", "invalid_request"] {
+            shapes.push(Box::new(move |text| json!({"apiError": {"error": code, "text": text}})));
+        }
+        shapes.push(Box::new(|_| json!({"apiError": {"error": "rate_limit", "stopReason": "refusal", "stopDetails": {"type": "refusal", "category": "cyber"}}})));
+        for (category, code, reason, source) in [
+            ("usage_limit", Some("usageLimitExceeded"), None, "typed"),
+            ("usage_limit", Some("sessionBudgetExceeded"), None, "typed"),
+            ("usage_limit", None, None, "typed"),
+            ("usage_limit", Some("billing_error"), Some("billing"), "typed"),
+            ("rate_limit", Some("rateLimitExceeded"), None, "typed"),
+            ("capacity", Some("serverOverloaded"), None, "typed"),
+            ("auth", Some("unauthorized"), None, "typed"),
+            ("server_error", Some("typed_code"), None, "typed"),
+            ("unknown", Some("unknown"), None, "typed"),
+            ("safety_block", Some("cyberPolicy"), Some("cyber"), "typed"),
+            ("safety_block", None, Some("cyber"), "text"),
+            ("usage_limit", None, None, "text"),
+        ] {
+            shapes.push(Box::new(move |_| stamped(category, code, reason, source)));
+        }
+        shapes
+    }
+
+    /// The resolve stage never drops a limit `provider_limit::detect_event`
+    /// reads off an error frame, nor changes its kind, reset or phrase. The
+    /// frames are stamped first, as the registry stamps every error event
+    /// before the host sees it. Only Codex and Claude may add a limit the
+    /// event reading misses; every other harness reads exactly what it reads.
+    #[test]
+    fn every_limit_the_event_reading_finds_resolves_to_the_same_limit() {
+        let corpus_now: DateTime<Utc> = limit_corpus()["now"].as_str().unwrap().parse().unwrap();
+        let (texts, shapes) = (equivalence_texts(), equivalence_shapes());
+        let mut checked = 0;
+        for now in [now(), corpus_now] {
+            for adapter in ["codex", "claude", "opencode", "cursor", "nobody"] {
+                for shape in &shapes {
+                    for text in &texts {
+                        let mut events = [agent::NormalizedEvent {
+                            kind: "error".into(),
+                            item_id: None,
+                            role: None,
+                            status: Some("failed".into()),
+                            title: None,
+                            text: (!text.is_empty()).then(|| text.clone()),
+                            data: shape(text),
+                        }];
+                        provider_failure::stamp(adapter, &mut events);
+                        let event = &events[0];
+                        let read = provider_limit::detect_event(&event.data, event.text.as_deref(), now);
+                        let signal = TerminalSignal::from_event(adapter, event).unwrap();
+                        let outcome = match adapter {
+                            "codex" => crate::codex_adapter::failure::resolve_outcome_at(&signal, now),
+                            "claude" => crate::claude_adapter::failure::resolve_outcome_at(&signal, now),
+                            _ => resolve_default_at(&signal, now),
+                        };
+                        let context = format!("{adapter} {} {text:?}", event.data);
+                        match read {
+                            Some(limit) => assert_eq!(
+                                outcome,
+                                TurnOutcome::LimitReached { kind: limit.kind, reset_at: limit.reset_at, signal: limit.signal },
+                                "{context}"
+                            ),
+                            None => {
+                                let added = matches!(outcome, TurnOutcome::LimitReached { .. });
+                                assert!(!added || matches!(adapter, "codex" | "claude"), "{context}: {outcome:?}");
+                                if event.data["failure"]["category"] == "safety_block" {
+                                    assert!(matches!(outcome, TurnOutcome::SafetyBlock(_)), "{context}: {outcome:?}");
+                                }
+                            }
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
     }
 
     #[test]

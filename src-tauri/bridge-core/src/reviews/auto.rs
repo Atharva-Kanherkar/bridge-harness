@@ -190,13 +190,13 @@ impl AutoReview {
     }
 
     /// The live workspaces watched, with their paths as the store has them.
-    /// One archived (its row is gone) leaves the watch at once, so another
-    /// workspace of its repository takes over.
+    /// One archived (its row is gone, or the project was put away) leaves the
+    /// watch at once, so another workspace of its repository takes over.
     fn watched(&self, core: &BridgeCore) -> Vec<(String, PathBuf)> {
         let (live, reviewed): (HashMap<String, String>, Vec<String>) = {
             let db = super::lock_db(core);
             let live = db
-                .prepare("SELECT id, path FROM workspaces WHERE path IS NOT NULL")
+                .prepare("SELECT id, path FROM workspaces WHERE path IS NOT NULL AND archived_at IS NULL")
                 .and_then(|mut statement| {
                     statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<HashMap<_, _>, _>>()
                 })
