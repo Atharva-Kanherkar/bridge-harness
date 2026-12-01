@@ -2098,6 +2098,25 @@ impl GithubSurface {
         }
     }
 
+    /// The default branch of `repository` as GitHub names it, read with
+    /// `gh api repos/{owner}/{repo}`, or `None` when GitHub names none (an
+    /// empty repository). The caller checks the name before using it.
+    pub fn default_branch(&self, workspace: &Path, repository: &GithubRepository) -> Result<Option<String>, GithubSurfaceError> {
+        #[derive(Deserialize)]
+        struct Repository {
+            #[serde(default)]
+            default_branch: Option<String>,
+        }
+        let args = [
+            "api".into(),
+            "--hostname".into(),
+            repository.host.clone(),
+            format!("repos/{}/{}", path_segment(&repository.owner), path_segment(&repository.name)),
+        ];
+        let bytes = self.run_gh_pinned(workspace, "default branch", &args, false)?;
+        Ok(parse_json::<Repository>("default branch", &bytes)?.default_branch.filter(|name| !name.is_empty()))
+    }
+
     /// `gh pr create` for a head branch of `repository` itself. The title is one
     /// argument and the body goes on stdin; no shell is involved. Answers what
     /// `gh` printed on success.

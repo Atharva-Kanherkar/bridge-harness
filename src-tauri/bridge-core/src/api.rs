@@ -2385,14 +2385,92 @@ fn github_read_refusal(error: crate::github_surface::GithubSurfaceError) -> Open
     OpenRefusal::new(wire::OpenPullRequestRefusalReason::GithubRefused, error.user_message()).with_detail(error.to_string())
 }
 
+/// Unicode format characters (general category Cf): bidirectional overrides
+/// and isolates, zero-width spaces and joiners, and the like. A branch name
+/// holding one can read as another name.
+fn is_format_character(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// The refusal for a base that is not a branch name Git accepts, could be
+/// read as an option, or holds a format character. Every base goes through
+/// it, the one a person names and the default GitHub names.
+fn base_name_refusal(root: &Path, base: &str) -> Option<OpenRefusal> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    if base.chars().any(is_format_character) {
+        return Some(OpenRefusal::new(
+            Reason::InvalidBase,
+            format!("{base:?} holds an invisible formatting character (such as a right-to-left override), so it could read as another branch."),
+        ));
+    }
+    (!git::valid_branch_name(root, base)).then(|| OpenRefusal::new(Reason::InvalidBase, format!("{base:?} is not a branch name.")))
+}
+
+/// The branch to merge into: the one named, or else the default branch
+/// GitHub names for the repository. Either is checked as a branch name.
+fn pull_request_base(
+    surface: &crate::github_surface::GithubSurface,
+    root: &Path,
+    repository: &crate::github_surface::GithubRepository,
+    head: &str,
+    base: Option<&str>,
+) -> Result<Result<String, OpenRefusal>, BridgeError> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    let base = match base {
+        Some(base) => base.to_owned(),
+        None => match surface.default_branch(root, repository) {
+            Ok(Some(base)) => base,
+            Ok(None) => {
+                return Ok(Err(OpenRefusal::new(
+                    Reason::DefaultBranchUnknown,
+                    format!("GitHub names no default branch for {}. Name the branch to merge into.", repository.qualified_selector()),
+                )))
+            }
+            Err(error) => return Ok(Err(github_read_refusal(error))),
+        },
+    };
+    if let Some(refusal) = base_name_refusal(root, &base) {
+        return Ok(Err(refusal));
+    }
+    if base == head {
+        return Ok(Err(OpenRefusal::new(
+            Reason::HeadIsBase,
+            format!("`{head}` is the branch to merge into. Move the work to its own branch first."),
+        )));
+    }
+    Ok(Ok(base))
+}
+
 /// Check that a pull request from `head` at `head_sha` into `base` (or the
-/// remote's default branch) can be opened. Answers the base.
+/// repository's default branch) can be opened. Answers the base.
 ///
-/// `git ls-remote` on the push URL is only a reachability check and the
-/// source of the default branch's name. The head commit and the base are
-/// read from GitHub through `gh`, the channel that opens the pull request:
-/// Git runs with the checkout's own configuration (`core.sshCommand`,
-/// `url.*.insteadOf`), which the agent working there can change.
+/// `git ls-remote` on the push URL is only a reachability check. The head
+/// commit, the default branch and the base are read from GitHub through
+/// `gh`, the channel that opens the pull request: Git runs with the
+/// checkout's own configuration (`core.sshCommand`, `url.*.insteadOf`),
+/// which the agent working there can change.
 fn check_remote_for_pull_request(
     surface: &crate::github_surface::GithubSurface,
     root: &Path,
@@ -2404,24 +2482,8 @@ fn check_remote_for_pull_request(
     use wire::OpenPullRequestRefusalReason as Reason;
     let remote = &source.remote;
     let repository = &source.repository;
-    let read = match git::read_remote_branches(root, &source.push_url, &[head])? {
-        Ok(read) => read,
-        Err(refusal) => return Ok(Err(remote_refusal(refusal))),
-    };
-    let base = match base.map(str::to_owned).or(read.default_branch.clone()) {
-        Some(base) => base,
-        None => {
-            return Ok(Err(OpenRefusal::new(
-                Reason::DefaultBranchUnknown,
-                format!("`{remote}` did not say which branch is its default. Name the branch to merge into."),
-            )))
-        }
-    };
-    if base == head {
-        return Ok(Err(OpenRefusal::new(
-            Reason::HeadIsBase,
-            format!("`{head}` is the branch to merge into. Move the work to its own branch first."),
-        )));
+    if let Err(refusal) = git::read_remote_branches(root, &source.push_url, &[head])? {
+        return Ok(Err(remote_refusal(refusal)));
     }
     let selector = repository.qualified_selector();
     let github_head = match surface.branch_head(root, repository, head) {
@@ -2429,7 +2491,9 @@ fn check_remote_for_pull_request(
         Ok(None) => {
             return Ok(Err(OpenRefusal::new(
                 Reason::BranchNotOnRemote,
-                format!("GitHub has no branch `{head}` in {selector} (`{remote}`). Push first."),
+                format!(
+                    "GitHub has no branch `{head}` in {selector} (`{remote}`), or the account `gh` is signed in with cannot see that repository. Push first, or check the account's access."
+                ),
             )))
         }
         Err(error) => return Ok(Err(github_read_refusal(error))),
@@ -2444,6 +2508,10 @@ fn check_remote_for_pull_request(
             ),
         )));
     }
+    let base = match pull_request_base(surface, root, repository, head, base)? {
+        Ok(base) => base,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     let base_sha = match surface.branch_head(root, repository, &base) {
         Ok(Some(sha)) => sha,
         Ok(None) => {
@@ -2496,10 +2564,15 @@ pub fn prepare_open_pull_request(
     let Some((head, head_sha)) = chat.branch else {
         return Ok(OpenRefusal::new(Reason::DetachedHead, "The checkout is not on a branch (detached HEAD), so there is no branch to open a pull request from.").prepare());
     };
-    if let Some(base) = base {
-        if !git::valid_branch_name(&chat.root, base) {
-            return Ok(OpenRefusal::new(Reason::InvalidBase, format!("{base:?} is not a branch name.")).prepare());
-        }
+    if head.chars().any(is_format_character) {
+        return Ok(OpenRefusal::new(
+            Reason::InvalidHead,
+            format!("The branch name {head:?} holds an invisible formatting character (such as a right-to-left override), so it could read as another branch. Rename the branch first."),
+        )
+        .prepare());
+    }
+    if let Some(refusal) = base.and_then(|base| base_name_refusal(&chat.root, base)) {
+        return Ok(refusal.prepare());
     }
     open_step!(github_ready(core)?, prepare);
     let source = open_step!(pull_request_source(&chat.root, &head)?, prepare);
@@ -2713,34 +2786,38 @@ fn opened_unconfirmed(approved: &ApprovedPullRequest, printed: String, why: Opti
 
 /// What GitHub reports for the pull request just opened, against what was
 /// approved: the read-back, the head commit to record (empty when
-/// unconfirmed), and any notice for the person.
+/// unconfirmed), and any notice for the person. A head commit or base other
+/// than the approved one is not linked at all: the answer is
+/// `openedDiffers`, the error side.
 fn classify_read_back(
     number: u64,
+    url: &str,
     approved: &ApprovedPullRequest,
     read: Result<crate::github_surface::PullRequestReadBack, crate::github_surface::GithubSurfaceError>,
-) -> (wire::OpenedPullRequestReadBack, String, Vec<String>) {
+) -> Result<(wire::OpenedPullRequestReadBack, String, Vec<String>), wire::GithubOpenPullRequestResult> {
     match read {
         Ok(read) if !read.head_sha.is_empty() && read.head_sha == approved.head_sha && read.base == approved.base => {
             let confirmed = wire::OpenedPullRequestReadBack::Confirmed { head_sha: read.head_sha.clone(), base: read.base };
-            (confirmed, read.head_sha, Vec::new())
+            Ok((confirmed, read.head_sha, Vec::new()))
         }
-        Ok(read) if !read.head_sha.is_empty() => {
-            let notice = format!(
-                "GitHub opened pull request #{number}, but on GitHub it is `{}` at {} into `{}`, not the approved {} into `{}`. Review it on GitHub.",
+        Ok(read) if !read.head_sha.is_empty() => Err(wire::GithubOpenPullRequestResult::OpenedDiffers {
+            notice: format!(
+                "GitHub opened pull request #{number}, but on GitHub it is `{}` at {} into `{}`, not the approved {} into `{}`. The branch changed after Bridge checked it, so the pull request may hold commits you did not approve. Bridge did not link it. Review it on GitHub.",
                 approved.head,
                 short_sha(&read.head_sha),
                 read.base,
                 short_sha(&approved.head_sha),
                 approved.base
-            );
-            let differs = wire::OpenedPullRequestReadBack::Differs {
-                approved_head_sha: approved.head_sha.clone(),
-                github_head_sha: read.head_sha.clone(),
-                approved_base: approved.base.clone(),
-                github_base: read.base,
-            };
-            (differs, read.head_sha, vec![notice])
-        }
+            ),
+            url: url.to_owned(),
+            repository: approved.repository.qualified_selector(),
+            head: approved.head.clone(),
+            approved_head_sha: approved.head_sha.clone(),
+            github_head_sha: read.head_sha,
+            approved_base: approved.base.clone(),
+            github_base: read.base,
+            recorded: false,
+        }),
         failed => {
             let why = match failed {
                 Err(error) => error.user_message(),
@@ -2750,7 +2827,7 @@ fn classify_read_back(
                 "GitHub opened pull request #{number}, but Bridge could not read back its head commit, so it is not confirmed to be the approved {}. {why}",
                 short_sha(&approved.head_sha)
             );
-            (wire::OpenedPullRequestReadBack::Unconfirmed { approved_head_sha: approved.head_sha.clone() }, String::new(), vec![notice])
+            Ok((wire::OpenedPullRequestReadBack::Unconfirmed { approved_head_sha: approved.head_sha.clone() }, String::new(), vec![notice]))
         }
     }
 }
@@ -2884,7 +2961,10 @@ pub fn open_pull_request(
     // GitHub's own head commit is what gets recorded, never the approved one
     // unconfirmed.
     let (read_back, github_head_sha, mut notices) =
-        classify_read_back(number, &approved, core.github_surface.pull_request_read_back(&chat.root, &repository, number));
+        match classify_read_back(number, &url, &approved, core.github_surface.pull_request_read_back(&chat.root, &repository, number)) {
+            Ok(read) => read,
+            Err(differs) => return Ok(differs),
+        };
     let opened_brief = brief(number, approved.title.clone(), url, approved.draft, github_head_sha);
     let (view, recorded) = match crate::session_prs::link_opened(core, session_id, &chat.workspace_id, &chat.root, &opened_brief, true) {
         Ok(view) => (view, true),
@@ -11684,7 +11764,11 @@ mod commit_and_push_session_tests {
     /// fails with `view.fail`, or else reads back what the last create made.
     /// `api --hostname <host> repos/<owner>/<name>/branches/<branch>` answers
     /// the branch's commit in `hosts/<owner>/<name>.git`, GitHub's view, or a
-    /// 404. Each call's `GH_HOST` and `GH_REPO` go to `gh.env`.
+    /// 404. `api --hostname <host> repos/<owner>/<name>` answers `default.json`,
+    /// or else that bare repository's `HEAD` as `default_branch`. `create.move`:
+    /// a commit the branch on GitHub is moved to just before a create reads
+    /// it, a push racing the create. Each call's `GH_HOST` and `GH_REPO` go to
+    /// `gh.env`.
     const FAKE_GH: &str = r#"#!/bin/sh
 root=$(cd "$(dirname "$0")" && pwd)
 printf '%s\n' "$*" >> "$root/gh.log"
@@ -11694,13 +11778,25 @@ case "$1 $2" in
   "api --hostname")
     path=${4#repos/}
     owner=${path%%/*}; rest=${path#*/}; name=${rest%%/*}
-    branch=$(printf '%s' "${rest#*/branches/}" | sed 's/%2F/\//g')
     if [ -f "$root/api.fail" ]; then cat "$root/api.fail" >&2; exit 1; fi
-    if sha=$(git --git-dir="$root/hosts/$owner/$name.git" rev-parse -q --verify "refs/heads/$branch^{commit}"); then
-      printf '{"name":"%s","commit":{"sha":"%s"}}\n' "$branch" "$sha"
-    else
-      echo "gh: Branch not found (HTTP 404)" >&2; exit 1
-    fi
+    case "$rest" in
+      */branches/*)
+        branch=$(printf '%s' "${rest#*/branches/}" | sed 's/%2F/\//g')
+        if sha=$(git --git-dir="$root/hosts/$owner/$name.git" rev-parse -q --verify "refs/heads/$branch^{commit}"); then
+          printf '{"name":"%s","commit":{"sha":"%s"}}\n' "$branch" "$sha"
+        else
+          echo "gh: Branch not found (HTTP 404)" >&2; exit 1
+        fi
+        ;;
+      *)
+        if [ -f "$root/default.json" ]; then cat "$root/default.json"; exit 0; fi
+        if default=$(git --git-dir="$root/hosts/$owner/$name.git" symbolic-ref --short HEAD); then
+          printf '{"full_name":"%s/%s","default_branch":"%s"}\n' "$owner" "$name" "$default"
+        else
+          echo "gh: Not Found (HTTP 404)" >&2; exit 1
+        fi
+        ;;
+    esac
     ;;
   "pr list") if [ -f "$root/open.json" ]; then cat "$root/open.json"; else echo '[]'; fi ;;
   "pr view")
@@ -11730,6 +11826,7 @@ case "$1 $2" in
       */*/*) host=${repo%%/*}; path=${repo#*/} ;;
       *) echo "unqualified --repo $repo" >&2; exit 1 ;;
     esac
+    if [ -f "$root/create.move" ]; then git --git-dir="$root/hosts/$path.git" update-ref "refs/heads/$head" "$(cat "$root/create.move")"; fi
     sha=$(git --git-dir="$root/hosts/$path.git" rev-parse "refs/heads/$head")
     printf '%s' "$sha" > "$root/view.head"
     printf '%s' "$base" > "$root/view.base"
@@ -11978,14 +12075,65 @@ exec git "${verb#git-}" "$root/hosts/$path"
         let refused = prepare_pr(core, "chat", "T", "", false, None);
         assert_eq!(refusal_reason(&refused), "remote_branch_not_at_head");
         assert!(serde_json::to_value(&refused).unwrap()["message"].as_str().unwrap().contains("Push first"), "{refused:?}");
+        git(&p.f.repo, &["checkout", "-q", "-b", "feat/unpushed"]);
+        let message = serde_json::to_value(prepare_pr(core, "chat", "T", "", false, None)).unwrap()["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("GitHub has no branch `feat/unpushed`") && message.contains("cannot see that repository"), "{message}");
+        git(&p.f.repo, &["checkout", "-q", "feat/x"]);
         git(&p.f.repo, &["push", "-q", "origin", "feat/x"]);
-        git(&p.f.remote, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
+        p.write("default.json", r#"{"default_branch":null}"#);
         assert_eq!(reason("chat", "T", "", None), "default_branch_unknown");
+        std::fs::remove_file(p.gh.join("default.json")).unwrap();
         assert!(matches!(prepare_pr(core, "chat", "T", "", false, Some("main")), wire::GithubPrepareOpenPullRequestResult::Prepared { .. }));
         git(&p.f.repo, &["checkout", "-q", "--detach"]);
         assert_eq!(reason("chat", "T", "", Some("main")), "detached_head");
         assert_eq!(p.creates(), 0);
         assert!(!p.log().contains("pr list"), "a refused prepare asks GitHub for nothing");
+    }
+
+    #[test]
+    fn the_default_base_is_the_one_github_names_not_the_one_ls_remote_reports() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let main = git(&p.f.remote, &["rev-parse", "refs/heads/main"]);
+        git(&p.f.remote, &["update-ref", "refs/heads/develop", &main]);
+        // `ls-remote` still reports `main` as the remote's default branch.
+        p.write("default.json", r#"{"default_branch":"develop"}"#);
+        let prepared = prepare_pr(&p.f.core, "chat", "T", "", false, None);
+        let wire::GithubPrepareOpenPullRequestResult::Prepared { base, statement, .. } = &prepared else {
+            panic!("not prepared: {prepared:?}");
+        };
+        assert_eq!(base, "develop", "{statement}");
+        assert!(p.log().lines().any(|line| line == "api --hostname github.com repos/o/r"), "{}", p.log());
+    }
+
+    #[test]
+    fn a_default_base_github_names_is_checked_like_a_named_one() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        for default in ["-x", "bad..name", "ma\u{202e}in", "ma\u{200b}in"] {
+            p.write("default.json", &serde_json::json!({"default_branch": default}).to_string());
+            let refused = serde_json::to_value(prepare_pr(&p.f.core, "chat", "T", "", false, None)).unwrap();
+            assert_eq!(refused["reason"], "invalid_base", "{default:?}: {refused}");
+        }
+        assert_eq!(p.creates(), 0);
+    }
+
+    #[test]
+    fn a_head_or_base_name_with_a_format_character_is_refused_before_github_is_asked() {
+        let p = pr_fixture();
+        let core = &p.f.core;
+        for base in ["ma\u{202e}in", "ma\u{200b}in", "\u{feff}main", "main\u{2066}"] {
+            let refused = serde_json::to_value(prepare_pr(core, "chat", "T", "", false, Some(base))).unwrap();
+            assert_eq!(refused["reason"], "invalid_base", "{base:?}");
+            assert!(refused["message"].as_str().unwrap().contains("invisible formatting character"), "{refused}");
+        }
+        for head in ["feat/\u{202e}x", "feat/x\u{200b}"] {
+            git(&p.f.repo, &["checkout", "-q", "-b", head]);
+            let refused = serde_json::to_value(prepare_pr(core, "chat", "T", "", false, Some("main"))).unwrap();
+            assert_eq!(refused["reason"], "invalid_head", "{head:?}");
+            assert!(refused["message"].as_str().unwrap().contains("Rename the branch"), "{refused}");
+        }
+        assert!(!p.log().lines().any(|line| line.starts_with("api") || line.starts_with("pr ")), "{}", p.log());
     }
 
     #[test]
@@ -12102,6 +12250,7 @@ exec git "${verb#git-}" "$root/hosts/$path"
         std::env::remove_var("GH_REPO");
         assert_eq!(opened(&result).0, "created", "{result:?}");
         let log = p.log();
+        assert!(log.lines().any(|line| line == "api --hostname github.com repos/o/r"), "the default branch is read pinned too: {log}");
         for call in ["api --hostname github.com repos/o/r/branches/", "pr list --repo github.com/o/r ", "pr create --repo github.com/o/r ", "pr view 7 --repo github.com/o/r "] {
             assert!(log.lines().any(|line| line.starts_with(call)), "{call}: {log}");
         }
@@ -12301,23 +12450,47 @@ exec git "${verb#git-}" "$root/hosts/$path"
     }
 
     #[test]
-    fn a_read_back_that_differs_answers_created_with_both_commits_and_records_githubs() {
+    fn a_push_that_races_the_create_answers_opened_differs_and_links_nothing() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let core = &p.f.core;
+        let head = git(&p.f.repo, &["rev-parse", "HEAD"]);
+        let approval_id = approved_pr(core, "T", "B", false);
+        // The agent pushes a commit nobody approved, and it lands on GitHub
+        // after Bridge's last check of the branch and before the create.
+        std::fs::write(p.f.repo.join("unapproved.txt"), "unapproved\n").unwrap();
+        git(&p.f.repo, &["add", "."]);
+        git(&p.f.repo, &["commit", "-q", "-m", "unapproved"]);
+        git(&p.f.repo, &["push", "-q", "origin", "HEAD:refs/heads/elsewhere"]);
+        let unapproved = git(&p.f.repo, &["rev-parse", "HEAD"]);
+        git(&p.f.repo, &["reset", "-q", "--hard", &head]);
+        p.write("create.move", &unapproved);
+        let value = serde_json::to_value(open_pr(core, "chat", &approval_id, "T", "B", false, "main")).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"status": "openedDiffers", "url": "https://github.com/o/r/pull/7", "repository": "github.com/o/r", "head": "feat/x",
+                "approvedHeadSha": head, "githubHeadSha": unapproved, "approvedBase": "main", "githubBase": "main", "recorded": false,
+                "notice": value["notice"]})
+        );
+        let notice = value["notice"].as_str().unwrap();
+        assert!(notice.contains(&head[..7]) && notice.contains(&unapproved[..7]) && notice.contains("did not link"), "{notice}");
+        assert_eq!(p.creates(), 1);
+        assert!(p.pr_rows().is_empty(), "nothing linked, so no bridgeOpened row");
+        assert!(!p.log().lines().any(|line| line.contains("pr ready") || line.contains("pr edit")), "never turned into a draft or edited");
+    }
+
+    #[test]
+    fn a_read_back_naming_another_base_answers_opened_differs_and_links_nothing() {
         let p = pr_fixture();
         push_feature(&p.f);
         let head = git(&p.f.repo, &["rev-parse", "HEAD"]);
-        p.write("view.json", &serde_json::json!({"headRefOid": GITHUB_SHA, "baseRefName": "main"}).to_string());
+        p.write("view.json", &serde_json::json!({"headRefOid": head, "baseRefName": "develop"}).to_string());
         let approval_id = approved_pr(&p.f.core, "T", "B", false);
         let value = serde_json::to_value(open_pr(&p.f.core, "chat", &approval_id, "T", "B", false, "main")).unwrap();
-        assert_eq!(value["status"], "created");
-        assert_eq!(
-            value["readBack"],
-            serde_json::json!({"status": "differs", "approvedHeadSha": head, "githubHeadSha": GITHUB_SHA, "approvedBase": "main", "githubBase": "main"})
-        );
-        let notice = value["notice"].as_str().unwrap();
-        assert!(notice.contains(&head[..7]) && notice.contains(&GITHUB_SHA[..7]), "{notice}");
-        assert_eq!(value["pullRequest"]["headSha"], GITHUB_SHA);
-        assert_eq!(value["recorded"], true);
-        assert_eq!(p.pr_rows()[0].head_sha, GITHUB_SHA, "GitHub's commit, not the approved one");
+        assert_eq!(value["status"], "openedDiffers", "{value}");
+        assert_eq!((value["approvedBase"].as_str(), value["githubBase"].as_str()), (Some("main"), Some("develop")));
+        assert_eq!(value["recorded"], false);
+        assert!(p.pr_rows().is_empty());
     }
 
     #[test]
