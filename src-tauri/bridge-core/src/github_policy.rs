@@ -34,6 +34,11 @@ use crate::github_surface::{
 /// confirmation sheet, short enough that a leaked id is soon worthless.
 pub const GITHUB_APPROVAL_TTL_SECONDS: i64 = 120;
 
+/// The most approvals held at once. Each holds a whole action, comment body
+/// included, so a caller that only ever prepares cannot grow the store without
+/// bound. Far above what a person confirming actions can have open.
+pub const GITHUB_APPROVAL_CAPACITY: usize = 64;
+
 /// One prepared, not yet executed, GitHub write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubApproval {
@@ -68,7 +73,8 @@ impl ApprovalRefusal {
 }
 
 /// Record an action and return its approval id and expiry (Unix seconds).
-/// Expired approvals are swept on each insert.
+/// Expired approvals are swept on each insert, and the store never holds more
+/// than [`GITHUB_APPROVAL_CAPACITY`].
 pub fn issue(
     store: &GithubApprovals,
     workspace_id: &str,
@@ -89,6 +95,16 @@ fn issue_at(
     let expires_at = now + GITHUB_APPROVAL_TTL_SECONDS;
     let mut approvals = store.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     approvals.retain(|_, approval| approval.expires_at > now);
+    while approvals.len() >= GITHUB_APPROVAL_CAPACITY {
+        let Some(oldest) = approvals
+            .iter()
+            .min_by_key(|(_, approval)| approval.expires_at)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        approvals.remove(&oldest);
+    }
     approvals.insert(
         id.clone(),
         GithubApproval {
@@ -221,6 +237,19 @@ mod tests {
     fn an_unknown_approval_is_refused() {
         let store = GithubApprovals::default();
         assert_eq!(consume(&store, "made-up", "w"), Err(ApprovalRefusal::Unknown));
+    }
+
+    #[test]
+    fn the_store_is_bounded_and_drops_the_oldest_approval() {
+        let store = GithubApprovals::default();
+        let (first, _) = issue_at(&store, "w", repository(), GithubAction::Ready { number: 1 }, 1_000);
+        let mut last = String::new();
+        for _ in 0..GITHUB_APPROVAL_CAPACITY {
+            last = issue_at(&store, "w", repository(), GithubAction::Ready { number: 2 }, 1_001).0;
+        }
+        assert_eq!(store.lock().unwrap().len(), GITHUB_APPROVAL_CAPACITY);
+        assert_eq!(consume_at(&store, &first, "w", 1_002), Err(ApprovalRefusal::Unknown));
+        assert!(consume_at(&store, &last, "w", 1_002).is_ok());
     }
 
     #[test]
