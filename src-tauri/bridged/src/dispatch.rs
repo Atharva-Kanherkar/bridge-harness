@@ -340,6 +340,15 @@ pub fn dispatch(
             let p: wire::ArchiveWorkspaceParams = decode(method, params)?;
             reply(api::archive_workspace(core, &p.workspace_id))
         }
+        MethodName::ArchiveProject => {
+            let p: wire::ArchiveProjectParams = decode(method, params)?;
+            reply(api::archive_project(core, &p.workspace_id))
+        }
+        MethodName::UnarchiveProject => {
+            let p: wire::UnarchiveProjectParams = decode(method, params)?;
+            reply(api::unarchive_project(core, &p.workspace_id))
+        }
+        MethodName::ListArchivedProjects => reply(api::list_archived_projects(core)),
         MethodName::WorkspaceChanges => {
             let p: wire::WorkspaceChangesParams = decode(method, params)?;
             reply(api::workspace_changes(core, &p.workspace_id))

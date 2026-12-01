@@ -366,6 +366,27 @@
       "resultSchema": "bridge-state.json"
     },
     {
+      "command": "archive_project",
+      "domain": "workspaces",
+      "method": "workspaces/archive_project",
+      "paramsSchema": "archive-project-params.json",
+      "resultSchema": "archive-project-result.json"
+    },
+    {
+      "command": "unarchive_project",
+      "domain": "workspaces",
+      "method": "workspaces/unarchive_project",
+      "paramsSchema": "unarchive-project-params.json",
+      "resultSchema": "unarchive-project-result.json"
+    },
+    {
+      "command": "list_archived_projects",
+      "domain": "workspaces",
+      "method": "workspaces/list_archived_projects",
+      "paramsSchema": null,
+      "resultSchema": "archived-projects-result.json"
+    },
+    {
       "command": "workspace_changes",
       "domain": "workspaces",
       "method": "workspaces/workspace_changes",
@@ -2818,7 +2839,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 69
+    "minor": 70
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -50,7 +50,7 @@ import type { ListAppsResult } from "./protocol/generated/protocol";
 import { MOCK_OUTGOING_ID, mockCopyOutgoing, mockDiscardOutgoing, mockListOutgoing, mockReadOutgoingAttachment, mockSendOutgoing, mockUpdateOutgoing, onMockOutgoingChanged } from "./outgoingMock";
 import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, ReadOutgoingAttachmentResult, SendOutgoingResult, UpdateOutgoingResult } from "./protocol/generated/protocol";
 import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
-import type { TurnImage, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
+import type { TurnImage, ArchiveProjectResult, ArchivedProjectsResult, UnarchiveProjectResult, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
 import type { CloneSnapshot as WireCloneSnapshot, CloneBrowserKind, CloneInputEvent } from "./protocol/generated/protocol";
 import type { VoiceCapabilitiesResult, VoiceLocalStatusResult, VoiceStartResult, VoiceProviderId, VoiceTranscriptEvent } from "./protocol/generated/protocol";
 import type {
@@ -1508,6 +1508,10 @@ function mockContextBreakdown(sessionId: string): ContextBreakdownResult {
   };
 }
 function snapshot() { return structuredClone(mockState); }
+
+/** Mock project archive: each archived project with the chats (and their
+ *  workers) its archive put away, kept so Restore can bring them back. */
+let mockArchivedProjects: { workspace: BridgeState["workspaces"][number]; archivedAt: string; chats: number; sessions: BridgeState["sessions"] }[] = [];
 function emitState() { stateListeners.forEach(listener => listener()); }
 function emitMemoryChanged(scopeKey: string) { memoryListeners.forEach(listener => listener({ scopeKey })); }
 function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent> = {}) {
@@ -4583,6 +4587,51 @@ export const bridgeApi = {
     void import("@tauri-apps/api/event").then(({ emit }) => {
       void emit("bridge-layout-fullscreen", on);
     });
+  },
+  /** Put a project away with every chat in it. Each chat goes through the
+   *  chat archive: history kept, its own worktree reclaimed only when clean.
+   *  The project's folder is never touched. Restore with `unarchiveProject`. */
+  archiveProject: async (workspaceId: string): Promise<ArchiveProjectResult> => {
+    if (hasBackend()) return call("workspaces/archive_project", { workspaceId });
+    const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+    if (!workspace) throw new Error("That project no longer exists");
+    const roots = mockState.sessions.filter(item => item.workspaceId === workspaceId && !item.parentSessionId).map(item => item.id);
+    const family = new Set(roots);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const item of mockState.sessions) {
+        if (item.parentSessionId && family.has(item.parentSessionId) && !family.has(item.id)) { family.add(item.id); grew = true; }
+      }
+    }
+    let bytesFreed = 0;
+    let worktreesKept = 0;
+    for (const id of roots) {
+      const owned = mockWorktrees.find(item => item.ownerSessionId === id);
+      if (!owned) continue;
+      if (owned.disposition === "reclaimable") { bytesFreed += owned.sizeBytes ?? 0; mockWorktrees = mockWorktrees.filter(item => item.id !== owned.id); }
+      else worktreesKept += 1;
+    }
+    mockArchivedProjects = [{ workspace, archivedAt: new Date().toISOString(), chats: roots.length, sessions: mockState.sessions.filter(item => family.has(item.id)) }, ...mockArchivedProjects];
+    mockState.sessions = mockState.sessions.filter(item => !family.has(item.id));
+    mockState.workspaces = mockState.workspaces.filter(item => item.id !== workspaceId);
+    emitState();
+    return { archivedChats: roots.length, bytesFreed, worktreesKept };
+  },
+  /** Bring an archived project back with the chats its archive put away. No
+   *  worktree is restored and no model starts. */
+  unarchiveProject: async (workspaceId: string): Promise<UnarchiveProjectResult> => {
+    if (hasBackend()) return call("workspaces/unarchive_project", { workspaceId });
+    const archived = mockArchivedProjects.find(item => item.workspace.id === workspaceId);
+    if (!archived) throw new Error("That project no longer exists");
+    mockArchivedProjects = mockArchivedProjects.filter(item => item !== archived);
+    mockState.workspaces = [...mockState.workspaces, archived.workspace];
+    mockState.sessions = [...mockState.sessions, ...archived.sessions];
+    emitState();
+    return { restoredChats: archived.chats };
+  },
+  listArchivedProjects: async (): Promise<ArchivedProjectsResult> => {
+    if (hasBackend()) return call("workspaces/list_archived_projects");
+    return { projects: mockArchivedProjects.map(item => ({ id: item.workspace.id, title: item.workspace.title, path: item.workspace.path ?? null, archivedAt: item.archivedAt, chats: item.chats })) };
   },
   archiveWorkspace: async (workspaceId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("workspaces/archive_workspace", { workspaceId });

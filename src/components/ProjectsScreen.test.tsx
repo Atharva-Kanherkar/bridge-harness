@@ -173,6 +173,22 @@ describe("ProjectsScreen", () => {
     expect(buttonByText("New agent")!.disabled).toBe(true);
   });
 
+  it("archives the project whose card was pressed", () => {
+    const onArchiveProject = vi.fn();
+    mount({ workspaces: [workspace("harness"), workspace("agentclash")], onArchiveProject });
+    const archive = container.querySelector<HTMLButtonElement>('button[aria-label="Archive project agentclash"]');
+    expect(archive?.textContent).toContain("Archive");
+    click(archive!);
+    expect(onArchiveProject).toHaveBeenCalledWith("agentclash");
+  });
+
+  it("offers no Archive when the host cannot archive, and holds it back while busy", () => {
+    mount();
+    expect(container.querySelector('button[aria-label^="Archive project"]')).toBeNull();
+    mount({ onArchiveProject: noop, busy: true });
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Archive project harness"]')!.disabled).toBe(true);
+  });
+
   it("marks the open chat as active", () => {
     mount({ chats: [session("a", { title: "Open one" })], activeSessionId: "a" });
     expect(buttonByText("Open one")!.className).toContain("bg-accent");

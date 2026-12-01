@@ -3684,6 +3684,30 @@ async fn archive_workspace(
 }
 
 #[tauri::command]
+async fn archive_project(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ArchiveProjectResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Archive project", move || api::archive_project(&core, &workspace_id)).await
+}
+
+#[tauri::command]
+async fn unarchive_project(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UnarchiveProjectResult, BridgeError> {
+    api::unarchive_project(state.inner(), &workspace_id)
+}
+
+#[tauri::command]
+async fn list_archived_projects(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ArchivedProjectsResult, BridgeError> {
+    api::list_archived_projects(state.inner())
+}
+
+#[tauri::command]
 async fn workspace_changes(
     workspace_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -4588,6 +4612,9 @@ pub fn run() -> i32 {
             list_workspace_branches,
             checkout_workspace_branch,
             archive_workspace,
+            archive_project,
+            unarchive_project,
+            list_archived_projects,
             workspace_changes,
             session_changes,
             commit_session_changes,
