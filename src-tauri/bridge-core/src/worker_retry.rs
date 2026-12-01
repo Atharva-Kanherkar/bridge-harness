@@ -448,6 +448,7 @@ mod tests {
             FailureClass::ProviderLimit { signal: "rate limit".into() }
         );
         assert_eq!(classify(&result).as_str(), "provider_limit");
+        assert!(classify(&result).cause().contains("usage or rate limit"));
         assert!(
             matches!(decide(&result, 0, true, 0), RetryDecision::Decline { .. }),
             "a provider limit must not retry the same exhausted harness in place"

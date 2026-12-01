@@ -502,12 +502,18 @@ fn model_excluded(harness: &str, model_id: &str, excluded_models: &[String]) -> 
         .any(|entry| entry.eq_ignore_ascii_case(model_id) || entry.eq_ignore_ascii_case(&qualified))
 }
 
+struct PickedModel {
+    model: Option<String>,
+    effort: Option<String>,
+    meets_floor: bool,
+}
+
 fn pick_model_for_candidate(
     candidate: &FallbackCandidate,
     current_tier: Option<CapabilityTier>,
     preferred_backup: Option<&Selection>,
     constraints: &RoutingConstraints,
-) -> Option<(Option<String>, Option<String>, bool)> {
+) -> Option<PickedModel> {
     let preferred_on_harness = preferred_backup
         .filter(|target| target.harness.eq_ignore_ascii_case(&candidate.harness));
 
@@ -523,7 +529,11 @@ fn pick_model_for_candidate(
             {
                 return None;
             }
-            return Some((model, preferred.effort.clone(), true));
+            return Some(PickedModel {
+                model,
+                effort: preferred.effort.clone(),
+                meets_floor: true,
+            });
         }
         if candidate
             .default_model
@@ -532,7 +542,11 @@ fn pick_model_for_candidate(
         {
             return None;
         }
-        return Some((candidate.default_model.clone(), None, true));
+        return Some(PickedModel {
+            model: candidate.default_model.clone(),
+            effort: None,
+            meets_floor: true,
+        });
     }
 
     let eligible: Vec<&FallbackModelOption> = candidate
@@ -560,7 +574,11 @@ fn pick_model_for_candidate(
             {
                 let meets_floor = current_tier
                     .is_none_or(|floor| tier_rank(matched.tier) >= tier_rank(floor));
-                return Some((Some(matched.id.clone()), preferred.effort.clone(), meets_floor));
+                return Some(PickedModel {
+                    model: Some(matched.id.clone()),
+                    effort: preferred.effort.clone(),
+                    meets_floor,
+                });
             }
         }
     }
@@ -600,7 +618,11 @@ fn pick_model_for_candidate(
         .copied()?;
     let meets_floor = current_tier.is_none_or(|floor| tier_rank(best.tier) >= tier_rank(floor));
     let effort = preferred_on_harness.and_then(|preferred| preferred.effort.clone());
-    Some((Some(best.id.clone()), effort, meets_floor))
+    Some(PickedModel {
+        model: Some(best.id.clone()),
+        effort,
+        meets_floor,
+    })
 }
 
 fn summarize_no_fallback(
@@ -733,7 +755,7 @@ pub fn select_fallback(
             excluded.push((candidate.harness.clone(), IneligibleReason::CooledDown(until)));
             continue;
         }
-        let Some((model, effort, meets_floor)) =
+        let Some(PickedModel { model, effort, meets_floor }) =
             pick_model_for_candidate(candidate, current_tier, preferred_backup, constraints)
         else {
             excluded.push((candidate.harness.clone(), IneligibleReason::NoEligibleModel));
@@ -2668,6 +2690,166 @@ mod tests {
         assert_eq!(cooldown.0, "claude");
         let active = crate::learning_router::active_harness_cooldowns(&db, Utc::now()).unwrap();
         assert!(active.contains_key("claude"));
+    }
+
+    #[test]
+    fn check_explicit_target_covers_every_ineligibility_reason_and_same_harness_cooldown() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true), model_opt("sonnet", CapabilityTier::Standard, true)]);
+        let mut codex = candidate("codex", vec![model_opt("gpt-5", CapabilityTier::Strong, true)]);
+        let current = sel("claude", "opus");
+        let target = sel("codex", "gpt-5");
+
+        // Eligible target passes.
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).is_ok());
+
+        // Same-harness backup ignores cooldown on current harness.
+        let mut claude_cooled = claude.clone();
+        claude_cooled.cooled_down_until = Some(now() + Duration::hours(1));
+        assert!(check_explicit_target(&current, &sel("claude", "sonnet"), &[claude_cooled.clone()], &RoutingConstraints::default(), now()).is_ok());
+
+        // Cross-harness cooldown boundary: expired (== now) is allowed, future (> now) is blocked.
+        codex.cooled_down_until = Some(now());
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).is_ok());
+        codex.cooled_down_until = Some(now() + Duration::seconds(1));
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).unwrap_err().contains("usage limit"));
+        codex.cooled_down_until = None;
+
+        // Pinned harness mismatch & excluded harness.
+        let pinned = RoutingConstraints { pinned_harness: Some("claude".into()), ..Default::default() };
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &pinned, now()).unwrap_err().contains("pinned to claude"));
+        let excluded_h = RoutingConstraints { excluded_harnesses: vec!["codex".into()], ..Default::default() };
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &excluded_h, now()).unwrap_err().contains("excluded"));
+
+        // Missing, unavailable, disabled, access-incompatible, excluded model, unavailable model.
+        assert!(check_explicit_target(&current, &target, &[claude.clone()], &RoutingConstraints::default(), now()).unwrap_err().contains("not installed"));
+        let mut unavail = codex.clone(); unavail.available = false;
+        assert!(check_explicit_target(&current, &target, &[unavail], &RoutingConstraints::default(), now()).unwrap_err().contains("unavailable"));
+        let mut disabled = codex.clone(); disabled.enabled = false;
+        assert!(check_explicit_target(&current, &target, &[disabled], &RoutingConstraints::default(), now()).unwrap_err().contains("disabled"));
+        let mut no_access = codex.clone(); no_access.access_compatible = false;
+        assert!(check_explicit_target(&current, &target, &[no_access], &RoutingConstraints::default(), now()).unwrap_err().contains("access level"));
+        let excluded_m = RoutingConstraints { excluded_models: vec!["codex:gpt-5".into()], ..Default::default() };
+        assert!(check_explicit_target(&current, &target, &[codex.clone()], &excluded_m, now()).unwrap_err().contains("excluded"));
+        assert!(check_explicit_target(&current, &sel("codex", "missing-model"), &[codex], &RoutingConstraints::default(), now()).unwrap_err().contains("unavailable"));
+    }
+
+    #[test]
+    fn summarize_no_fallback_and_ranking_cover_every_branch() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let current = sel("claude", "opus");
+
+        // No alternate installed at all.
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone()], &RoutingConstraints::default(), now()) else { panic!() };
+        assert!(explanation.contains("No alternate harness is installed"));
+
+        // All alternates excluded.
+        let codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        let ex = RoutingConstraints { excluded_harnesses: vec!["codex".into()], ..Default::default() };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), codex.clone()], &ex, now()) else { panic!() };
+        assert!(explanation.contains("excluded by your routing settings"));
+
+        // All alternates access-incompatible.
+        let mut bad_access = codex.clone(); bad_access.access_compatible = false;
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), bad_access], &RoutingConstraints::default(), now()) else { panic!() };
+        assert!(explanation.contains("access level"));
+
+        // All alternates disabled/unavailable.
+        let mut disabled = codex.clone(); disabled.enabled = false;
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), disabled], &RoutingConstraints::default(), now()) else { panic!() };
+        assert!(explanation.contains("installed and enabled"));
+
+        // Pinned to another harness that is unavailable.
+        let mut pin_unavail = codex.clone(); pin_unavail.available = false;
+        let pin = RoutingConstraints { pinned_harness: Some("codex".into()), ..Default::default() };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), pin_unavail], &pin, now()) else { panic!() };
+        assert!(explanation.contains("pinned to codex"));
+
+        // Workspace default harness wins over harness_rank order; tier floor beats lower tier.
+        let opencode = candidate("opencode", vec![model_opt("kimi-std", CapabilityTier::Standard, true)]);
+        let pref = RoutingConstraints { preferred_harness: Some("opencode".into()), ..Default::default() };
+        let FallbackSelection::Selected { target, reason } = select_fallback(&current, Some(CapabilityTier::Standard), None, &[claude.clone(), codex.clone(), opencode.clone()], &pref, now()) else { panic!() };
+        assert_eq!(target.harness, "opencode");
+        assert!(reason.contains("workspace default"));
+
+        // Deterministic harness ordering across all known harnesses.
+        assert!(harness_rank("codex") < harness_rank("claude"));
+        assert!(harness_rank("claude") < harness_rank("opencode"));
+        assert!(harness_rank("opencode") < harness_rank("pi"));
+        assert!(harness_rank("pi") < harness_rank("cursor"));
+        assert!(harness_rank("cursor") < harness_rank("grok"));
+        assert!(harness_rank("grok") < harness_rank("custom"));
+
+        // Higher tier beats lower tier when wanted tier is absent (Standard -> Strong over Fast).
+        let mixed = candidate("codex", vec![
+            model_opt("m-fast", CapabilityTier::Fast, true),
+            model_opt("m-strong", CapabilityTier::Strong, true),
+        ]);
+        let FallbackSelection::Selected { target, .. } = select_fallback(&current, Some(CapabilityTier::Standard), None, &[claude, mixed], &RoutingConstraints::default(), now()) else { panic!() };
+        assert_eq!(target.model.as_deref(), Some("m-strong"));
+
+        // Model exclusion matches both bare model id and qualified harness:model id.
+        assert!(model_excluded("codex", "gpt-5", &["gpt-5".into()]));
+        assert!(model_excluded("codex", "gpt-5", &["codex:gpt-5".into()]));
+        assert!(!model_excluded("codex", "gpt-5", &["claude:gpt-5".into()]));
+    }
+
+    #[test]
+    fn observe_with_descriptors_reads_workspace_routing_constraints_and_descriptors() {
+        let db = db();
+        db.execute("INSERT INTO workspaces(id,title,status,created_at) VALUES('w1','W','idle','2026-11-15T00:00:00Z')", []).unwrap();
+        db.execute("UPDATE sessions SET workspace_id='w1' WHERE id='chat'", []).unwrap();
+        crate::learning_router::save_preferences(
+            &db,
+            "w1",
+            &crate::learning_router::RouterPreferences {
+                pinned_harness: Some("claude".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        set(&db, &failover_settings(None));
+        let make_descriptor = |id: &str, label: &str, model_id: &str| AdapterDescriptor {
+            id: id.into(),
+            label: label.into(),
+            available: true,
+            unavailable_reason: None,
+            auth_state: crate::model::AuthState::SignedIn,
+            version: None,
+            capabilities: vec![],
+            sandbox_modes: vec![],
+            default_model: Some(model_id.into()),
+            models: vec![crate::model::ModelOption {
+                id: model_id.into(),
+                label: model_id.into(),
+                tier: CapabilityTier::Strong,
+                available: true,
+                compatible: true,
+                lifecycle: crate::model::ModelLifecycle::Stable,
+                source: crate::model::ModelCatalogSource::RuntimeApi,
+                supported_effort_levels: vec![],
+                speed_tiers: vec![],
+                default_for_tier: true,
+            }],
+            model_catalog: crate::model::ModelCatalogDiagnostics::default(),
+        };
+        let descriptors = vec![
+            make_descriptor("claude", "Claude", "opus"),
+            make_descriptor("codex", "Codex", "gpt"),
+        ];
+        assert_eq!(current_model_tier(&descriptors, &sel("claude", "opus")), Some(CapabilityTier::Strong));
+        let constraints = routing_constraints_for_session(&db, "chat");
+        assert_eq!(constraints.pinned_harness.as_deref(), Some("claude"));
+        let decision = observe_with_descriptors(&db, &descriptors, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
+        assert!(matches!(decision, Decision::Pause { ref reason } if reason.contains("pinned to claude")), "{decision:?}");
+
+        // Unpinning allows automatic failover to codex.
+        crate::learning_router::save_preferences(&db, "w1", &crate::learning_router::RouterPreferences::default()).unwrap();
+        let decision = observe_with_descriptors(&db, &descriptors, "chat", LimitKind::Usage, "usage limit", None, now() + Duration::seconds(5)).unwrap();
+        assert!(matches!(decision, Decision::Schedule { ref target, switches_model: true, .. } if target.harness == "codex" && target.model.as_deref() == Some("gpt")), "{decision:?}");
+        let failover_events: i64 = db
+            .query_row("SELECT COUNT(*) FROM events WHERE entity_id='chat' AND kind='limit_recovery.failover_selected'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(failover_events, 1);
     }
 
     // ------------------------------------------------------------ fuzz
