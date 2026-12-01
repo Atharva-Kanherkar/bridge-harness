@@ -52,16 +52,19 @@ describe("fresh-install agent onboarding", () => {
     const sentence = "Reconnecting to Bridge's background service. A message you send now can fail until the connection is back.";
     const region = container.querySelector('[role="status"]');
     expect(region).not.toBeNull();
-    expect(region?.closest(".fixed")?.className).toContain("pointer-events-none");
-    // Order matters: the setup screen's <main> and the banner wrapper are both z-50, and the later sibling paints on top.
+    // In flow inside the wizard, above its header row: no fixed ancestor, so nothing floats over the header.
     const main = container.querySelector("main")!;
-    expect(main.compareDocumentPosition(region!.closest(".fixed")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const header = main.querySelector("header")!;
+    expect(main.contains(region)).toBe(true);
+    expect(region!.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(region!.closest(".fixed")).toBeNull();
+    expect(region!.textContent).toBe("");
     expect(container.textContent).not.toContain(sentence);
 
     await act(async () => reportDaemonCallFailure("The Bridge daemon is not reachable; still reconnecting"));
     expect(container.textContent).toContain(sentence);
     expect(container.textContent).toContain("Which coding agents do you want to use?");
-    expect(container.querySelector('[data-slot="alert"]')?.className).toContain("pointer-events-auto");
+    expect(main.contains(container.querySelector('[data-slot="alert"]'))).toBe(true);
 
     await act(async () => reportDaemonCallSuccess());
     expect(container.textContent).not.toContain(sentence);

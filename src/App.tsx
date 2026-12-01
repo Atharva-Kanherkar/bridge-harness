@@ -3887,11 +3887,12 @@ function AppContent() {
     <CodexUpdateDialog open={codexUpdatePrompt} phase={codexUpdatePhase}
       onOpenChange={setCodexUpdatePrompt} onConfirm={() => void confirmCodexUpdate()} />
   </>;
-  // The startup, loading and agent setup screens have no column to put it in, so it floats at the
-  // top, out of the layout. The wrapper takes no clicks; only the banner box itself does.
-  // The setup screen's own root is z-50 too, so there the banner must come after it in the
-  // document to paint on top.
-  const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><DaemonConnectionBanner className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" /></div>;
+  // The loading and startup-error screens have no column to put it in, so it floats at the top,
+  // out of the layout. The outer wrapper takes no clicks; the inner box takes them and is opaque,
+  // so nothing behind it shows through. The setup screen's root is z-50 as well and its header row
+  // sits where a floating banner would land, so that screen passes the banner to the wizard as a
+  // notice and it flows above the header instead.
+  const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><div className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-xl bg-background"><DaemonConnectionBanner /></div></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <>{startupBanner}<AppShellSkeleton /></>;
@@ -3901,7 +3902,8 @@ function AppContent() {
     onHealthChange={invalidateHealth}
     onComplete={finishAgentOnboarding}
     onError={setError}
-  />{startupBanner}{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+    notice={<DaemonConnectionBanner className="mb-4" />}
+  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
   // A session view mounts SessionToolbar as its one chrome row instead of
   // AppTitleBar; every other view (including the pre-session Welcome screen)
