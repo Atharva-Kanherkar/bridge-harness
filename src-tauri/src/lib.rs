@@ -4779,6 +4779,13 @@ pub fn run() -> i32 {
                 show_startup_failure(app, message);
             }
         }
+        // An in-process database recovery is never cut off by a quit: the
+        // quit is held off and carried out once the recovery has ended.
+        if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+            if recovery_prompt::EMBEDDED_RECOVERY.should_prevent_exit() {
+                api.prevent_exit();
+            }
+        }
         if matches!(event, tauri::RunEvent::Exit) {
             menu_bar::shutdown();
             bridge_core::provider_usage::shutdown();

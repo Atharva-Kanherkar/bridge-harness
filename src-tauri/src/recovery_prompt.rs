@@ -13,7 +13,8 @@
 //! host recovers in-process under the data directory lease it already
 //! holds. Nothing here touches the database files itself.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bridge_core::database_recovery::{self, RecoveryChoice};
@@ -55,20 +56,40 @@ pub(crate) fn show(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: Damaged
         .name("database-recovery-prompt".into())
         .spawn(move || {
             // Read-only: verifies checksums and opens candidates immutably.
-            let snapshot = database_recovery::newest_restorable_snapshot(
-                &start.data.join(database_recovery::SNAPSHOT_DIR),
-            );
-            ask(worker_app, host, start, snapshot.map(|snapshot| snapshot.created_at));
+            let found = Found {
+                snapshot_created_at: database_recovery::restorable_snapshot(&start.data)
+                    .map(|snapshot| snapshot.created_at),
+                interrupted: database_recovery::interrupted_recovery(&start.data),
+                kept_folder: database_recovery::snapshot_folders_kept_by_recovery(&start.data).pop(),
+            };
+            ask(worker_app, host, start, found);
         });
     if let Err(error) = spawned {
         crate::show_startup_failure(&app, &format!("Bridge could not start: could not check the history snapshots: {error}"));
     }
 }
 
-fn ask(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, snapshot_created_at: Option<String>) {
-    let can_restore = snapshot_created_at.is_some();
-    let snapshot_date = snapshot_created_at.as_deref().map(snapshot_date);
-    let message = prompt_message(&start.detail, snapshot_date.as_deref(), crate::diagnostics::path());
+/// What the prompt found in the data directory before asking.
+struct Found {
+    snapshot_created_at: Option<String>,
+    /// An earlier recovery stopped before it finished.
+    interrupted: bool,
+    /// The newest snapshot folder an earlier recovery set aside.
+    kept_folder: Option<PathBuf>,
+}
+
+fn ask(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, found: Found) {
+    let can_restore = found.snapshot_created_at.is_some();
+    let snapshot_date = found.snapshot_created_at.as_deref().map(snapshot_date);
+    let message = prompt_message(
+        &start.detail,
+        &Situation {
+            snapshot_date: snapshot_date.as_deref(),
+            interrupted: found.interrupted,
+            kept_folder: found.kept_folder.as_deref(),
+        },
+        crate::diagnostics::path(),
+    );
     let handle = app.clone();
     app.dialog()
         .message(message)
@@ -93,7 +114,12 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
         .name("database-recovery".into())
         .spawn(move || {
             let mode = match recover_and_start(&worker_app, start, choice) {
-                Ok(mode) => mode,
+                Ok(Some(mode)) => mode,
+                // Quit was asked for while the recovery ran; it has finished.
+                Ok(None) => {
+                    worker_app.exit(0);
+                    return;
+                }
                 Err(message) => {
                     crate::diagnostics::record(&message);
                     HostMode::Failed(message)
@@ -128,21 +154,75 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
     }
 }
 
-fn recover_and_start(app: &AppHandle, start: DamagedStart, choice: RecoveryChoice) -> Result<HostMode, String> {
+/// `None` when the app was asked to quit while an in-process recovery ran:
+/// the recovery has finished (or rolled back) and the app should now quit.
+fn recover_and_start(app: &AppHandle, start: DamagedStart, choice: RecoveryChoice) -> Result<Option<HostMode>, String> {
     let DamagedStart { data, extension_path, recover_with, .. } = start;
     match recover_with {
         RecoveryHost::Daemon => crate::start_daemon_host(app.clone(), data, extension_path, Some(choice))
-            .map(HostMode::Daemon)
+            .map(|runtime| Some(HostMode::Daemon(runtime)))
             .map_err(|error| format!("Bridge could not start: {error}")),
         RecoveryHost::Embedded(lease) => {
-            database_recovery::recover(&data, &lease, choice)
-                .map_err(|error| format!("Bridge could not start: database recovery failed: {error}"))?;
+            let recovered = {
+                let _held = EMBEDDED_RECOVERY.hold();
+                database_recovery::recover(&data, &lease, choice)
+            };
+            if EMBEDDED_RECOVERY.take_quit_request() {
+                return Ok(None);
+            }
+            recovered.map_err(|error| format!("Bridge could not start: database recovery failed: {error}"))?;
             match crate::start_embedded(app, data, extension_path, lease) {
-                Ok(()) => Ok(HostMode::Embedded),
+                Ok(()) => Ok(Some(HostMode::Embedded)),
                 Err(crate::HostStartError::Damaged { detail, .. }) => Err(format!("Bridge could not start: {detail}")),
                 Err(crate::HostStartError::Other(error)) => Err(format!("Bridge could not start: {error}")),
             }
         }
+    }
+}
+
+/// Holds off quitting while the embedded host recovers in this process. A
+/// quit asked for meanwhile is remembered and carried out once the recovery
+/// has finished or rolled back, so Cmd-Q never ends it midway.
+pub(crate) struct ExitGuard {
+    recovering: AtomicBool,
+    quit_requested: AtomicBool,
+}
+
+pub(crate) static EMBEDDED_RECOVERY: ExitGuard = ExitGuard::new();
+
+/// Clears the guard when the recovery ends, even by a panic.
+pub(crate) struct Held<'a>(&'a ExitGuard);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.recovering.store(false, Ordering::SeqCst);
+    }
+}
+
+impl ExitGuard {
+    pub(crate) const fn new() -> ExitGuard {
+        ExitGuard { recovering: AtomicBool::new(false), quit_requested: AtomicBool::new(false) }
+    }
+
+    pub(crate) fn hold(&self) -> Held<'_> {
+        self.quit_requested.store(false, Ordering::SeqCst);
+        self.recovering.store(true, Ordering::SeqCst);
+        Held(self)
+    }
+
+    /// For `RunEvent::ExitRequested`: true means prevent this exit, because
+    /// a recovery is running; the quit happens when it ends.
+    pub(crate) fn should_prevent_exit(&self) -> bool {
+        if self.recovering.load(Ordering::SeqCst) {
+            self.quit_requested.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    /// Whether a quit was held off during the recovery that just ended.
+    pub(crate) fn take_quit_request(&self) -> bool {
+        self.quit_requested.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -153,16 +233,36 @@ fn snapshot_date(created_at: &str) -> String {
         .unwrap_or_else(|_| created_at.to_owned())
 }
 
-fn prompt_message(detail: &str, snapshot_date: Option<&str>, log: Option<&std::path::Path>) -> String {
-    let mut message = String::from(
-        "Bridge could not open its database because the file is damaged. Nothing has been moved aside yet.\n\n",
-    );
-    match snapshot_date {
-        Some(date) => message.push_str(&format!(
+/// What the prompt says about the data directory.
+struct Situation<'a> {
+    snapshot_date: Option<&'a str>,
+    interrupted: bool,
+    kept_folder: Option<&'a Path>,
+}
+
+fn prompt_message(detail: &str, situation: &Situation<'_>, log: Option<&Path>) -> String {
+    let mut message = if situation.interrupted {
+        String::from(
+            "Bridge could not open its database: an earlier recovery stopped before it finished. \
+             Its files are as it left them; either choice below first puts the damaged files back.\n\n",
+        )
+    } else {
+        String::from(
+            "Bridge could not open its database because the file is damaged. Nothing has been moved aside yet.\n\n",
+        )
+    };
+    match (situation.snapshot_date, situation.kept_folder) {
+        (Some(date), _) => message.push_str(&format!(
             "Restore snapshot: go back to the history snapshot from {date}. Everything after it is lost.\n\
              Start fresh: begin with an empty history.\n\n"
         )),
-        None => message.push_str(
+        (None, Some(folder)) => message.push_str(&format!(
+            "There is no history snapshot that can be restored here. Snapshots from before an earlier \
+             recovery are kept in {}; the data directory guide says how to restore one by hand.\n\
+             Start fresh: begin with an empty history.\n\n",
+            folder.display()
+        )),
+        (None, None) => message.push_str(
             "There is no history snapshot that can be restored.\n\
              Start fresh: begin with an empty history.\n\n",
         ),
@@ -260,16 +360,60 @@ mod tests {
         assert_eq!(button_labels(&prompt_buttons(false)), [QUIT_LABEL, START_FRESH_LABEL]);
     }
 
+    fn situation(snapshot_date: Option<&str>) -> Situation<'_> {
+        Situation { snapshot_date, interrupted: false, kept_folder: None }
+    }
+
     #[test]
     fn the_message_names_the_snapshot_date_and_what_is_lost() {
-        let with = prompt_message("Database: file is not a database", Some("3 March 2026 at 09:15"), None);
+        let with = prompt_message(
+            "Database: file is not a database",
+            &situation(Some("3 March 2026 at 09:15")),
+            None,
+        );
         assert!(with.contains("from 3 March 2026 at 09:15"));
         assert!(with.contains("Everything after it is lost"));
         assert!(with.contains(".damaged-"));
         assert!(with.contains("file is not a database"));
-        let without = prompt_message("Database: damaged", None, None);
+        assert!(with.contains("Nothing has been moved aside yet"));
+        let without = prompt_message("Database: damaged", &situation(None), None);
         assert!(without.contains("no history snapshot"));
         assert!(!without.contains("Restore snapshot"));
+    }
+
+    #[test]
+    fn the_message_says_when_an_earlier_recovery_stopped_or_kept_snapshots() {
+        let folder = Path::new("/data/history-snapshots.before-recovery-20260101T000000000000Z");
+        let message = prompt_message(
+            "Database: damaged",
+            &Situation { snapshot_date: None, interrupted: true, kept_folder: Some(folder) },
+            None,
+        );
+        assert!(message.contains("an earlier recovery stopped before it finished"), "{message}");
+        assert!(!message.contains("Nothing has been moved aside yet"), "{message}");
+        assert!(message.contains(&folder.display().to_string()), "{message}");
+        assert!(message.contains("by hand"), "{message}");
+    }
+
+    #[test]
+    fn a_quit_during_an_embedded_recovery_waits_for_it() {
+        let guard = ExitGuard::new();
+        assert!(!guard.should_prevent_exit(), "no recovery: quitting is not held off");
+        assert!(!guard.take_quit_request());
+        {
+            let _held = guard.hold();
+            assert!(guard.should_prevent_exit(), "a quit during recovery is held off");
+            assert!(guard.should_prevent_exit());
+        }
+        assert!(!guard.should_prevent_exit(), "once the recovery ends, quitting works again");
+        assert!(guard.take_quit_request(), "the held-off quit is carried out after the recovery");
+        assert!(!guard.take_quit_request());
+        let panicked = std::panic::catch_unwind(|| {
+            let _held = guard.hold();
+            panic!("recovery panicked");
+        });
+        assert!(panicked.is_err());
+        assert!(!guard.should_prevent_exit(), "a panic does not leave quitting blocked");
     }
 
     #[test]

@@ -76,17 +76,27 @@ const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 /// How long a freshly spawned daemon may take to accept its first handshake.
 /// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
-/// How long a start that recovers a damaged database may take. A restore
-/// copies and checks a whole store; cutting it off at [`START_DEADLINE`]
-/// would stop the daemon mid-recovery.
+/// When a start that recovers a damaged database is reported as slow. A
+/// restore copies and checks a whole store, so such a start never has a
+/// deadline: the launcher says it is taking long and keeps waiting for the
+/// daemon to finish or exit. Stopping it would cut a recovery off midway.
 const RECOVERY_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
-/// The startup deadline for a spawn, long when it carries a recovery choice.
-fn startup_deadline(base: Duration, recovering: bool) -> Duration {
+/// What the startup loop does once its deadline has passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtDeadline {
+    /// Stop the child and report that the daemon never became reachable.
+    Terminate,
+    /// The child is recovering a damaged database: say it is slow, once,
+    /// and keep waiting for it.
+    KeepWaiting,
+}
+
+fn at_deadline(recovering: bool) -> AtDeadline {
     if recovering {
-        base.max(RECOVERY_DEADLINE)
+        AtDeadline::KeepWaiting
     } else {
-        base
+        AtDeadline::Terminate
     }
 }
 
@@ -552,6 +562,9 @@ pub struct Launcher {
     /// spawn only as `--recover-database` and then forgotten: a later
     /// restart of the daemon never recovers again.
     recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+    /// When a recovering start is reported as slow ([`RECOVERY_DEADLINE`];
+    /// tests shorten it).
+    recovery_patience: Duration,
 }
 
 impl Launcher {
@@ -562,6 +575,7 @@ impl Launcher {
             binary,
             child: None,
             recovery: None,
+            recovery_patience: RECOVERY_DEADLINE,
         }
     }
 
@@ -632,7 +646,11 @@ impl Launcher {
             }
         };
         let already_running = matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)));
-        let start_deadline = startup_deadline(start_deadline, self.recovery.is_some());
+        // A spawn that carries a recovery choice is never stopped at a
+        // deadline: see RECOVERY_DEADLINE.
+        let recovering = self.recovery.is_some();
+        let start_deadline = if recovering { self.recovery_patience } else { start_deadline };
+        let mut reported_slow = false;
         if !already_running && !retrying_live_daemon {
             self.spawn(binary.as_deref().expect("binary checked above"))?;
         }
@@ -687,11 +705,36 @@ impl Launcher {
                 return Err(LaunchError::Other(message));
             }
             if Instant::now() >= deadline {
+                self.past_deadline(recovering, start_deadline, &mut reported_slow)?;
+            }
+        }
+    }
+
+    /// The startup deadline has passed. A recovering child is left to
+    /// finish (said once); any other child is stopped and reported.
+    fn past_deadline(
+        &mut self,
+        recovering: bool,
+        start_deadline: Duration,
+        reported_slow: &mut bool,
+    ) -> Result<(), LaunchError> {
+        match at_deadline(recovering) {
+            AtDeadline::KeepWaiting => {
+                if !*reported_slow {
+                    *reported_slow = true;
+                    eprintln!(
+                        "bridge: bridged is still recovering the database after {start_deadline:?}; \
+                         waiting for it to finish rather than stopping it midway"
+                    );
+                }
+                Ok(())
+            }
+            AtDeadline::Terminate => {
                 self.terminate_child();
-                return Err(LaunchError::Other(format!(
+                Err(LaunchError::Other(format!(
                     "bridged did not become reachable within {start_deadline:?}: {}",
                     self.log_tail()
-                )));
+                )))
             }
         }
     }
@@ -1640,11 +1683,45 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_recovers_gets_the_long_deadline() {
-        assert_eq!(startup_deadline(START_DEADLINE, false), START_DEADLINE);
-        assert_eq!(startup_deadline(START_DEADLINE, true), RECOVERY_DEADLINE);
+    fn a_start_that_recovers_is_never_stopped_at_the_deadline() {
+        assert_eq!(at_deadline(false), AtDeadline::Terminate);
+        assert_eq!(at_deadline(true), AtDeadline::KeepWaiting);
         assert!(RECOVERY_DEADLINE >= Duration::from_secs(30 * 60));
-        assert_eq!(startup_deadline(Duration::from_secs(2), true), RECOVERY_DEADLINE);
+        assert_eq!(
+            Launcher::new(PathBuf::from("/data"), PathBuf::from("/extension"), None).recovery_patience,
+            RECOVERY_DEADLINE
+        );
+    }
+
+    /// A recovering daemon that outlives the deadline many times over is
+    /// left to finish: it exits on its own, with its own status, and the
+    /// launcher reports that rather than a timeout.
+    #[test]
+    fn a_recovering_daemon_past_the_deadline_is_left_to_finish() {
+        let fixture = tempfile::tempdir().unwrap();
+        let finished = fixture.path().join("finished");
+        let binary = fixture.path().join("fake-bridged");
+        std::fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\nsleep 2\ntouch '{}'\nexit {}\n",
+                finished.display(),
+                bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut launcher = Launcher::new(fixture.path().join("data"), fixture.path().join("extension"), Some(binary))
+            .with_recovery(bridge_core::database_recovery::RecoveryChoice::StartFresh);
+        launcher.recovery_patience = Duration::from_millis(200);
+        match launcher.ensure_with_deadline(Duration::from_millis(200)) {
+            Err(LaunchError::DatabaseDamaged(message)) => {
+                assert!(message.contains("exited during startup"), "{message}")
+            }
+            Err(other) => panic!("the recovering daemon was not left to finish: {other:?}"),
+            Ok(_) => panic!("the fake daemon cannot be attached to"),
+        }
+        assert!(finished.exists(), "the daemon was stopped before it finished");
     }
 
     #[test]
