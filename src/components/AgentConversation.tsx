@@ -2696,10 +2696,12 @@ function WorkerFailureRow({ title, summary, cause, failureClass, childSessionId,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const transport = failureClass === "protocol_invalid";
+  const providerLimit = failureClass === "provider_limit";
   return <div className="my-3 min-w-0 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
     <div className="flex items-center gap-1.5 font-medium text-warning"><AlertTriangle size={13} className="shrink-0" aria-hidden="true" /> <span className="min-w-0">{title}</span></div>
     <p className="mt-1 text-foreground">{cause}</p>
     {transport && <p className="mt-1 text-muted-foreground">Bridge could not read this worker&apos;s result, so nothing below has been verified. Retrying would not change that on its own.</p>}
+    {providerLimit && <p className="mt-1 text-muted-foreground">This provider reached its usage or rate limit rather than failing the task. Bridge routes around exhausted harnesses when an eligible alternate is available.</p>}
     {summary && <p className="mt-1.5 whitespace-pre-wrap break-words">{summary}</p>}
     <div className="mt-2 flex flex-wrap items-center gap-2">
       {childSessionId && onRetryWorker && <Button

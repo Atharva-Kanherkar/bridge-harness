@@ -972,6 +972,22 @@ describe("AgentConversation", () => {
     expect(html).toContain("the tests pass");
   });
 
+  it("distinguishes a worker provider limit from a task failure", () => {
+    const limited = event(21, "delegation.result", {
+      itemId: "result-w-limit", role: "system", status: "completed", title: "Worker result",
+      text: "You've hit your usage limit.",
+      data: {
+        childSessionId: "w-limit", delivered: true, status: "failed",
+        failureClass: "provider_limit",
+        failureCause: "the provider reached its usage or rate limit (usage limit)",
+        canRetry: true,
+      },
+    });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[limited]} onRetryWorker={async () => undefined}/>);
+    expect(html).toContain("the provider reached its usage or rate limit");
+    expect(html).toContain("reached its usage or rate limit rather than failing the task");
+  });
+
   const resultRow = (id: number, child: string, data: Record<string, unknown> = {}) => event(id, "delegation.result", {
     itemId: `result-${id}`, role: "system", status: "completed", title: "Worker result", text: "Done.",
     data: { childSessionId: child, delivered: true, status: "completed", ...data },

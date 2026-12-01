@@ -20,6 +20,7 @@ export function workerStatus(session: Session, runtime?: WorkerRuntimeRecord): W
   if (reported && resultStatus) {
     if (resultStatus === "failed") {
       if (failureClass === "stalled") return { tone: "stalled", label: "STALLED", detail: summary };
+      if (failureClass === "provider_limit") return { tone: "attention", label: "LIMIT REACHED", detail: summary };
       if (failureClass === "protocol_invalid") return { tone: "attention", label: "UNREADABLE RESULT", detail: summary };
       return { tone: "failed", label: "FAILED", detail: summary };
     }

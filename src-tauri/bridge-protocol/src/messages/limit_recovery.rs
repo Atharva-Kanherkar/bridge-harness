@@ -21,6 +21,10 @@ pub enum LimitRecoveryMode {
     /// Switch to the backup model now and continue. A backup that also runs
     /// out waits for its own reset.
     Backup,
+    /// Automatically select an eligible alternate harness according to routing
+    /// and user configuration and continue immediately. Pauses cleanly with an
+    /// explanation when no eligible fallback exists.
+    Failover,
 }
 
 /// The model a chat switches to under [`LimitRecoveryMode::Backup`].
@@ -70,6 +74,9 @@ pub enum LimitRecoveryState {
     Expired,
     /// The switch or the send failed; `outcome` says why.
     Failed,
+    /// No eligible fallback harness was available; paused cleanly with
+    /// `outcome` explaining why and what action is needed.
+    Paused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -84,6 +91,9 @@ pub struct LimitRecoveryView {
     pub reset_at: Option<String>,
     /// When Bridge will act, RFC 3339.
     pub due_at: String,
+    /// What the chat was running on when the limit stopped it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<LimitRecoveryTarget>,
     /// What the chat continues on.
     pub target: LimitRecoveryTarget,
     /// Whether acting switches the chat's model first.

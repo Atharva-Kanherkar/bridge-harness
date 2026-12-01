@@ -2660,14 +2660,14 @@ export interface LearningSchedule {
   runBudgetTokens: number;
 }
 
-export type LimitRecoveryMode = "off" | "resume" | "backup";
+export type LimitRecoveryMode = "off" | "resume" | "backup" | "failover";
 
 export interface LimitRecoverySettings {
   backup?: LimitRecoveryTarget | null;
   mode?: LimitRecoveryMode;
 }
 
-export type LimitRecoveryState = "pending" | "acting" | "done" | "cancelled" | "gave_up" | "expired" | "failed";
+export type LimitRecoveryState = "pending" | "acting" | "done" | "cancelled" | "gave_up" | "expired" | "failed" | "paused";
 
 export interface LimitRecoveryTarget {
   effort?: Effort | null;
@@ -2678,6 +2678,7 @@ export interface LimitRecoveryTarget {
 export interface LimitRecoveryView {
   attempts: number;
   dueAt: string;
+  from?: LimitRecoveryTarget | null;
   mode: LimitRecoveryMode;
   outcome?: string | null;
   resetAt?: string | null;
