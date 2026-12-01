@@ -15,7 +15,7 @@ use crate::{
     session_forest::{self, EntryKind, ForestError},
     BridgeError,
 };
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 /// The reason a chat's row keeps while it stays stopped, served to clients.
@@ -96,20 +96,55 @@ pub const INTERRUPTED_WARNING: &str = "Bridge closed before this chat's last tur
 /// or `ready` (a `/clear`, a turn that ends without one), every launch clears
 /// it, and so does every Stop a person presses. Restart recovery walks a cut-off
 /// worker through `checkpointing` back to `stopped`; that keeps the reason.
+///
+/// Every open runs this, and two connections can open one store at the same
+/// moment. A store that already has the column and the trigger is only read:
+/// rewriting the trigger on every open was a schema write that failed the other
+/// opener with "database is locked".
 pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeError> {
-    let transaction = connection.transaction()?;
+    if column_installed(connection)? && trigger_installed(connection)? {
+        return Ok(());
+    }
+    // Immediate takes the write lock first and waits for it. A deferred
+    // transaction that reads and then writes fails at once instead, when
+    // another connection wrote in between.
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     crate::store::add_column_if_missing(&transaction, "sessions", "stop_reason", "TEXT")?;
-    // Dropped first, so a later change to the body applies to an existing store.
-    transaction.execute_batch(
-        "DROP TRIGGER IF EXISTS sessions_stop_reason_clears_on_turn;
-         CREATE TRIGGER sessions_stop_reason_clears_on_turn
+    if !trigger_installed(&transaction)? {
+        // Dropped first, so a later change to the body applies to an existing store.
+        transaction.execute_batch(&format!("DROP TRIGGER IF EXISTS {CLEAR_TRIGGER}; {CLEAR_TRIGGER_SQL};"))?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+const CLEAR_TRIGGER: &str = "sessions_stop_reason_clears_on_turn";
+
+/// Written as SQLite keeps it in `sqlite_master.sql`, so an installed trigger
+/// is recognised by a read. A body that differs is replaced on the next open.
+const CLEAR_TRIGGER_SQL: &str = "CREATE TRIGGER sessions_stop_reason_clears_on_turn
          AFTER UPDATE OF active_turn_id,status ON sessions
          WHEN NEW.stop_reason IS NOT NULL
           AND (NEW.active_turn_id IS NOT NULL OR NEW.status IN ('idle','ready'))
-         BEGIN UPDATE sessions SET stop_reason=NULL WHERE id=NEW.id; END;",
-    )?;
-    transaction.commit()?;
-    Ok(())
+         BEGIN UPDATE sessions SET stop_reason=NULL WHERE id=NEW.id; END";
+
+fn column_installed(connection: &Connection) -> Result<bool, BridgeError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='stop_reason')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn trigger_installed(connection: &Connection) -> Result<bool, BridgeError> {
+    let sql: Option<String> = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?1",
+            params![CLEAR_TRIGGER],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(sql.as_deref() == Some(CLEAR_TRIGGER_SQL))
 }
 
 /// End every chat found `working` or `waiting` when the store opens: one
@@ -120,24 +155,31 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
 pub(crate) fn mark_interrupted_at_open(connection: &Connection, now: &str) -> Result<(), BridgeError> {
     let chats = {
         let mut statement = connection.prepare(
-            "SELECT id,status,active_turn_id FROM sessions WHERE status IN ('working','waiting') ORDER BY started_at,id",
+            "SELECT id FROM sessions WHERE status IN ('working','waiting') ORDER BY started_at,id",
         )?;
         let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })?
+            .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         rows
     };
     // One transaction per chat, like the supervisor's orphan path: the entry
-    // and the status change commit together or not at all.
-    for (session_id, from, turn_id) in &chats {
-        let transaction = connection.unchecked_transaction()?;
-        mark_one(&transaction, session_id, from, turn_id.as_deref(), now)?;
+    // and the status change commit together or not at all. Immediate, so a
+    // second connection opening the store at the same moment makes this open
+    // wait instead of fail, as the single UPDATE this replaced did.
+    for session_id in &chats {
+        let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+        // Read again under the write lock: a connection that opened first may
+        // have marked the chat already, and a chat gets exactly one entry.
+        let open_turn: Option<(String, Option<String>)> = transaction
+            .query_row(
+                "SELECT status,active_turn_id FROM sessions WHERE id=?1 AND status IN ('working','waiting')",
+                params![session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((from, turn_id)) = open_turn {
+            mark_one(&transaction, session_id, &from, turn_id.as_deref(), now)?;
+        }
         transaction.commit()?;
     }
     Ok(())
@@ -460,6 +502,61 @@ mod tests {
         assert!(history_refused(&ForestError::InvalidHead { session_id: "s".into(), entry_id: "e".into() }));
         assert!(history_refused(&ForestError::SessionNotFound("s".into())));
         assert!(history_refused(&ForestError::InvalidPayload { kind: "session.status".into(), reason: "bad".into() }));
+    }
+
+    #[test]
+    fn an_installed_store_is_only_read_on_the_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let mut db = store::open(&path).unwrap();
+        assert!(trigger_installed(&db).unwrap(), "the trigger reads back as written");
+        let schema = |db: &Connection| -> i64 { db.query_row("PRAGMA schema_version", [], |row| row.get(0)).unwrap() };
+        let before = schema(&db);
+        install_store(&mut db).unwrap();
+        drop(db);
+        let db = store::open(&path).unwrap();
+        assert_eq!(schema(&db), before, "a second open rewrites nothing in the schema");
+    }
+
+    #[test]
+    fn an_outdated_trigger_is_replaced() {
+        let mut db = store::open(Path::new(":memory:")).unwrap();
+        db.execute_batch(&format!(
+            "DROP TRIGGER {CLEAR_TRIGGER};
+             CREATE TRIGGER {CLEAR_TRIGGER} AFTER UPDATE OF status ON sessions BEGIN SELECT 1; END;"
+        ))
+        .unwrap();
+        assert!(!trigger_installed(&db).unwrap());
+        install_store(&mut db).unwrap();
+        assert!(trigger_installed(&db).unwrap());
+    }
+
+    #[test]
+    fn connections_opening_one_store_at_once_all_open_and_mark_each_chat_once() {
+        for round in 0..8 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            seed(&path);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+            let openers: Vec<_> = (0..3)
+                .map(|_| {
+                    let barrier = barrier.clone();
+                    let path = path.clone();
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        store::open(&path).map(drop).map_err(|error| error.to_string())
+                    })
+                })
+                .collect();
+            for opener in openers {
+                assert_eq!(opener.join().unwrap(), Ok(()), "round {round}: every open succeeds");
+            }
+            let db = store::open(&path).unwrap();
+            for id in ["mid-turn", "orchestrator", "worker-a", "worker-b"] {
+                assert_eq!(interrupted_entries(&db, id).len(), 1, "round {round}: {id}");
+                assert_eq!(row(&db, id).1.as_deref(), Some("interrupted"), "round {round}: {id}");
+            }
+        }
     }
 
     #[test]
