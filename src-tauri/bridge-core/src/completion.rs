@@ -1851,6 +1851,42 @@ pub fn open_gate_needs_other_family(db: &Connection, session_id: &str) -> Result
     }))
 }
 
+/// The chat's workspace, checkout and the family a single-author gate records,
+/// or the refusal for a worker or a chat without a project.
+fn session_gate_subject(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Result<(String, std::path::PathBuf, String), VerifyRefusal>, BridgeError> {
+    let session: Option<(Option<String>, String, i64)> = db
+        .query_row(
+            "SELECT workspace_id,harness,COALESCE(depth,0) FROM sessions WHERE id=?1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((workspace_id, harness, depth)) = session else {
+        return Err(BridgeError::Invalid("Chat session does not exist".into()));
+    };
+    if depth != 0 || store::worker_runtime(db, session_id)?.is_some() {
+        return Ok(Err(VerifyRefusal::NotTopLevel));
+    }
+    let Some(workspace_id) = workspace_id.filter(|id| !id.trim().is_empty()) else {
+        return Ok(Err(VerifyRefusal::NoProject));
+    };
+    let Some(path) = store::repository_path_for_session(db, session_id)? else {
+        return Ok(Err(VerifyRefusal::NoProject));
+    };
+    // The family a single-author gate records when only checks run: the
+    // latest implementation worker, else the chat. The same source
+    // `create_completion_plan` uses.
+    let worker: Option<String> = db.query_row(
+        "SELECT s.harness FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id JOIN sessions s ON s.id=r.session_id WHERE r.parent_session_id=?1 AND l.role='implementation' ORDER BY r.updated_at DESC LIMIT 1",
+        params![session_id],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(Ok((workspace_id, path, worker.unwrap_or(harness))))
+}
+
 /// Open a gate over a top-level chat's changes, measured from Git: the commits
 /// its branch has over the default branch (from their merge base) plus the
 /// working tree. The base is [`crate::git::default_base_divergence`]'s, which
@@ -1867,36 +1903,13 @@ pub fn open_session_gate(
     checks_only: bool,
     verifier_available: impl FnOnce(&Connection, &str) -> Result<bool, BridgeError>,
 ) -> Result<SessionGate, BridgeError> {
-    let (workspace_id, path, latest_implementer) = {
+    let subject = {
         let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        let session: Option<(Option<String>, String, i64)> = db
-            .query_row(
-                "SELECT workspace_id,harness,COALESCE(depth,0) FROM sessions WHERE id=?1",
-                params![session_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let Some((workspace_id, harness, depth)) = session else {
-            return Err(BridgeError::Invalid("Chat session does not exist".into()));
-        };
-        if depth != 0 || store::worker_runtime(&db, session_id)?.is_some() {
-            return Ok(SessionGate::refused(VerifyRefusal::NotTopLevel));
-        }
-        let Some(workspace_id) = workspace_id.filter(|id| !id.trim().is_empty()) else {
-            return Ok(SessionGate::refused(VerifyRefusal::NoProject));
-        };
-        let Some(path) = store::repository_path_for_session(&db, session_id)? else {
-            return Ok(SessionGate::refused(VerifyRefusal::NoProject));
-        };
-        // The family a single-author gate records when only checks run: the
-        // latest implementation worker, else the chat. The same source
-        // `create_completion_plan` uses.
-        let worker: Option<String> = db.query_row(
-            "SELECT s.harness FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id JOIN sessions s ON s.id=r.session_id WHERE r.parent_session_id=?1 AND l.role='implementation' ORDER BY r.updated_at DESC LIMIT 1",
-            params![session_id],
-            |row| row.get(0),
-        ).optional()?;
-        (workspace_id, path, worker.unwrap_or(harness))
+        session_gate_subject(&db, session_id)?
+    };
+    let (workspace_id, path, latest_implementer) = match subject {
+        Ok(subject) => subject,
+        Err(reason) => return Ok(SessionGate::refused(reason)),
     };
     if crate::git::head_commit(&path).is_none() {
         return Ok(SessionGate::refused(VerifyRefusal::NoProject));
