@@ -69,7 +69,7 @@ export function GithubToasts({ toasts, reviewToasts = [], hint, onOpen, onOpenRe
   const shown = toasts.slice(-TOASTS_SHOWN);
   const reviews = reviewToasts.slice(-TOASTS_SHOWN);
   return <div className="pointer-events-none flex flex-col items-end gap-2">
-    {hint && <div className="u-glass-popover pointer-events-auto flex max-w-[min(22rem,calc(100vw-1.5rem))] items-start gap-2 rounded-xl border border-border px-3 py-2 shadow-2xl animate-page-mount">
+    {hint && <div className="u-glass-popover pointer-events-auto flex max-w-[min(22rem,calc(100vw-1.5rem))] items-start gap-2 rounded-float border border-border px-3 py-2 shadow-2xl animate-page-mount">
       <span className="min-w-0 flex-1 text-meta leading-relaxed text-muted-foreground">{hint}</span>
       <Button variant="quiet" size="icon-xs" className="shrink-0" onClick={onDismissHint} aria-label="Dismiss hint"><X size={12} aria-hidden="true" /></Button>
     </div>}

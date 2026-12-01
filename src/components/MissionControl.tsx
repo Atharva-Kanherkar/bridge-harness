@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, LayoutGrid, Maximize2, Minimize2, MessageSquarePlus, Pin, PinOff, Square, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
@@ -17,9 +17,10 @@ import { AgentConversation } from "./AgentConversation";
 import { ComposerPill } from "./ComposerPill";
 import { HarnessMark } from "./harnessMarks";
 import { workerStatus, type WorkerStatus, type WorkerTone } from "./workerStatus";
-import { displayOrder, moveInOrder, moveToEnd, moveToFront, planBoard, readLayout, reconcileOrder, STAGE_LIMITS, writeLayout, type DropPlace, type MissionLayout, type StageLimit } from "./missionControl/layout";
+import { boardChats, displayOrder, isActiveSession, moveInOrder, moveToEnd, moveToFront, planBoard, readLayout, STAGE_LIMITS, writeLayout, type DropPlace, type MissionLayout, type StageLimit } from "./missionControl/layout";
 import { isChatDrag, readChatDrag, SIDEBAR_CHAT_DRAG, TILE_DRAG } from "./missionControl/drag";
 import { askText, displayTitle, latestAsk, projectLabel } from "./missionControl/identity";
+import { useMeasuredSize } from "./missionControl/useMeasuredSize";
 import { PLACEHOLDER_LABELS } from "./sidebarChats";
 import { createBackgroundWorkStore } from "../backgroundTasks";
 import { fixPrompt } from "../workSummary";
@@ -47,7 +48,6 @@ export type MissionControlProps = {
   onStageChange?: (sessionIds: string[]) => void;
 };
 
-const ACTIVE_STATUSES = new Set<Session["status"]>(["working", "waiting", "starting", "resuming", "checkpointing"]);
 const FOREST_DEBOUNCE_MS = 300;
 
 // one signal pops: a tile that needs you is the only inverted ink on the board.
@@ -63,11 +63,6 @@ const TONE_INK: Record<WorkerTone, { text: string; dot: string }> = {
   stalled: { text: "text-destructive", dot: "bg-destructive" },
   idle: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
 };
-
-export function isActiveSession(session: Session): boolean {
-  // Session updates are live; forest runtime snapshots can outlive a worker's turn.
-  return ACTIVE_STATUSES.has(session.status) || session.activeTurnId != null;
-}
 
 // a worker tile can render before any forest has carried its runtime; the live
 // session status is a better answer than "status unavailable" meanwhile.
@@ -290,23 +285,6 @@ function dropPlace(rect: { left: number; width: number }, clientX: number): Drop
   return rect.width && clientX - rect.left >= rect.width / 2 ? "after" : "before";
 }
 
-// the board's real size, so the tile count follows the window, the sidebar and zoom.
-function useMeasuredSize(ref: RefObject<HTMLElement | null>) {
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const update = (width: number, height: number) => setSize(prev => prev.width === width && prev.height === height ? prev : { width, height });
-    const rect = element.getBoundingClientRect();
-    update(rect.width, rect.height);
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(entries => { const box = entries[0]?.contentRect; if (box) update(box.width, box.height); });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [ref]);
-  return size;
-}
-
 type QueueCardProps = { id: string; actions: TileActions; strip: boolean; onPromote: (id: string) => void };
 
 // a chat waiting off stage: who, what, and whether it needs you, in one line or a chip.
@@ -389,25 +367,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const projectOf = useCallback((id: string) => projectMap.get(id) ?? null, [projectMap]);
   const [showWorkerChats] = useShowWorkerChatsInMissionControl();
   const isActive = useCallback((id: string) => { const session = sessionMap.get(id); return !!session && isActiveSession(session); }, [sessionMap]);
-  // a closed chat only needs remembering while it would otherwise come back by
-  // itself, so the list is bounded by what is running right now.
-  const dismissedSessionIds = useMemo(() => stored.dismissedSessionIds.filter(isActive), [stored.dismissedSessionIds, isActive]);
-  const visible = useCallback((id: string) => { const session = sessionMap.get(id); return !!session && (showWorkerChats || !session.parentSessionId); }, [sessionMap, showWorkerChats]);
-  const live = useMemo(
-    () => sessions.filter(session => isActiveSession(session) && visible(session.id) && !dismissedSessionIds.includes(session.id)),
-    [sessions, visible, dismissedSessionIds],
-  );
-  const pinnedSessionIds = useMemo(() => stored.pinnedSessionIds.filter(id => sessionMap.has(id) && !dismissedSessionIds.includes(id)), [stored.pinnedSessionIds, sessionMap, dismissedSessionIds]);
-  const incoming = useMemo(() => [...new Set([...live.map(session => session.id), ...pinnedSessionIds])], [live, pinnedSessionIds]);
-  // the board is what is running: chats already on it keep their place while
-  // they work, and leave once they finish. Only a pinned chat, or the one you
-  // maximized to read, outlives its turn.
-  const order = useMemo(() => reconcileOrder(stored.order, {
-    keep: id => sessionMap.has(id) && !dismissedSessionIds.includes(id)
-      && (pinnedSessionIds.includes(id) || (visible(id) && (isActive(id) || id === stored.expandedId))),
-    incoming,
-    replaceable: id => !isActive(id) && !pinnedSessionIds.includes(id),
-  }), [stored.order, stored.expandedId, sessionMap, dismissedSessionIds, pinnedSessionIds, visible, incoming, isActive]);
+  const { order, pinnedSessionIds, dismissedSessionIds } = useMemo(() => boardChats(sessions, stored, showWorkerChats), [sessions, stored, showWorkerChats]);
   const orderKey = order.join("\u0000");
   const expandedId = stored.expandedId && order.includes(stored.expandedId) ? stored.expandedId : null;
   const pinnedKey = pinnedSessionIds.join("\u0000");

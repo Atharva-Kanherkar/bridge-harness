@@ -94,7 +94,7 @@ export function SettingsGroup({ label, note, children, className, anchor }: {
       {label && <h3 className="text-ui font-medium text-foreground">{label}</h3>}
       {note && <span className="ml-auto text-meta text-muted-foreground">{note}</span>}
     </div>}
-    <div className="overflow-hidden rounded-xl border border-border-card bg-card">
+    <div className="overflow-hidden rounded-panel border border-border-card bg-card">
       <div className="divide-y divide-border">{children}</div>
     </div>
   </section>;
@@ -104,7 +104,7 @@ export function SettingsGroup({ label, note, children, className, anchor }: {
 
 /** What a search hit looks like for a moment after the screen scrolls to it. */
 const ROW_HIGHLIGHT = "transition-colors duration-300 data-search-highlight:bg-accent";
-const GROUP_HIGHLIGHT = "scroll-mt-6 rounded-xl outline-offset-4 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25";
+const GROUP_HIGHLIGHT = "scroll-mt-6 rounded-panel outline-offset-4 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25";
 
 /* ── row ──────────────────────────────────────────────────────────────────── */
 
@@ -488,7 +488,7 @@ export function SaveBar({ dirty, saving, canSave = true, onSave, onDiscard, labe
   saveLabel?: string;
 }) {
   if (!dirty) return null;
-  return <div className="sticky bottom-0 z-20 -mx-1 mt-[26px] flex flex-wrap items-center gap-3 rounded-xl border border-border-card bg-card px-3.5 py-2.5">
+  return <div className="sticky bottom-0 z-20 -mx-1 mt-[26px] flex flex-wrap items-center gap-3 rounded-panel border border-border-card bg-card px-3.5 py-2.5">
     <span className="min-w-0 flex-1 text-ui text-foreground">{label}</span>
     <TextButton onClick={onDiscard} disabled={saving}>Discard</TextButton>
     <PrimaryButton busy={saving} onClick={onSave} disabled={saving || !canSave}>{saveLabel}</PrimaryButton>

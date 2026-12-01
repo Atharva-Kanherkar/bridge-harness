@@ -714,7 +714,7 @@ pub fn execute_target(
                 },
             };
             core.github_surface
-                .post_outgoing(host, repo, &action, true)
+                .post_outgoing(host, repo, &action)
                 .map_err(|e| e.to_string())
         }
     }

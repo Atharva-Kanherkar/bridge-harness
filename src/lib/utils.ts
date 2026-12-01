@@ -7,7 +7,7 @@ export const TYPE_SCALE = ["micro", "caption", "meta", "ui", "body", "message", 
 
 /** The role radii (src/index.css). Registered so `cn` knows `rounded-chip`
  * replaces `rounded-control`, as it knew `rounded-md` replaced `rounded-lg`. */
-export const RADIUS_ROLES = ["control", "chip", "badge", "composer", "bubble", "code-block"] as const;
+export const RADIUS_ROLES = ["control", "chip", "badge", "composer", "bubble", "code-block", "card", "panel", "tile", "float", "float-card"] as const;
 
 const twMerge = extendTailwindMerge({ extend: { theme: { text: [...TYPE_SCALE], radius: [...RADIUS_ROLES] } } });
 

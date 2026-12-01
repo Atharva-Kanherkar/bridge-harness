@@ -1,9 +1,11 @@
+import type { Metadata } from "next";
 import FeatureScroll from "./components/FeatureScroll";
 import Faq from "./components/Faq";
 import HarnessGrid from "./components/HarnessGrid";
 import HeroBackdrop from "./components/HeroBackdrop";
 import AppDemo from "./components/AppDemo";
 import ActionButton from "./components/ActionButton";
+import { pageMetadata, softwareApplicationJsonLd } from "./content/seo";
 import { latestReleaseUrl } from "./content/site";
 import DownloadButtons from "./components/DownloadButtons";
 import GithubButton from "./components/GithubButton";
@@ -11,9 +13,15 @@ import SiteFooter from "./components/SiteFooter";
 import SiteHeader from "./components/SiteHeader";
 import OmarchyPromo from "./components/omarchy/OmarchyPromo";
 
+export const metadata: Metadata = pageMetadata("/");
+
 export default function Home() {
   return (
     <div className="min-h-screen bg-background text-foreground">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareApplicationJsonLd()).replace(/</g, "\\u003c") }}
+      />
       <SiteHeader />
 
       <main className="relative overflow-hidden border-b border-border">

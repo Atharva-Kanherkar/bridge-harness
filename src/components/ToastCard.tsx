@@ -55,7 +55,7 @@ export function ToastCard({
   }, [toastKey, firedAt, durationMs, onDismissRef]);
 
   return <div
-    className={cn("u-glass-popover pointer-events-auto flex w-[min(22rem,calc(100vw-1.5rem))] items-start gap-2.5 rounded-xl border border-border p-3 shadow-2xl", entrance, className)}
+    className={cn("u-glass-popover pointer-events-auto flex w-[min(22rem,calc(100vw-1.5rem))] items-start gap-2.5 rounded-float border border-border p-3 shadow-2xl", entrance, className)}
     style={style}
   >
     {icon}

@@ -57,7 +57,7 @@ export function MemoryInsights({ onError }: { onError: (message: string) => void
           <SkeletonText lines={2} />
           <div className="mt-1 grid grid-cols-3 gap-3">{[0, 1, 2].map(cell => <Skeleton key={cell} index={1} className="h-8" />)}</div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-3">{[0, 1, 2].map(card => <Skeleton key={card} index={card + 2} className="h-24 rounded-xl" />)}</div>
+        <div className="grid gap-3 sm:grid-cols-3">{[0, 1, 2].map(card => <Skeleton key={card} index={card + 2} className="h-24 rounded-panel" />)}</div>
       </SkeletonRegion>
     </div>;
   }

@@ -34,12 +34,12 @@ export function Section({ title, children }: { title: string; children: ReactNod
 }
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-xl border border-border bg-card p-4 ${className}`}>{children}</div>;
+  return <div className={`rounded-panel border border-border bg-card p-4 ${className}`}>{children}</div>;
 }
 
 export function ErrorNote({ message }: { message: string | null | undefined }) {
   if (!message) return null;
-  return <p role="alert" className="mt-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-caption text-destructive">{message}</p>;
+  return <p role="alert" className="mt-3 rounded-panel border border-destructive/30 bg-destructive/10 px-3 py-2 text-caption text-destructive">{message}</p>;
 }
 
 /** What a person reads when a workflow action fails: one plain sentence, never the raw error. */

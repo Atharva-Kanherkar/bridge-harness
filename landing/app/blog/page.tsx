@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../content/seo";
 import Link from "next/link";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
 import { posts } from "../content/blog";
 
-export const metadata: Metadata = {
-  title: "Blog",
-  description: "How Bridge is built: the invariants, the boundaries, and the decisions behind them.",
-};
+export const metadata: Metadata = pageMetadata("/blog");
 
 export default function Blog() {
   return (
