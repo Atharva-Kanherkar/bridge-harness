@@ -249,7 +249,7 @@ describe("the fan-out card's worker rows", () => {
       workerRuntimes: [reported, runtime("b", { lifecycleState: "completed" })],
     });
     const facts = [...cards()[0]!.querySelectorAll("[data-worker-result-facts]")].map(node => node.textContent);
-    expect(facts).toEqual(["completed · 1 file · 1 of 2 checks failing", "blocked"]);
+    expect(facts).toEqual(["1 file · 1 of 2 checks failing", "blocked"]);
   });
 
   it("shows no result facts on a worker that has not finished", async () => {

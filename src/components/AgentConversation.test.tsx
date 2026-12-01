@@ -982,7 +982,7 @@ describe("AgentConversation", () => {
   it("shows a finished worker's status, file count and checks on its row", () => {
     const runtime = reportedRuntime("w4", { status: "completed", filesChanged: ["a.rs", "b.rs", "c.rs"], tests: [test("passed"), test("passed")] });
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4")]} workerRuntimes={[runtime]}/>);
-    expect(factsOf(html)).toEqual(["completed · 3 files · 2 checks passing"]);
+    expect(factsOf(html)).toEqual(["3 files · 2 checks passing"]);
   });
   it("lets the facts give way before the label, and keeps the full facts as the title", () => {
     const runtime = reportedRuntime("w4b", { status: "completed", filesChanged: ["a.rs", "b.rs", "c.rs"], tests: [test("passed"), test("passed"), test("skipped")] });
@@ -992,7 +992,7 @@ describe("AgentConversation", () => {
     expect(facts.className).toContain("min-w-[3ch]");
     expect(facts.className).toContain("flex-1");
     expect(facts.className).toContain("truncate");
-    expect(facts.getAttribute("data-tip")).toBe("completed · 3 files · 2 checks passing · 1 skipped");
+    expect(facts.getAttribute("data-tip")).toBe("3 files · 2 checks passing · 1 skipped");
     const label = [...facts.parentElement!.children].find(node => node.textContent?.startsWith("Worker finished"))!;
     for (const name of ["min-w-0", "shrink", "truncate"]) expect(label.className).toContain(name);
     expect(label.className).not.toContain("shrink-0");
@@ -1014,10 +1014,10 @@ describe("AgentConversation", () => {
   });
   it("names skipped checks separately and never counts them as passing", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];
-    expect(wording([test("passed"), test("passed")])).toBe("completed · 2 checks passing");
-    expect(wording([test("passed"), test("passed"), test("skipped")])).toBe("completed · 2 checks passing · 1 skipped");
-    expect(wording([test("passed"), test("failed"), test("skipped")])).toBe("completed · 1 of 3 checks failing · 1 skipped");
-    expect(wording([test("skipped")])).toBe("completed · 1 check skipped");
+    expect(wording([test("passed"), test("passed")])).toBe("2 checks passing");
+    expect(wording([test("passed"), test("passed"), test("skipped")])).toBe("2 checks passing · 1 skipped");
+    expect(wording([test("passed"), test("failed"), test("skipped")])).toBe("1 of 3 checks failing · 1 skipped");
+    expect(wording([test("skipped")])).toBe("1 check skipped");
   });
   it("shows a failed status on a finished worker's row", () => {
     const failed = resultRow(26, "w7", { status: "failed", canRetry: false });
@@ -1026,24 +1026,25 @@ describe("AgentConversation", () => {
   it("shows files and checks only on a worker's newest result row", () => {
     const runtime = reportedRuntime("w8", { status: "completed", filesChanged: ["new.rs"], tests: [test("passed")] });
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(27, "w8", { status: "failed" }), resultRow(28, "w8")]} workerRuntimes={[runtime]}/>);
-    expect(factsOf(html)).toEqual(["failed", "completed · 1 file · 1 check passing"]);
+    expect(factsOf(html)).toEqual(["failed", "1 file · 1 check passing"]);
   });
   it("gives a resumed worker's two spawns one newest-row owner of the result lists", () => {
     const spawn = (id: number) => event(id, "delegation.spawned", { itemId: `spawn-${id}`, role: "system", status: "working", title: "Delegated", text: "Objective", data: { childSessionId: "w9" } });
     const runtime = reportedRuntime("w9", { status: "completed", filesChanged: ["b.rs"], tests: [test("passed")] });
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[spawn(30), resultRow(31, "w9", { status: "failed" }), spawn(32), resultRow(33, "w9")]} workerRuntimes={[runtime]}/>);
-    expect(factsOf(html)).toEqual(["failed", "completed · 1 file · 1 check passing"]);
+    expect(factsOf(html)).toEqual(["failed", "1 file · 1 check passing"]);
   });
   it("never counts an unknown status as passing, and says it", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(34, "w10")]} workerRuntimes={[reportedRuntime("w10", { status: "completed", tests })]}/>))[0];
-    expect(wording([test("passed"), test("flaky")])).toBe("completed · 1 check passing · 1 unknown");
-    expect(wording([test("flaky")])).toBe("completed · 1 check unknown");
-    expect(wording([test("failed")])).toBe("completed · 1 of 1 check failing");
-    expect(wording([test("failed"), test("passed"), test("passed")])).toBe("completed · 1 of 3 checks failing");
-    expect(wording([])).toBe("completed");
+    expect(wording([test("passed"), test("flaky")])).toBe("1 check passing · 1 unknown");
+    expect(wording([test("flaky")])).toBe("1 check unknown");
+    expect(wording([test("failed")])).toBe("1 of 1 check failing");
+    expect(wording([test("failed"), test("passed"), test("passed")])).toBe("1 of 3 checks failing");
+    expect(wording([])).toBeUndefined();
   });
-  it("shows only the status on a finished worker's row when no result was reported", () => {
-    expect(factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(24, "w5")]}/>))).toEqual(["completed"]);
+  it("shows no facts on a completed worker's row when no result was reported, and a status that is news alone", () => {
+    expect(factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(24, "w5")]}/>))).toEqual([]);
+    expect(factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(24, "w5", { status: "needs_delegation" })]}/>))).toEqual(["needs delegation"]);
   });
   it("leaves a successful worker result as the quiet row it was", () => {
     const done = event(22, "delegation.result", {

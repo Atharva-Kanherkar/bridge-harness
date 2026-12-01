@@ -2542,7 +2542,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
 }
 
 /// The typed facts of a finished worker, on its transcript row: the status the
-/// result reported, how many files it changed and how its checks went. The
+/// result reported when it is not `completed`, how many files it changed and how its checks went. The
 /// status is on the row itself. The lists come from the worker's latest
 /// reported result, so they are attached only to the newest result row of that
 /// worker (`withLists`); an older row must not show another run's numbers.
@@ -2553,7 +2553,9 @@ export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRec
   const tests = reported?.tests ?? [];
   const checks = summarizeChecks(tests);
   const parts: ReactNode[] = [];
-  if (status) parts.push(<span key="status" className={status === "completed" ? "text-success" : status === "failed" ? "text-destructive" : "text-warning"}>{status.replaceAll("_", " ")}</span>);
+  // "Worker finished" already says completed; the word only took the room the
+  // files and checks need. Any other status is news and leads.
+  if (status && status !== "completed") parts.push(<span key="status" className={status === "failed" ? "text-destructive" : "text-warning"}>{status.replaceAll("_", " ")}</span>);
   if (files > 0) parts.push(<span key="files">{files} file{files === 1 ? "" : "s"}</span>);
   if (checks) parts.push(<span key="tests" className={checks.tone === "failing" ? "text-destructive" : undefined}>{checks.text}</span>);
   if (parts.length === 0) return undefined;
