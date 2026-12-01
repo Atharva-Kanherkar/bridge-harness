@@ -255,7 +255,7 @@ describe("the runtime list", () => {
 
   it("a_list_failure_offers_retry", async () => {
     const list = vi.spyOn(bridgeApi, "listManagedAgents")
-      .mockRejectedValueOnce(new Error("The Bridge daemon is not reachable"))
+      .mockRejectedValueOnce(new Error("The Bridge daemon is not reachable; still reconnecting"))
       .mockResolvedValueOnce({ agents: [agent()] });
 
     const host = document.createElement("div");
@@ -263,7 +263,7 @@ describe("the runtime list", () => {
     const root = createRoot(host);
     await act(async () => { root.render(<ManagedAgentsPanel />); });
 
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("not reachable");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("isn't responding");
     const retry = [...host.querySelectorAll("button")].find(node => node.textContent?.trim() === "Retry");
     expect(retry, "a failed list must not be a dead end").not.toBeNull();
 
