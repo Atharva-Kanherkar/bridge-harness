@@ -638,41 +638,24 @@ export function friendlyError(value: unknown, fallback: string = GENERIC_FAILURE
   return describeError(raw).message;
 }
 
-// Why a coding agent cannot start, as its adapter writes it (the sentences in
-// testing/fixtures/agent-availability/reasons.json). Each is already written
-// for people, and the path or version in it is the repair: which node to
-// replace, which Codex to upgrade. So it is shown whole, path included.
-// The agent cannot start at all: no executable, an unusable runtime. Each
-// pattern is anchored to Codex, OpenCode or Claude Code, so another agent's
-// reason (Cursor, Grok) never reads as one of these.
-const AGENT_START_BLOCKERS: RegExp[] = [
+// Why a coding agent cannot start or is not ready, as its adapter writes it
+// (the sentences in testing/fixtures/agent-availability/reasons.json). Each is
+// already written for people, and the path or version in it is the repair:
+// which node to replace, which Codex to upgrade. So it is shown whole, path
+// included. Whether signing in can help is the descriptor's `unavailableKind`
+// (src/agentAvailability.ts), never this list. Each pattern is anchored to
+// Codex, OpenCode or Claude Code, so another agent's reason (Cursor, Grok)
+// never reads as one of these.
+const AGENT_AVAILABILITY: RegExp[] = [
   /^(?:Codex|OpenCode) binary is not installed$/,
   /^Bridge found (?:Codex|OpenCode) at \/.+ but could not read its version\.$/,
   /^(Codex|OpenCode) \S.* is incompatible with Bridge\. Upgrade to \1 \d+\.\d+\.\d+ or newer\.$/,
   /^Claude Code needs Node\.js \d+ or newer\. (?:No node was found on PATH|Bridge could not read the version of the node at \/.+|The node at \/.+ is \S.*)\.$/,
   /^Claude Agent SDK sidecar not found \(set BRIDGE_CLAUDE_SIDECAR or ship sidecar\/claude-agent\/index\.mjs next to the app\)$/,
   /^Configured OpenCode executable is missing or not executable: \/.+$/,
-];
-
-// OpenCode runs but is not ready: a signed-out OpenCode reports these too, so
-// signing in may still be the fix.
-const AGENT_READINESS: RegExp[] = [
   /^OpenCode has no connected provider models selected$/,
   /^OpenCode has not finished starting$/,
 ];
-
-const AGENT_AVAILABILITY: RegExp[] = [...AGENT_START_BLOCKERS, ...AGENT_READINESS];
-
-/**
- * The sentence in `raw` when it says the agent cannot start whatever the
- * person signs in to: a missing executable or an unusable runtime.
- */
-export function agentStartBlockerSentence(raw: string): string | undefined {
-  const text = agentAvailabilitySentence(raw);
-  if (!text) return undefined;
-  const sentence = text.replace(NOISE_PREFIX, "").replace(/^[A-Z][\w .-]{0,40} isn't available: /, "");
-  return AGENT_START_BLOCKERS.some((pattern) => pattern.test(sentence)) ? text : undefined;
-}
 
 /**
  * An agent availability sentence in `raw`, unchanged, when it is one, alone
