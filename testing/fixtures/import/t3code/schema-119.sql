@@ -950,7 +950,7 @@ CREATE INDEX orchestration_v2_projection_threads_worktree_path_key_idx
     );
 CREATE INDEX orchestration_v2_projection_messages_deferred_command_idx
     ON orchestration_v2_projection_messages(thread_id, created_at, message_id)
-    WHERE role = 'user' AND trim(json_extract(payload_json, '$.text'), ' 	
+    WHERE role = 'user' AND json_valid(payload_json) AND trim(json_extract(payload_json, '$.text'), ' 	
                  　﻿') GLOB '/*';
 CREATE INDEX agent_feedback_run_idx ON agent_feedback(run_id, user_requested);
 CREATE INDEX workflow_runs_parent ON workflow_runs (parent_run_id);
@@ -980,6 +980,7 @@ CREATE TRIGGER orchestration_v2_message_search_insert
       WHEN 
   
   new.streaming = 0
+  AND json_valid(new.payload_json)
   AND (
     new.role = 'assistant'
     OR (
@@ -990,11 +991,13 @@ CREATE TRIGGER orchestration_v2_message_search_insert
   AND NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_threads AS subagent_threads
     WHERE subagent_threads.thread_id = new.thread_id
+      AND json_valid(subagent_threads.payload_json)
       AND json_extract(subagent_threads.payload_json, '$.lineage.relationshipToParent') = 'subagent'
   )
 
   AND 
   CASE
+    WHEN NOT json_valid(new.payload_json) THEN NULL
     WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
       THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '	
                   　﻿')
@@ -1013,6 +1016,7 @@ CREATE TRIGGER orchestration_v2_message_search_update
         AND (
           old.streaming IS NOT new.streaming
           OR old.role IS NOT new.role
+          OR NOT (json_valid(old.payload_json) AND json_valid(new.payload_json))
           OR replace(replace(COALESCE(old.search_text, json_extract(old.payload_json, '$.text')), '’', ''''), '‘', '''') IS NOT replace(replace(COALESCE(new.search_text, json_extract(new.payload_json, '$.text')), '’', ''''), '‘', '''')
           OR json_extract(old.payload_json, '$.createdBy')
             IS NOT json_extract(new.payload_json, '$.createdBy')
@@ -1024,6 +1028,7 @@ CREATE TRIGGER orchestration_v2_message_search_update
         WHERE 
   
   new.streaming = 0
+  AND json_valid(new.payload_json)
   AND (
     new.role = 'assistant'
     OR (
@@ -1034,11 +1039,13 @@ CREATE TRIGGER orchestration_v2_message_search_update
   AND NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_threads AS subagent_threads
     WHERE subagent_threads.thread_id = new.thread_id
+      AND json_valid(subagent_threads.payload_json)
       AND json_extract(subagent_threads.payload_json, '$.lineage.relationshipToParent') = 'subagent'
   )
 
   AND 
   CASE
+    WHEN NOT json_valid(new.payload_json) THEN NULL
     WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
       THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '	
                   　﻿')

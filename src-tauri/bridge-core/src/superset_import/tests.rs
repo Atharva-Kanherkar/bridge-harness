@@ -524,7 +524,7 @@ fn a_closed_database_is_read_without_creating_a_file_and_a_wal_left_behind_is_re
 #[test]
 fn a_chat_without_a_chat_database_is_none_and_the_host_still_reads() {
     let dir = tempfile::tempdir().unwrap();
-    let fixture = Fixture::at(dir.path(), 38, None);
+    let fixture = Fixture::at(dir.path(), 39, None);
     fixture.project("p1", Path::new("/code/shop"), "shop");
     let store = read_home(dir.path());
     assert_eq!((store.orgs[0].chat_version, store.orgs[0].chats.len()), (None, 0));

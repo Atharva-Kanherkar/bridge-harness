@@ -13,8 +13,8 @@ import json, os, sqlite3, sys
 source = os.path.abspath(sys.argv[1])
 here = os.path.dirname(os.path.abspath(__file__))
 SETS = {
-    "host": ("packages/host-service/drizzle", [0, 6, 17, 20, 26, 33, 36, 38]),
-    "chat": ("packages/chat-runtime/src/db/drizzle", [0, 1, 3, 4, 5]),
+    "host": ("packages/host-service/drizzle", [0, 6, 17, 20, 26, 33, 36, 38, 39]),
+    "chat": ("packages/chat-runtime/src/db/drizzle", [0, 1, 3, 4, 5, 6]),
 }
 for name, (folder, heads) in SETS.items():
     folder = os.path.join(source, folder)
