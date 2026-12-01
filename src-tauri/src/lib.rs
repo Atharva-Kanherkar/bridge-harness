@@ -3816,6 +3816,40 @@ async fn push_session_branch(
     blocking("Push chat branch", move || api::push_session_branch(&core, &session_id, &approval_id)).await
 }
 
+#[tauri::command]
+async fn github_prepare_open_pull_request(
+    session_id: String,
+    title: String,
+    body: String,
+    draft: Option<bool>,
+    base: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::GithubPrepareOpenPullRequestResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Prepare pull request", move || {
+        api::prepare_open_pull_request(&core, &session_id, &title, &body, draft.unwrap_or(false), base.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn github_open_pull_request(
+    session_id: String,
+    approval_id: String,
+    title: String,
+    body: String,
+    draft: Option<bool>,
+    base: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::GithubOpenPullRequestResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Open pull request", move || {
+        let request = api::OpenPullRequestRequest { title: &title, body: &body, draft: draft.unwrap_or(false), base: &base };
+        api::open_pull_request(&core, &session_id, &approval_id, &request)
+    })
+    .await
+}
+
 /// Which runtime host this app process runs behind, decided once in setup.
 /// The invoke handler reads it on every command: embedded commands run the
 /// `bridge_core::api` bodies in-process; daemon mode proxies the same wire
@@ -4760,7 +4794,9 @@ pub fn run() -> i32 {
             session_changes,
             commit_session_changes,
             prepare_push_session_branch,
-            push_session_branch
+            push_session_branch,
+            github_prepare_open_pull_request,
+            github_open_pull_request
         ]);
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {

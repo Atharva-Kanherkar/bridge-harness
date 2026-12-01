@@ -15,11 +15,11 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-/// The migration ids Bridge reads. 5 creates the thread tables; 119 is
-/// T3 Code's head at `pingdotgg/t3code@d5d5c17ec`, the newest Bridge was
+/// The migration ids Bridge reads. 5 creates the thread tables; 121 is
+/// T3 Code's head at `pingdotgg/t3code@8d8409ed5`, the newest Bridge was
 /// checked against. A newer database is read while it has all of
 /// [`NEWEST_READS`].
-pub const MIGRATIONS: Versions = Versions { oldest: 5, newest_checked: 119 };
+pub const MIGRATIONS: Versions = Versions { oldest: 5, newest_checked: 121 };
 /// The first migration of the v2 era.
 pub const FIRST_V2_MIGRATION: i64 = 55;
 

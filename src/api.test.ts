@@ -448,3 +448,112 @@ describe("mock chat commit and push", () => {
     }
   });
 });
+
+describe("mock open pull request", () => {
+  const prepare = async (sessionId: string, title: string, body: string, draft = false, base?: string) => {
+    const prepared = await bridgeApi.prepareOpenPullRequest(sessionId, title, body, draft, base);
+    if (prepared.status !== "prepared") throw new Error(`expected a prepared pull request, got ${prepared.reason}`);
+    return prepared;
+  };
+
+  it("refuses a worker, an unknown chat, a title or a base it cannot open before issuing anything", async () => {
+    expect(await bridgeApi.prepareOpenPullRequest("session-1w", "T", "", false)).toMatchObject({ status: "refused", reason: "worker_checkout" });
+    expect(await bridgeApi.prepareOpenPullRequest("nobody", "T", "", false)).toMatchObject({ status: "refused", reason: "no_checkout" });
+    expect(await bridgeApi.prepareOpenPullRequest("session-1", "   ", "", false)).toMatchObject({ status: "refused", reason: "empty_title" });
+    expect(await bridgeApi.prepareOpenPullRequest("session-1", "x".repeat(257), "", false)).toMatchObject({ status: "refused", reason: "title_too_long" });
+    expect(await bridgeApi.prepareOpenPullRequest("session-1", "two\nlines", "", false)).toMatchObject({ status: "refused", reason: "invalid_title" });
+    expect(await bridgeApi.prepareOpenPullRequest("session-1", "T", "", false, "-x")).toMatchObject({ status: "refused", reason: "invalid_base" });
+    expect(await bridgeApi.prepareOpenPullRequest("session-1", "T", "", false, "bad..name")).toMatchObject({ status: "refused", reason: "invalid_base" });
+    expect(await bridgeApi.prepareOpenPullRequest("session-1", "T", "", false, "feat/mock-chat")).toMatchObject({ status: "refused", reason: "head_is_base" });
+  });
+
+  it("opens once per approval, refuses a changed title or another chat, then answers existing", async () => {
+    const prepared = await prepare("session-1", "Add the thing", "Body", true);
+    expect(prepared).toMatchObject({ head: "feat/mock-chat", base: "main", draft: true, repository: "example/bridge" });
+    expect(prepared.statement).toContain("Open a draft pull request");
+    expect(await bridgeApi.openPullRequest("session-1", prepared.approvalId, "Another title", "Body", true, "main"))
+      .toMatchObject({ status: "refused", reason: "title_changed" });
+    expect(await bridgeApi.openPullRequest("session-1", prepared.approvalId, "Add the thing", "Body", true, "main"))
+      .toMatchObject({ status: "refused", reason: "approval_unknown" });
+    const foreign = await prepare("session-1", "Add the thing", "Body", true);
+    expect(await bridgeApi.openPullRequest("session-2", foreign.approvalId, "Add the thing", "Body", true, "main"))
+      .toMatchObject({ status: "refused", reason: "approval_wrong_session" });
+    const again = await prepare("session-1", "Add the thing", "Body", true);
+    const created = await bridgeApi.openPullRequest("session-1", again.approvalId, "Add the thing", "Body", true, "main");
+    if (created.status !== "created") throw new Error("expected a created pull request");
+    expect(created.pullRequest).toMatchObject({ title: "Add the thing", isDraft: true, attribution: "bridgeOpened", headBranch: "feat/mock-chat" });
+    expect(created).toMatchObject({ readBack: { status: "confirmed", headSha: again.headSha, base: "main" }, recorded: true });
+    expect((await bridgeApi.githubSessionPrs("session-1")).pullRequests.map(pr => pr.number)).toContain(created.pullRequest.number);
+    expect(await bridgeApi.openPullRequest("session-1", again.approvalId, "Add the thing", "Body", true, "main"))
+      .toMatchObject({ status: "refused", reason: "approval_unknown" });
+    const second = await prepare("session-1", "Add the thing", "Body", true);
+    const existing = await bridgeApi.openPullRequest("session-1", second.approvalId, "Add the thing", "Body", true, "main");
+    if (existing.status !== "existing") throw new Error("expected the open pull request to be linked");
+    expect(existing.pullRequest).toMatchObject({ number: created.pullRequest.number, attribution: "bridgeOpened" });
+  });
+
+  it("refuses a worker before spending the chat's approval", async () => {
+    const prepared = await prepare("session-2", "T", "B");
+    expect(await bridgeApi.openPullRequest("session-1w", prepared.approvalId, "T", "B", false, "main"))
+      .toMatchObject({ status: "refused", reason: "worker_checkout" });
+    expect(await bridgeApi.openPullRequest("session-2", prepared.approvalId, "T", "B", false, "main"))
+      .toMatchObject({ status: "created" });
+  });
+
+  it("refuses another base while one is open, and a head that moved after the approval", async () => {
+    const develop = await prepare("session-2", "T", "B", false, "develop");
+    const refused = await bridgeApi.openPullRequest("session-2", develop.approvalId, "T", "B", false, "develop");
+    if (refused.status !== "refused") throw new Error("expected a refusal");
+    expect(refused.reason).toBe("already_open_into_another_base");
+    expect(refused.message).toContain("`main`");
+    expect(refused.detail).toMatch(/\/pull\/\d+$/);
+    const prepared = await prepare("session-2", "T", "B");
+    await bridgeApi.commitSessionChanges("session-2", "feat: after the approval");
+    expect(await bridgeApi.openPullRequest("session-2", prepared.approvalId, "T", "B", false, "main"))
+      .toMatchObject({ status: "refused", reason: "head_moved" });
+  });
+
+  it("answers unconfirmed, openedDiffers, openedUnconfirmed and openedElsewhere when the mock URL asks", async () => {
+    // A fresh mock each time: session-1 has no pull request open yet.
+    const answer = async (outcome: string) => {
+      vi.resetModules();
+      const { bridgeApi: fresh } = await import("./api");
+      vi.stubGlobal("location", { search: `?mockOpenPullRequest=${outcome}` });
+      try {
+        const prepared = await fresh.prepareOpenPullRequest("session-1", "T", "B", false);
+        if (prepared.status !== "prepared") throw new Error(`expected a prepared pull request, got ${prepared.reason}`);
+        const result = await fresh.openPullRequest("session-1", prepared.approvalId, "T", "B", false, "main");
+        const linked = (await fresh.githubSessionPrs("session-1")).pullRequests.length;
+        return { result, linked };
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+    const differs = await answer("openedDiffers");
+    expect(differs.result).toMatchObject({ status: "openedDiffers", recorded: false, approvedBase: "main", githubBase: "main" });
+    if (differs.result.status !== "openedDiffers") throw new Error("expected openedDiffers");
+    expect(differs.result.githubHeadSha).not.toBe(differs.result.approvedHeadSha);
+    const unconfirmed = await answer("unconfirmed");
+    expect(unconfirmed.result).toMatchObject({ status: "created", readBack: { status: "unconfirmed" }, pullRequest: { headSha: "" } });
+    const opened = await answer("openedUnconfirmed");
+    expect(opened.result).toMatchObject({ status: "openedUnconfirmed", recorded: false, readBack: { status: "unconfirmed" } });
+    const elsewhere = await answer("openedElsewhere");
+    expect(elsewhere.result).toMatchObject({ status: "openedElsewhere", approvedRepository: "github.com/example/bridge" });
+    expect(opened.linked).toBe(elsewhere.linked);
+    expect(differs.linked).toBe(elsewhere.linked);
+  });
+
+  it("refuses an approval once its two minutes are up", async () => {
+    const now = vi.spyOn(Date, "now");
+    try {
+      now.mockReturnValue(2_000_000);
+      const prepared = await prepare("session-1", "T", "B");
+      expect(Date.parse(prepared.expiresAt)).toBe(2_120_000);
+      now.mockReturnValue(2_120_000);
+      expect(await bridgeApi.openPullRequest("session-1", prepared.approvalId, "T", "B", false, "main"))
+        .toMatchObject({ status: "refused", reason: "approval_expired" });
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
