@@ -542,6 +542,49 @@ mod tests {
         assert!(trigger_installed(&db).unwrap());
     }
 
+    /// The app, the daemon and a review runner open one store at once, many
+    /// times over its life. Every open must succeed, and a chat cut off between
+    /// two rounds is marked by exactly one of the openers. The store is seeded
+    /// first: opening a file that does not exist yet from many threads at once
+    /// races in the schema migrations themselves, which this module does not touch.
+    #[test]
+    fn many_connections_opening_one_store_round_after_round_all_succeed() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 20;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        seed(&path);
+        let control = store::open(&path).unwrap();
+        let mut failures = Vec::new();
+        for round in 0..ROUNDS {
+            // Cut the chat off again, so each round's openers race to mark it.
+            control
+                .execute("UPDATE sessions SET status='working',active_turn_id='turn-1' WHERE id='mid-turn'", [])
+                .unwrap();
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
+            let openers: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    let barrier = barrier.clone();
+                    let path = path.clone();
+                    // Nothing before the barrier can fail, so no opener is left waiting.
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        store::open(&path).map(drop).map_err(|error| error.to_string())
+                    })
+                })
+                .collect();
+            for opener in openers {
+                if let Err(error) = opener.join().unwrap() {
+                    failures.push(format!("round {round}: {error}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{} of {} opens failed: {failures:?}", failures.len(), THREADS * ROUNDS);
+        // The control connection's own open marked the seeded chat once before round 0.
+        assert_eq!(interrupted_entries(&control, "mid-turn").len(), ROUNDS + 1, "one entry per round, never two");
+        assert_eq!(row(&control, "mid-turn").1.as_deref(), Some("interrupted"));
+    }
+
     #[test]
     fn connections_opening_one_store_at_once_all_open_and_mark_each_chat_once() {
         for round in 0..8 {
