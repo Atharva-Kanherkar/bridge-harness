@@ -513,6 +513,33 @@ describe("mock open pull request", () => {
       .toMatchObject({ status: "refused", reason: "head_moved" });
   });
 
+  it("answers differs, unconfirmed, openedUnconfirmed and openedElsewhere when the mock URL asks", async () => {
+    // A fresh mock each time: session-1 has no pull request open yet.
+    const answer = async (outcome: string) => {
+      vi.resetModules();
+      const { bridgeApi: fresh } = await import("./api");
+      vi.stubGlobal("location", { search: `?mockOpenPullRequest=${outcome}` });
+      try {
+        const prepared = await fresh.prepareOpenPullRequest("session-1", "T", "B", false);
+        if (prepared.status !== "prepared") throw new Error(`expected a prepared pull request, got ${prepared.reason}`);
+        const result = await fresh.openPullRequest("session-1", prepared.approvalId, "T", "B", false, "main");
+        const linked = (await fresh.githubSessionPrs("session-1")).pullRequests.length;
+        return { result, linked };
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+    const differs = await answer("differs");
+    expect(differs.result).toMatchObject({ status: "created", readBack: { status: "differs" }, recorded: true });
+    const unconfirmed = await answer("unconfirmed");
+    expect(unconfirmed.result).toMatchObject({ status: "created", readBack: { status: "unconfirmed" }, pullRequest: { headSha: "" } });
+    const opened = await answer("openedUnconfirmed");
+    expect(opened.result).toMatchObject({ status: "openedUnconfirmed", recorded: false, readBack: { status: "unconfirmed" } });
+    const elsewhere = await answer("openedElsewhere");
+    expect(elsewhere.result).toMatchObject({ status: "openedElsewhere", approvedRepository: "github.com/example/bridge" });
+    expect(opened.linked).toBe(elsewhere.linked);
+  });
+
   it("refuses an approval once its two minutes are up", async () => {
     const now = vi.spyOn(Date, "now");
     try {
