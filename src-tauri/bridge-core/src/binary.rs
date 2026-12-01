@@ -16,9 +16,9 @@ use std::{
 #[derive(Debug, Clone)]
 struct UserEnvironment {
     home: Option<PathBuf>,
-    /// `$NVM_DIR`, which replaces `~/.nvm` when set.
+    /// `$NVM_DIR`, which replaces `~/.nvm` when set to an absolute path.
     nvm_dir: Option<PathBuf>,
-    /// `$FNM_DIR`, searched before fnm's default locations.
+    /// `$FNM_DIR`, searched before fnm's default locations when absolute.
     fnm_dir: Option<PathBuf>,
     /// `$NODENV_ROOT`, which replaces `~/.nodenv` when set to an absolute path.
     nodenv_root: Option<PathBuf>,
@@ -86,22 +86,29 @@ fn fallback_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     directories
 }
 
-/// nodenv's shims, nvm's per-version `bin` directories (newest first) and
-/// fnm's install and default-alias directories. An agent installed with
+/// nvm's per-version `bin` directories (newest first), fnm's install and
+/// default-alias directories, then nodenv's shims. An agent installed with
 /// `npm -g` lands in the active version's `bin`, which only the rc file puts
 /// on `PATH`. nvm's `default` alias is not read: the newest version wins.
+///
+/// nvm and fnm directories hold real executables. nodenv has a shim for every
+/// executable of every installed version, and a shim fails at run time when the
+/// selected version lacks that executable, so the shims come last and never
+/// shadow a copy that runs.
+///
+/// `NVM_DIR`, `FNM_DIR` and `NODENV_ROOT` count only when absolute: a relative
+/// one would resolve against whatever directory a lookup happens to run in. A
+/// relative value is treated as unset, so the default under the home directory
+/// is used.
 fn node_version_manager_directories(user: &UserEnvironment) -> Vec<PathBuf> {
+    let absolute = |value: &Option<PathBuf>| value.clone().filter(|root| root.is_absolute());
     let mut directories = Vec::new();
-    // A relative NODENV_ROOT would resolve against whatever directory a lookup
-    // runs in, so only an absolute one replaces the default.
-    let nodenv_root = user.nodenv_root.clone().filter(|root| root.is_absolute()).or_else(|| user.home.as_ref().map(|home| home.join(".nodenv")));
-    directories.extend(nodenv_root.map(|root| root.join("shims")));
-    let nvm_root = user.nvm_dir.clone().or_else(|| user.home.as_ref().map(|home| home.join(".nvm")));
+    let nvm_root = absolute(&user.nvm_dir).or_else(|| user.home.as_ref().map(|home| home.join(".nvm")));
     if let Some(root) = nvm_root {
         directories.extend(nvm_version_directories(&root.join("versions/node")));
     }
     let mut fnm_roots = Vec::new();
-    fnm_roots.extend(user.fnm_dir.clone());
+    fnm_roots.extend(absolute(&user.fnm_dir));
     if let Some(home) = user.home.as_deref() {
         fnm_roots.extend([
             home.join(".fnm"),
@@ -113,6 +120,8 @@ fn node_version_manager_directories(user: &UserEnvironment) -> Vec<PathBuf> {
         directories.push(root.join("aliases/default/bin"));
         directories.push(root);
     }
+    let nodenv_root = absolute(&user.nodenv_root).or_else(|| user.home.as_ref().map(|home| home.join(".nodenv")));
+    directories.extend(nodenv_root.map(|root| root.join("shims")));
     directories
 }
 
@@ -865,6 +874,54 @@ mod tests {
             nvm_version_directories(&versions),
             ["v22.0.0", "v22.0.0-rc.1", "v18.20.4", "v9.11.2", "system"].map(|name| versions.join(name).join("bin"))
         );
+    }
+
+    #[test]
+    fn relative_version_manager_roots_are_ignored() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::create_dir_all(home.join(".nvm/versions/node/v22.1.0/bin")).unwrap();
+        let user = UserEnvironment {
+            nvm_dir: Some(PathBuf::from("relative/nvm")),
+            fnm_dir: Some(PathBuf::from("relative/fnm")),
+            nodenv_root: Some(PathBuf::from("relative/nodenv")),
+            ..UserEnvironment::with_home(Some(home))
+        };
+        let directories = fallback_directories(&user);
+        assert!(directories.iter().all(|directory| directory.is_absolute()), "{directories:?}");
+        assert!(
+            directories.contains(&home.join(".nvm/versions/node/v22.1.0/bin")),
+            "a relative NVM_DIR is treated as unset, so ~/.nvm is searched"
+        );
+        assert!(directories.contains(&home.join(".fnm")), "the default fnm root stays");
+        assert!(directories.contains(&home.join(".nodenv/shims")), "the default nodenv root stays");
+    }
+
+    #[test]
+    fn version_managers_are_searched_nvm_then_fnm_then_nodenv_shims() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".nvm/versions/node/v22.1.0/bin")).unwrap();
+        let directories = node_version_manager_directories(&UserEnvironment::with_home(Some(home.path())));
+        let position = |directory: PathBuf| directories.iter().position(|candidate| *candidate == directory).unwrap();
+        let nvm = position(home.path().join(".nvm/versions/node/v22.1.0/bin"));
+        let fnm = position(home.path().join(".fnm/aliases/default/bin"));
+        let nodenv = position(home.path().join(".nodenv/shims"));
+        assert!(nvm < fnm && fnm < nodenv, "{directories:?}");
+        assert_eq!(nodenv, directories.len() - 1, "nodenv's shims come last");
+    }
+
+    #[test]
+    fn a_login_shell_copy_wins_over_a_known_directory_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let login = home.path().join("login/bin");
+        let known = home.path().join(".local/bin");
+        for directory in [&login, &known] {
+            fs::create_dir_all(directory).unwrap();
+            executable(&directory.join("agent-cli"));
+        }
+        let user = UserEnvironment::with_home(Some(home.path()));
+        assert_eq!(resolve_in("agent-cli", std::slice::from_ref(&login), &user), Some(login.join("agent-cli")));
+        assert_eq!(resolve_in("agent-cli", &[], &user), Some(known.join("agent-cli")));
     }
 
     #[test]
