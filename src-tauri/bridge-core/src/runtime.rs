@@ -923,6 +923,16 @@ impl BridgeCore {
                 Some(config.data_dir.join("model-catalogs/opencode.json")),
             )?,
         );
+        // Agents installed from the ACP Registry are harnesses like any other.
+        // Each one proves itself off-thread, so this registers without waiting.
+        {
+            let events = events.clone();
+            crate::acp_agents::register_installed(
+                &adapter_registry,
+                &config.data_dir,
+                Some(Arc::new(move || events.publish(CoreEvent::AdaptersChanged))),
+            );
+        }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
         // Names and sites only; values stay in the Keychain until a call.
         credential_broker.load_saved(&connection)?;

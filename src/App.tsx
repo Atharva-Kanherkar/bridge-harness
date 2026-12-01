@@ -18,6 +18,7 @@ import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
+import { BUILT_IN_HARNESSES } from "./acpRegistry";
 import { backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
@@ -1068,6 +1069,17 @@ function AppContent() {
   }, [selectedSessionId]);
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
+  // Logos and names of agents installed from the ACP Registry, for every place
+  // that draws a harness. Read again only when the set of such harnesses
+  // changes (an install or a removal), not on every availability event.
+  const registryHarnessIds = useMemo(
+    () => adapters.map(adapter => adapter.id).filter(id => !BUILT_IN_HARNESSES.has(id)).sort().join(" "),
+    [adapters],
+  );
+  useEffect(() => {
+    if (!registryHarnessIds) return;
+    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+  }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
   // Resolve across every session, not just top-level ones: a worker can be

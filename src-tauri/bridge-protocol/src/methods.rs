@@ -442,6 +442,13 @@ methods![
     (InstallManagedAgent, "agents", "install_managed_agent"),
     (RepairManagedAgent, "agents", "repair_managed_agent"),
     (UninstallManagedAgent, "agents", "uninstall_managed_agent"),
+    // agents from the ACP Registry: any third-party agent that speaks the
+    // Agent Client Protocol, installed and run as an ordinary harness.
+    (AcpRegistry, "agents", "acp_registry"),
+    (RefreshAcpRegistry, "agents", "refresh_acp_registry"),
+    (InstallAcpAgent, "agents", "install_acp_agent"),
+    (UninstallAcpAgent, "agents", "uninstall_acp_agent"),
+    (AuthenticateAcpAgent, "agents", "authenticate_acp_agent"),
     // marketplace
     (MarketplaceCatalog, "marketplace", "marketplace_catalog"),
     (MarketplaceAppAuthStates, "marketplace", "marketplace_app_auth_states"),
