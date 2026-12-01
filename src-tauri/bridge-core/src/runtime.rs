@@ -840,6 +840,11 @@ impl BridgeCore {
         let db_path = config.data_dir.join("bridge.db");
         let telemetry_db_path = config.data_dir.join("bridge-telemetry.db");
         let snapshot_dir = config.data_dir.join("history-snapshots");
+        // A recovery that stopped before it finished left its marker: the
+        // store under `bridge.db` (if any) is not one to open, and opening a
+        // missing one would create an empty store in its place. Report it as
+        // damage so the host offers recovery, which undoes the attempt first.
+        crate::database_recovery::refuse_interrupted_recovery(&config.data_dir)?;
         // A store that is not a database, or is malformed, comes back as
         // `DatabaseDamaged` so the host can offer recovery; every other
         // failure is unchanged.
