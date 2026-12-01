@@ -1,5 +1,5 @@
 import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
-import { FolderGit2, FolderOpen, GitBranch, Plus, Sparkles } from "lucide-react";
+import { Archive, FolderGit2, FolderOpen, GitBranch, Plus, Sparkles } from "lucide-react";
 import type { Session, SessionStatus, Workspace } from "../types";
 import { cn } from "@/lib/utils";
 import { chatName, chatTimestamp } from "./sidebarChats";
@@ -40,6 +40,8 @@ export type ProjectsScreenProps = {
   onNewWorkspace: () => void;
   onNewWorkspaceSession: (workspaceId: string) => void;
   onConnectFolder: (workspaceId: string) => void;
+  /** Put the project away with its chats. Absent: no Archive button. */
+  onArchiveProject?: (workspaceId: string) => void;
 };
 
 export function ProjectsScreen({
@@ -51,6 +53,7 @@ export function ProjectsScreen({
   onNewWorkspace,
   onNewWorkspaceSession,
   onConnectFolder,
+  onArchiveProject,
 }: ProjectsScreenProps) {
   return (
     <div className="@container/projects h-full overflow-y-auto">
@@ -142,6 +145,16 @@ export function ProjectsScreen({
                         onClick={() => onConnectFolder(workspace.id)}
                       >
                         <FolderOpen size={13} strokeWidth={1.75} aria-hidden="true" /> Connect folder
+                      </Button>
+                    )}
+                    {onArchiveProject && (
+                      <Button variant="quiet" size="sm" className="ml-auto"
+                        disabled={busy}
+                        onClick={() => onArchiveProject(workspace.id)}
+                        tooltip={`Archive ${workspace.title} and its chats`}
+                        aria-label={`Archive project ${workspace.title}`}
+                      >
+                        <Archive size={13} strokeWidth={1.75} aria-hidden="true" /> Archive
                       </Button>
                     )}
                   </div>

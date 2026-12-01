@@ -260,6 +260,28 @@ work keeps the checkout, the notification explains why.
 
 This is the affordance whose absence caused the accumulation in the first place.
 
+## Archiving a project
+
+`workspaces/archive_project` puts a whole project away. It is soft, like the
+chat archive, and is still not `archive_workspace`: every visible top-level chat
+in the project goes through `archive_chat` (stopped, history kept, its own
+checkout reclaimed only when proven expendable), then the project is marked
+`workspaces.archived_at` and leaves app state. The project's folder is never
+touched. Each chat it put away carries `sessions.archived_with_workspace`, so
+`workspaces/unarchive_project` brings back exactly those chats, not ones the
+person had archived on their own. Restoring one chat by itself brings its
+project back into view, without its siblings.
+
+The mark is taken under the workspace operation lock that session creation
+holds, and creation refuses an archived project, so no chat can start in it
+afterwards. A chat that fails to archive leaves the project in view; the chats
+archived before it stay archived, and a retry finishes. An open project
+terminal refuses the archive. Connecting the folder of an archived project as a
+new one names the archived project instead; the app's New project flow restores
+it. An import that files a new chat under an archived project brings the
+project back, so the chat is listed. Settings -> Archived chats lists archived
+projects with Restore.
+
 Branch refs are never deleted by the retention sweep. Only checkouts are
 reclaimed —
 which is what makes reclaiming reversible. `start_chat` takes `sessions.cwd`

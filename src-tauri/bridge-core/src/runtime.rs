@@ -558,6 +558,9 @@ pub struct BridgeCore {
     /// core that outlives its host in one process (a test, a host restart)
     /// cannot race the directory's next owner over the same rows.
     pub retired: std::sync::atomic::AtomicBool,
+    /// Wake signal for the limit-recovery maintenance loop so immediate
+    /// failovers and backup switches act without waiting for the 20 s tick.
+    pub limit_recovery_wake: (Mutex<u64>, std::sync::Condvar),
     /// The artifacts the last preview of each discovery read. Commit re-derives
     /// exactly these, so a copy the person did not select cannot merge in and
     /// change the candidates they approved.
@@ -682,10 +685,32 @@ impl BridgeCore {
     /// Give up the data directory: see [`BridgeCore::retired`].
     pub fn retire(&self) {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake_limit_recovery();
     }
 
     pub fn is_retired(&self) -> bool {
         self.retired.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Wake the limit-recovery maintenance loop immediately.
+    pub fn wake_limit_recovery(&self) {
+        let (lock, condvar) = &self.limit_recovery_wake;
+        let mut generation = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *generation = generation.wrapping_add(1);
+        condvar.notify_all();
+    }
+
+    /// Wait up to `timeout` for a wake signal or retirement, tracking the last
+    /// observed wake generation so wakes fired during a pass are never lost.
+    pub fn wait_limit_recovery_tick(&self, last_seen: &mut u64, timeout: std::time::Duration) {
+        let (lock, condvar) = &self.limit_recovery_wake;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = condvar
+            .wait_timeout_while(guard, timeout, |current| {
+                *current == *last_seen && !self.is_retired()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        *last_seen = *guard;
     }
 
     /// The database, or an error instead of a panic when an earlier panic
@@ -825,6 +850,7 @@ impl BridgeCore {
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
+            limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
             suggestion_engine: SuggestionEngine::new(),
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
@@ -1019,6 +1045,7 @@ impl BridgeCore {
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
+            limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
             suggestion_engine: SuggestionEngine::new(),
             usage_overview: crate::usage_overview::UsageOverviewService::default(),

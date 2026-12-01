@@ -119,6 +119,11 @@ pub enum FailureClass {
     /// offer a retry — for the one failure whose whole evidence is that the
     /// worker stopped producing evidence.
     Stalled,
+    /// The provider reported its account usage, rate, or quota limit. Distinct
+    /// from a generic transient fault (retrying the same harness immediately
+    /// repeats the wall) and from a permanent task failure (the work itself is
+    /// fine; the provider account is spent).
+    ProviderLimit { signal: String },
     /// Something outside the task failed and may not fail again.
     Transient { signal: String },
     /// The task did not work. Another identical attempt will not change that.
@@ -130,6 +135,7 @@ impl FailureClass {
         match self {
             Self::ProtocolInvalid => "protocol_invalid",
             Self::Stalled => "stalled",
+            Self::ProviderLimit { .. } => "provider_limit",
             Self::Transient { .. } => "transient",
             Self::Permanent { .. } => "permanent",
         }
@@ -143,6 +149,9 @@ impl FailureClass {
                 "the worker's result could not be read as a result".to_owned()
             }
             Self::Stalled => "the worker stopped responding and was stopped".to_owned(),
+            Self::ProviderLimit { signal } => {
+                format!("the provider reached its usage or rate limit ({signal})")
+            }
             Self::Transient { signal } => format!("a transient failure ({signal})"),
             Self::Permanent { reason } => reason.clone(),
         }
@@ -185,7 +194,7 @@ pub fn classify(result: &WorkerResult) -> FailureClass {
         .iter()
         .find(|signal| haystack.contains(**signal))
     {
-        return FailureClass::Transient {
+        return FailureClass::ProviderLimit {
             signal: (*signal).to_owned(),
         };
     }
@@ -249,7 +258,7 @@ pub fn decide_with_class(
     has_hot_process: bool,
     attempts_spent: i64,
 ) -> RetryDecision {
-    let signal = match &class {
+    let (signal, is_provider_limit) = match &class {
         FailureClass::Stalled => {
             return RetryDecision::Decline {
                 reason: "the worker stopped responding and was stopped; the same objective on the same process has nothing new to offer".to_owned(),
@@ -265,7 +274,8 @@ pub fn decide_with_class(
                 reason: format!("permanent: {reason}"),
             }
         }
-        FailureClass::Transient { signal } => signal.clone(),
+        FailureClass::ProviderLimit { signal } => (signal.clone(), true),
+        FailureClass::Transient { signal } => (signal.clone(), false),
     };
     if retry_count > 0 {
         return RetryDecision::Decline {
@@ -284,6 +294,13 @@ pub fn decide_with_class(
         // context, new spend. That is a decision for the parent or the user.
         return RetryDecision::Decline {
             reason: "the worker's process is gone, so a retry would be a new worker".to_owned(),
+        };
+    }
+    if is_provider_limit {
+        return RetryDecision::Decline {
+            reason: format!(
+                "provider quota exhausted (signal: {signal}); retrying the same harness immediately would repeat the failure"
+            ),
         };
     }
     RetryDecision::Retry { signal }
@@ -428,7 +445,13 @@ mod tests {
         let result = failure("Request failed: 429 rate limit exceeded, please retry later");
         assert_eq!(
             classify(&result),
-            FailureClass::Transient { signal: "rate limit".into() }
+            FailureClass::ProviderLimit { signal: "rate limit".into() }
+        );
+        assert_eq!(classify(&result).as_str(), "provider_limit");
+        assert!(classify(&result).cause().contains("usage or rate limit"));
+        assert!(
+            matches!(decide(&result, 0, true, 0), RetryDecision::Decline { .. }),
+            "a provider limit must not retry the same exhausted harness in place"
         );
         assert!(is_quota_signal("rate limit"));
         assert!(is_quota_signal("429"));
@@ -444,11 +467,11 @@ mod tests {
     fn a_quota_phrase_wins_even_when_a_generic_phrase_appears_earlier() {
         // "try again later" (generic) precedes "usage limit" (quota-specific)
         // both in this message and in TRANSIENT_SIGNALS' declaration order;
-        // classify must still surface the quota-specific signal so the
-        // caller's is_quota_signal check does not miss it.
+        // classify must still surface the quota-specific signal as a provider
+        // limit so the caller routes around it instead of retrying in place.
         let result = failure("Request failed: usage limit exceeded, please try again later");
-        let FailureClass::Transient { signal } = classify(&result) else {
-            panic!("a quota message must classify as transient");
+        let FailureClass::ProviderLimit { signal } = classify(&result) else {
+            panic!("a quota message must classify as a provider limit");
         };
         assert!(is_quota_signal(&signal), "{signal}");
     }

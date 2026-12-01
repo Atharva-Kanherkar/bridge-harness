@@ -1,3 +1,4 @@
+import { downloadPath } from "../../content/site";
 import { latestDownloadUrl } from "../../lib/downloads";
 
 export async function GET(
@@ -11,7 +12,8 @@ export async function GET(
   return new Response(null, {
     status: 302,
     headers: {
-      Location: await latestDownloadUrl(platform),
+      // No Linux file is published, so Linux goes to the page that says so.
+      Location: platform === "linux" ? downloadPath : await latestDownloadUrl(platform),
       "Cache-Control": "no-store",
     },
   });

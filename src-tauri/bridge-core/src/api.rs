@@ -2236,6 +2236,28 @@ pub fn archive_workspace(
     core.state_snapshot()
 }
 
+/// Put a project away with every chat in it. See [`crate::project_archive`].
+pub fn archive_project(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+) -> Result<wire::ArchiveProjectResult, BridgeError> {
+    crate::project_archive::archive_project(core, workspace_id)
+}
+
+pub fn unarchive_project(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+) -> Result<wire::UnarchiveProjectResult, BridgeError> {
+    crate::project_archive::unarchive_project(core, workspace_id)
+}
+
+pub fn list_archived_projects(
+    core: &Arc<BridgeCore>,
+) -> Result<wire::ArchivedProjectsResult, BridgeError> {
+    let db = core.try_db()?;
+    crate::project_archive::list_archived_projects(&db)
+}
+
 // --- sessions ----------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -6556,8 +6578,11 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
         let tx = db.transaction()?;
         let archived: Option<String> = tx.query_row("SELECT archived_at FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
         if archived.is_some() {
-            tx.execute("UPDATE sessions SET archived_at=NULL WHERE id=?1", params![session_id])?;
+            tx.execute("UPDATE sessions SET archived_at=NULL,archived_with_workspace=NULL WHERE id=?1", params![session_id])?;
             store::event(&tx, "user", "session.unarchived", session_id, "Chat returned to history; no checkout restored or model started")?;
+            // A chat back in history needs its project in view, or it would
+            // sit under a project nothing lists. Its siblings stay archived.
+            crate::project_archive::restore_project_of_chat_tx(&tx, session_id)?;
         }
         tx.commit()?;
     }
@@ -6568,6 +6593,20 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
 pub fn archive_chat(
     core: &Arc<BridgeCore>,
     session_id: &str,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    let result = archive_chat_quietly(core, session_id, None)?;
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(result)
+}
+
+/// [`archive_chat`] without the state-changed hint, so a project archive can
+/// put hundreds of chats away and announce once. `project` marks the chat as
+/// put away by that project's archive, which is what restoring the project
+/// brings back.
+pub(crate) fn archive_chat_quietly(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    project: Option<&str>,
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // Hold every hidden session's lifecycle claim through shutdown and reclaim.
     // Acquire all claims before changing anything, so a concurrent launch fails
@@ -6627,9 +6666,10 @@ pub fn archive_chat(
         let tx = db.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "UPDATE sessions SET archived_at=?2,ended_at=COALESCE(ended_at,?2),active_turn_id=NULL
+            "UPDATE sessions SET archived_at=?2,ended_at=COALESCE(ended_at,?2),active_turn_id=NULL,
+                    archived_with_workspace=?3
               WHERE id=?1 AND archived_at IS NULL",
-            params![session_id, now],
+            params![session_id, now, project],
         )?;
         // Settle delivery atomically with visibility. A sweep may have queued
         // a result during shutdown, or may not run until after an immediate
@@ -6672,7 +6712,6 @@ pub fn archive_chat(
             eprintln!("[memory] archive could not hurry extraction for {session_id}: {error}");
         }
     }
-    core.events.publish(CoreEvent::StateChanged);
     Ok(worktree_registry::ArchiveChatResult {
         archived: true,
         bytes_freed: reclaim
