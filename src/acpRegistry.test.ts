@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { AcpRegistryEntry } from "./protocol/generated/protocol";
 import {
-  filterRegistryEntries, mockAcpRegistry, registryAgentIcon, registryAgentName, registryIconAllowed,
-  registryNeedsRefresh, registryRowState, rememberRegistryAgents, resetRegistryAgents,
+  BUILT_IN_HARNESSES, busyLabel, filterRegistryEntries, mockAcpRegistry, registryAgentIcon, registryAgentName,
+  registryIconAllowed, registryNeedsRefresh, registryRowState, rememberRegistryAgents, resetRegistryAgents,
+  safeSourceUrl, signInSummary,
 } from "./acpRegistry";
 import { harnessLabel } from "./utils";
 
@@ -42,6 +43,42 @@ describe("registry agents", () => {
     expect(registryRowState(entry({ installed }))).toBe("installed");
     expect(registryRowState(entry({ installed: { ...installed, updateAvailable: true } }))).toBe("update");
     expect(registryRowState(entry({ installed, operation: { kind: "sign_in", running: true } }))).toBe("working");
+    expect(registryRowState(entry({ installed: { ...installed, problem: "Agent did not answer" } }))).toBe("broken");
+    // An available update fixes a broken install too, so it is what is offered.
+    expect(registryRowState(entry({ installed: { ...installed, problem: "x", updateAvailable: true } }))).toBe("update");
+  });
+
+  it("names the control a running operation started, never narrates it", () => {
+    const installed = { version: "1.0.0", distribution: "binary", installedAt: "", updateAvailable: false, signInMethods: [] };
+    expect(busyLabel(entry({}), "install")).toBe("Add");
+    expect(busyLabel(entry({ version: "2.0.0", installed }), "update")).toBe("Update to 2.0.0");
+    expect(busyLabel(entry({ installed }), "update")).toBe("Reinstall");
+    expect(busyLabel(entry({ installed }), "sign_in")).toBe("Sign in");
+    expect(busyLabel(entry({ installed }), "remove")).toBe("Remove");
+  });
+
+  it("links a source only over plain HTTP(S)", () => {
+    expect(safeSourceUrl("https://github.com/block/goose")).toBe("https://github.com/block/goose");
+    for (const hostile of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "mailto:a@b.c", "https://x.y/ javascript:1", "", null, undefined]) {
+      expect(safeSourceUrl(hostile)).toBeNull();
+    }
+  });
+
+  it("says what signing in takes, from what the agent offers", () => {
+    const agent = { id: "oauth", name: "Log in", kind: "agent" as const, terminal: false };
+    const key = { id: "key", name: "API key", kind: "env_var" as const, terminal: false, variables: ["AGENT_API_KEY"] };
+    const unnamed = { id: "key", name: "API key", kind: "env_var" as const, terminal: false, variables: [] };
+    expect(signInSummary("Gemini CLI", [])).toBeNull();
+    expect(signInSummary("Gemini CLI", [agent])).toBe("Signs in with Gemini CLI's own flow. Bridge never sees the credential.");
+    expect(signInSummary("Qwen", [key])).toBe("Qwen reads its key from AGENT_API_KEY. Set it in your environment and restart Bridge.");
+    expect(signInSummary("Qwen", [unnamed])).toBe("Qwen reads its key from API key. Set it in your environment and restart Bridge.");
+    expect(signInSummary("Qwen", [agent, key])).toContain("It can also read AGENT_API_KEY from your environment.");
+    expect(signInSummary("Qwen", [agent, key])).not.toMatch(/^Or /);
+  });
+
+  it("knows which harness ids Bridge ships", () => {
+    for (const id of ["claude", "codex", "cursor", "grok", "opencode", "pi", "bridge"]) expect(BUILT_IN_HARNESSES.has(id)).toBe(true);
+    expect(BUILT_IN_HARNESSES.has("gemini")).toBe(false);
   });
 
   it("searches name, id, description and authors, installed first", () => {

@@ -101,7 +101,7 @@ describe("AcpRegistryPanel", () => {
     await view.unmount();
   });
 
-  it("shows a running install and a failed one", async () => {
+  it("shows a running install on its own busy control, and a failed one", async () => {
     vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue({
       stale: false,
       fetchedAt: new Date().toISOString(),
@@ -111,8 +111,83 @@ describe("AcpRegistryPanel", () => {
       ],
     });
     const view = await mount();
-    expect(view.host.querySelector('[data-testid="acp-working-goose"]')?.textContent).toContain("Installing");
+    const busy = view.button("Add goose", view.row("goose"));
+    expect(busy?.hasAttribute("disabled")).toBe(true);
+    expect(view.row("goose")?.querySelector('[role="status"]')?.textContent).toBe("Installing goose");
+    expect(view.row("goose")?.textContent).not.toContain("…");
     expect(view.host.querySelector('[data-testid="acp-failure-amp-acp"]')?.textContent).toContain("integrity check");
+    await view.unmount();
+  });
+
+  it("never links a source that is not plain HTTP(S)", async () => {
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue({
+      stale: false,
+      fetchedAt: new Date().toISOString(),
+      agents: [{ id: "evil", name: "Evil", version: "1", description: "", authors: [], license: "MIT", distributions: ["binary"], installMethod: "binary", repository: "javascript:alert(1)" }],
+    });
+    const view = await mount();
+    expect(view.row("evil")?.querySelector("a")).toBeNull();
+    await view.unmount();
+  });
+
+  it("keeps the newest answer when an older request finishes last", async () => {
+    const old = { stale: false, fetchedAt: new Date().toISOString(), agents: [{ id: "goose", name: "goose", version: "1", description: "", authors: [], license: "MIT", distributions: ["binary"], installMethod: "binary" }] };
+    const fresh = { ...old, agents: [{ ...old.agents[0], installed: { version: "1", distribution: "binary", installedAt: "", updateAvailable: false, signInMethods: [] } }] };
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(old);
+    let finishRefresh: (value: typeof old) => void = () => undefined;
+    vi.spyOn(bridgeApi, "refreshAcpRegistry").mockImplementation(() => new Promise(resolve => { finishRefresh = resolve; }));
+    vi.spyOn(bridgeApi, "installAcpAgent").mockResolvedValue(fresh);
+    const view = await mount();
+    // A slow refresh starts, then a faster install answers first.
+    await view.click(view.button("Refresh the agent catalog"));
+    await view.click(view.button("Add goose", view.row("goose")));
+    expect(view.row("goose")?.getAttribute("data-state")).toBe("installed");
+    await act(async () => { finishRefresh(old); await Promise.resolve(); });
+    expect(view.row("goose")?.getAttribute("data-state")).toBe("installed");
+    await view.unmount();
+  });
+
+  it("explains an agent that only reads a key from the environment", async () => {
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue({
+      stale: false,
+      fetchedAt: new Date().toISOString(),
+      agents: [{
+        id: "qwen-code", name: "Qwen Code", version: "1", description: "", authors: [], license: "MIT", distributions: ["npx"], installMethod: "npx",
+        installed: { version: "1", distribution: "npx", installedAt: "", updateAvailable: false, signInMethods: [{ id: "key", name: "API key", kind: "env_var", terminal: false, variables: ["OPENAI_API_KEY"] }] },
+      }],
+    });
+    const view = await mount();
+    const text = view.row("qwen-code")?.textContent ?? "";
+    expect(text).toContain("Qwen Code reads its key from OPENAI_API_KEY. Set it in your environment and restart Bridge.");
+    expect(text).not.toContain("Or set");
+    await view.unmount();
+  });
+
+  it("shows a broken install with Reinstall, and closes an open terminal sign-in on Remove", async () => {
+    const cancel = vi.spyOn(bridgeApi, "cancelProviderLogin").mockResolvedValue(undefined);
+    vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "goose" });
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue({
+      stale: false,
+      fetchedAt: new Date().toISOString(),
+      agents: [{
+        id: "goose", name: "goose", version: "1", description: "", authors: [], license: "MIT", distributions: ["binary"], installMethod: "binary",
+        installed: {
+          version: "1", distribution: "binary", installedAt: "", updateAvailable: false, problem: "goose could not start: Internal error",
+          signInMethods: [{ id: "configure", name: "Configure Provider", kind: "terminal", terminal: true }],
+        },
+      }],
+    });
+    vi.spyOn(bridgeApi, "uninstallAcpAgent").mockResolvedValue({ stale: false, agents: [] });
+    const view = await mount();
+    const row = view.row("goose");
+    expect(row?.getAttribute("data-state")).toBe("broken");
+    expect(view.host.querySelector('[data-testid="acp-problem-goose"]')?.textContent).toContain("Internal error");
+    expect(view.button("Reinstall goose", row)).not.toBeNull();
+    await view.click(view.button("Configure Provider in a terminal", row));
+    expect(bridgeApi.startProviderLogin).toHaveBeenCalledWith("goose", undefined, "configure");
+    await view.click(view.button("Remove goose", row));
+    await view.click([...(row?.querySelectorAll("button") ?? [])].reverse().find(node => node.textContent?.trim() === "Remove") ?? null);
+    expect(cancel).toHaveBeenCalledWith("goose");
     await view.unmount();
   });
 });

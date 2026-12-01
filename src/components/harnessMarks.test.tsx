@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
-import { HarnessMark, RegistryLogo, harnessTintClass } from "./harnessMarks";
+import { HarnessMark, RegistryLogo, countLogoColours, harnessTintClass } from "./harnessMarks";
 import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 
@@ -131,5 +131,21 @@ describe("HarnessMark for agents from the ACP Registry", () => {
   it("draws a catalog row's logo before the agent is installed", () => {
     expect(renderToStaticMarkup(<RegistryLogo icon={icon} />)).toContain(`href="${icon}"`);
     expect(renderToStaticMarkup(<RegistryLogo />)).not.toContain("<image");
+  });
+});
+
+describe("registry logo colours", () => {
+  const pixels = (...colours: Array<[number, number, number, number, number]>) => {
+    const data: number[] = [];
+    for (const [r, g, b, a, count] of colours) for (let index = 0; index < count; index += 1) data.push(r, g, b, a);
+    return new Uint8ClampedArray(data);
+  };
+
+  it("treats a one-ink glyph as tintable and a two-tone logo as its own colours", () => {
+    expect(countLogoColours(pixels([0, 0, 0, 255, 300], [0, 0, 0, 0, 700]))).toBe(1);
+    expect(countLogoColours(pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300], [0, 0, 0, 0, 100]))).toBe(2);
+    // Anti-aliased edges are a sliver of the logo and do not count as a colour.
+    expect(countLogoColours(pixels([0, 0, 0, 255, 500], [128, 128, 128, 255, 10]))).toBe(1);
+    expect(countLogoColours(pixels([0, 0, 0, 0, 100]))).toBe(0);
   });
 });

@@ -4484,8 +4484,9 @@ export const bridgeApi = {
     emitState();
     return { disposition: "resolved", interactionKind: "question", status: action === "answer" ? "answered" : action, resolvedBy: "human", decision: action };
   },
-  startProviderLogin: (provider: string, account?: string): Promise<{ workspaceId: string; terminalId: string }> =>
-    hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
+  /** `method` picks one terminal sign-in of an agent from the ACP Registry. */
+  startProviderLogin: (provider: string, account?: string, method?: string): Promise<{ workspaceId: string; terminalId: string }> =>
+    hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}), ...(method ? { method } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
   cancelProviderLogin: (provider: string, account?: string): Promise<void> =>
     hasBackend() ? unit(call("auth/cancel_provider_login", { provider, ...(account ? { account } : {}) })) : Promise.resolve(),
   createTerminal: async (params: CreateTerminalParams): Promise<TerminalRecord> => hasBackend() ? call("terminal/create_terminal", { ...params, restart: params.restart ?? false }) : mockCreateTerminal(params),

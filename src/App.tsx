@@ -18,6 +18,7 @@ import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
+import { BUILT_IN_HARNESSES } from "./acpRegistry";
 import { backendMode, bridgeApi } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
@@ -736,19 +737,6 @@ function AppContent() {
     setProviderAccounts(accountChoices(config.harnesses));
     setHarnessConfigs(config.harnesses);
   }, { maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS }), []);
-  // Logos and names of agents installed from the ACP Registry, for every place
-  // that draws a harness. A cache read on the daemon; it never waits on the CDN.
-  useEffect(() => {
-    let active = true;
-    let off: (() => void) | undefined;
-    const remember = () => { void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined); };
-    remember();
-    void Promise.resolve()
-      .then(() => bridgeApi.onAdaptersChanged(remember))
-      .then(fn => { if (active) off = fn; else fn(); })
-      .catch(() => undefined);
-    return () => { active = false; off?.(); };
-  }, []);
   // The first reload can fail because a browser tab's daemon was not up yet.
   // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {
@@ -1076,6 +1064,17 @@ function AppContent() {
   }, [selectedSessionId]);
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
+  // Logos and names of agents installed from the ACP Registry, for every place
+  // that draws a harness. Read again only when the set of such harnesses
+  // changes (an install or a removal), not on every availability event.
+  const registryHarnessIds = useMemo(
+    () => adapters.map(adapter => adapter.id).filter(id => !BUILT_IN_HARNESSES.has(id)).sort().join(" "),
+    [adapters],
+  );
+  useEffect(() => {
+    if (!registryHarnessIds) return;
+    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+  }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
   // Resolve across every session, not just top-level ones: a worker can be

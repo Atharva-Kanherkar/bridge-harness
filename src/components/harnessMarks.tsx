@@ -19,7 +19,7 @@
 // facet greys, which invert between Graphite and Paper through the
 // `--cursor-facet-*` tokens in `src/index.css`.
 
-import { useId } from "react";
+import { useId, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 import { useRegistryIcon } from "../acpRegistry";
@@ -213,13 +213,69 @@ const DRAWN_MARKS = new Set(["codex", "claude", "opencode", "pi", "grok", "bridg
  * the same one-ink look as every built-in mark, in both themes.
  */
 function RegistryFigure({ icon, filterId }: { icon: string; filterId: string }) {
+  // Only a one-ink logo is recoloured. A logo that carries its own colours (a
+  // filled background, a two-tone mark) would flood into a solid block, so it
+  // is drawn as published.
+  const ownColours = useLogoHasOwnColours(icon);
   return <>
-    <defs>
+    {!ownColours && <defs>
       <filter id={filterId} colorInterpolationFilters="sRGB">
         <feFlood floodColor="currentColor" />
         <feComposite in2="SourceAlpha" operator="in" />
       </filter>
-    </defs>
-    <image href={icon} x="1" y="1" width="22" height="22" preserveAspectRatio="xMidYMid meet" filter={`url(#${filterId})`} />
+    </defs>}
+    <image href={icon} x="1" y="1" width="22" height="22" preserveAspectRatio="xMidYMid meet" filter={ownColours ? undefined : `url(#${filterId})`} />
   </>;
+}
+
+/** Per logo: does it use more than one colour? Measured once, on first draw. */
+const logoColours = new Map<string, boolean>();
+const logoMeasuring = new Set<string>();
+const logoListeners = new Set<() => void>();
+
+/**
+ * Count the distinct colours a logo really uses: its opaque pixels, colours
+ * quantized, and only colours covering a meaningful share. Two or more means
+ * the logo carries its own palette.
+ */
+export function countLogoColours(pixels: Uint8ClampedArray): number {
+  const counts = new Map<number, number>();
+  let opaque = 0;
+  for (let index = 0; index + 3 < pixels.length; index += 4) {
+    if (pixels[index + 3] < 128) continue;
+    opaque += 1;
+    const key = ((pixels[index] >> 5) << 6) | ((pixels[index + 1] >> 5) << 3) | (pixels[index + 2] >> 5);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  if (opaque === 0) return 0;
+  return [...counts.values()].filter(count => count / opaque >= 0.08).length;
+}
+
+function measureLogo(icon: string) {
+  if (logoMeasuring.has(icon) || typeof Image === "undefined" || typeof document === "undefined") return;
+  logoMeasuring.add(icon);
+  const image = new Image();
+  image.onload = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 32;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(image, 0, 0, 32, 32);
+    logoColours.set(icon, countLogoColours(context.getImageData(0, 0, 32, 32).data) >= 2);
+    for (const listener of logoListeners) listener();
+  };
+  image.src = icon;
+}
+
+function useLogoHasOwnColours(icon: string): boolean {
+  return useSyncExternalStore(
+    listener => {
+      logoListeners.add(listener);
+      measureLogo(icon);
+      return () => logoListeners.delete(listener);
+    },
+    () => logoColours.get(icon) ?? false,
+    () => false,
+  );
 }

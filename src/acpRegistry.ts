@@ -8,7 +8,7 @@
 // reach the network from the page.
 
 import { useSyncExternalStore } from "react";
-import type { AcpRegistryEntry, AcpRegistrySnapshot } from "./protocol/generated/protocol";
+import type { AcpRegistryEntry, AcpRegistrySnapshot, AcpSignInMethod } from "./protocol/generated/protocol";
 
 const ICON_PREFIX = "data:image/svg+xml;base64,";
 
@@ -60,10 +60,14 @@ export function resetRegistryAgents(): void {
   for (const listener of listeners) listener();
 }
 
+/** Harness ids Bridge ships an adapter for; every other id is a registry agent. */
+export const BUILT_IN_HARNESSES: ReadonlySet<string> = new Set(["bridge", "claude", "codex", "cursor", "grok", "opencode", "pi", "shell"]);
+
 export type RegistryRowState =
   | "built_in"
   | "working"
   | "update"
+  | "broken"
   | "installed"
   | "available"
   | "unsupported";
@@ -73,14 +77,47 @@ export function registryRowState(entry: AcpRegistryEntry): RegistryRowState {
   if (entry.builtIn) return "built_in";
   if (entry.operation?.running) return "working";
   if (entry.installed?.updateAvailable && entry.installMethod) return "update";
+  if (entry.installed?.problem) return "broken";
   if (entry.installed) return "installed";
   return entry.installMethod ? "available" : "unsupported";
 }
 
+/** Announced to assistive technology while an operation runs. */
 export function operationLabel(kind: string): string {
   if (kind === "update") return "Updating";
-  if (kind === "sign_in") return "Waiting for sign-in";
+  if (kind === "sign_in") return "Waiting for sign-in to";
+  if (kind === "remove") return "Removing";
   return "Installing";
+}
+
+/** The idle label of the control that started an operation, shown busy. */
+export function busyLabel(entry: AcpRegistryEntry, kind: string): string {
+  if (kind === "update") return entry.installed?.version === entry.version ? "Reinstall" : `Update to ${entry.version}`;
+  if (kind === "sign_in") return "Sign in";
+  if (kind === "remove") return "Remove";
+  return "Add";
+}
+
+/** A registry link is shown only when it is plain HTTP(S). */
+export function safeSourceUrl(url: string | null | undefined): string | null {
+  const trimmed = url?.trim();
+  return trimmed && /^https?:\/\/[^\s]+$/i.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * The one sentence a Sign in row says, built from what the agent offers: its
+ * own flow, a terminal, a key in the environment, or any mix of them. `null`
+ * when it offers nothing to sign in with.
+ */
+export function signInSummary(name: string, methods: AcpSignInMethod[]): string | null {
+  const interactive = methods.some(method => method.kind === "agent" || method.terminal);
+  const variables = [...new Set(methods.flatMap(method => method.kind === "env_var" ? (method.variables ?? []).filter(Boolean) : []))];
+  const keyNamed = variables.length > 0 ? variables.join(" or ") : methods.filter(method => method.kind === "env_var").map(method => method.name).join(" or ");
+  const envOnly = !interactive && keyNamed;
+  if (envOnly) return `${name} reads its key from ${keyNamed}. Set it in your environment and restart Bridge.`;
+  if (!interactive) return null;
+  const own = `Signs in with ${name}'s own flow. Bridge never sees the credential.`;
+  return keyNamed ? `${own} It can also read ${keyNamed} from your environment.` : own;
 }
 
 const DISTRIBUTION_LABELS: Record<string, string> = {
@@ -147,6 +184,7 @@ export const mockAcpRegistry: AcpRegistrySnapshot = {
       installed: {
         version: "0.70.0", distribution: "npx", installedAt: "2026-11-30T10:00:00Z", updateAvailable: true,
         signInMethods: [{ id: "oauth-personal", name: "Log in with Google", kind: "agent", terminal: false }],
+        signedIn: false,
       },
       delisted: false,
     },
