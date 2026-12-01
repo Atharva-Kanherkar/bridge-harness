@@ -2141,7 +2141,7 @@ export interface CloneSnapshot {
   waitingReason?: string | null;
 }
 
-export type CommitRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "nothing_to_commit" | "empty_message" | "path_outside_checkout" | "identity_missing" | "hook_failed" | "timed_out" | "worker_checkout";
+export type CommitRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "nothing_to_commit" | "empty_message" | "path_outside_checkout" | "identity_missing" | "hook_failed" | "timed_out" | "worker_checkout" | "repository_busy" | "signing_failed";
 
 export interface CompletionSummary {
   attemptId: string;
@@ -3380,7 +3380,7 @@ export interface PullRequestSummary {
   url: string;
 }
 
-export type PushRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "no_remote" | "ambiguous_remote" | "default_branch" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "branch_changed" | "head_moved" | "remote_changed" | "non_fast_forward" | "auth_failed" | "timed_out" | "remote_unreachable" | "worker_checkout";
+export type PushRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "no_remote" | "ambiguous_remote" | "default_branch" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "branch_changed" | "head_moved" | "remote_changed" | "non_fast_forward" | "auth_failed" | "timed_out" | "remote_unreachable" | "worker_checkout" | "multiple_push_urls" | "mirror_remote" | "default_branch_unknown" | "remote_rejected" | "hook_failed";
 
 export type QuestionAction = "answer" | "decline" | "cancel";
 
@@ -5420,7 +5420,7 @@ export interface PushSessionBranchParams {
   sessionId: string;
 }
 
-export type PushSessionBranchResult = { branch: string; headSha: string; remote: string; setUpstream: boolean; status: "pushed"; upToDate: boolean } | { detail?: string | null; message: string; reason: PushRefusalReason; status: "refused" };
+export type PushSessionBranchResult = { branch: string; headSha: string; remote: string; setUpstream: boolean; status: "pushed"; upToDate: boolean } | { detail?: string | null; hookOutput?: string | null; message: string; reason: PushRefusalReason; status: "refused" };
 
 export interface GetSessionParams {
   sessionId: string;

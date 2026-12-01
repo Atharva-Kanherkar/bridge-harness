@@ -25,6 +25,20 @@
             "worker_checkout"
           ],
           "type": "string"
+        },
+        {
+          "description": "Another Git process holds the repository's index lock.",
+          "enum": [
+            "repository_busy"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Git could not sign the commit (`commit.gpgsign` with GPG or SSH keys).",
+          "enum": [
+            "signing_failed"
+          ],
+          "type": "string"
         }
       ]
     }

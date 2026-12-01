@@ -314,6 +314,10 @@ pub enum CommitRefusalReason {
     EmptyMessage,
     PathOutsideCheckout,
     IdentityMissing,
+    /// Another Git process holds the repository's index lock.
+    RepositoryBusy,
+    /// Git could not sign the commit (`commit.gpgsign` with GPG or SSH keys).
+    SigningFailed,
     HookFailed,
     TimedOut,
 }
@@ -360,7 +364,13 @@ pub enum PushRefusalReason {
     DetachedHead,
     NoRemote,
     AmbiguousRemote,
+    /// The remote has more than one push URL, so one approval would cover several destinations.
+    MultiplePushUrls,
+    /// The remote is configured as a mirror, which pushes every ref.
+    MirrorRemote,
     DefaultBranch,
+    /// No default branch is recorded and the remote named none when asked.
+    DefaultBranchUnknown,
     ApprovalUnknown,
     ApprovalExpired,
     ApprovalWrongSession,
@@ -371,6 +381,10 @@ pub enum PushRefusalReason {
     AuthFailed,
     TimedOut,
     RemoteUnreachable,
+    /// The remote refused the update (for example a protected branch or a server hook).
+    RemoteRejected,
+    /// The local `pre-push` hook refused the push.
+    HookFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -423,6 +437,9 @@ pub enum PushSessionBranchResult {
         /// Git's own words, when the refusal came from Git.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// The end of a failing `pre-push` hook's output, at most 4 KiB.
+        #[serde(rename = "hookOutput", default, skip_serializing_if = "Option::is_none")]
+        hook_output: Option<String>,
     },
 }
 
@@ -447,6 +464,7 @@ mod tests {
             reason: PushRefusalReason::NonFastForward,
             message: "m".into(),
             detail: None,
+            hook_output: None,
         })
         .unwrap();
         assert_eq!(refused, json!({"status": "refused", "reason": "non_fast_forward", "message": "m"}));

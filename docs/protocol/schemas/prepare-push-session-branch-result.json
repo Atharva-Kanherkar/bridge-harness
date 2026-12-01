@@ -32,6 +32,41 @@
             "worker_checkout"
           ],
           "type": "string"
+        },
+        {
+          "description": "The remote has more than one push URL, so one approval would cover several destinations.",
+          "enum": [
+            "multiple_push_urls"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The remote is configured as a mirror, which pushes every ref.",
+          "enum": [
+            "mirror_remote"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "No default branch is recorded and the remote named none when asked.",
+          "enum": [
+            "default_branch_unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The remote refused the update (for example a protected branch or a server hook).",
+          "enum": [
+            "remote_rejected"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The local `pre-push` hook refused the push.",
+          "enum": [
+            "hook_failed"
+          ],
+          "type": "string"
         }
       ]
     }

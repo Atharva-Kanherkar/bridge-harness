@@ -55,7 +55,8 @@ impl<T> ApprovalStore<T> {
         self.consume_at(id, subject, chrono::Utc::now().timestamp())
     }
 
-    fn issue_at(&self, subject: &str, payload: T, now: i64) -> (String, i64) {
+    /// [`Self::issue`] at a given time, so a test can issue an approval that has already expired.
+    pub(crate) fn issue_at(&self, subject: &str, payload: T, now: i64) -> (String, i64) {
         let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         entries.retain(|_, entry| entry.expires_at > now);
         while entries.len() >= self.capacity {
