@@ -2314,11 +2314,10 @@ fn terminate_process_group(mut child: std::process::Child) {
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
-    let _ = child.kill();
+    // Already gone is fine: the group kill above may have reaped it.
+    if child.kill().is_err() {}
     // Reap off the caller: an uninterruptible filesystem must not hold it.
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
+    thread::spawn(move || if child.wait().is_err() {});
 }
 
 /// Run a git command that runs the person's hooks, which may print a lot, keep
