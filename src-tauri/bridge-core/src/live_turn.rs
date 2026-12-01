@@ -14915,6 +14915,7 @@ mod compact_routing_tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -21174,6 +21175,7 @@ mod hot_worker_prompt_tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("test".into()), capabilities: vec!["messages".into()],
                 sandbox_modes: crate::model::SandboxMode::ALL.to_vec(),
+                unavailable_kind: None,
                 unavailable_reason: None, default_model: Some("test-model".into()),
                 model_catalog: crate::model::ModelCatalogDiagnostics::curated(),
                 models: vec![crate::model::ModelOption {

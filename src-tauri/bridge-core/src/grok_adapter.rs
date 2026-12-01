@@ -675,6 +675,7 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
                 .map(|cached| cached.version.clone()),
             capabilities: CAPABILITIES.iter().copied().map(str::to_owned).collect(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
+            unavailable_kind: None,
             unavailable_reason: profile.is_none().then(|| match unavailable {
                 Some(reason) => reason.reason(),
                 None if binary::resolve(PUBLISHED_EXECUTABLE).is_none() => {

@@ -1796,9 +1796,12 @@ impl OpenCodeAdapter {
 pub(crate) const OPENCODE_NO_MODELS: &str = "OpenCode has no connected provider models selected";
 pub(crate) const OPENCODE_STARTING: &str = "OpenCode has not finished starting";
 
-/// OpenCode's reason not to start, or `None` when it can. The runtime comes
-/// first (not installed, a configured path that is gone, a version that cannot
-/// be read or is too old), then the catalog.
+/// Whether OpenCode can start, and if not why and which kind of problem it
+/// is. The runtime comes first (not installed, a configured path that is gone,
+/// a version that cannot be read or is too old: it cannot start), then the
+/// catalog (no connected models, still starting, or the error discovery
+/// reported: it starts but is not ready, and a signed-out OpenCode reports
+/// these too, so signing in may be the repair).
 ///
 /// Every unavailable state names a reason: install status must be
 /// distinguishable from auth status, and "unavailable" with no reason reads as
@@ -1808,18 +1811,20 @@ pub(crate) fn opencode_availability(
     models_ready: bool,
     catalog_present: bool,
     catalog_error: Option<&str>,
-) -> Option<String> {
-    if let Some(reason) = &runtime.unavailable_reason {
-        return Some(reason.clone());
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    let version = runtime.version.clone();
+    if runtime.unavailable_reason.is_some() {
+        return runtime.clone();
     }
     if models_ready {
-        None
+        AgentAvailability::ready(version)
     } else if catalog_present {
-        Some(OPENCODE_NO_MODELS.into())
+        AgentAvailability::not_ready(OPENCODE_NO_MODELS, version)
     } else if let Some(error) = catalog_error {
-        Some(error.to_owned())
+        AgentAvailability::not_ready(error, version)
     } else {
-        Some(OPENCODE_STARTING.into())
+        AgentAvailability::not_ready(OPENCODE_STARTING, version)
     }
 }
 
@@ -1848,11 +1853,11 @@ impl HarnessAdapter for OpenCodeAdapter {
         let runtime = opencode_adapter::runtime_availability(&self.settings());
         let models_ready = models.iter().any(|model| model.available && model.compatible);
         let catalog_error = self.catalog_error.read().unwrap().clone();
-        let unavailable_reason = opencode_availability(&runtime, models_ready, catalog.is_some(), catalog_error.as_deref());
+        let availability = opencode_availability(&runtime, models_ready, catalog.is_some(), catalog_error.as_deref());
         AdapterDescriptor {
             id: "opencode".into(),
             label: "OpenCode".into(),
-            available: unavailable_reason.is_none(),
+            available: availability.available(),
             auth_state: opencode_adapter::auth_state_with_catalog(catalog.as_ref()),
             version: runtime.version,
             capabilities: [
@@ -1876,7 +1881,8 @@ impl HarnessAdapter for OpenCodeAdapter {
             // sandbox; only `BRIDGE_READ_ONLY_NETWORK=deny`, which takes its
             // loopback socket away, removes that mode.
             sandbox_modes: crate::opencode_adapter::sandbox_modes(),
-            unavailable_reason,
+            unavailable_kind: availability.unavailable_kind,
+            unavailable_reason: availability.unavailable_reason,
             models,
             default_model,
             model_catalog: resolved_catalog.diagnostics,
@@ -2197,6 +2203,7 @@ impl HarnessAdapter for CodexAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
+            unavailable_kind: availability.unavailable_kind,
             unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
@@ -2381,6 +2388,7 @@ impl HarnessAdapter for ClaudeAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
+            unavailable_kind: availability.unavailable_kind,
             unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
@@ -2648,6 +2656,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -2704,6 +2713,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -2774,6 +2784,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -3036,6 +3047,7 @@ mod tests {
                 auth_state: crate::model::AuthState::SignedIn,
                 version: Some("codex-cli 0.150.0".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")),
                 models: vec![],
                 default_model: None,
@@ -3072,16 +3084,20 @@ mod tests {
         adapter.refreshing.store(true, Ordering::Release);
         let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(adapter)).unwrap();
-        let reason = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap().unavailable_reason;
+        let descriptor = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap();
+        let reason = |registry: &AdapterRegistry| descriptor(registry).unavailable_reason;
 
         let unreadable = opencode_adapter::unreadable_version_message(&executable);
         assert_eq!(reason(&registry).as_deref(), Some(unreadable.as_str()));
+        // The descriptor copies the kind from the same answer as the sentence.
+        assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
         std::fs::write(&answer, "1.0.0\n").unwrap();
         registry.refresh_model_catalogs();
         assert_eq!(
             reason(&registry).as_deref(),
             Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()),
         );
+        assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
     }
 
     #[test]
@@ -3370,6 +3386,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -3407,6 +3424,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -3596,6 +3614,7 @@ mod tests {
             version: None,
             capabilities: vec![],
             sandbox_modes: vec![],
+            unavailable_kind: None,
             unavailable_reason: Some("Codex binary is not installed".into()),
             models: vec![],
             default_model: None,

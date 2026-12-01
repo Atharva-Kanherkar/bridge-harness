@@ -355,6 +355,18 @@ pub enum AuthState {
     Unknown,
 }
 
+/// Mirrors `bridge_core::model::UnavailableKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableKind {
+    /// The agent cannot start whatever the person signs in to: no
+    /// executable, an unusable version or runtime.
+    CannotStart,
+    /// The agent starts but is not ready to chat yet (no connected models,
+    /// still starting); signing in may be the repair.
+    NotReady,
+}
+
 /// Mirrors `bridge_core::model::AdapterDescriptor`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -368,6 +380,11 @@ pub struct AdapterDescriptor {
     #[serde(default)]
     pub sandbox_modes: Vec<SandboxMode>,
     pub unavailable_reason: Option<String>,
+    /// Which kind of problem `unavailable_reason` names, set exactly when it
+    /// is, by the adapters that report one. Absent from older daemons and
+    /// from adapters that do not report a kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_kind: Option<UnavailableKind>,
     pub models: Vec<ModelOption>,
     pub default_model: Option<String>,
     #[serde(default)]
@@ -648,6 +665,7 @@ mod tests {
                 capabilities: vec!["shell".into()],
                 sandbox_modes: vec![SandboxMode::ReadOnly, SandboxMode::WorkspaceWrite],
                 unavailable_reason: None,
+                unavailable_kind: None,
                 models: vec![ModelOption {
                     id: "gpt-5".into(),
                     label: "GPT-5".into(),
@@ -694,6 +712,26 @@ mod tests {
         assert!(wire.get("snapshotDirectory").is_none());
         assert_eq!(wire["warnings"][0]["id"], json!("macos-tcc-protected-path"));
         assert_eq!(round_trip(&health), health);
+        // A ready agent sends no kind at all.
+        assert!(wire["adapters"][0].get("unavailableKind").is_none());
+    }
+
+    #[test]
+    fn an_unavailable_kind_is_optional_on_the_wire() {
+        let mut descriptor = json!({
+            "id": "opencode", "label": "OpenCode", "available": false, "authState": "signed_out",
+            "version": "1.20.0", "capabilities": [], "unavailableReason": "OpenCode has not finished starting",
+            "models": [], "defaultModel": null,
+        });
+        // A daemon from before the kind: the field is absent and decodes as none.
+        let older: AdapterDescriptor = serde_json::from_value(descriptor.clone()).unwrap();
+        assert_eq!(older.unavailable_kind, None);
+        for (wire, kind) in [("cannot_start", UnavailableKind::CannotStart), ("not_ready", UnavailableKind::NotReady)] {
+            descriptor["unavailableKind"] = json!(wire);
+            let parsed: AdapterDescriptor = serde_json::from_value(descriptor.clone()).unwrap();
+            assert_eq!(parsed.unavailable_kind, Some(kind));
+            assert_eq!(serde_json::to_value(&parsed).unwrap()["unavailableKind"], json!(wire));
+        }
     }
 
     #[test]

@@ -2318,6 +2318,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("test".into()),
                 capabilities: vec!["tools".into(), "commands".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![ModelOption {
                     id: model.into(),
@@ -3607,6 +3608,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("test".into()),
                 capabilities: vec!["tools".into(), "commands".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![
                     model_opt("haiku", "Claude Haiku", CapabilityTier::Fast, true),
@@ -3624,6 +3626,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("test".into()),
                 capabilities: vec!["tools".into(), "commands".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![model_opt(
                     "codex-standard",

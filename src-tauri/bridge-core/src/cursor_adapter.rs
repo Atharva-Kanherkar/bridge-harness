@@ -1596,6 +1596,7 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
             // Every unavailable state names a reason. Discovery that has not
             // landed yet is distinguished from an absent binary without
             // spawning anything: the descriptor is rebuilt on every state read.
+            unavailable_kind: None,
             unavailable_reason: profile.is_none().then(|| match unavailable {
                 Some(reason) => reason.reason(),
                 None if binary::resolve(PUBLISHED_EXECUTABLE).is_none()
