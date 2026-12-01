@@ -232,6 +232,13 @@
             "no_checks_available"
           ],
           "type": "string"
+        },
+        {
+          "description": "No remote default branch and no local `main` or `master`, so the commits this branch adds cannot be told apart from its history.",
+          "enum": [
+            "no_base_branch"
+          ],
+          "type": "string"
         }
       ]
     }

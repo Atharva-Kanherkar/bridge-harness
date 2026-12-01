@@ -358,7 +358,7 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// already open for this tree) or a typed refusal. `CompletionSummary` gains an
 /// optional `reviewed` flag so a verdict of `verified` with no review is never
 /// read as reviewed, and an optional `implementerFamily`. The refusal reasons
-/// include `mixed_authors` and `no_checks_available`. `BaseBranchDivergence`
+/// include `mixed_authors`, `no_checks_available` and `no_base_branch`. `BaseBranchDivergence`
 /// gains an optional `defaultBaseAhead`, the count that request measures.
 /// Additive: a 1.76 client still pairs with a 1.77 daemon; a 1.76 daemon
 /// refuses a 1.77 client, which needs the new method.

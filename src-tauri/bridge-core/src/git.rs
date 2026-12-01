@@ -493,6 +493,14 @@ pub fn head_commit(worktree: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// When `rev` was committed (committer time), if it resolves.
+pub fn commit_time(repo: &Path, rev: &str) -> Option<chrono::DateTime<Utc>> {
+    run(repo, ["log", "-1", "--format=%ct", rev])
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+}
+
 /// The top of the working tree that contains `path`, when it is in one.
 pub fn checkout_root(path: &Path) -> Option<PathBuf> {
     run(path, ["rev-parse", "--show-toplevel"])
@@ -1014,6 +1022,11 @@ fn resolve_base_ref(worktree: &Path) -> Option<String> {
 /// [`resolve_base_ref`] without the branch's own remote copy: an upstream named
 /// `<remote>/<current branch>` is where this branch was pushed, not what it
 /// builds on. Any other upstream (a branch tracking `origin/main`, say) is kept.
+///
+/// After the upstream, every remote is asked (`origin` first, then the rest by
+/// name): its advertised `HEAD`, then `<remote>/<name>` for the configured
+/// `init.defaultBranch`, `main` and `master`. A remote-tracking ref always wins
+/// over a local branch; local branches of those names come last.
 fn resolve_default_base_ref(worktree: &Path) -> Option<String> {
     let exists = |candidate: &str| {
         run(worktree, ["rev-parse", "--verify", "--quiet", candidate])
@@ -1035,20 +1048,35 @@ fn resolve_default_base_ref(worktree: &Path) -> Option<String> {
     if let Some(upstream) = upstream.filter(|candidate| exists(candidate)) {
         return Some(upstream);
     }
-    let remote_head = run(
-        worktree,
-        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .ok()
-    .map(|value| value.trim().to_owned())
-    .filter(|value| !value.is_empty());
-    if let Some(remote_head) = remote_head.filter(|candidate| exists(candidate)) {
-        return Some(remote_head);
+    let mut remotes = run(worktree, ["remote"])
+        .map(|value| value.lines().map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    remotes.sort_by_key(|remote| (remote != "origin", remote.clone()));
+    for remote in &remotes {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let advertised = run(worktree, ["symbolic-ref", "--short", head.as_str()])
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(advertised) = advertised.filter(|candidate| exists(candidate)) {
+            return Some(advertised);
+        }
     }
-    ["origin/main", "origin/master", "main", "master"]
-        .into_iter()
+    let configured = run(worktree, ["config", "--get", "init.defaultBranch"])
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let mut names = configured.into_iter().collect::<Vec<_>>();
+    for name in ["main", "master"] {
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    remotes
+        .iter()
+        .flat_map(|remote| names.iter().map(move |name| format!("{remote}/{name}")))
+        .chain(names.iter().cloned())
         .find(|candidate| exists(candidate))
-        .map(str::to_owned)
 }
 
 /// What the repository actually shows for a worker's checkout: the revision it
@@ -4130,6 +4158,60 @@ mod tests {
         // An upstream that is another branch is still the base.
         git(&clone, &["branch", "-q", "--set-upstream-to", "origin/main"]);
         assert_eq!(default_base_divergence(&clone).base_ref.as_deref(), Some("origin/main"));
+    }
+
+    /// A remote named `upstream` whose default branch is `develop`: its
+    /// advertised HEAD is the base, and without one the configured default
+    /// branch on that remote is.
+    #[test]
+    fn default_base_reads_a_remote_not_named_origin() {
+        let fixture = tempfile::tempdir().unwrap();
+        let seed = fixture.path().join("seed");
+        let bare = fixture.path().join("shared.git");
+        let clone = fixture.path().join("clone");
+        std::fs::create_dir(&seed).unwrap();
+        git(&seed, &["init", "-q", "-b", "develop"]);
+        git(&seed, &["config", "user.email", "bridge-test@example.invalid"]);
+        git(&seed, &["config", "user.name", "Bridge Test"]);
+        git(&seed, &["config", "commit.gpgsign", "false"]);
+        commit_file(&seed, "shared.txt", "base\n", "base");
+        git(&seed, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+        git(fixture.path(), &["clone", "-q", "-o", "upstream", bare.to_str().unwrap(), clone.to_str().unwrap()]);
+        git(&clone, &["config", "user.email", "bridge-test@example.invalid"]);
+        git(&clone, &["config", "user.name", "Bridge Test"]);
+        git(&clone, &["config", "commit.gpgsign", "false"]);
+        git(&clone, &["config", "init.defaultBranch", "no-such-branch"]);
+        git(&clone, &["checkout", "-q", "-b", "feature"]);
+        commit_file(&clone, "feature.txt", "one\n", "feature one");
+        let advertised = default_base_divergence(&clone);
+        assert_eq!(advertised.base_ref.as_deref(), Some("upstream/develop"));
+        assert_eq!(advertised.ahead, 1);
+
+        git(&clone, &["remote", "set-head", "upstream", "-d"]);
+        assert_eq!(default_base_divergence(&clone).base_ref, None, "no HEAD, no configured name, no main");
+        git(&clone, &["config", "init.defaultBranch", "develop"]);
+        let configured = default_base_divergence(&clone);
+        assert_eq!(configured.base_ref.as_deref(), Some("upstream/develop"), "the remote's copy beats local develop");
+        assert_eq!(configured.ahead, 1);
+    }
+
+    /// No remote at all: the local default branch is the base, and a branch
+    /// with nothing to measure against resolves none.
+    #[test]
+    fn default_base_without_a_remote_is_the_local_default_branch() {
+        let (_fixture, repo) = repository();
+        git(&repo, &["config", "init.defaultBranch", "no-such-branch"]);
+        git(&repo, &["branch", "-M", "main"]);
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        commit_file(&repo, "feature.txt", "one\n", "feature one");
+        let local = default_base_divergence(&repo);
+        assert_eq!(local.base_ref.as_deref(), Some("main"));
+        assert_eq!(local.ahead, 1);
+
+        git(&repo, &["branch", "-q", "-D", "main"]);
+        let none = default_base_divergence(&repo);
+        assert_eq!(none.base_ref, None);
+        assert!(none.unavailable_reason.is_some());
     }
 
     /// The incident ran 67 commits behind `origin/main`, and the existing

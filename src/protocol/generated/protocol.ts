@@ -4622,7 +4622,7 @@ export interface VerifierManifest {
   triggers?: string[];
 }
 
-export type VerifySessionChangesRefusal = "no_project" | "nothing_changed" | "turn_running" | "not_top_level" | "no_eligible_verifier" | "mixed_authors" | "no_checks_available";
+export type VerifySessionChangesRefusal = "no_project" | "nothing_changed" | "turn_running" | "not_top_level" | "no_eligible_verifier" | "mixed_authors" | "no_checks_available" | "no_base_branch";
 
 export type VoiceAudioEncoding = "pcm_s16_le";
 
