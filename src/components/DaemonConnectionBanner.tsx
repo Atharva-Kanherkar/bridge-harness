@@ -1,7 +1,7 @@
 import { WifiOff } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { getDaemonConnection, getDaemonRefusal, subscribeDaemonConnection } from "../daemonConnection";
+import { getDaemonConnection, getDaemonRecoveries, getDaemonRefusal, subscribeDaemonConnection } from "../daemonConnection";
 
 export const RECONNECTING_COPY = "Reconnecting to Bridge's background service. A message you send now can fail until the connection is back.";
 export const RECONNECTED_COPY = "Reconnected to Bridge's background service.";
@@ -18,18 +18,15 @@ const RECONNECTED_MS = 4_000;
 export function DaemonConnectionBanner({ className }: { className?: string }) {
   const connection = useSyncExternalStore(subscribeDaemonConnection, getDaemonConnection, getDaemonConnection);
   const refusal = useSyncExternalStore(subscribeDaemonConnection, getDaemonRefusal, getDaemonRefusal);
-  // The "reconnected" note is true only for the render after a banner went away.
-  const [previous, setPrevious] = useState(connection);
-  const [reconnected, setReconnected] = useState(false);
-  if (previous !== connection) {
-    setPrevious(connection);
-    setReconnected(previous !== "connected" && connection === "connected");
-  }
+  // The "reconnected" note belongs to one recovery and is spent four seconds after it.
+  const recoveries = useSyncExternalStore(subscribeDaemonConnection, getDaemonRecoveries, getDaemonRecoveries);
+  const [spent, setSpent] = useState(0);
+  const reconnected = connection === "connected" && recoveries > spent;
   useEffect(() => {
     if (!reconnected) return;
-    const timer = window.setTimeout(() => setReconnected(false), RECONNECTED_MS);
+    const timer = window.setTimeout(() => setSpent(recoveries), RECONNECTED_MS);
     return () => window.clearTimeout(timer);
-  }, [reconnected]);
+  }, [reconnected, recoveries]);
 
   return <div role="status">
     {connection !== "connected" && <Alert variant="warning" role={undefined} className={className}>

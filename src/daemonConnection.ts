@@ -24,6 +24,8 @@ let refusal: DaemonRefusal | null = null;
 /** Bumped by every piece of evidence that the link is up, so a call that began
  * earlier cannot report "unreachable" over it. */
 let evidence = 0;
+/** Counts each return to `connected`, so the banner can note a recovery once. */
+let recoveries = 0;
 const listeners = new Set<() => void>();
 
 const notify = () => {
@@ -35,13 +37,15 @@ const notify = () => {
 
 const set = (next: DaemonConnection, nextRefusal: DaemonRefusal | null = null) => {
   if (state === next && refusal === nextRefusal) return;
+  if (next === "connected") recoveries += 1;
   state = next;
   refusal = nextRefusal;
   notify();
 };
 
 export const getDaemonConnection = (): DaemonConnection => state;
-export const getDaemonRefusal = (): DaemonRefusal | null => refusal;
+export const getDaemonRecoveries = (): number => recoveries;
+export const getDaemonRefusal =(): DaemonRefusal | null => refusal;
 
 export function subscribeDaemonConnection(listener: () => void): () => void {
   listeners.add(listener);
@@ -80,5 +84,6 @@ export function resetDaemonConnection(): void {
   state = "connected";
   refusal = null;
   evidence = 0;
+  recoveries = 0;
   listeners.clear();
 }
