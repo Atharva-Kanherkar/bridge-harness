@@ -18,6 +18,10 @@
 //! only sees "429", and the old fixed 15-minute cooldown treated them alike —
 //! which meant re-hammering an exhausted account 160 times before it cleared.
 
+use bridge_protocol::messages::{
+    ProviderFailure, ProviderFailureCategory as FailureCategory,
+    ProviderFailureSource as FailureSource,
+};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -71,6 +75,79 @@ fn whole_429(haystack: &str) -> bool {
 /// or a date whose year we guessed wrong — and a misparse here would keep a
 /// working harness out of routing for months.
 const MAX_PLAUSIBLE_RESET_DAYS: i64 = 30;
+
+/// Read a provider limit from the typed `data.failure` on a normalized error
+/// event, falling back to [`detect_at`] when no typed code decided.
+///
+/// Typed provider codes outrank wording in both directions:
+/// - Typed `usage_limit` (non-billing), `rate_limit` and `capacity` codes are
+///   recognised even when the message prose omits English limit keywords.
+/// - Typed non-limit codes (`safety_block`, `auth`, `context_full`,
+///   `model_unavailable`, `harness_denial`, `server_error`, `connection`,
+///   `aborted`, billing errors) never trigger limit failover or cooldown even
+///   if the body mentions "quota" or "429".
+pub fn detect_from_failure(
+    failure: Option<&ProviderFailure>,
+    text: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<ProviderLimit> {
+    let reset = || {
+        text.and_then(|raw| {
+            let haystack = raw.to_lowercase().replace('\u{2019}', "'");
+            parse_reset_at(&haystack, now)
+        })
+    };
+    if let Some(failure) = failure {
+        if failure.category == FailureCategory::SafetyBlock {
+            return None;
+        }
+        if failure.source == FailureSource::Typed {
+            return match failure.category {
+                FailureCategory::UsageLimit if failure.reason.as_deref() != Some("billing") => {
+                    Some(ProviderLimit {
+                        signal: failure
+                            .code
+                            .clone()
+                            .unwrap_or_else(|| "usage limit".to_owned()),
+                        reset_at: reset(),
+                        kind: LimitKind::Usage,
+                    })
+                }
+                FailureCategory::RateLimit => Some(ProviderLimit {
+                    signal: failure
+                        .code
+                        .clone()
+                        .unwrap_or_else(|| "rate limit".to_owned()),
+                    reset_at: reset(),
+                    kind: LimitKind::Usage,
+                }),
+                FailureCategory::Capacity => Some(ProviderLimit {
+                    signal: failure
+                        .code
+                        .clone()
+                        .unwrap_or_else(|| "at capacity".to_owned()),
+                    reset_at: reset(),
+                    kind: LimitKind::Capacity,
+                }),
+                FailureCategory::Unknown => text.and_then(|raw| detect_at(raw, now)),
+                _ => None,
+            };
+        }
+    }
+    text.and_then(|raw| detect_at(raw, now))
+}
+
+/// Read a provider limit from an error event's `data` payload and `text`.
+pub fn detect_event(
+    event_data: &serde_json::Value,
+    text: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<ProviderLimit> {
+    let failure: Option<ProviderFailure> = event_data
+        .get("failure")
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
+    detect_from_failure(failure.as_ref(), text, now)
+}
 
 /// Read a provider limit out of an adapter error frame's text.
 ///
@@ -543,6 +620,124 @@ mod tests {
         assert_eq!(resets_right, resets);
     }
 
+    fn typed_failure(
+        category: FailureCategory,
+        code: Option<&str>,
+        reason: Option<&str>,
+    ) -> ProviderFailure {
+        ProviderFailure {
+            category,
+            reason: reason.map(str::to_owned),
+            code: code.map(str::to_owned),
+            vendor: None,
+            retryable: false,
+            explanation: None,
+            learn_more_url: None,
+            source: FailureSource::Typed,
+        }
+    }
+
+    #[test]
+    fn typed_usage_and_rate_limits_are_detected_regardless_of_wording() {
+        let reset = Utc.with_ymd_and_hms(2026, 9, 6, 15, 0, 0).unwrap();
+        let usage = typed_failure(FailureCategory::UsageLimit, Some("usageLimitExceeded"), None);
+        let detected = detect_from_failure(
+            Some(&usage),
+            Some(&format!("Account budget reached; resets_at={}", reset.timestamp())),
+            now(),
+        )
+        .expect("typed usage limit must be detected even without English limit phrases");
+        assert_eq!(detected.kind, LimitKind::Usage);
+        assert_eq!(detected.signal, "usageLimitExceeded");
+        assert_eq!(detected.reset_at, Some(reset));
+
+        let rate = typed_failure(FailureCategory::RateLimit, Some("rateLimitExceeded"), None);
+        let detected = detect_from_failure(Some(&rate), Some("Please slow down"), now())
+            .expect("typed rate limit must be detected");
+        assert_eq!(detected.kind, LimitKind::Usage);
+        assert_eq!(detected.signal, "rateLimitExceeded");
+        assert_eq!(detected.reset_at, None);
+
+        let no_code = typed_failure(FailureCategory::UsageLimit, None, None);
+        let detected = detect_from_failure(Some(&no_code), None, now())
+            .expect("typed usage limit without code falls back to default signal");
+        assert_eq!(detected.signal, "usage limit");
+        assert_eq!(detected.kind, LimitKind::Usage);
+
+        let capacity = typed_failure(FailureCategory::Capacity, Some("serverOverloaded"), None);
+        let detected = detect_from_failure(Some(&capacity), Some("busy"), now())
+            .expect("typed capacity must be detected as capacity");
+        assert_eq!(detected.kind, LimitKind::Capacity);
+        assert_eq!(detected.signal, "serverOverloaded");
+    }
+
+    #[test]
+    fn typed_non_limit_failures_never_trigger_failover_even_with_quota_words() {
+        let noisy_text = "You've hit your usage limit (429 rate limit exceeded, quota)";
+        for category in [
+            FailureCategory::SafetyBlock,
+            FailureCategory::HarnessDenial,
+            FailureCategory::Auth,
+            FailureCategory::ContextFull,
+            FailureCategory::OutputLimit,
+            FailureCategory::ModelUnavailable,
+            FailureCategory::ServerError,
+            FailureCategory::Connection,
+            FailureCategory::Aborted,
+        ] {
+            let failure = typed_failure(category, Some("typed_code"), None);
+            assert_eq!(
+                detect_from_failure(Some(&failure), Some(noisy_text), now()),
+                None,
+                "{category:?} must never trigger limit recovery"
+            );
+        }
+    }
+
+    #[test]
+    fn billing_error_and_safety_block_never_trigger_recovery() {
+        let billing = typed_failure(
+            FailureCategory::UsageLimit,
+            Some("billing_error"),
+            Some("billing"),
+        );
+        assert_eq!(
+            detect_from_failure(Some(&billing), Some("Credit balance is too low"), now()),
+            None
+        );
+        let text_safety = ProviderFailure {
+            source: FailureSource::Text,
+            ..typed_failure(FailureCategory::SafetyBlock, None, Some("cyber"))
+        };
+        assert_eq!(
+            detect_from_failure(
+                Some(&text_safety),
+                Some("Flagged for cyber risk; usage limit 429"),
+                now()
+            ),
+            None
+        );
+        // Unknown typed failure still consults wording.
+        let unknown = typed_failure(FailureCategory::Unknown, Some("unknown"), None);
+        assert!(
+            detect_from_failure(Some(&unknown), Some("You've hit your usage limit."), now())
+                .is_some()
+        );
+        // `detect_event` reads `data.failure` directly.
+        let event_data = serde_json::json!({
+            "failure": {
+                "category": "usage_limit",
+                "code": "sessionBudgetExceeded",
+                "retryable": false,
+                "source": "typed"
+            }
+        });
+        let detected = detect_event(&event_data, Some("Session budget reached"), now())
+            .expect("detect_event reads typed failure");
+        assert_eq!(detected.signal, "sessionBudgetExceeded");
+        assert_eq!(detected.kind, LimitKind::Usage);
+    }
+
     mod fuzz {
         use super::super::*;
         use proptest::prelude::*;
@@ -622,6 +817,37 @@ mod tests {
                 let hour24 = match (hour, pm) { (12, false) => 0, (12, true) => 12, (hour, true) => hour + 12, (hour, false) => hour };
                 prop_assert_eq!((tokyo.hour(), tokyo.minute()), (hour24, minute));
                 prop_assert!(reset > now && reset <= now + Duration::hours(24));
+            }
+
+            /// Any typed non-limit category never produces a ProviderLimit, no
+            /// matter what quota-like wording appears in the provider text.
+            #[test]
+            fn typed_non_limit_never_returns_limit(
+                category in prop::sample::select(vec![
+                    FailureCategory::SafetyBlock,
+                    FailureCategory::HarnessDenial,
+                    FailureCategory::Auth,
+                    FailureCategory::ContextFull,
+                    FailureCategory::OutputLimit,
+                    FailureCategory::ModelUnavailable,
+                    FailureCategory::ServerError,
+                    FailureCategory::Connection,
+                    FailureCategory::Aborted,
+                ]),
+                text in frame_text(),
+                now in any_now(),
+            ) {
+                let failure = ProviderFailure {
+                    category,
+                    reason: None,
+                    code: Some("typed".to_owned()),
+                    vendor: None,
+                    retryable: false,
+                    explanation: None,
+                    learn_more_url: None,
+                    source: FailureSource::Typed,
+                };
+                prop_assert_eq!(detect_from_failure(Some(&failure), Some(&text), now), None);
             }
         }
     }

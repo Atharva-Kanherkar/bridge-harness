@@ -3834,16 +3834,15 @@ fn handle_agent_value_timed(
                         // nothing at all. Never run limit cooldown or recovery
                         // on a provider safety block: Bridge must never retry
                         // or reroute one on its own.
-                        let is_safety_block = event
-                            .data
-                            .pointer("/failure/category")
-                            .and_then(serde_json::Value::as_str)
-                            == Some("safety_block");
-                        let limit = if is_safety_block {
-                            None
-                        } else {
-                            record_provider_limit(&db, session_id, event.text.as_deref())
-                        };
+                        // Read typed provider failure classification first, then
+                        // the provider's wording. Never run limit cooldown or
+                        // recovery on a safety block or typed non-limit error.
+                        let limit = record_provider_limit(
+                            &db,
+                            session_id,
+                            &event.data,
+                            event.text.as_deref(),
+                        );
                         // A root chat the person asked Bridge to carry past
                         // a limit: schedule the resume or the switch. Only a
                         // row is written here; the recovery loop acts later,
@@ -8664,9 +8663,10 @@ pub fn process_worker_result_output(
 fn record_provider_limit(
     db: &Connection,
     session_id: &str,
+    event_data: &serde_json::Value,
     text: Option<&str>,
 ) -> Option<provider_limit::ProviderLimit> {
-    let limit = text.and_then(provider_limit::detect)?;
+    let limit = provider_limit::detect_event(event_data, text, Utc::now())?;
     let Some((workspace_id, harness)) = db
         .query_row(
             "SELECT workspace_id,harness FROM sessions WHERE id=?1",
@@ -8674,13 +8674,15 @@ fn record_provider_limit(
             |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
         )
         .ok()
-        .and_then(|(workspace_id, harness)| workspace_id.map(|id| (id, harness)))
     else {
         return Some(limit);
     };
+    let scope = workspace_id
+        .as_deref()
+        .unwrap_or(learning_router::GLOBAL_COOLDOWN_SCOPE);
     let _ = learning_router::mark_harness_quota_exhausted_until(
         db,
-        &workspace_id,
+        scope,
         &harness,
         &limit.signal,
         session_id,
@@ -8704,7 +8706,7 @@ const WORKER_STALLED_OBSERVED: &str = "worker.stalled_observed";
 
 /// Classify a worker failure using what Bridge observed as well as what the
 /// worker wrote. Host observations win: a worker cannot talk its way out of
-/// having stopped responding, nor into it.
+/// having stopped responding, nor into or out of a provider limit.
 fn classify_worker_failure(
     db: &Connection,
     child_session_id: &str,
@@ -8719,6 +8721,9 @@ fn classify_worker_failure(
         .unwrap_or(false);
     if stalled {
         return worker_retry::FailureClass::Stalled;
+    }
+    if let Some(signal) = observed_provider_limit_signal(db, child_session_id) {
+        return worker_retry::FailureClass::ProviderLimit { signal };
     }
     worker_retry::classify(result)
 }
@@ -8744,13 +8749,18 @@ const PROVIDER_LIMIT_OBSERVED: &str = "provider.limit_observed";
 /// a compromised or prompt-injected worker can write "usage limit" and have
 /// Bridge act on it. That is tolerable for a cooldown; it is not tolerable for
 /// spawning a process.
-fn provider_limit_was_observed(db: &Connection, child_session_id: &str) -> bool {
+fn observed_provider_limit_signal(db: &Connection, child_session_id: &str) -> Option<String> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE entity_id=?1 AND kind=?2)",
+        "SELECT body FROM events WHERE entity_id=?1 AND kind=?2 ORDER BY id DESC LIMIT 1",
         params![child_session_id, PROVIDER_LIMIT_OBSERVED],
-        |row| row.get::<_, bool>(0),
+        |row| row.get::<_, String>(0),
     )
-    .unwrap_or(false)
+    .ok()
+    .map(|body| if body.trim().is_empty() { "usage limit".to_owned() } else { body })
+}
+
+fn provider_limit_was_observed(db: &Connection, child_session_id: &str) -> bool {
+    observed_provider_limit_signal(db, child_session_id).is_some()
 }
 
 /// The parent a worker reports to, if it has one.
@@ -9382,9 +9392,7 @@ fn settle_worker_after_result(
     )
     .then(|| classify_worker_failure(&state.db.lock().unwrap(), child_session_id, result))
     .and_then(|class| match class {
-        worker_retry::FailureClass::Transient { signal } if worker_retry::is_quota_signal(&signal) => {
-            Some(signal)
-        }
+        worker_retry::FailureClass::ProviderLimit { signal } => Some(signal),
         _ => None,
     });
     if let Some(signal) = &quota_signal {
@@ -9424,8 +9432,10 @@ fn settle_worker_after_result(
     // Retrying the same harness in place is only ever declined here when it
     // was actually about to be retried; a decline `decide` already reached
     // for another reason keeps its own reason.
-    let decision = match decision {
-        worker_retry::RetryDecision::Retry { signal } if quota_signal.is_some() => {
+    let decision = match (decision, &quota_signal) {
+        (worker_retry::RetryDecision::Decline { reason }, Some(signal))
+            if reason.starts_with("provider quota exhausted") =>
+        {
             worker_retry::RetryDecision::Decline {
                 reason: match &failover {
                     Some(FailoverOutcome::Relaunched { harness }) => format!(
@@ -9437,7 +9447,7 @@ fn settle_worker_after_result(
                 },
             }
         }
-        other => other,
+        (other, _) => other,
     };
     if let worker_retry::RetryDecision::Retry { signal } = &decision {
         {
