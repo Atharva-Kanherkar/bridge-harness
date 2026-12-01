@@ -306,6 +306,8 @@ pub struct CommitSessionChangesParams {
 #[serde(rename_all = "snake_case")]
 pub enum CommitRefusalReason {
     NoCheckout,
+    /// The session is a worker; its worktree is committed when its result is adopted.
+    WorkerCheckout,
     TurnActive,
     DetachedHead,
     NothingToCommit,
@@ -352,6 +354,8 @@ pub struct PreparePushSessionBranchParams {
 #[serde(rename_all = "snake_case")]
 pub enum PushRefusalReason {
     NoCheckout,
+    /// The session is a worker; its branch is not pushed from here.
+    WorkerCheckout,
     TurnActive,
     DetachedHead,
     NoRemote,

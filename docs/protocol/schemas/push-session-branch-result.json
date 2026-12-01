@@ -4,25 +4,36 @@
   "definitions": {
     "PushRefusalReason": {
       "description": "Why a push was not prepared or not run.",
-      "enum": [
-        "no_checkout",
-        "turn_active",
-        "detached_head",
-        "no_remote",
-        "ambiguous_remote",
-        "default_branch",
-        "approval_unknown",
-        "approval_expired",
-        "approval_wrong_session",
-        "branch_changed",
-        "head_moved",
-        "remote_changed",
-        "non_fast_forward",
-        "auth_failed",
-        "timed_out",
-        "remote_unreachable"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "no_checkout",
+            "turn_active",
+            "detached_head",
+            "no_remote",
+            "ambiguous_remote",
+            "default_branch",
+            "approval_unknown",
+            "approval_expired",
+            "approval_wrong_session",
+            "branch_changed",
+            "head_moved",
+            "remote_changed",
+            "non_fast_forward",
+            "auth_failed",
+            "timed_out",
+            "remote_unreachable"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The session is a worker; its branch is not pushed from here.",
+          "enum": [
+            "worker_checkout"
+          ],
+          "type": "string"
+        }
+      ]
     }
   },
   "oneOf": [

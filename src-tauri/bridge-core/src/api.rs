@@ -1979,6 +1979,17 @@ fn session_checkout(core: &BridgeCore, session_id: &str) -> Option<(PathBuf, Opt
     Some((root, workspace_id))
 }
 
+/// Whether the session is a worker rather than a top-level chat, by the same
+/// test `dispatch_agent_shortcut` uses. A worker's worktree is committed by
+/// adoption, so these methods never act on it. Reads the database only.
+fn is_worker_session(core: &BridgeCore, session_id: &str) -> Result<bool, BridgeError> {
+    let db = core.db.lock().unwrap();
+    let depth: Option<i64> = db
+        .query_row("SELECT COALESCE(depth,0) FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
+        .optional()?;
+    Ok(depth.is_some_and(|depth| depth != 0) || store::worker_runtime(&db, session_id)?.is_some())
+}
+
 /// Whether this chat has a turn running, or any other session (a worker, a
 /// second chat) is running in the same checkout.
 fn checkout_is_busy(core: &BridgeCore, session_id: &str, root: &Path) -> Result<bool, BridgeError> {
@@ -2022,6 +2033,7 @@ fn push_run_refused(
 
 const NO_CHECKOUT: &str = "This chat has no Git checkout to commit or push from.";
 const TURN_ACTIVE: &str = "A turn is still running in this checkout. Wait for it to finish, or stop it, then try again.";
+const WORKER_CHECKOUT: &str = "This is a worker's checkout. Bridge commits it when its result is adopted.";
 
 fn push_reason(refusal: &git::PushRefusal) -> wire::PushRefusalReason {
     use git::PushRefusal as Refusal;
@@ -2051,6 +2063,9 @@ pub fn commit_session_changes(
     paths: Option<&[String]>,
 ) -> Result<wire::CommitSessionChangesResult, BridgeError> {
     use wire::CommitRefusalReason as Reason;
+    if is_worker_session(core, session_id)? {
+        return Ok(commit_refused(Reason::WorkerCheckout, WORKER_CHECKOUT, None));
+    }
     let Some((root, workspace_id)) = session_checkout(core, session_id) else {
         return Ok(commit_refused(Reason::NoCheckout, NO_CHECKOUT, None));
     };
@@ -2095,6 +2110,9 @@ pub fn prepare_push_session_branch(
     session_id: &str,
 ) -> Result<wire::PreparePushSessionBranchResult, BridgeError> {
     use wire::PushRefusalReason as Reason;
+    if is_worker_session(core, session_id)? {
+        return Ok(push_refused(Reason::WorkerCheckout, WORKER_CHECKOUT));
+    }
     let Some((root, _)) = session_checkout(core, session_id) else {
         return Ok(push_refused(Reason::NoCheckout, NO_CHECKOUT));
     };
@@ -2130,6 +2148,11 @@ pub fn push_session_branch(
 ) -> Result<wire::PushSessionBranchResult, BridgeError> {
     use crate::approvals::ApprovalRefusal;
     use wire::PushRefusalReason as Reason;
+    // Checked before the approval is spent and before any git: a worker never
+    // pushes from here, whatever id it holds.
+    if is_worker_session(core, session_id)? {
+        return Ok(push_run_refused(Reason::WorkerCheckout, WORKER_CHECKOUT, None));
+    }
     let target = match core.push_approvals.consume(approval_id, session_id) {
         Ok(target) => target,
         Err(ApprovalRefusal::Unknown) => {
@@ -10660,5 +10683,66 @@ mod commit_and_push_session_tests {
         let refused = push_session_branch(&f.core, "chat", &approval_id).unwrap();
         assert_eq!(refusal_reason(&refused), "remote_changed");
         assert!(git(&elsewhere, &["branch", "--list"]).is_empty(), "nothing was pushed");
+    }
+
+    #[test]
+    fn a_worker_session_is_refused_by_all_three_methods_before_any_git() {
+        let f = fixture();
+        {
+            let db = f.core.db.lock().unwrap();
+            // One worker known by its depth, one only by its worker runtime row,
+            // both pointed at a real repository so only the worker test stops them.
+            for (id, depth) in [("nested", 1), ("runtime-worker", 0)] {
+                db.execute(
+                    "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth,parent_session_id)
+                     VALUES(?1,'w','claude','Worker','idle','estimated','worker',?2,?3,'chat')",
+                    params![id, f.repo.to_string_lossy(), depth],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,updated_at)
+                 VALUES('runtime-worker','chat','active','code','key','now')",
+                [],
+            )
+            .unwrap();
+        }
+        std::fs::write(f.repo.join("new.txt"), "n\n").unwrap();
+        let (approval_id, _) = prepared(&f.core);
+        for worker in ["nested", "runtime-worker"] {
+            let before = git::git_processes_started_on_this_thread();
+            assert_eq!(refusal_reason(&commit_session_changes(&f.core, worker, "m", None).unwrap()), "worker_checkout");
+            assert_eq!(refusal_reason(&prepare_push_session_branch(&f.core, worker).unwrap()), "worker_checkout");
+            let refused = push_session_branch(&f.core, worker, &approval_id).unwrap();
+            assert_eq!(refusal_reason(&refused), "worker_checkout");
+            let message = serde_json::to_value(&refused).unwrap()["message"].as_str().unwrap().to_owned();
+            assert!(message.contains("adopted"), "{message}");
+            assert_eq!(git::git_processes_started_on_this_thread(), before, "no git process started for {worker}");
+        }
+        assert_eq!(git(&f.repo, &["rev-list", "--count", "HEAD"]), "1", "nothing was committed");
+        // The top-level chat in the same checkout is unaffected.
+        let committed = commit_session_changes(&f.core, "chat", "feat: add new", None).unwrap();
+        assert!(matches!(committed, wire::CommitSessionChangesResult::Committed { .. }), "{committed:?}");
+        let (approval_id, _) = prepared(&f.core);
+        let pushed = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert!(matches!(pushed, wire::PushSessionBranchResult::Pushed { .. }), "{pushed:?}");
+    }
+
+    #[test]
+    fn a_worker_attempt_leaves_the_chats_approval_unspent() {
+        let f = fixture();
+        {
+            let db = f.core.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth,parent_session_id)
+                 VALUES('nested','w','claude','Worker','idle','estimated','worker',?1,1,'chat')",
+                params![f.repo.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        let (approval_id, _) = prepared(&f.core);
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "nested", &approval_id).unwrap()), "worker_checkout");
+        let pushed = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert!(matches!(pushed, wire::PushSessionBranchResult::Pushed { .. }), "{pushed:?}");
     }
 }

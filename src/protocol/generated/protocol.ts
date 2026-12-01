@@ -2141,7 +2141,7 @@ export interface CloneSnapshot {
   waitingReason?: string | null;
 }
 
-export type CommitRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "nothing_to_commit" | "empty_message" | "path_outside_checkout" | "identity_missing" | "hook_failed" | "timed_out";
+export type CommitRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "nothing_to_commit" | "empty_message" | "path_outside_checkout" | "identity_missing" | "hook_failed" | "timed_out" | "worker_checkout";
 
 export interface CompletionSummary {
   attemptId: string;
@@ -3380,7 +3380,7 @@ export interface PullRequestSummary {
   url: string;
 }
 
-export type PushRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "no_remote" | "ambiguous_remote" | "default_branch" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "branch_changed" | "head_moved" | "remote_changed" | "non_fast_forward" | "auth_failed" | "timed_out" | "remote_unreachable";
+export type PushRefusalReason = "no_checkout" | "turn_active" | "detached_head" | "no_remote" | "ambiguous_remote" | "default_branch" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "branch_changed" | "head_moved" | "remote_changed" | "non_fast_forward" | "auth_failed" | "timed_out" | "remote_unreachable" | "worker_checkout";
 
 export type QuestionAction = "answer" | "decline" | "cancel";
 

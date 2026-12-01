@@ -96,6 +96,13 @@ Push (`reason`):
 - R16 `turn_active` — a turn started after prepare.
 - R17 `non_fast_forward`, `auth_failed`, `timed_out`, `remote_unreachable`.
 
+All three methods:
+
+- R18 `worker_checkout` — the session is a worker (non-zero `depth`, or a
+  `worker_runtime` row, the test `dispatch_agent_shortcut` uses). A worker's
+  worktree is committed by adoption. Checked first: before any git command and,
+  for push, before the approval is consumed, so a valid id does not get past it.
+
 ## Known limits
 
 - A failing hook or timeout leaves the paths it staged staged; the working tree is
@@ -121,6 +128,9 @@ Push (`reason`):
 - T3 `approvals.rs`: happy path; used twice; expired; wrong session; capacity.
 - T4 `api.rs`: commit refused during an active turn; push without a valid id never
   runs git; push after HEAD moved is refused; push after the remote URL changed is
-  refused.
+  refused; commit, prepare and push each refuse a worker session (by depth and by
+  worker runtime row) with `worker_checkout` and start no git process; a worker's
+  push attempt leaves the chat's approval unspent; a top-level chat in the same
+  checkout still commits and pushes.
 - T5 `bridge-protocol`: drift test and the 1.69 handshake test.
 - T6 Vitest `src/api.test.ts`: mock commit answers, mock push approvals are single-use.
