@@ -4093,24 +4093,46 @@ fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::pa
         }
         preference => match start_daemon_host(app.handle().clone(), data.clone(), extension_path.clone(), None) {
             Ok(proxy) => Ok(HostMode::Daemon(proxy)),
-            // A damaged database is not a reason to try the other host: it
-            // would open the same file. The daemon recovers it, once a
-            // person has chosen how.
-            Err(daemon_host::LaunchError::DatabaseDamaged(detail)) => Err(HostStartError::Damaged {
-                detail,
-                recover_with: recovery_prompt::RecoveryHost::Daemon,
-            }),
-            // Auto keeps the migration promise: a machine where the daemon
-            // cannot run still gets a working app on the embedded runtime.
-            Err(error) if preference == daemon_host::HostPreference::Auto => {
-                eprintln!("bridge: daemon host unavailable ({error}); running embedded");
-                setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
-            }
-            Err(error) => {
-                eprintln!("bridge: {error}");
-                Err(HostStartError::Other(error.into()))
-            }
+            Err(error) => match after_daemon_failure(preference, &error) {
+                AfterDaemonFailure::PromptRecovery => Err(HostStartError::Damaged {
+                    detail: error.to_string(),
+                    recover_with: recovery_prompt::RecoveryHost::Daemon,
+                }),
+                AfterDaemonFailure::RunEmbedded => {
+                    eprintln!("bridge: daemon host unavailable ({error}); running embedded");
+                    setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+                }
+                AfterDaemonFailure::Fail => {
+                    eprintln!("bridge: {error}");
+                    Err(HostStartError::Other(error.into()))
+                }
+            },
         },
+    }
+}
+
+/// What setup does after the daemon host failed to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterDaemonFailure {
+    /// Ask a person how to recover the damaged database; the daemon then
+    /// recovers it.
+    PromptRecovery,
+    /// Run the embedded host instead.
+    RunEmbedded,
+    /// Show today's "Bridge could not start".
+    Fail,
+}
+
+fn after_daemon_failure(preference: daemon_host::HostPreference, error: &daemon_host::LaunchError) -> AfterDaemonFailure {
+    match (error, preference) {
+        // A damaged database is not a reason to try the other host: it would
+        // open the same file. In every preference the daemon recovers it,
+        // once a person has chosen how.
+        (daemon_host::LaunchError::DatabaseDamaged(_), _) => AfterDaemonFailure::PromptRecovery,
+        // Auto keeps the migration promise: a machine where the daemon cannot
+        // run still gets a working app on the embedded runtime.
+        (daemon_host::LaunchError::Other(_), daemon_host::HostPreference::Auto) => AfterDaemonFailure::RunEmbedded,
+        (daemon_host::LaunchError::Other(_), _) => AfterDaemonFailure::Fail,
     }
 }
 
@@ -4940,6 +4962,7 @@ fn show_startup_failure(app: &AppHandle, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use bridge_core::live_turn::{
         agent_event_changes_bridge_state, begin_pressure_compaction, cross_harness_reuse_marker,
         deliver_sanitized_turn, deliver_worker_objective, persist_prompt_compilation,
@@ -4959,6 +4982,21 @@ mod tests {
     use std::process::Command;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// A damaged database never sends the app to the embedded host, which
+    /// would open the same file; other daemon failures fall back in auto
+    /// mode only.
+    #[test]
+    fn host_after_a_damaged_database_is_recovery_never_the_embedded_host() {
+        use daemon_host::{HostPreference, LaunchError};
+        let damaged = LaunchError::DatabaseDamaged("bridged exited during startup (exit status: 65)".into());
+        let other = LaunchError::Other("no daemon binary is available to start".into());
+        for preference in [HostPreference::Auto, HostPreference::DaemonOnly] {
+            assert_eq!(after_daemon_failure(preference, &damaged), AfterDaemonFailure::PromptRecovery, "{preference:?}");
+        }
+        assert_eq!(after_daemon_failure(HostPreference::Auto, &other), AfterDaemonFailure::RunEmbedded);
+        assert_eq!(after_daemon_failure(HostPreference::DaemonOnly, &other), AfterDaemonFailure::Fail);
+    }
 
     #[test]
     fn packaged_smoke_requires_exact_opt_in() {
