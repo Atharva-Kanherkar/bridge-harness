@@ -5051,15 +5051,31 @@ const mockGithubConnect = (remoteUrl: string): GithubConnectResult => {
   const [owner = "bridge", name = "harness"] = remoteUrl.replace(/\.git$/, "").replace(/\/$/, "").split(/[/:]/).slice(-2);
   return { repository: { host: "github.com", owner, name }, initialized: false, replacedRemote: false };
 };
-// Browser-mode "Verify these changes". A request opens a fresh gate that stays
-// `verifying`. Append `?mockVerifyNoReviewer` to the URL to act as if no agent
-// from another model family is signed in: a full request refuses, and "Run
-// checks only" settles at once as checks that passed with no review.
+// Browser-mode "Verify these changes". A worker chat refuses `not_top_level`.
+// A request that the chat's latest mock gate already answers (still verifying
+// or verified; a full request needs its review planned) returns that gate;
+// otherwise it opens a fresh gate that stays `verifying`. Append `?mockVerifyNoReviewer` to the URL to
+// act as if no agent from another model family is signed in: every full
+// request refuses `no_eligible_verifier`, and "Run checks only" settles at
+// once as checks that passed with no review. The mock cannot show
+// `nothing_changed`, `turn_running`, `no_project` or `mixed_authors`.
+let mockVerifyGates = 0;
 function mockVerifySessionChanges(sessionId: string, checksOnly: boolean): VerifySessionChangesResult {
+  const session = mockState.sessions.find(item => item.id === sessionId);
+  if (session && (session.parentSessionId || (session.depth ?? 0) > 0)) {
+    return { kind: "refused", reason: "not_top_level", message: "Only a top-level chat can ask to verify its changes; a worker cannot." };
+  }
   const noReviewer = typeof location !== "undefined" && new URLSearchParams(location.search).has("mockVerifyNoReviewer");
   if (noReviewer && !checksOnly) {
     return { kind: "refused", reason: "no_eligible_verifier", message: "Review needs an agent from another model family, and none is available. The build and test checks can run alone." };
   }
+  // Only a gate this mock opened stands for the same tree; a fixture gate
+  // stands for an older one and gives way.
+  const latest = mockForests[sessionId]?.completion;
+  const answers = latest?.attemptId.startsWith("verify-")
+    && (latest.verdict === "verifying" || latest.verdict === "verified")
+    && (checksOnly || latest.checks.some(check => check.checkId === "scrutiny-review"));
+  if (latest && answers) return { kind: "opened", completion: structuredClone(latest) };
   const settled = noReviewer && checksOnly;
   const shell = (checkId: string, command: string): CompletionSummary["checks"][number] => ({
     checkId, kind: "deterministic", required: true, status: settled ? "passed" : "running", executor: "bridge.shell", command,
@@ -5067,12 +5083,13 @@ function mockVerifySessionChanges(sessionId: string, checksOnly: boolean): Verif
   });
   const checks = [shell("build", "bun run build"), shell("tests", "bun run test")];
   if (!checksOnly) checks.push({ checkId: "scrutiny-review", kind: "scrutiny", required: true, status: "pending", executor: "bridge.worker", command: null, verifierFamily: null, detail: null, outputDigest: null, artifactRefs: [] });
-  const stamp = Date.now();
+  const stamp = `${Date.now()}-${++mockVerifyGates}`;
   const completion: CompletionSummary = {
     attemptId: `verify-${sessionId}-${stamp}`, contractId: `verify-contract-${sessionId}-${stamp}`,
     verdict: settled ? "verified" : "verifying", repository: { head: "307729bf075c", dirtyDigest: "mock" },
     passedRequired: settled ? checks.length : 0, totalRequired: checks.length,
     markdownCommitted: false, waiverReason: null, reviewed: false, checks,
+    implementerFamily: session?.harness ?? null,
   };
   mockForest(sessionId);
   mockForests[sessionId].completion = completion;

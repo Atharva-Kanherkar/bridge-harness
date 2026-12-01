@@ -16,34 +16,53 @@ export type VerdictWording = {
   note?: string;
 };
 
-type VerdictInput = Pick<CompletionSummary, "verdict" | "checks"> & { reviewed?: boolean | null };
+type VerdictInput = Pick<CompletionSummary, "verdict" | "checks"> & {
+  reviewed?: boolean | null;
+  implementerFamily?: string | null;
+};
 
 const SCRIPTED_EXECUTORS = new Set(["bridge.shell", "bridge.system"]);
 
+const family = (value: string | null | undefined) => value?.trim().toLowerCase() || undefined;
+
 /**
- * Whether anyone other than a script read the change. The host derives this;
- * a host older than the field leaves it out, so the same rule runs here.
+ * Whether someone other than a script and other than the author read the
+ * change. The host derives this; a host older than the field leaves it out, so
+ * the same rule runs here: a passing non-scripted check whose verifier family
+ * differs, without regard to case, from the family that made the change. With
+ * no recorded implementer nothing proves the reader was someone else.
  */
 export function completionReviewed(summary: VerdictInput): boolean {
   if (typeof summary.reviewed === "boolean") return summary.reviewed;
-  return summary.checks.some(check => check.status === "passed"
-    && !SCRIPTED_EXECUTORS.has(check.executor)
-    && !!check.verifierFamily?.trim());
+  const implementer = family(summary.implementerFamily);
+  if (!implementer) return false;
+  return summary.checks.some(check => {
+    const verifier = family(check.verifierFamily);
+    return check.status === "passed" && !SCRIPTED_EXECUTORS.has(check.executor) && !!verifier && verifier !== implementer;
+  });
 }
 
 export const NOT_REVIEWED_TITLE = "Checks passed, not reviewed";
+/** Shown only where a review was asked for and could not be planned. */
 export const NOT_REVIEWED_NOTE = "No agent from another model family was signed in, so no review ran.";
+/** A gate with checks planned and none of them a build or test command. */
+export const NO_COMMANDS_NOTE = "No build or test command was found for these files.";
+
+/** The gate planned checks, and none of them runs a command. */
+function plannedNoCommand(summary: VerdictInput): boolean {
+  return summary.checks.length > 0 && !summary.checks.some(check => check.executor === "bridge.shell");
+}
 
 export function completionVerdict(summary: VerdictInput): VerdictWording {
+  const wording = verdictWording(summary);
+  if (!wording.note && summary.verdict !== "superseded" && plannedNoCommand(summary)) return { ...wording, note: NO_COMMANDS_NOTE };
+  return wording;
+}
+
+function verdictWording(summary: VerdictInput): VerdictWording {
   switch (summary.verdict) {
     case "verified":
-      if (completionReviewed(summary)) return { title: "Verified", tone: "passed" };
-      // A gate that planned a review and still reads unreviewed was settled by
-      // something other than a reviewer; only a gate with no review planned at
-      // all is explained by the missing family.
-      return summary.checks.every(check => SCRIPTED_EXECUTORS.has(check.executor))
-        ? { title: NOT_REVIEWED_TITLE, tone: "passed", note: NOT_REVIEWED_NOTE }
-        : { title: NOT_REVIEWED_TITLE, tone: "passed" };
+      return completionReviewed(summary) ? { title: "Verified", tone: "passed" } : { title: NOT_REVIEWED_TITLE, tone: "passed" };
     case "waived":
       return { title: "Verified with waiver", tone: "waived" };
     case "changes_requested":

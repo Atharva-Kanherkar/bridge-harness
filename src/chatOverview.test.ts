@@ -98,6 +98,14 @@ describe("chat overview rows", () => {
     expect(chatOverview({ changes: { files: 0, additions: 0, deletions: 0 }, divergence: divergence({ ahead: 0 }), items: [], turnActive: false }).rows.some(row => row.kind === "checks")).toBe(false);
   });
 
+  it("reads Verify's visibility from the base the gate measures, not the upstream", () => {
+    const clean = { files: 0, additions: 0, deletions: 0 };
+    // Pushed to its own remote copy: level with the upstream, ahead of main.
+    expect(chatOverview({ changes: clean, divergence: divergence({ ahead: 0, baseRef: "origin/feature", defaultBaseAhead: 3 }), items: [], turnActive: false }).rows.at(-1)).toMatchObject({ kind: "checks", verifiable: true });
+    // Merged into main: nothing left to verify, whatever the upstream says.
+    expect(chatOverview({ changes: clean, divergence: divergence({ ahead: 2, defaultBaseAhead: 0 }), items: [], turnActive: false }).rows.some(row => row.kind === "checks")).toBe(false);
+  });
+
   it("says Working while a turn is in flight, ahead of every other headline", () => {
     expect(chatOverview({ changes: { files: 2, additions: 1, deletions: 1 }, completion: completion({ verdict: "failed" }), items: [], turnActive: true }).headline).toBe("Working");
     expect(chatOverview({ changes: { files: 2, additions: 1, deletions: 1 }, completion: completion({ verdict: "failed" }), items: [], turnActive: false }).headline).toBe("Checks failed");

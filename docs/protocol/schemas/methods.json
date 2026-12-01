@@ -1388,6 +1388,13 @@
       "resultSchema": "completion-summary.json"
     },
     {
+      "command": "verify_session_changes",
+      "domain": "completion",
+      "method": "completion/verify_session_changes",
+      "paramsSchema": "verify-session-changes-params.json",
+      "resultSchema": "verify-session-changes-result.json"
+    },
+    {
       "command": "register_verifier_manifest",
       "domain": "completion",
       "method": "completion/register_verifier_manifest",
@@ -2965,7 +2972,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 76
+    "minor": 77
   },
   "reserved": {
     "cancel": "$/cancel",

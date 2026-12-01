@@ -6294,65 +6294,61 @@ pub fn create_completion_plan(
     Ok(summary)
 }
 
-/// A person's "Verify these changes": open a gate over the chat's own changes,
-/// or say plainly why not. A full gate then starts the built-in verification
+/// A person's "Verify these changes": open a gate over the chat's changes, or
+/// say plainly why not. A new full gate then starts the built-in verification
 /// agent through the ordinary worker launch, so depth, concurrency, approvals
-/// and write scope apply exactly as they would to any delegated verifier.
+/// and write scope apply exactly as they would to any delegated verifier. A
+/// launch that fails closes the gate with its reason.
 pub fn verify_session_changes(
     core: &Arc<BridgeCore>,
     session_id: &str,
     checks_only: bool,
 ) -> Result<completion::VerifySessionChangesResult, BridgeError> {
     let turn_id = live_turn::direct_agent_turn_id();
-    let request = if checks_only {
-        None
-    } else {
-        let agent = agent_config::resolve_worker_agent(
-            &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-            "bridge-verification",
-        )?;
-        Some(live_turn::configured_worker_request(
+    let descriptors = core.adapter_registry.descriptors();
+    // Resolved only once every other refusal has passed, inside the probe: a
+    // chat with nothing to verify is told so, not that an agent is missing.
+    let mut request = None;
+    let gate = completion::open_session_gate(&core.db, session_id, checks_only, |db, implementer| {
+        let agent = agent_config::resolve_worker_agent(db, "bridge-verification")?;
+        let verifier = request.insert(live_turn::configured_worker_request(
             &agent,
             format!(
                 "Review this chat's changes for the {} check. {} Read the diff against the base and report anything that blocks it as a risk; do not change any file.",
                 completion::VERIFY_REVIEW_CHECK,
                 completion::VERIFY_REVIEW_CRITERION,
             ),
-        )?)
-    };
-    let descriptors = core.adapter_registry.descriptors();
-    let gate = completion::open_session_gate(&core.db, session_id, checks_only, |db, implementer| {
-        match &request {
-            Some(request) => learning_router::different_family_verifier_available(
-                db, session_id, &turn_id, request, &descriptors, implementer,
-            ),
-            None => Ok(true),
-        }
+        )?);
+        learning_router::different_family_verifier_available(
+            db, session_id, &turn_id, verifier, &descriptors, implementer,
+        )
     })?;
     let (summary, created, base_commit) = match gate {
-        completion::SessionGate::Refused(reason) => {
-            return Ok(completion::VerifySessionChangesResult::refused(reason));
+        completion::SessionGate::Refused { reason, message } => {
+            return Ok(completion::VerifySessionChangesResult::Refused { reason, message });
         }
         completion::SessionGate::Opened { summary, created, base_commit } => (summary, created, base_commit),
     };
     core.events.publish(CoreEvent::StateChanged);
-    if let (true, Some(mut request)) = (created, request) {
-        request.known_facts.push(match base_commit {
-            Some(base) => format!("The changes are the commits after {base} plus the working tree."),
-            None => "The changes are the uncommitted edits in the working tree.".into(),
-        });
-        // The outcome reaches the chat as a worker or a launch failure entry;
-        // the gate is open either way and the person sees it on the card.
-        let _ = live_turn::launch_worker_outcome(core, session_id, &turn_id, &request, true);
-        let latest = completion::latest_summary(
-            &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-            session_id,
-        )?;
-        return Ok(completion::VerifySessionChangesResult::Opened {
-            completion: latest.unwrap_or(summary),
-        });
+    let (true, Some(mut request)) = (created, request) else {
+        return Ok(completion::VerifySessionChangesResult::Opened { completion: summary });
+    };
+    request.known_facts.push(match base_commit {
+        Some(base) => format!("The changes are the commits after {base} plus the working tree."),
+        None => "The changes are the uncommitted edits in the working tree.".into(),
+    });
+    let since = live_turn::last_event_sequence(core, session_id);
+    let outcome = live_turn::launch_worker_outcome(core, session_id, &turn_id, &request, true);
+    if matches!(outcome, live_turn::WorkerLaunchOutcome::Failed) {
+        live_turn::close_gate_after_failed_launch(core, session_id, &summary.attempt_id, since);
     }
-    Ok(completion::VerifySessionChangesResult::Opened { completion: summary })
+    let latest = completion::latest_summary(
+        &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        session_id,
+    )?;
+    Ok(completion::VerifySessionChangesResult::Opened {
+        completion: latest.unwrap_or(summary),
+    })
 }
 
 pub fn record_completion_check(
@@ -6809,8 +6805,12 @@ pub fn workspace_base_divergence(
         store::base_branch_path_for_session(&core.db.lock().unwrap(), session_id)
     })?
     .ok_or_else(|| BridgeError::Invalid("this session has no connected repository".into()))?;
-    let divergence = git::base_branch_divergence(&path, fetch);
+    let mut divergence = git::base_branch_divergence(&path, fetch);
     cache_base_divergence(core, session_id, &divergence);
+    // The count "Verify these changes" measures, so the overview offers Verify
+    // for a pushed branch whose upstream is only its own remote copy.
+    let default_base = git::default_base_divergence(&path);
+    divergence.default_base_ahead = default_base.base_ref.is_some().then_some(default_base.ahead);
     Ok(divergence)
 }
 

@@ -1415,7 +1415,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
   const shell = failedVerdict ? PANEL_FAILED : PANEL;
   const { title, note } = completionVerdict(summary);
   const statusIcon = (status: string) => status === "passed" ? <Check size={12} className="mt-0.5 shrink-0 text-success" aria-hidden="true"/> : status === "failed" ? <X size={12} className="mt-0.5 shrink-0 text-destructive" aria-hidden="true"/> : status === "skipped" || status === "blocked" || status === "stale" ? <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warning" aria-hidden="true"/> : <Circle size={10} className="mt-1 shrink-0 text-muted-foreground" aria-hidden="true"/>;
-  return <section aria-label="Completion verification" className={shell}>
+  return <section aria-label="Completion verification" data-verification-card={summary.attemptId} tabIndex={-1} className={cn(shell, "outline-none")}>
     <details className="group/verification">
       <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-ui [&::-webkit-details-marker]:hidden">
         <ChevronRight size={14} className="shrink-0 text-muted-foreground transition-transform group-open/verification:rotate-90" aria-hidden="true" />

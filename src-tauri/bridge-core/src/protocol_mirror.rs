@@ -595,6 +595,7 @@ fn base_branch_divergence_mirrors_core() {
         fetched: false,
         dirty: true,
         unavailable_reason: None,
+        default_base_ahead: Some(3),
     });
     let changes = crate::git::WorkspaceChangeset {
         base_commit: None,
@@ -1337,6 +1338,7 @@ fn the_session_forest_snapshot_mirrors_core() {
             markdown_committed: true,
             waiver_reason: Some("flake".into()),
             reviewed: false,
+            implementer_family: None,
         }),
         entry_window: model::SessionEntryWindowSummary {
             returned: 1,
@@ -1358,6 +1360,8 @@ fn verify_session_changes_results_mirror_core() {
         completion::VerifyRefusal::TurnRunning,
         completion::VerifyRefusal::NotTopLevel,
         completion::VerifyRefusal::NoEligibleVerifier,
+        completion::VerifyRefusal::MixedAuthors,
+        completion::VerifyRefusal::NoChecksAvailable,
     ] {
         assert_mirrors::<wire::VerifySessionChangesResult>(
             &completion::VerifySessionChangesResult::refused(reason),
@@ -1375,6 +1379,7 @@ fn verify_session_changes_results_mirror_core() {
             markdown_committed: false,
             waiver_reason: None,
             reviewed: true,
+            implementer_family: Some("codex".into()),
         },
     });
 }

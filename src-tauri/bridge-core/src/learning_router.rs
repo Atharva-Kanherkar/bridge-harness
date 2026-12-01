@@ -1130,7 +1130,32 @@ pub fn route_with_repository_state(
         request,
         descriptors,
         repository_state,
-        RouteMode::Live,
+        RouteMode::Live { exclude_implementer: true },
+    )
+}
+
+/// [`route_with_repository_state`] for a verifier whose gate this launch has
+/// just recorded from the orchestrator's own edits, when that gate plans no
+/// check that needs another model family. The orchestrator's family is not
+/// excluded: before the gate moved ahead of routing no gate existed at this
+/// point, so a one-harness setup could still verify a low-risk change, and it
+/// still can.
+pub fn route_with_repository_state_keeping_implementer(
+    db: &Connection,
+    parent_session_id: &str,
+    turn_id: &str,
+    request: &DelegationRequest,
+    descriptors: &[AdapterDescriptor],
+    repository_state: &serde_json::Value,
+) -> Result<RoutedDelegation, BridgeError> {
+    route_in_mode(
+        db,
+        parent_session_id,
+        turn_id,
+        request,
+        descriptors,
+        repository_state,
+        RouteMode::Live { exclude_implementer: false },
     )
 }
 
@@ -1168,18 +1193,19 @@ pub fn different_family_verifier_available(
     }
 }
 
-/// `Live` routes and records the decision. `Probe` answers the same question
-/// for a given implementer family and writes nothing.
+/// `Live` routes and records the decision; `exclude_implementer` keeps a
+/// verifier away from the family recorded on the chat's open gate. `Probe`
+/// answers the same question for a given implementer family and writes nothing.
 #[derive(Clone, Copy)]
 enum RouteMode<'a> {
-    Live,
+    Live { exclude_implementer: bool },
     Probe { implementer_family: &'a str },
 }
 
 impl RouteMode<'_> {
     fn persist(self, db: &Connection, decision: &RouterDecision) -> Result<(), BridgeError> {
         match self {
-            Self::Live => persist_decision(db, decision),
+            Self::Live { .. } => persist_decision(db, decision),
             Self::Probe { .. } => Ok(()),
         }
     }
@@ -1192,10 +1218,11 @@ impl RouteMode<'_> {
         parent_session_id: &str,
         request: &DelegationRequest,
     ) -> Result<Option<String>, BridgeError> {
-        if let Self::Probe { implementer_family } = self {
-            return Ok(Some(implementer_family.to_owned()));
-        }
-        if request.role != WorkerRole::Verification {
+        let exclude = match self {
+            Self::Probe { implementer_family } => return Ok(Some(implementer_family.to_owned())),
+            Self::Live { exclude_implementer } => exclude_implementer,
+        };
+        if !exclude || request.role != WorkerRole::Verification {
             return Ok(None);
         }
         Ok(db.query_row(
@@ -1206,7 +1233,7 @@ impl RouteMode<'_> {
     }
 
     fn note_substitution(self, db: &Connection, parent_session_id: &str, detail: &str) {
-        if let Self::Live = self {
+        if let Self::Live { .. } = self {
             let _ = crate::store::event(db, "router", "router.harness_substituted", parent_session_id, detail);
         }
     }

@@ -90,6 +90,13 @@
         "contractId": {
           "type": "string"
         },
+        "implementerFamily": {
+          "description": "The model family (harness id) recorded as having made the change, when known. Absent from hosts before 1.70.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "markdownCommitted": {
           "type": "boolean"
         },
@@ -101,7 +108,7 @@
         },
         "reviewed": {
           "default": null,
-          "description": "True when a check that is not a shell or system check passed with a recorded verifier family: someone other than a script read the change. A `verified` verdict without it means the checks passed and no review ran. Derived when the summary is read. Absent from hosts before 1.68.",
+          "description": "True when a check that is not a shell or system check passed with a recorded verifier family, and that family is another than the implementer's (or the check was planned to need another family): someone other than the author read the change. A `verified` verdict without it means no independent review ran. Derived when the summary is read. Absent from hosts before 1.70.",
           "type": [
             "boolean",
             "null"
@@ -209,6 +216,20 @@
           "description": "No agent from another model family can review. Only a full request refuses this way.",
           "enum": [
             "no_eligible_verifier"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Agents from more than one family changed this checkout, so no single outside reviewer can be chosen. Only a full request refuses this way.",
+          "enum": [
+            "mixed_authors"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "No build or test command was found for the changed files, so a checks-only request would have nothing to run.",
+          "enum": [
+            "no_checks_available"
           ],
           "type": "string"
         }

@@ -5771,6 +5771,98 @@ pub fn launch_worker_outcome(
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
 ) -> WorkerLaunchOutcome {
+    let since = last_event_sequence(core, parent_session_id);
+    LAUNCH_FAILURE.with(|reason| reason.borrow_mut().take());
+    let mut self_recorded = None;
+    let outcome = launch_worker_with_gate(
+        core,
+        parent_session_id,
+        turn_id,
+        directive,
+        queue_on_block,
+        &mut self_recorded,
+    );
+    // A gate this launch recorded from the orchestrator's own edits must not
+    // outlive a launch that then failed (a disabled harness, no route, a model
+    // that does not resolve): it would read "Verifying" until its deadline.
+    if let (WorkerLaunchOutcome::Failed, Some(attempt_id)) = (&outcome, self_recorded) {
+        close_gate_after_failed_launch(core, parent_session_id, &attempt_id, since);
+    }
+    outcome
+}
+
+thread_local! {
+    /// Why the launch running on this thread failed. Every failure path of
+    /// `launch_worker_outcome` runs on the caller's thread, so a gate closed
+    /// after it can name the cause even when the failure settled the reserved
+    /// worker rather than writing a rejection on the parent.
+    static LAUNCH_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn note_launch_failure(reason: &str) {
+    LAUNCH_FAILURE.with(|slot| *slot.borrow_mut() = Some(reason.to_owned()));
+}
+
+/// The newest event sequence on a chat, so a launch's own failure can be told
+/// apart from earlier ones.
+pub(crate) fn last_event_sequence(core: &Arc<BridgeCore>, session_id: &str) -> i64 {
+    core.db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id=?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+}
+
+/// Close a verification gate whose verifier did not start, with the reason the
+/// launch reported to the chat after `since`.
+pub(crate) fn close_gate_after_failed_launch(
+    core: &Arc<BridgeCore>,
+    parent_session_id: &str,
+    attempt_id: &str,
+    since: i64,
+) {
+    use rusqlite::OptionalExtension;
+    {
+        let db = core.db.lock().unwrap();
+        // A launch refused before the worker existed leaves a rejection; a
+        // worker whose runtime would not start settles as a failed result
+        // whose summary reads "<label> could not start: <reason>".
+        let reason: Option<String> = db
+            .query_row(
+                "SELECT CASE kind WHEN 'delegation.rejected' THEN json_extract(payload,'$.data.reason') ELSE json_extract(payload,'$.text') END FROM session_entries WHERE session_id=?1 AND sequence>?2 AND (kind='delegation.rejected' OR (kind='delegation.result' AND json_extract(payload,'$.data.status')='failed')) ORDER BY sequence DESC LIMIT 1",
+                params![parent_session_id, since],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        let noted = LAUNCH_FAILURE.with(|slot| slot.borrow().clone());
+        let reason = noted
+            .or(reason)
+            .map(|reason| match reason.split_once("could not start: ") {
+                Some((_, cause)) => cause.trim().to_owned(),
+                None => reason.trim().to_owned(),
+            })
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or_else(|| "the verification agent did not start".into());
+        let _ = completion::close_gate_after_launch_failure(&db, parent_session_id, attempt_id, &reason);
+    }
+    core.events.publish(CoreEvent::StateChanged);
+}
+
+fn launch_worker_with_gate(
+    core: &Arc<BridgeCore>,
+    parent_session_id: &str,
+    turn_id: &str,
+    directive: &delegation::DelegationRequest,
+    queue_on_block: bool,
+    self_recorded: &mut Option<String>,
+) -> WorkerLaunchOutcome {
     let state = core.clone();
     let repository_state = match {
         let db = state.db.lock().unwrap();
@@ -5799,6 +5891,10 @@ pub fn launch_worker_outcome(
             Ok(completion::VerificationTargetResolution::Existing) => {}
             Ok(completion::VerificationTargetResolution::SelfRecorded) => {
                 let db = state.db.lock().unwrap();
+                *self_recorded = completion::latest_summary(&db, parent_session_id)
+                    .ok()
+                    .flatten()
+                    .map(|summary| summary.attempt_id);
                 let _ = store::event(
                     &db,
                     "completion",
@@ -5843,7 +5939,17 @@ pub fn launch_worker_outcome(
     }
     let routed = repository_state.and_then(|repository_state| {
         let db = state.db.lock().unwrap();
-        learning_router::route_with_repository_state(
+        // A gate just recorded from the orchestrator's own edits keeps its
+        // family away from the verifier only when the plan needs another
+        // family; a low-risk plan routes as it did before the gate came first.
+        let keep_implementer = self_recorded.is_some()
+            && !completion::open_gate_needs_other_family(&db, parent_session_id)?;
+        let route = if keep_implementer {
+            learning_router::route_with_repository_state_keeping_implementer
+        } else {
+            learning_router::route_with_repository_state
+        };
+        route(
             &db,
             parent_session_id,
             turn_id,
@@ -8197,6 +8303,7 @@ fn report_worker_launch_failure(
     reason: &str,
     notify_provider: bool,
 ) {
+    note_launch_failure(reason);
     let state = core.clone();
     let fleet = fleet_digest(&state.db.lock().unwrap(), parent_session_id);
     let routing_notice = serde_json::json!({
@@ -8335,6 +8442,7 @@ fn launch_worker(
 }
 
 fn fail_reserved_worker(core: &Arc<BridgeCore>, session_id: &str, label: &str, reason: &str) {
+    note_launch_failure(reason);
     let state = core.clone();
     if prepare_worker_failure_settlement(&state.db.lock().unwrap(), session_id).is_err() {
         let parent_session_id = state
