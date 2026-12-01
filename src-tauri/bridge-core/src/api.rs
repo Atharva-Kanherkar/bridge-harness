@@ -8374,11 +8374,12 @@ mod tests {
     fn a_slash_command_on_an_unavailable_chat_agent_says_why_instead_of_switching() {
         let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
 
-        // Both agents offer /compact: the chat's own agent is the one meant,
-        // so the chat stays where it is and the user hears why it cannot run.
+        // Both agents offer /review (and /compact is Bridge's own): the chat's
+        // own agent is the one meant, so the chat stays where it is and the
+        // user hears why it cannot run.
         let scratch = tempfile::tempdir().unwrap();
         let core = slash_core(scratch.path(), Some(old.clone()));
-        match super::resolve_slash_command(&core, "/compact", "chat") {
+        match super::resolve_slash_command(&core, "/review", "chat") {
             Err(crate::BridgeError::Invalid(message)) => assert_eq!(message, old),
             other => panic!("expected the Codex version sentence, got {other:?}"),
         }
@@ -8390,7 +8391,7 @@ mod tests {
         // A healthy Codex keeps its own command, as before.
         let scratch = tempfile::tempdir().unwrap();
         let core = slash_core(scratch.path(), None);
-        let resolved = super::resolve_slash_command(&core, "/compact", "chat").unwrap().unwrap();
+        let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
         assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
     }
 
