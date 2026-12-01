@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 const RESUME_PROMPT: &str = bridge_core::limit_recovery::CONTINUE_PROMPT;
 const BACKUP_PROMPT: &str = bridge_core::limit_recovery::CONTINUE_ON_BACKUP_PROMPT;
+const FAILOVER_PROMPT: &str = bridge_core::limit_recovery::CONTINUE_ON_FAILOVER_PROMPT;
 const BANNER: &str = "You've hit your session limit · resets 7:50pm (Asia/Tokyo)";
 
 fn fixtures() -> PathBuf {
@@ -408,5 +409,204 @@ fn j5_a_pending_recovery_survives_a_restart_and_fires_after_it() {
     let log = wait_log(&running.daemon, &session, "the continue turn after restart", |log| log.len() >= 2);
     assert!(log[1].1.ends_with(RESUME_PROMPT), "{log:?}");
     rpc.wait_recovery(&session, "the row to finish", |recovery| recovery["state"] == json!("done"));
+    running.stop();
+}
+
+/// Configure harness enablement and optional fake Grok CLI for failover journeys.
+fn configure_failover_harnesses(data_dir: &Path, enable_grok: bool) {
+    let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
+    let harnesses = bridge_core::agent_config::state(&db).unwrap().harnesses;
+    let fake_grok = fixtures().join("grok-fake-cli.sh");
+    for mut harness in harnesses {
+        match harness.id.as_str() {
+            "claude" => harness.enabled = true,
+            "grok" if enable_grok => {
+                harness.enabled = true;
+                harness.advanced = json!({ "executablePath": fake_grok.to_string_lossy() });
+            }
+            _ => {
+                harness.enabled = false;
+                harness.advanced = json!({ "executablePath": data_dir.join(format!("missing-{}", harness.id)).to_string_lossy() });
+            }
+        }
+        bridge_core::agent_config::save_harness(&db, harness).unwrap();
+    }
+}
+
+fn install_fake_grok_wrapper(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let trace_path = dir.join("grok-failover-trace.log");
+    let fake_grok_bin = dir.join("grok-fake-wrapper.sh");
+    std::fs::write(
+        &fake_grok_bin,
+        format!(
+            "#!/bin/sh\nBRIDGE_GROK_FAKE_MODE=protocol BRIDGE_GROK_FAKE_TRACE='{}' exec /bin/sh '{}' \"$@\"\n",
+            trace_path.display(),
+            fixtures().join("grok-fake-cli.sh").display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_grok_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (fake_grok_bin, trace_path)
+}
+
+fn wait_for_grok_available(running: &RunningDaemon) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let grok_ready = running
+            .daemon
+            .core
+            .adapter_registry
+            .descriptors()
+            .into_iter()
+            .any(|adapter| adapter.id == "grok" && adapter.available);
+        if grok_ready {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for fake grok adapter to become available");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_for_trace_prompt(trace_path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = std::fs::read_to_string(trace_path).unwrap_or_default();
+        if text.contains("session/prompt") {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for Grok prompt: {text}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn session_cwd(running: &RunningDaemon, session: &str) -> String {
+    running
+        .daemon
+        .core
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT cwd FROM sessions WHERE id=?1", [session], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_and_files() {
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    configure_failover_harnesses(fixture.path(), true);
+    let (fake_grok_bin, trace_path) = install_fake_grok_wrapper(fixture.path());
+    std::env::set_var("BRIDGE_GROK_BIN", &fake_grok_bin);
+
+    let running = RunningDaemon::start(fixture.path());
+    wait_for_grok_available(&running);
+
+    let mut rpc = running.rpc();
+    let (primary, _) = claude_models(&mut rpc);
+    let saved = rpc.call("config/save_limit_recovery_settings", json!({ "settings": { "mode": "failover" } }));
+    assert_eq!(saved["mode"], json!("failover"));
+
+    let session = create_chat(&mut rpc, &primary);
+    let cwd = session_cwd(&running, &session);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let active_file = Path::new(&cwd).join("in-progress.txt");
+    std::fs::write(&active_file, "step-1-done\n").unwrap();
+
+    send(&mut rpc, &session, "Finish implementing parser-v2 in in-progress.txt. E2E:limit");
+
+    let done = rpc.wait_recovery(&session, "cross-harness failover to finish", |recovery| {
+        !recovery.is_null() && recovery["state"] != json!("pending") && recovery["state"] != json!("acting")
+    });
+    assert_eq!(done["state"], json!("done"), "{done}");
+    assert_eq!(done["mode"], json!("failover"));
+    assert_eq!(done["switchesModel"], json!(true));
+    assert_eq!(done["from"]["harness"], json!("claude"));
+    assert_eq!(done["target"]["harness"], json!("grok"));
+
+    let trace = wait_for_trace_prompt(&trace_path);
+    assert!(
+        trace.contains("Finish implementing parser-v2 in in-progress.txt"),
+        "fallback harness must receive the original active task context: {trace}"
+    );
+    assert!(
+        trace.contains(FAILOVER_PROMPT),
+        "fallback harness must receive the automatic failover continuation prompt: {trace}"
+    );
+
+    let (harness_now, _, _) = session_model(&running.daemon, &session);
+    assert_eq!(harness_now, "grok");
+    assert_eq!(session_cwd(&running, &session), cwd);
+    assert_eq!(std::fs::read_to_string(&active_file).unwrap(), "step-1-done\n");
+
+    let selected_events: i64 = running
+        .daemon
+        .core
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE entity_id=?1 AND kind='limit_recovery.failover_selected'",
+            [&session],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(selected_events, 1);
+
+    std::env::remove_var("BRIDGE_GROK_BIN");
+    running.stop();
+}
+
+#[test]
+fn j7_auto_failover_pauses_cleanly_when_no_eligible_fallback_exists() {
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    configure_failover_harnesses(fixture.path(), false);
+
+    let running = RunningDaemon::start(fixture.path());
+    let mut rpc = running.rpc();
+    let (primary, _) = claude_models(&mut rpc);
+
+    rpc.call("config/save_limit_recovery_settings", json!({ "settings": { "mode": "failover" } }));
+    let session = create_chat(&mut rpc, &primary);
+    send(&mut rpc, &session, "Build the index. E2E:limit");
+
+    let paused = rpc.wait_recovery(&session, "a clean pause with no fallback", |recovery| {
+        recovery["state"] == json!("paused")
+    });
+    assert_eq!(paused["mode"], json!("failover"));
+    assert_eq!(paused["switchesModel"], json!(false));
+    assert_eq!(paused["from"]["harness"], json!("claude"));
+    let outcome = paused["outcome"].as_str().expect("paused must explain what action is needed");
+    assert!(!outcome.trim().is_empty(), "{paused}");
+
+    // Stays on claude and sends zero extra turns.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(session_model(&running.daemon, &session).0, "claude");
+    assert_eq!(turn_log(&running.daemon, &session).len(), 1);
+
+    let paused_events: i64 = running
+        .daemon
+        .core
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE entity_id=?1 AND kind='limit_recovery.paused'",
+            [&session],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(paused_events, 1);
+
+    // User sending a manual message clears the paused state cleanly.
+    send(&mut rpc, &session, "I'll switch manually.");
+    let cancelled = rpc.wait_recovery(&session, "user input clears paused state", |recovery| {
+        recovery["state"] == json!("cancelled")
+    });
+    assert_eq!(cancelled["outcome"], json!("you sent a message"));
     running.stop();
 }

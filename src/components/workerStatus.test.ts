@@ -47,6 +47,11 @@ describe("workerStatus", () => {
       .toMatchObject({ label: "UNREADABLE RESULT" });
   });
 
+  it("distinguishes provider limit exhaustion from generic failures and stalls", () => {
+    expect(workerStatus(session(), runtime({ resultStatus: "reported", failureClass: "provider_limit", lastResult: { status: "failed", summary: "usage limit reached" } })))
+      .toMatchObject({ tone: "attention", label: "LIMIT REACHED" });
+  });
+
   // A stop someone chose is not a crash, and rendering it in destructive red
   // made every deliberate cancellation look like a fault.
   it("renders a cancellation as a decision rather than a failure", () => {

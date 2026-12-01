@@ -1,3 +1,4 @@
+import { platformStatement } from "../content/platform";
 
 import { Minus, Plus } from "lucide-react";
 import SectionHeader from "./SectionHeader";
@@ -21,7 +22,7 @@ const questions = [
   },
   {
     q: "Which platforms can I download?",
-    a: "The download page has macOS (Apple Silicon) and Linux (x86_64) options. Each button opens the latest stable package when available, or the release page if that platform has not been published yet. Check the release notes for requirements and known limitations.",
+    a: platformStatement,
   },
   {
     q: "Is it open source?",

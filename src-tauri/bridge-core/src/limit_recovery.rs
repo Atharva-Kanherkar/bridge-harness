@@ -27,13 +27,18 @@
 //! idle-sleep through the reset; a closed lid still sleeps, which is the
 //! person's call.
 
-use crate::{provider_limit::LimitKind, BridgeError};
+use crate::{
+    model::{AdapterDescriptor, CapabilityTier},
+    provider_limit::LimitKind,
+    BridgeError,
+};
 use bridge_protocol::messages::{
     self as wire, Effort, LimitRecoveryMode, LimitRecoverySettings, LimitRecoveryState,
     LimitRecoveryTarget, LimitRecoveryView,
 };
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
 const SETTINGS_KIND: &str = "limit_recovery_settings";
@@ -74,6 +79,9 @@ pub const CONTINUE_PROMPT: &str = "Your previous turn stopped because the provid
 
 /// The same, after Bridge switched the chat to the backup model.
 pub const CONTINUE_ON_BACKUP_PROMPT: &str = "Your previous turn stopped because the provider's usage limit was reached, so this chat was switched to a backup model. Continue the task from where it stopped. Do not redo work that is already finished.";
+
+/// The same, after Bridge automatically failed the chat over to an alternate harness.
+pub const CONTINUE_ON_FAILOVER_PROMPT: &str = "Your previous turn stopped because the active provider reached its usage or rate limit, so Bridge automatically failed this chat over to an alternate harness. Continue the active task from where it stopped using the carried conversation context and workspace files. Do not redo work that is already finished.";
 
 // ---------------------------------------------------------------- settings
 
@@ -243,6 +251,7 @@ fn mode_name(mode: LimitRecoveryMode) -> &'static str {
         LimitRecoveryMode::Off => "off",
         LimitRecoveryMode::Resume => "resume",
         LimitRecoveryMode::Backup => "backup",
+        LimitRecoveryMode::Failover => "failover",
     }
 }
 
@@ -250,6 +259,7 @@ fn mode_from_name(name: &str) -> LimitRecoveryMode {
     match name {
         "resume" => LimitRecoveryMode::Resume,
         "backup" => LimitRecoveryMode::Backup,
+        "failover" => LimitRecoveryMode::Failover,
         _ => LimitRecoveryMode::Off,
     }
 }
@@ -263,6 +273,7 @@ fn state_name(state: LimitRecoveryState) -> &'static str {
         LimitRecoveryState::GaveUp => "gave_up",
         LimitRecoveryState::Expired => "expired",
         LimitRecoveryState::Failed => "failed",
+        LimitRecoveryState::Paused => "paused",
     }
 }
 
@@ -274,6 +285,7 @@ fn state_from_name(name: &str) -> LimitRecoveryState {
         "cancelled" => LimitRecoveryState::Cancelled,
         "gave_up" => LimitRecoveryState::GaveUp,
         "expired" => LimitRecoveryState::Expired,
+        "paused" => LimitRecoveryState::Paused,
         _ => LimitRecoveryState::Failed,
     }
 }
@@ -388,6 +400,7 @@ pub fn view(row: &Recovery) -> LimitRecoveryView {
         signal: row.signal.clone(),
         reset_at: row.reset_at.map(|time| time.to_rfc3339()),
         due_at: row.due_at.to_rfc3339(),
+        from: Some(row.from.to_target()),
         target: row.target.to_target(),
         switches_model: row.switches_model,
         attempts: row.attempts,
@@ -398,6 +411,569 @@ pub fn view(row: &Recovery) -> LimitRecoveryView {
 
 pub fn status(db: &Connection, session_id: &str) -> Result<wire::LimitRecoveryStatus, BridgeError> {
     Ok(wire::LimitRecoveryStatus { recovery: get(db, session_id)?.as_ref().map(view) })
+}
+
+// ---------------------------------------------------------------- fallback selection
+
+/// One model advertised by a candidate harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackModelOption {
+    pub id: String,
+    pub tier: CapabilityTier,
+    pub default_for_tier: bool,
+    pub available: bool,
+    pub compatible: bool,
+}
+
+/// Everything the fallback selector needs to decide whether a harness is
+/// eligible and which model on it should take over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackCandidate {
+    pub harness: String,
+    pub label: String,
+    pub available: bool,
+    pub enabled: bool,
+    pub access_compatible: bool,
+    pub cooled_down_until: Option<DateTime<Utc>>,
+    pub default_model: Option<String>,
+    pub models: Vec<FallbackModelOption>,
+}
+
+/// User and workspace routing constraints that automatic failover must honor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoutingConstraints {
+    pub pinned_harness: Option<String>,
+    pub pinned_model: Option<String>,
+    pub excluded_harnesses: Vec<String>,
+    pub excluded_models: Vec<String>,
+    pub preferred_harness: Option<String>,
+}
+
+/// Why one candidate harness was ineligible for failover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IneligibleReason {
+    SameAsExhausted,
+    PinnedElsewhere(String),
+    UserExcluded,
+    Unavailable,
+    Disabled,
+    AccessIncompatible,
+    CooledDown(DateTime<Utc>),
+    NoEligibleModel,
+}
+
+/// Pure result of choosing an alternate harness after a provider limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FallbackSelection {
+    Selected {
+        target: Selection,
+        reason: String,
+    },
+    NoneAvailable {
+        explanation: String,
+        excluded: Vec<(String, IneligibleReason)>,
+    },
+}
+
+fn tier_rank(tier: CapabilityTier) -> u8 {
+    match tier {
+        CapabilityTier::Fast => 0,
+        CapabilityTier::Standard => 1,
+        CapabilityTier::Strong => 2,
+    }
+}
+
+fn harness_rank(harness: &str) -> u8 {
+    match harness.to_ascii_lowercase().as_str() {
+        "codex" => 0,
+        "claude" => 1,
+        "opencode" => 2,
+        "pi" => 3,
+        "cursor" => 4,
+        "grok" => 5,
+        _ => 6,
+    }
+}
+
+fn model_excluded(harness: &str, model_id: &str, excluded_models: &[String]) -> bool {
+    let qualified = format!("{harness}:{model_id}");
+    excluded_models
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(model_id) || entry.eq_ignore_ascii_case(&qualified))
+}
+
+struct PickedModel {
+    model: Option<String>,
+    effort: Option<String>,
+    meets_floor: bool,
+}
+
+fn pick_model_without_catalog(
+    candidate: &FallbackCandidate,
+    preferred_on_harness: Option<&Selection>,
+    constraints: &RoutingConstraints,
+) -> Option<PickedModel> {
+    if constraints.pinned_model.is_some() {
+        return None;
+    }
+    let (model, effort) = match preferred_on_harness {
+        Some(preferred) => (
+            preferred.model.clone().or_else(|| candidate.default_model.clone()),
+            preferred.effort.clone(),
+        ),
+        None => (candidate.default_model.clone(), None),
+    };
+    if model
+        .as_deref()
+        .is_some_and(|id| model_excluded(&candidate.harness, id, &constraints.excluded_models))
+    {
+        return None;
+    }
+    Some(PickedModel { model, effort, meets_floor: true })
+}
+
+fn model_rank_key(
+    candidate: &FallbackCandidate,
+    current_tier: Option<CapabilityTier>,
+    model: &FallbackModelOption,
+) -> (u8, u8, bool, bool, u8, String) {
+    let not_harness_default = candidate
+        .default_model
+        .as_deref()
+        .is_none_or(|default| !model.id.eq_ignore_ascii_case(default));
+    let not_tier_default = !model.default_for_tier;
+    match current_tier {
+        Some(wanted) => {
+            let wanted_rank = tier_rank(wanted);
+            let rank = tier_rank(model.tier);
+            let bucket = if rank == wanted_rank {
+                0u8
+            } else if rank > wanted_rank {
+                1u8
+            } else {
+                2u8
+            };
+            (bucket, rank.abs_diff(wanted_rank), not_tier_default, not_harness_default, 2u8 - rank, model.id.clone())
+        }
+        None => {
+            let inv_tier = 2u8 - tier_rank(model.tier);
+            (0u8, u8::from(not_harness_default), not_tier_default, false, inv_tier, model.id.clone())
+        }
+    }
+}
+
+fn pick_model_for_candidate(
+    candidate: &FallbackCandidate,
+    current_tier: Option<CapabilityTier>,
+    preferred_backup: Option<&Selection>,
+    constraints: &RoutingConstraints,
+) -> Option<PickedModel> {
+    let preferred_on_harness = preferred_backup
+        .filter(|target| target.harness.eq_ignore_ascii_case(&candidate.harness));
+
+    if candidate.models.is_empty() {
+        return pick_model_without_catalog(candidate, preferred_on_harness, constraints);
+    }
+
+    let eligible: Vec<&FallbackModelOption> = candidate
+        .models
+        .iter()
+        .filter(|model| {
+            model.available
+                && model.compatible
+                && !model_excluded(&candidate.harness, &model.id, &constraints.excluded_models)
+                && constraints
+                    .pinned_model
+                    .as_deref()
+                    .is_none_or(|pin| model.id.eq_ignore_ascii_case(pin))
+        })
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+
+    if let Some(preferred) = preferred_on_harness {
+        if let Some(wanted) = preferred.model.as_deref() {
+            if let Some(matched) = eligible
+                .iter()
+                .find(|model| model.id.eq_ignore_ascii_case(wanted))
+            {
+                let meets_floor = current_tier
+                    .is_none_or(|floor| tier_rank(matched.tier) >= tier_rank(floor));
+                return Some(PickedModel {
+                    model: Some(matched.id.clone()),
+                    effort: preferred.effort.clone(),
+                    meets_floor,
+                });
+            }
+        }
+    }
+
+    let best = eligible
+        .iter()
+        .min_by(|left, right| {
+            model_rank_key(candidate, current_tier, left)
+                .cmp(&model_rank_key(candidate, current_tier, right))
+        })
+        .copied()?;
+    let meets_floor = current_tier.is_none_or(|floor| tier_rank(best.tier) >= tier_rank(floor));
+    let effort = preferred_on_harness.and_then(|preferred| preferred.effort.clone());
+    Some(PickedModel {
+        model: Some(best.id.clone()),
+        effort,
+        meets_floor,
+    })
+}
+
+fn summarize_no_fallback(
+    current_harness: &str,
+    excluded: &[(String, IneligibleReason)],
+    constraints: &RoutingConstraints,
+) -> String {
+    let others: Vec<&(String, IneligibleReason)> = excluded
+        .iter()
+        .filter(|(_, reason)| !matches!(reason, IneligibleReason::SameAsExhausted))
+        .collect();
+    if others.is_empty() {
+        return format!(
+            "No alternate harness is installed besides {current_harness}. Install or enable another harness in Settings, or wait for the limit to reset."
+        );
+    }
+    let cooled: Vec<DateTime<Utc>> = others
+        .iter()
+        .filter_map(|(_, reason)| match reason {
+            IneligibleReason::CooledDown(until) => Some(*until),
+            _ => None,
+        })
+        .collect();
+    if !cooled.is_empty() && cooled.len() == others.len() {
+        return "Every alternate harness is also at its usage limit right now. Wait for a limit to reset, or switch models manually.".to_owned();
+    }
+    if let Some(pin) = constraints.pinned_harness.as_deref() {
+        return format!(
+            "Workspace routing is pinned to {pin}, which is unavailable for failover right now. Unpin it in Routing settings, enable {pin}, or wait for the limit to reset."
+        );
+    }
+    if others
+        .iter()
+        .all(|(_, reason)| matches!(reason, IneligibleReason::UserExcluded | IneligibleReason::NoEligibleModel))
+    {
+        return "All alternate harnesses are excluded by your routing settings. Update Routing exclusions, switch models manually, or wait for the limit to reset.".to_owned();
+    }
+    if others
+        .iter()
+        .all(|(_, reason)| matches!(reason, IneligibleReason::AccessIncompatible))
+    {
+        return "No alternate harness supports this chat's access level. Switch models manually, adjust access settings, or wait for the limit to reset.".to_owned();
+    }
+    if others
+        .iter()
+        .all(|(_, reason)| matches!(reason, IneligibleReason::Unavailable | IneligibleReason::Disabled))
+    {
+        return "No alternate harness is installed and enabled. Enable or sign in to another harness in Settings, or wait for the limit to reset.".to_owned();
+    }
+    "No eligible alternate harness is available right now (others are unavailable, disabled, excluded by routing, or at their limit). Enable another harness in Settings, switch models manually, or wait for the limit to reset.".to_owned()
+}
+
+fn candidate_ineligible_reason(
+    candidate: &FallbackCandidate,
+    current_harness: &str,
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+) -> Option<IneligibleReason> {
+    if candidate.harness.eq_ignore_ascii_case(current_harness) {
+        return Some(IneligibleReason::SameAsExhausted);
+    }
+    if let Some(pin) = constraints
+        .pinned_harness
+        .as_deref()
+        .filter(|pin| !candidate.harness.eq_ignore_ascii_case(pin))
+    {
+        return Some(IneligibleReason::PinnedElsewhere(pin.to_owned()));
+    }
+    if constraints
+        .excluded_harnesses
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(&candidate.harness))
+    {
+        return Some(IneligibleReason::UserExcluded);
+    }
+    if !candidate.available {
+        return Some(IneligibleReason::Unavailable);
+    }
+    if !candidate.enabled {
+        return Some(IneligibleReason::Disabled);
+    }
+    if !candidate.access_compatible {
+        return Some(IneligibleReason::AccessIncompatible);
+    }
+    candidate
+        .cooled_down_until
+        .filter(|until| *until > now)
+        .map(IneligibleReason::CooledDown)
+}
+
+/// Select the best eligible alternate harness for automatic failover.
+///
+/// Pure and deterministic: respects installed/enabled state, active quota
+/// cooldowns, session access compatibility, workspace routing pins/exclusions,
+/// and any optional preferred fallback target.
+pub fn select_fallback(
+    current: &Selection,
+    current_tier: Option<CapabilityTier>,
+    preferred_backup: Option<&Selection>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+) -> FallbackSelection {
+    if let Some(pin) = constraints
+        .pinned_harness
+        .as_deref()
+        .filter(|pin| pin.eq_ignore_ascii_case(&current.harness))
+    {
+        let excluded = candidates
+            .iter()
+            .map(|candidate| {
+                let reason = if candidate.harness.eq_ignore_ascii_case(&current.harness) {
+                    IneligibleReason::SameAsExhausted
+                } else {
+                    IneligibleReason::PinnedElsewhere(pin.to_owned())
+                };
+                (candidate.harness.clone(), reason)
+            })
+            .collect();
+        return FallbackSelection::NoneAvailable {
+            explanation: format!(
+                "Workspace routing is pinned to {pin}. Unpin it in Routing settings, switch models manually, or wait for the limit to reset."
+            ),
+            excluded,
+        };
+    }
+
+    let mut excluded = Vec::new();
+    let mut eligible: Vec<((bool, bool, bool, u8, String), Selection, String)> = Vec::new();
+
+    for candidate in candidates {
+        if let Some(reason) = candidate_ineligible_reason(candidate, &current.harness, constraints, now) {
+            excluded.push((candidate.harness.clone(), reason));
+            continue;
+        }
+        let Some(PickedModel { model, effort, meets_floor }) =
+            pick_model_for_candidate(candidate, current_tier, preferred_backup, constraints)
+        else {
+            excluded.push((candidate.harness.clone(), IneligibleReason::NoEligibleModel));
+            continue;
+        };
+
+        let is_preferred_backup = preferred_backup
+            .is_some_and(|backup| backup.harness.eq_ignore_ascii_case(&candidate.harness));
+        let is_workspace_default = constraints
+            .preferred_harness
+            .as_deref()
+            .is_some_and(|default| default.eq_ignore_ascii_case(&candidate.harness));
+        let reason = if is_preferred_backup {
+            format!("selected preferred fallback {}", candidate.label)
+        } else if is_workspace_default {
+            format!("selected workspace default fallback {}", candidate.label)
+        } else {
+            format!("selected eligible alternate harness {}", candidate.label)
+        };
+        eligible.push((
+            (
+                !is_preferred_backup,
+                !is_workspace_default,
+                !meets_floor,
+                harness_rank(&candidate.harness),
+                candidate.harness.to_ascii_lowercase(),
+            ),
+            Selection { harness: candidate.harness.clone(), model, effort },
+            reason,
+        ));
+    }
+
+    eligible.sort_by(|left, right| left.0.cmp(&right.0));
+    if let Some((_, target, reason)) = eligible.into_iter().next() {
+        return FallbackSelection::Selected { target, reason };
+    }
+
+    FallbackSelection::NoneAvailable {
+        explanation: summarize_no_fallback(&current.harness, &excluded, constraints),
+        excluded,
+    }
+}
+
+/// Verify that a manually configured backup target is currently eligible under
+/// live adapter availability, cooldowns, access policy, and routing constraints.
+pub fn check_explicit_target(
+    current: &Selection,
+    target: &Selection,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let cross_harness = !target.harness.eq_ignore_ascii_case(&current.harness);
+    if let Some(pin) = constraints
+        .pinned_harness
+        .as_deref()
+        .filter(|pin| !target.harness.eq_ignore_ascii_case(pin))
+    {
+        return Err(format!(
+            "Workspace routing is pinned to {pin}, so Bridge did not switch to your backup {}. Unpin routing, choose a backup on {pin}, or wait for the limit to reset.",
+            target.harness
+        ));
+    }
+    if constraints
+        .excluded_harnesses
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(&target.harness))
+    {
+        return Err(format!(
+            "Your backup harness {} is excluded by workspace routing settings. Update Routing settings or choose a different backup model.",
+            target.harness
+        ));
+    }
+    let Some(candidate) = candidates
+        .iter()
+        .find(|candidate| candidate.harness.eq_ignore_ascii_case(&target.harness))
+    else {
+        return Err(format!(
+            "Your backup harness {} is not installed. Choose another backup model in Settings or wait for the limit to reset.",
+            target.harness
+        ));
+    };
+    if !candidate.available {
+        return Err(format!(
+            "Your backup harness {} is currently unavailable. Sign in or install it in Settings, or choose another backup model.",
+            candidate.label
+        ));
+    }
+    if !candidate.enabled {
+        return Err(format!(
+            "Your backup harness {} is disabled in Settings. Enable it or choose another backup model.",
+            candidate.label
+        ));
+    }
+    if !candidate.access_compatible {
+        return Err(format!(
+            "Your backup harness {} does not support this chat's access level. Switch models manually or choose another backup.",
+            candidate.label
+        ));
+    }
+    if cross_harness && candidate.cooled_down_until.is_some_and(|until| until > now) {
+        return Err(format!(
+            "Your backup harness {} is also at its usage limit right now. Wait for a limit to reset or switch models manually.",
+            candidate.label
+        ));
+    }
+    if let Some(model_id) = target.model.as_deref() {
+        if model_excluded(&candidate.harness, model_id, &constraints.excluded_models) {
+            return Err(format!(
+                "Your backup model {model_id} is excluded by workspace routing settings. Update Routing settings or choose another backup."
+            ));
+        }
+        if !candidate.models.is_empty()
+            && !candidate
+                .models
+                .iter()
+                .any(|model| model.id.eq_ignore_ascii_case(model_id) && model.available && model.compatible)
+        {
+            return Err(format!(
+                "Your backup model {model_id} is unavailable on {}. Choose another backup model in Settings.",
+                candidate.label
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Build [`FallbackCandidate`] records from live adapter descriptors, user
+/// harness enablement, session access compatibility, and active cooldowns.
+pub fn candidates_from_descriptors(
+    db: &Connection,
+    descriptors: &[AdapterDescriptor],
+    session_id: &str,
+    now: DateTime<Utc>,
+) -> Vec<FallbackCandidate> {
+    let cooldowns: BTreeMap<String, DateTime<Utc>> =
+        crate::learning_router::active_harness_cooldowns(db, now).unwrap_or_default();
+    let session_access = crate::chat_defaults::snapshot(db, session_id)
+        .ok()
+        .flatten()
+        .map(|stored| stored.settings.access);
+
+    descriptors
+        .iter()
+        .map(|descriptor| {
+            let enabled = crate::agent_config::is_harness_enabled(db, &descriptor.id);
+            let access_compatible = match session_access {
+                Some(access) => {
+                    crate::chat_defaults::validate_access(&descriptor.id, access, descriptors).is_ok()
+                }
+                None => true,
+            };
+            FallbackCandidate {
+                harness: descriptor.id.clone(),
+                label: descriptor.label.clone(),
+                available: descriptor.available,
+                enabled,
+                access_compatible,
+                cooled_down_until: cooldowns.get(&descriptor.id.to_ascii_lowercase()).copied(),
+                default_model: descriptor.default_model.clone(),
+                models: descriptor
+                    .models
+                    .iter()
+                    .map(|model| FallbackModelOption {
+                        id: model.id.clone(),
+                        tier: model.tier,
+                        default_for_tier: model.default_for_tier,
+                        available: model.available,
+                        compatible: model.compatible,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// Read workspace routing preferences and default harness for `session_id`.
+pub fn routing_constraints_for_session(db: &Connection, session_id: &str) -> RoutingConstraints {
+    let workspace_id: Option<String> = db
+        .query_row(
+            "SELECT workspace_id FROM sessions WHERE id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten();
+    let Some(workspace_id) = workspace_id.filter(|id| !id.trim().is_empty()) else {
+        return RoutingConstraints::default();
+    };
+    let preferences = crate::learning_router::load_preferences(db, &workspace_id).unwrap_or_default();
+    let preferred_harness = crate::worker_settings::load(db, &workspace_id)
+        .ok()
+        .and_then(|settings| settings.default_harness);
+    RoutingConstraints {
+        pinned_harness: preferences.pinned_harness,
+        pinned_model: preferences.pinned_model,
+        excluded_harnesses: preferences.excluded_harnesses,
+        excluded_models: preferences.excluded_models,
+        preferred_harness,
+    }
+}
+
+fn current_model_tier(descriptors: &[AdapterDescriptor], current: &Selection) -> Option<CapabilityTier> {
+    let descriptor = descriptors
+        .iter()
+        .find(|adapter| adapter.id.eq_ignore_ascii_case(&current.harness))?;
+    let model_id = current
+        .model
+        .as_deref()
+        .or(descriptor.default_model.as_deref())?;
+    descriptor
+        .models
+        .iter()
+        .find(|model| model.id.eq_ignore_ascii_case(model_id))
+        .map(|model| model.tier)
 }
 
 // ---------------------------------------------------------------- planning
@@ -414,6 +990,8 @@ pub enum Decision {
         switches_model: bool,
         attempts: u32,
     },
+    /// No eligible fallback harness exists; pause cleanly with an explanation.
+    Pause { reason: String },
     /// The limit kept coming back; stop.
     GiveUp { attempts: u32 },
 }
@@ -431,6 +1009,34 @@ pub fn plan(
     prior: Option<&Recovery>,
     now: DateTime<Utc>,
 ) -> Decision {
+    plan_with_fallback(
+        settings,
+        kind,
+        reset_at,
+        current,
+        None,
+        &[],
+        &RoutingConstraints::default(),
+        prior,
+        now,
+    )
+}
+
+/// [`plan`] with live fallback candidates and routing constraints, used for
+/// [`LimitRecoveryMode::Failover`] and eligibility checks in
+/// [`LimitRecoveryMode::Backup`].
+#[allow(clippy::too_many_arguments)]
+pub fn plan_with_fallback(
+    settings: &LimitRecoverySettings,
+    kind: LimitKind,
+    reset_at: Option<DateTime<Utc>>,
+    current: &Selection,
+    current_tier: Option<CapabilityTier>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    prior: Option<&Recovery>,
+    now: DateTime<Utc>,
+) -> Decision {
     if settings.mode == LimitRecoveryMode::Off {
         return Decision::Ignore("off");
     }
@@ -444,9 +1050,32 @@ pub fn plan(
     if attempts > MAX_ATTEMPTS {
         return Decision::GiveUp { attempts: streak };
     }
+    if settings.mode == LimitRecoveryMode::Failover {
+        let preferred_backup = settings.backup.as_ref().map(Selection::from_target);
+        return match select_fallback(
+            current,
+            current_tier,
+            preferred_backup.as_ref(),
+            candidates,
+            constraints,
+            now,
+        ) {
+            FallbackSelection::Selected { target, .. } => {
+                Decision::Schedule { due_at: now, target, switches_model: true, attempts }
+            }
+            FallbackSelection::NoneAvailable { explanation, .. } => {
+                Decision::Pause { reason: explanation }
+            }
+        };
+    }
     if settings.mode == LimitRecoveryMode::Backup {
         if let Some(backup) = settings.backup.as_ref().map(Selection::from_target) {
             if !backup.same_model(current) {
+                if !candidates.is_empty() {
+                    if let Err(reason) = check_explicit_target(current, &backup, candidates, constraints, now) {
+                        return Decision::Pause { reason };
+                    }
+                }
                 return Decision::Schedule { due_at: now, target: backup, switches_model: true, attempts };
             }
         }
@@ -508,15 +1137,175 @@ pub fn guard(row: &Recovery, chat: &ChatFacts, now: DateTime<Utc>) -> Result<(),
 
 // ---------------------------------------------------------------- hook
 
-/// Record what a limit frame on a root chat should lead to. Called by
-/// `live_turn` with the database lock it already holds, so it only reads and
-/// writes rows. Returns the decision for the caller's ledger and tests.
+/// Record what a limit frame on a root chat should lead to. Called without
+/// live adapter descriptors when only `Resume` or pure `Backup` rules apply;
+/// live callers pass descriptors through [`observe_with_descriptors`] so
+/// `Failover` and backup eligibility checks see available harnesses and
+/// routing constraints.
 pub fn observe(
     db: &Connection,
     session_id: &str,
     kind: LimitKind,
     signal: &str,
     reset_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Decision, BridgeError> {
+    observe_with_candidates(
+        db,
+        session_id,
+        kind,
+        signal,
+        reset_at,
+        None,
+        &[],
+        &RoutingConstraints::default(),
+        now,
+    )
+}
+
+/// [`observe`] using live adapter descriptors (fetched outside the DB lock)
+/// and this session's workspace routing constraints.
+pub fn observe_with_descriptors(
+    db: &Connection,
+    descriptors: &[AdapterDescriptor],
+    session_id: &str,
+    kind: LimitKind,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Decision, BridgeError> {
+    let settings = load_settings(db)?;
+    if settings.mode == LimitRecoveryMode::Off {
+        return Ok(Decision::Ignore("off"));
+    }
+    let current: Option<Selection> = db
+        .query_row(
+            "SELECT harness,model,effort FROM sessions WHERE id=?1",
+            [session_id],
+            |row| Ok(Selection { harness: row.get(0)?, model: row.get(1)?, effort: row.get(2)? }),
+        )
+        .optional()?;
+    let current_tier = current
+        .as_ref()
+        .and_then(|selection| current_model_tier(descriptors, selection));
+    let candidates = candidates_from_descriptors(db, descriptors, session_id, now);
+    let constraints = routing_constraints_for_session(db, session_id);
+    observe_with_candidates(
+        db,
+        session_id,
+        kind,
+        signal,
+        reset_at,
+        current_tier,
+        &candidates,
+        &constraints,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_observation_decision(
+    db: &Connection,
+    session_id: &str,
+    mode: LimitRecoveryMode,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    current: &Selection,
+    prior: Option<&Recovery>,
+    decision: &Decision,
+    now: DateTime<Utc>,
+) -> Result<(), BridgeError> {
+    match decision {
+        Decision::Ignore(_) => {}
+        Decision::Schedule { due_at, target, switches_model, attempts } => {
+            upsert(
+                db,
+                &Recovery {
+                    session_id: session_id.to_owned(),
+                    mode,
+                    state: LimitRecoveryState::Pending,
+                    signal: signal.to_owned(),
+                    reset_at,
+                    due_at: *due_at,
+                    from: current.clone(),
+                    target: target.clone(),
+                    switches_model: *switches_model,
+                    attempts: *attempts,
+                    outcome: None,
+                    observed_at: now,
+                    updated_at: now,
+                },
+            )?;
+            if *switches_model && mode == LimitRecoveryMode::Failover {
+                ledger(
+                    db,
+                    "limit_recovery",
+                    "limit_recovery.failover_selected",
+                    session_id,
+                    &format!(
+                        "{} ({signal}) -> {}:{}; attempt {attempts}",
+                        current.harness,
+                        target.harness,
+                        target.model.as_deref().unwrap_or("default")
+                    ),
+                );
+            }
+            ledger(
+                db,
+                "limit_recovery",
+                "limit_recovery.scheduled",
+                session_id,
+                &format!("{} at {}", if *switches_model { "switch" } else { "resume" }, due_at.to_rfc3339()),
+            );
+        }
+        Decision::Pause { reason } => {
+            upsert(
+                db,
+                &Recovery {
+                    session_id: session_id.to_owned(),
+                    mode,
+                    state: LimitRecoveryState::Paused,
+                    signal: signal.to_owned(),
+                    reset_at,
+                    due_at: now,
+                    from: current.clone(),
+                    target: current.clone(),
+                    switches_model: false,
+                    attempts: prior.map_or(0, |row| row.attempts),
+                    outcome: Some(reason.clone()),
+                    observed_at: now,
+                    updated_at: now,
+                },
+            )?;
+            ledger(db, "limit_recovery", "limit_recovery.paused", session_id, reason);
+        }
+        Decision::GiveUp { attempts } => {
+            // `plan` gives up only on a prior row's streak.
+            let Some(mut row) = prior.cloned() else { return Ok(()) };
+            row.state = LimitRecoveryState::GaveUp;
+            row.outcome = Some(format!("the limit came back {attempts} times in a row"));
+            row.updated_at = now;
+            row.signal = signal.to_owned();
+            row.reset_at = reset_at;
+            upsert(db, &row)?;
+            ledger(db, "limit_recovery", "limit_recovery.gave_up", session_id, signal);
+        }
+    }
+    Ok(())
+}
+
+/// [`observe`] over pre-built fallback candidates and routing constraints,
+/// testable with arbitrary harnesses without spawning adapters.
+#[allow(clippy::too_many_arguments)]
+pub fn observe_with_candidates(
+    db: &Connection,
+    session_id: &str,
+    kind: LimitKind,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    current_tier: Option<CapabilityTier>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
     now: DateTime<Utc>,
 ) -> Result<Decision, BridgeError> {
     let settings = load_settings(db)?;
@@ -555,56 +1344,38 @@ pub fn observe(
     }) {
         return Ok(Decision::Ignore("already scheduled"));
     }
-    let decision = plan(&settings, kind, reset_at, &current, prior.as_ref(), now);
-    match &decision {
-        Decision::Ignore(_) => {}
-        Decision::Schedule { due_at, target, switches_model, attempts } => {
-            upsert(
-                db,
-                &Recovery {
-                    session_id: session_id.to_owned(),
-                    mode: settings.mode,
-                    state: LimitRecoveryState::Pending,
-                    signal: signal.to_owned(),
-                    reset_at,
-                    due_at: *due_at,
-                    from: current.clone(),
-                    target: target.clone(),
-                    switches_model: *switches_model,
-                    attempts: *attempts,
-                    outcome: None,
-                    observed_at: now,
-                    updated_at: now,
-                },
-            )?;
-            ledger(db,
-                "limit_recovery",
-                "limit_recovery.scheduled",
-                session_id,
-                &format!("{} at {}", if *switches_model { "switch" } else { "resume" }, due_at.to_rfc3339()),
-            );
-        }
-        Decision::GiveUp { attempts } => {
-            // `plan` gives up only on a prior row's streak.
-            let Some(mut row) = prior.clone() else { return Ok(decision) };
-            row.state = LimitRecoveryState::GaveUp;
-            row.outcome = Some(format!("the limit came back {attempts} times in a row"));
-            row.updated_at = now;
-            row.signal = signal.to_owned();
-            row.reset_at = reset_at;
-            upsert(db, &row)?;
-            ledger(db, "limit_recovery", "limit_recovery.gave_up", session_id, signal);
-        }
-    }
+    let decision = plan_with_fallback(
+        &settings,
+        kind,
+        reset_at,
+        &current,
+        current_tier,
+        candidates,
+        constraints,
+        prior.as_ref(),
+        now,
+    );
+    persist_observation_decision(
+        db,
+        session_id,
+        settings.mode,
+        signal,
+        reset_at,
+        &current,
+        prior.as_ref(),
+        &decision,
+        now,
+    )?;
     Ok(decision)
 }
 
-/// A person sent the chat a message: any pending recovery is theirs to
-/// replace. Only `pending` rows are touched, so the tick's own send (which
-/// holds the row in `acting`) does not cancel itself.
+/// A person sent the chat a message: any pending or paused recovery is theirs
+/// to replace. Only `pending` and `paused` rows are touched, so the tick's own
+/// send (which holds the row in `acting`) does not cancel itself.
 ///
-/// A message after a recovery Bridge finished also ends its streak: the next
-/// limit is on the person's turn, not a repeat of Bridge's.
+/// A message after a recovery Bridge finished also ends its streak and clears
+/// the completed failover banner: the next limit is on the person's turn, not
+/// a repeat of Bridge's.
 pub fn cancel_for_user_input(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     db.execute(
         "UPDATE limit_recoveries SET attempts=0 WHERE session_id=?1 AND state='done'",
@@ -613,7 +1384,7 @@ pub fn cancel_for_user_input(db: &Connection, session_id: &str, now: DateTime<Ut
     transition(
         db,
         session_id,
-        &[LimitRecoveryState::Pending],
+        &[LimitRecoveryState::Pending, LimitRecoveryState::Paused],
         LimitRecoveryState::Cancelled,
         Some("you sent a message"),
         now,
@@ -729,6 +1500,59 @@ fn chat_facts(db: &Connection, session_id: &str) -> Result<ChatFacts, BridgeErro
     }))
 }
 
+fn continue_prompt_for(row: &Recovery) -> &'static str {
+    if !row.switches_model {
+        CONTINUE_PROMPT
+    } else if row.mode == LimitRecoveryMode::Failover {
+        CONTINUE_ON_FAILOVER_PROMPT
+    } else {
+        CONTINUE_ON_BACKUP_PROMPT
+    }
+}
+
+fn success_outcome_for(row: &Recovery) -> String {
+    if !row.switches_model {
+        "continued after the reset".to_owned()
+    } else if row.mode == LimitRecoveryMode::Failover {
+        format!("failed over from {} to {} and continued", row.from.harness, row.target.harness)
+    } else {
+        "switched to the backup model and continued".to_owned()
+    }
+}
+
+fn settle_tick_result(
+    db: &Connection,
+    row: &Recovery,
+    result: Result<(), BridgeError>,
+    now: DateTime<Utc>,
+    report: &mut TickReport,
+) -> Result<(), BridgeError> {
+    match result {
+        Ok(()) => {
+            let outcome = success_outcome_for(row);
+            transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Done, Some(&outcome), now)?;
+            ledger(db, "limit_recovery", "limit_recovery.acted", &row.session_id, &outcome);
+            report.acted.push(row.session_id.clone());
+        }
+        Err(error) if store_busy(&error) && now - row.due_at < TRANSIENT_RETRY_WINDOW => {
+            // A busy store says nothing about the chat: try again on the
+            // next pass. The guard runs first then, so a continue that did
+            // start finds the chat running and is never sent twice.
+            let outcome = format!("Retrying after: {error}");
+            transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Pending, Some(&outcome), now)?;
+            ledger(db, "limit_recovery", "limit_recovery.retrying", &row.session_id, &outcome);
+            report.retrying.push(row.session_id.clone());
+        }
+        Err(error) => {
+            let message = error.to_string();
+            transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Failed, Some(&message), now)?;
+            ledger(db, "limit_recovery", "limit_recovery.failed", &row.session_id, &message);
+            report.failed.push((row.session_id.clone(), message));
+        }
+    }
+    Ok(())
+}
+
 /// Act on every due row. Holds the database lock only to read and to move
 /// rows between states, never across an action: switching a model and
 /// starting a turn both take the lock themselves.
@@ -779,33 +1603,10 @@ pub fn tick(
             if needs_switch {
                 actions.switch_model(&row.session_id, &row.target)?;
             }
-            let prompt = if row.switches_model { CONTINUE_ON_BACKUP_PROMPT } else { CONTINUE_PROMPT };
-            actions.send_continue(&row.session_id, prompt)
+            actions.send_continue(&row.session_id, continue_prompt_for(&row))
         })();
         let db = lock(db);
-        match result {
-            Ok(()) => {
-                let outcome = if row.switches_model { "switched to the backup model and continued" } else { "continued after the reset" };
-                transition(&db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Done, Some(outcome), now)?;
-                ledger(&db, "limit_recovery", "limit_recovery.acted", &row.session_id, outcome);
-                report.acted.push(row.session_id.clone());
-            }
-            Err(error) if store_busy(&error) && now - row.due_at < TRANSIENT_RETRY_WINDOW => {
-                // A busy store says nothing about the chat: try again on the
-                // next pass. The guard runs first then, so a continue that did
-                // start finds the chat running and is never sent twice.
-                let outcome = format!("Retrying after: {error}");
-                transition(&db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Pending, Some(&outcome), now)?;
-                ledger(&db, "limit_recovery", "limit_recovery.retrying", &row.session_id, &outcome);
-                report.retrying.push(row.session_id.clone());
-            }
-            Err(error) => {
-                let message = error.to_string();
-                transition(&db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Failed, Some(&message), now)?;
-                ledger(&db, "limit_recovery", "limit_recovery.failed", &row.session_id, &message);
-                report.failed.push((row.session_id.clone(), message));
-            }
-        }
+        settle_tick_result(&db, &row, result, now, &mut report)?;
     }
     Ok(report)
 }
@@ -863,8 +1664,9 @@ pub fn start_limit_recovery_maintenance(core: std::sync::Arc<crate::runtime::Bri
             eprintln!("[limit-recovery] could not recover interrupted rows: {error}");
         }
         let mut power = PowerAssertion::default();
+        let mut last_wake = 0u64;
         while maintenance_pass(&core, &mut power) {
-            std::thread::sleep(tick_interval());
+            core.wait_limit_recovery_tick(&mut last_wake, tick_interval());
         }
     });
     if let Err(error) = spawned {
@@ -1005,7 +1807,14 @@ mod tests {
             if take_one(&self.busy_sends) {
                 return Err(busy());
             }
-            self.calls.lock().unwrap().push(format!("send {session_id} {}", if text == CONTINUE_PROMPT { "continue" } else { "continue-on-backup" }));
+            let kind = if text == CONTINUE_PROMPT {
+                "continue"
+            } else if text == CONTINUE_ON_FAILOVER_PROMPT {
+                "continue-on-failover"
+            } else {
+                "continue-on-backup"
+            };
+            self.calls.lock().unwrap().push(format!("send {session_id} {kind}"));
             Ok(())
         }
     }
@@ -1567,6 +2376,583 @@ mod tests {
         assert!(!power.holding());
     }
 
+    // ------------------------------------------------------------ failover
+
+    fn model_opt(id: &str, tier: CapabilityTier, default_for_tier: bool) -> FallbackModelOption {
+        FallbackModelOption {
+            id: id.into(),
+            tier,
+            default_for_tier,
+            available: true,
+            compatible: true,
+        }
+    }
+
+    fn candidate(harness: &str, models: Vec<FallbackModelOption>) -> FallbackCandidate {
+        let default_model = models.first().map(|model| model.id.clone());
+        FallbackCandidate {
+            harness: harness.into(),
+            label: harness.to_owned(),
+            available: true,
+            enabled: true,
+            access_compatible: true,
+            cooled_down_until: None,
+            default_model,
+            models,
+        }
+    }
+
+    fn failover_settings(backup: Option<LimitRecoveryTarget>) -> LimitRecoverySettings {
+        LimitRecoverySettings { mode: LimitRecoveryMode::Failover, backup }
+    }
+
+    #[test]
+    fn failover_mode_saves_with_or_without_a_preferred_backup() {
+        let db = db();
+        let auto = save_settings(&db, &failover_settings(None), |_| true).unwrap();
+        assert_eq!(auto.mode, LimitRecoveryMode::Failover);
+        assert_eq!(auto.backup, None);
+        let preferred = save_settings(
+            &db,
+            &failover_settings(Some(LimitRecoveryTarget {
+                harness: "codex".into(),
+                model: Some("gpt-5.6-sol".into()),
+                effort: Some(Effort::High),
+            })),
+            |id| id == "codex",
+        )
+        .unwrap();
+        assert_eq!(preferred.mode, LimitRecoveryMode::Failover);
+        assert_eq!(preferred.backup.as_ref().map(|b| b.harness.as_str()), Some("codex"));
+        assert!(
+            save_settings(
+                &db,
+                &failover_settings(Some(LimitRecoveryTarget {
+                    harness: "unknown".into(),
+                    model: None,
+                    effort: None,
+                })),
+                |id| id == "codex",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn failover_selects_eligible_alternate_harness_matching_tier() {
+        let claude = candidate(
+            "claude",
+            vec![model_opt("claude-opus", CapabilityTier::Strong, true)],
+        );
+        let codex = candidate(
+            "codex",
+            vec![
+                model_opt("gpt-fast", CapabilityTier::Fast, true),
+                model_opt("gpt-strong", CapabilityTier::Strong, true),
+            ],
+        );
+        let opencode = candidate(
+            "opencode",
+            vec![model_opt("kimi-std", CapabilityTier::Standard, true)],
+        );
+        let selection = select_fallback(
+            &sel("claude", "claude-opus"),
+            Some(CapabilityTier::Strong),
+            None,
+            &[claude, codex, opencode],
+            &RoutingConstraints::default(),
+            now(),
+        );
+        assert_eq!(
+            selection,
+            FallbackSelection::Selected {
+                target: Selection {
+                    harness: "codex".into(),
+                    model: Some("gpt-strong".into()),
+                    effort: None,
+                },
+                reason: "selected eligible alternate harness codex".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn failover_respects_pinned_harness_and_pauses_cleanly() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        let constraints = RoutingConstraints {
+            pinned_harness: Some("claude".into()),
+            ..Default::default()
+        };
+        let selection = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            None,
+            &[claude.clone(), codex.clone()],
+            &constraints,
+            now(),
+        );
+        let FallbackSelection::NoneAvailable { explanation, excluded } = selection else {
+            panic!("pinned exhausted harness must never silently switch away");
+        };
+        assert!(explanation.contains("pinned to claude"), "{explanation}");
+        assert!(excluded.contains(&("codex".into(), IneligibleReason::PinnedElsewhere("claude".into()))));
+
+        // When pinned to another harness, only that harness is eligible.
+        let opencode = candidate("opencode", vec![model_opt("kimi", CapabilityTier::Strong, true)]);
+        let pinned_opencode = RoutingConstraints {
+            pinned_harness: Some("opencode".into()),
+            ..Default::default()
+        };
+        let selected = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            None,
+            &[claude, codex, opencode],
+            &pinned_opencode,
+            now(),
+        );
+        assert!(
+            matches!(selected, FallbackSelection::Selected { ref target, .. } if target.harness == "opencode"),
+            "{selected:?}"
+        );
+    }
+
+    #[test]
+    fn failover_skips_cooled_down_disabled_excluded_and_access_incompatible_harnesses() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let mut codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        codex.cooled_down_until = Some(now() + Duration::hours(1));
+        let mut opencode = candidate("opencode", vec![model_opt("kimi", CapabilityTier::Strong, true)]);
+        opencode.enabled = false;
+        let mut cursor = candidate("cursor", vec![model_opt("cur", CapabilityTier::Strong, true)]);
+        cursor.access_compatible = false;
+        let mut grok = candidate("grok", vec![model_opt("grok-1", CapabilityTier::Strong, true)]);
+        grok.available = false;
+        let pi = candidate("pi", vec![model_opt("pi-1", CapabilityTier::Standard, true)]);
+        let extra = candidate("custom", vec![model_opt("c-1", CapabilityTier::Strong, true)]);
+
+        let constraints = RoutingConstraints {
+            excluded_harnesses: vec!["pi".into()],
+            ..Default::default()
+        };
+        let selection = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            None,
+            &[claude, codex, opencode, cursor, grok, pi, extra],
+            &constraints,
+            now(),
+        );
+        assert!(
+            matches!(selection, FallbackSelection::Selected { ref target, .. } if target.harness == "custom" && target.model.as_deref() == Some("c-1")),
+            "{selection:?}"
+        );
+
+        // Exact cooldown boundary: `cooled_down_until == now` has already expired and is eligible again.
+        let mut codex_expired = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        codex_expired.cooled_down_until = Some(now());
+        let expired_selection = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            None,
+            &[candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]), codex_expired],
+            &RoutingConstraints::default(),
+            now(),
+        );
+        assert!(
+            matches!(expired_selection, FallbackSelection::Selected { ref target, .. } if target.harness == "codex"),
+            "cooldown ending at exactly now must be eligible: {expired_selection:?}"
+        );
+    }
+
+    #[test]
+    fn failover_prefers_configured_backup_when_eligible_else_falls_back() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        let mut opencode = candidate(
+            "opencode",
+            vec![model_opt("kimi", CapabilityTier::Standard, true)],
+        );
+        let preferred = Selection {
+            harness: "opencode".into(),
+            model: Some("kimi".into()),
+            effort: Some("medium".into()),
+        };
+        let first = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            Some(&preferred),
+            &[claude.clone(), codex.clone(), opencode.clone()],
+            &RoutingConstraints::default(),
+            now(),
+        );
+        assert_eq!(
+            first,
+            FallbackSelection::Selected {
+                target: preferred.clone(),
+                reason: "selected preferred fallback opencode".into(),
+            }
+        );
+
+        // Once the preferred backup is also in cooldown, fall back to codex.
+        opencode.cooled_down_until = Some(now() + Duration::minutes(30));
+        let second = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            Some(&preferred),
+            &[claude, codex, opencode],
+            &RoutingConstraints::default(),
+            now(),
+        );
+        assert!(
+            matches!(second, FallbackSelection::Selected { ref target, .. } if target.harness == "codex"),
+            "{second:?}"
+        );
+    }
+
+    #[test]
+    fn failover_pauses_cleanly_with_actionable_reason_when_no_fallback_exists() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let mut codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        codex.cooled_down_until = Some(now() + Duration::hours(2));
+        let db = db();
+        set(&db, &failover_settings(None));
+        let decision = observe_with_candidates(
+            &db,
+            "chat",
+            LimitKind::Usage,
+            "usage limit",
+            Some(now() + Duration::hours(1)),
+            Some(CapabilityTier::Strong),
+            &[claude, codex],
+            &RoutingConstraints::default(),
+            now(),
+        )
+        .unwrap();
+        let Decision::Pause { reason } = decision else {
+            panic!("must pause cleanly when every alternate is cooled down: {decision:?}");
+        };
+        assert!(reason.contains("usage limit"), "{reason}");
+        let row = get(&db, "chat").unwrap().unwrap();
+        assert_eq!(row.state, LimitRecoveryState::Paused);
+        assert_eq!(row.outcome.as_deref(), Some(reason.as_str()));
+        assert!(!row.switches_model);
+        assert!(!has_pending(&db));
+        let view = status(&db, "chat").unwrap().recovery.unwrap();
+        assert_eq!(view.state, LimitRecoveryState::Paused);
+        assert_eq!(view.from.as_ref().map(|f| f.harness.as_str()), Some("claude"));
+
+        // Sending a user message clears the paused row cleanly.
+        assert!(cancel_for_user_input(&db, "chat", now()).unwrap());
+        assert_eq!(get(&db, "chat").unwrap().unwrap().state, LimitRecoveryState::Cancelled);
+    }
+
+    #[test]
+    fn backup_mode_pauses_cleanly_when_backup_is_ineligible() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let mut codex = candidate("codex", vec![model_opt("gpt-5.5", CapabilityTier::Strong, true)]);
+        codex.cooled_down_until = Some(now() + Duration::hours(1));
+        let decision = plan_with_fallback(
+            &backup("codex", "gpt-5.5"),
+            LimitKind::Usage,
+            None,
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            &[claude, codex],
+            &RoutingConstraints::default(),
+            None,
+            now(),
+        );
+        let Decision::Pause { reason } = decision else {
+            panic!("ineligible backup must pause cleanly: {decision:?}");
+        };
+        assert!(reason.contains("usage limit"), "{reason}");
+    }
+
+    #[test]
+    fn chained_failover_never_bounces_back_to_exhausted_harness() {
+        let db = db();
+        set(&db, &failover_settings(None));
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+
+        let first = observe_with_candidates(
+            &db,
+            "chat",
+            LimitKind::Usage,
+            "usageLimitExceeded",
+            None,
+            Some(CapabilityTier::Strong),
+            &[claude.clone(), codex.clone()],
+            &RoutingConstraints::default(),
+            now(),
+        )
+        .unwrap();
+        assert!(
+            matches!(first, Decision::Schedule { ref target, switches_model: true, attempts: 1, .. } if target.harness == "codex"),
+            "{first:?}"
+        );
+        let db = crate::runtime::DbLock::new(db);
+        let actions = Recorder::default();
+        let report = tick(&db, &actions, now()).unwrap();
+        assert_eq!(report.acted, vec!["chat".to_owned()]);
+        assert_eq!(
+            *actions.calls.lock().unwrap(),
+            vec!["switch chat codex:gpt".to_owned(), "send chat continue-on-failover".to_owned()]
+        );
+        // Session is now on codex; claude is in cooldown.
+        db.lock()
+            .unwrap()
+            .execute("UPDATE sessions SET harness='codex',model='gpt' WHERE id='chat'", [])
+            .unwrap();
+        let mut claude_cooled = claude;
+        claude_cooled.cooled_down_until = Some(now() + Duration::hours(1));
+        let second = observe_with_candidates(
+            &db.lock().unwrap(),
+            "chat",
+            LimitKind::Usage,
+            "rateLimitExceeded",
+            None,
+            Some(CapabilityTier::Strong),
+            &[claude_cooled, codex],
+            &RoutingConstraints::default(),
+            now() + Duration::minutes(1),
+        )
+        .unwrap();
+        assert!(
+            matches!(second, Decision::Pause { .. }),
+            "must pause rather than bounce back to cooled-down claude: {second:?}"
+        );
+        assert_eq!(
+            get(&db.lock().unwrap(), "chat").unwrap().unwrap().state,
+            LimitRecoveryState::Paused
+        );
+    }
+
+    #[test]
+    fn standalone_chat_cooldown_is_visible_to_candidates_and_session_cooldown() {
+        let db = db();
+        crate::learning_router::mark_harness_quota_exhausted_until(
+            &db,
+            crate::learning_router::GLOBAL_COOLDOWN_SCOPE,
+            "claude",
+            "usage limit",
+            "chat",
+            Some(Utc::now() + Duration::hours(2)),
+        )
+        .unwrap();
+        let cooldown = crate::learning_router::session_harness_cooldown(&db, "chat")
+            .expect("standalone chat must see its own global cooldown");
+        assert_eq!(cooldown.0, "claude");
+        let active = crate::learning_router::active_harness_cooldowns(&db, Utc::now()).unwrap();
+        assert!(active.contains_key("claude"));
+    }
+
+    #[test]
+    fn check_explicit_target_covers_every_ineligibility_reason_and_same_harness_cooldown() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true), model_opt("sonnet", CapabilityTier::Standard, true)]);
+        let mut codex = candidate("codex", vec![model_opt("gpt-5", CapabilityTier::Strong, true)]);
+        let current = sel("claude", "opus");
+        let target = sel("codex", "gpt-5");
+
+        // Eligible target passes.
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).is_ok());
+
+        // Same-harness backup ignores cooldown on current harness.
+        let mut claude_cooled = claude.clone();
+        claude_cooled.cooled_down_until = Some(now() + Duration::hours(1));
+        assert!(check_explicit_target(&current, &sel("claude", "sonnet"), &[claude_cooled.clone()], &RoutingConstraints::default(), now()).is_ok());
+
+        // Cross-harness cooldown boundary: expired (== now) is allowed, future (> now) is blocked.
+        codex.cooled_down_until = Some(now());
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).is_ok());
+        codex.cooled_down_until = Some(now() + Duration::seconds(1));
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).unwrap_err().contains("usage limit"));
+        codex.cooled_down_until = None;
+
+        // Pinned harness mismatch & excluded harness.
+        let pinned = RoutingConstraints { pinned_harness: Some("claude".into()), ..Default::default() };
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &pinned, now()).unwrap_err().contains("pinned to claude"));
+        let excluded_h = RoutingConstraints { excluded_harnesses: vec!["codex".into()], ..Default::default() };
+        assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &excluded_h, now()).unwrap_err().contains("excluded"));
+
+        // Missing, unavailable, disabled, access-incompatible, excluded model, unavailable model.
+        assert!(check_explicit_target(&current, &target, &[claude.clone()], &RoutingConstraints::default(), now()).unwrap_err().contains("not installed"));
+        let mut unavail = codex.clone(); unavail.available = false;
+        assert!(check_explicit_target(&current, &target, &[unavail], &RoutingConstraints::default(), now()).unwrap_err().contains("unavailable"));
+        let mut disabled = codex.clone(); disabled.enabled = false;
+        assert!(check_explicit_target(&current, &target, &[disabled], &RoutingConstraints::default(), now()).unwrap_err().contains("disabled"));
+        let mut no_access = codex.clone(); no_access.access_compatible = false;
+        assert!(check_explicit_target(&current, &target, &[no_access], &RoutingConstraints::default(), now()).unwrap_err().contains("access level"));
+        let excluded_m = RoutingConstraints { excluded_models: vec!["codex:gpt-5".into()], ..Default::default() };
+        assert!(check_explicit_target(&current, &target, &[codex.clone()], &excluded_m, now()).unwrap_err().contains("excluded"));
+        assert!(check_explicit_target(&current, &sel("codex", "missing-model"), &[codex], &RoutingConstraints::default(), now()).unwrap_err().contains("unavailable"));
+    }
+
+    #[test]
+    fn summarize_no_fallback_and_ranking_cover_every_branch() {
+        let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
+        let current = sel("claude", "opus");
+
+        // No alternate installed at all.
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone()], &RoutingConstraints::default(), now()) else { panic!() };
+        assert!(explanation.contains("No alternate harness is installed"));
+
+        // All alternates excluded.
+        let codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        let ex = RoutingConstraints { excluded_harnesses: vec!["codex".into()], ..Default::default() };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), codex.clone()], &ex, now()) else { panic!() };
+        assert!(explanation.contains("excluded by your routing settings"));
+
+        // All alternates access-incompatible.
+        let mut bad_access = codex.clone(); bad_access.access_compatible = false;
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), bad_access], &RoutingConstraints::default(), now()) else { panic!() };
+        assert!(explanation.contains("access level"));
+
+        // All alternates disabled/unavailable.
+        let mut disabled = codex.clone(); disabled.enabled = false;
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), disabled], &RoutingConstraints::default(), now()) else { panic!() };
+        assert!(explanation.contains("installed and enabled"));
+
+        // Pinned to another harness that is unavailable.
+        let mut pin_unavail = codex.clone(); pin_unavail.available = false;
+        let pin = RoutingConstraints { pinned_harness: Some("codex".into()), ..Default::default() };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), pin_unavail], &pin, now()) else { panic!() };
+        assert!(explanation.contains("pinned to codex"));
+
+        // Workspace default harness wins over harness_rank order; tier floor beats lower tier.
+        let opencode = candidate("opencode", vec![model_opt("kimi-std", CapabilityTier::Standard, true)]);
+        let pref = RoutingConstraints { preferred_harness: Some("opencode".into()), ..Default::default() };
+        let FallbackSelection::Selected { target, reason } = select_fallback(&current, Some(CapabilityTier::Standard), None, &[claude.clone(), codex.clone(), opencode.clone()], &pref, now()) else { panic!() };
+        assert_eq!(target.harness, "opencode");
+        assert!(reason.contains("workspace default"));
+
+        // Deterministic harness ordering across all known harnesses.
+        assert!(harness_rank("codex") < harness_rank("claude"));
+        assert!(harness_rank("claude") < harness_rank("opencode"));
+        assert!(harness_rank("opencode") < harness_rank("pi"));
+        assert!(harness_rank("pi") < harness_rank("cursor"));
+        assert!(harness_rank("cursor") < harness_rank("grok"));
+        assert!(harness_rank("grok") < harness_rank("custom"));
+
+        // Higher tier beats lower tier when wanted tier is absent (Standard -> Strong over Fast).
+        let mixed = candidate("codex", vec![
+            model_opt("m-fast", CapabilityTier::Fast, true),
+            model_opt("m-strong", CapabilityTier::Strong, true),
+        ]);
+        let FallbackSelection::Selected { target, .. } = select_fallback(&current, Some(CapabilityTier::Standard), None, &[claude, mixed], &RoutingConstraints::default(), now()) else { panic!() };
+        assert_eq!(target.model.as_deref(), Some("m-strong"));
+
+        // Model exclusion matches both bare model id and qualified harness:model id.
+        assert!(model_excluded("codex", "gpt-5", &["gpt-5".into()]));
+        assert!(model_excluded("codex", "gpt-5", &["codex:gpt-5".into()]));
+        assert!(!model_excluded("codex", "gpt-5", &["claude:gpt-5".into()]));
+    }
+
+    #[test]
+    fn observe_with_descriptors_reads_workspace_routing_constraints_and_descriptors() {
+        let db = db();
+        db.execute("INSERT INTO workspaces(id,title,status,created_at) VALUES('w1','W','idle','2026-11-15T00:00:00Z')", []).unwrap();
+        db.execute("UPDATE sessions SET workspace_id='w1' WHERE id='chat'", []).unwrap();
+        crate::learning_router::save_preferences(
+            &db,
+            "w1",
+            &crate::learning_router::RouterPreferences {
+                pinned_harness: Some("claude".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        set(&db, &failover_settings(None));
+        let make_descriptor = |id: &str, label: &str, model_id: &str| AdapterDescriptor {
+            id: id.into(),
+            label: label.into(),
+            available: true,
+            unavailable_reason: None,
+            auth_state: crate::model::AuthState::SignedIn,
+            version: None,
+            capabilities: vec![],
+            sandbox_modes: vec![],
+            default_model: Some(model_id.into()),
+            models: vec![crate::model::ModelOption {
+                id: model_id.into(),
+                label: model_id.into(),
+                tier: CapabilityTier::Strong,
+                available: true,
+                compatible: true,
+                lifecycle: crate::model::ModelLifecycle::Stable,
+                source: crate::model::ModelCatalogSource::RuntimeApi,
+                supported_effort_levels: vec![],
+                speed_tiers: vec![],
+                default_for_tier: true,
+            }],
+            model_catalog: crate::model::ModelCatalogDiagnostics::default(),
+        };
+        let descriptors = vec![
+            make_descriptor("claude", "Claude", "opus"),
+            make_descriptor("codex", "Codex", "gpt"),
+        ];
+        assert_eq!(current_model_tier(&descriptors, &sel("claude", "opus")), Some(CapabilityTier::Strong));
+        let constraints = routing_constraints_for_session(&db, "chat");
+        assert_eq!(constraints.pinned_harness.as_deref(), Some("claude"));
+        let decision = observe_with_descriptors(&db, &descriptors, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
+        assert!(matches!(decision, Decision::Pause { ref reason } if reason.contains("pinned to claude")), "{decision:?}");
+
+        // Unpinning allows automatic failover to codex.
+        crate::learning_router::save_preferences(&db, "w1", &crate::learning_router::RouterPreferences::default()).unwrap();
+        let decision = observe_with_descriptors(&db, &descriptors, "chat", LimitKind::Usage, "usage limit", None, now() + Duration::seconds(5)).unwrap();
+        assert!(matches!(decision, Decision::Schedule { ref target, switches_model: true, .. } if target.harness == "codex" && target.model.as_deref() == Some("gpt")), "{decision:?}");
+        let failover_events: i64 = db
+            .query_row("SELECT COUNT(*) FROM events WHERE entity_id='chat' AND kind='limit_recovery.failover_selected'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(failover_events, 1);
+    }
+
+    #[test]
+    fn tick_records_distinct_outcomes_for_resume_backup_and_failover() {
+        let base = now();
+        let make_row = |session_id: &str, mode: LimitRecoveryMode, switches_model: bool, target: Selection| Recovery {
+            session_id: session_id.into(),
+            mode,
+            state: LimitRecoveryState::Pending,
+            signal: "usage limit".into(),
+            reset_at: Some(base),
+            due_at: base,
+            from: sel("claude", "opus"),
+            target,
+            switches_model,
+            attempts: 1,
+            outcome: None,
+            observed_at: base,
+            updated_at: base,
+        };
+
+        let db = crate::runtime::DbLock::new(db());
+        {
+            let guard = lock(&db);
+            for id in ["chat-resume", "chat-backup", "chat-failover"] {
+                guard
+                    .execute(
+                        "INSERT INTO sessions(id,workspace_id,harness,label,status,model,effort) VALUES(?1,NULL,'claude','Chat','failed','opus','high')",
+                        [id],
+                    )
+                    .unwrap();
+            }
+            upsert(&guard, &make_row("chat-resume", LimitRecoveryMode::Resume, false, sel("claude", "opus"))).unwrap();
+            upsert(&guard, &make_row("chat-backup", LimitRecoveryMode::Backup, true, sel("claude", "sonnet"))).unwrap();
+            upsert(&guard, &make_row("chat-failover", LimitRecoveryMode::Failover, true, sel("codex", "gpt"))).unwrap();
+        }
+        let actions = Recorder::default();
+        let report = tick(&db, &actions, base + Duration::seconds(1)).unwrap();
+        assert_eq!(report.acted.len(), 3);
+
+        let guard = lock(&db);
+        assert_eq!(get(&guard, "chat-resume").unwrap().unwrap().outcome.as_deref(), Some("continued after the reset"));
+        assert_eq!(get(&guard, "chat-backup").unwrap().unwrap().outcome.as_deref(), Some("switched to the backup model and continued"));
+        assert_eq!(get(&guard, "chat-failover").unwrap().unwrap().outcome.as_deref(), Some("failed over from claude to codex and continued"));
+    }
+
     // ------------------------------------------------------------ fuzz
 
     mod fuzz {
@@ -1588,6 +2974,7 @@ mod tests {
                 Just(LimitRecoveryState::GaveUp),
                 Just(LimitRecoveryState::Expired),
                 Just(LimitRecoveryState::Failed),
+                Just(LimitRecoveryState::Paused),
             ]
         }
 
@@ -1598,7 +2985,12 @@ mod tests {
 
         fn any_settings() -> impl Strategy<Value = LimitRecoverySettings> {
             (
-                prop::sample::select(vec![LimitRecoveryMode::Off, LimitRecoveryMode::Resume, LimitRecoveryMode::Backup]),
+                prop::sample::select(vec![
+                    LimitRecoveryMode::Off,
+                    LimitRecoveryMode::Resume,
+                    LimitRecoveryMode::Backup,
+                    LimitRecoveryMode::Failover,
+                ]),
                 prop::option::of(any_selection()),
             )
                 .prop_map(|(mode, backup)| LimitRecoverySettings {
@@ -1607,13 +2999,61 @@ mod tests {
                 })
         }
 
+        fn any_tier() -> impl Strategy<Value = CapabilityTier> {
+            prop::sample::select(vec![
+                CapabilityTier::Fast,
+                CapabilityTier::Standard,
+                CapabilityTier::Strong,
+            ])
+        }
+
+        fn any_candidate(harness: &'static str) -> impl Strategy<Value = FallbackCandidate> {
+            (
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+                prop::option::of(-60i64..180i64),
+                prop::collection::vec(
+                    (
+                        prop::sample::select(vec!["m1", "m2", "m3"]),
+                        any_tier(),
+                        any::<bool>(),
+                        any::<bool>(),
+                        any::<bool>(),
+                    ),
+                    0..4,
+                ),
+            )
+                .prop_map(move |(available, enabled, access_compatible, cooldown_min, models)| {
+                    FallbackCandidate {
+                        harness: harness.into(),
+                        label: harness.into(),
+                        available,
+                        enabled,
+                        access_compatible,
+                        cooled_down_until: cooldown_min.map(|m| now() + Duration::minutes(m)),
+                        default_model: Some("m1".into()),
+                        models: models
+                            .into_iter()
+                            .map(|(id, tier, default_for_tier, m_avail, m_compat)| FallbackModelOption {
+                                id: id.into(),
+                                tier,
+                                default_for_tier,
+                                available: m_avail,
+                                compatible: m_compat,
+                            })
+                            .collect(),
+                    }
+                })
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig { cases: fuzz_cases(2048), ..ProptestConfig::default() })]
 
             /// For any settings, limit, chat and history: never schedules in
             /// the past, never more than the probe cap or reset+grace ahead,
-            /// never past the attempt cap, switches only in backup mode to the
-            /// backup, and otherwise keeps the chat on its own model.
+            /// never past the attempt cap, switches only in backup/failover
+            /// mode, and otherwise keeps the chat on its own model.
             #[test]
             fn plan_invariants(
                 settings in any_settings(),
@@ -1631,12 +3071,16 @@ mod tests {
                         prop_assert!(attempts >= MAX_ATTEMPTS);
                         prop_assert!(prior.is_some_and(|row| row.state == LimitRecoveryState::Done));
                     }
+                    Decision::Pause { reason } => {
+                        prop_assert!(usage && matches!(settings.mode, LimitRecoveryMode::Failover | LimitRecoveryMode::Backup));
+                        prop_assert!(!reason.trim().is_empty());
+                    }
                     Decision::Schedule { due_at, target, switches_model, attempts } => {
                         prop_assert!(usage && settings.mode != LimitRecoveryMode::Off);
                         prop_assert!((1..=MAX_ATTEMPTS).contains(&attempts));
                         prop_assert!(due_at >= now());
                         if switches_model {
-                            prop_assert_eq!(settings.mode, LimitRecoveryMode::Backup);
+                            prop_assert!(matches!(settings.mode, LimitRecoveryMode::Backup | LimitRecoveryMode::Failover));
                             prop_assert_eq!(due_at, now());
                             prop_assert!(!target.same_model(&current));
                         } else {
@@ -1648,6 +3092,97 @@ mod tests {
                 }
             }
 
+            /// For arbitrary candidate sets, cooldowns, access flags, pins,
+            /// and exclusions: `select_fallback` never selects the exhausted
+            /// harness, never violates any availability/enablement/access/
+            /// cooldown/pin/exclusion rule, and always yields an actionable
+            /// explanation when no candidate is eligible.
+            #[test]
+            fn select_fallback_invariants(
+                current_harness in prop::sample::select(vec!["claude", "codex", "opencode"]),
+                current_tier in prop::option::of(any_tier()),
+                c1 in any_candidate("claude"),
+                c2 in any_candidate("codex"),
+                c3 in any_candidate("opencode"),
+                pinned_harness in prop::option::of(prop::sample::select(vec!["claude", "codex", "opencode"])),
+                pinned_model in prop::option::of(prop::sample::select(vec!["m1", "m2", "m3"])),
+                excluded_harnesses in prop::collection::vec(prop::sample::select(vec!["claude", "codex", "opencode"]), 0..3),
+                excluded_models in prop::collection::vec(prop::sample::select(vec!["m1", "m2", "m3"]), 0..3),
+                preferred_backup in prop::option::of(any_selection()),
+            ) {
+                let current = sel(current_harness, "m1");
+                let candidates = vec![c1, c2, c3];
+                let constraints = RoutingConstraints {
+                    pinned_harness: pinned_harness.map(str::to_owned),
+                    pinned_model: pinned_model.map(str::to_owned),
+                    excluded_harnesses: excluded_harnesses.into_iter().map(str::to_owned).collect(),
+                    excluded_models: excluded_models.into_iter().map(str::to_owned).collect(),
+                    preferred_harness: None,
+                };
+                match select_fallback(
+                    &current,
+                    current_tier,
+                    preferred_backup.as_ref(),
+                    &candidates,
+                    &constraints,
+                    now(),
+                ) {
+                    FallbackSelection::Selected { target, reason } => {
+                        prop_assert!(!reason.trim().is_empty());
+                        prop_assert!(!target.harness.eq_ignore_ascii_case(&current.harness));
+                        if let Some(pin) = constraints.pinned_harness.as_deref() {
+                            prop_assert!(target.harness.eq_ignore_ascii_case(pin));
+                        }
+                        prop_assert!(
+                            !constraints.excluded_harnesses.iter().any(|ex| ex.eq_ignore_ascii_case(&target.harness))
+                        );
+                        let chosen = candidates
+                            .iter()
+                            .find(|c| c.harness.eq_ignore_ascii_case(&target.harness))
+                            .expect("selected harness must exist in candidates");
+                        prop_assert!(chosen.available && chosen.enabled && chosen.access_compatible);
+                        prop_assert!(chosen.cooled_down_until.is_none_or(|until| until <= now()));
+                        if let Some(model_id) = target.model.as_deref() {
+                            prop_assert!(!model_excluded(&chosen.harness, model_id, &constraints.excluded_models));
+                            if let Some(pin_model) = constraints.pinned_model.as_deref() {
+                                prop_assert!(model_id.eq_ignore_ascii_case(pin_model));
+                            }
+                            if !chosen.models.is_empty() {
+                                prop_assert!(chosen.models.iter().any(|m| m.id == model_id && m.available && m.compatible));
+                            }
+                        } else {
+                            prop_assert!(chosen.models.is_empty());
+                            prop_assert!(constraints.pinned_model.is_none());
+                        }
+                    }
+                    FallbackSelection::NoneAvailable { explanation, .. } => {
+                        prop_assert!(!explanation.trim().is_empty());
+                        // Verify no candidate was actually eligible.
+                        let pinned_to_current = constraints
+                            .pinned_harness
+                            .as_deref()
+                            .is_some_and(|pin| pin.eq_ignore_ascii_case(&current.harness));
+                        if !pinned_to_current {
+                            for candidate in &candidates {
+                                let basic_ok = !candidate.harness.eq_ignore_ascii_case(&current.harness)
+                                    && constraints.pinned_harness.as_deref().is_none_or(|p| candidate.harness.eq_ignore_ascii_case(p))
+                                    && !constraints.excluded_harnesses.iter().any(|e| e.eq_ignore_ascii_case(&candidate.harness))
+                                    && candidate.available
+                                    && candidate.enabled
+                                    && candidate.access_compatible
+                                    && candidate.cooled_down_until.is_none_or(|until| until <= now());
+                                if basic_ok {
+                                    prop_assert!(
+                                        pick_model_for_candidate(candidate, current_tier, preferred_backup.as_ref(), &constraints).is_none(),
+                                        "candidate {} had an eligible model yet NoneAvailable was returned",
+                                        candidate.harness
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         proptest! {

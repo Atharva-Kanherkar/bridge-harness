@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { bridgeApi } from "./api";
+import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./activeTurnSettings";
+import { CONTINUATION_TEXT, INTERRUPTED_EXPLANATION } from "./components/InterruptedMarker";
+
+// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    options: Record<string, unknown> = {};
+    open() {}
+    loadAddon() {}
+    dispose() {}
+    onData() { return { dispose() {} }; }
+    write() {}
+    writeln() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+
+if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
+  Element.prototype.getAnimations = () => [];
+}
+
+class MockResizeObserver {
+  callback: ResizeObserverCallback;
+  constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+  observe() { this.callback([{ contentRect: { width: 1280 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+  unobserve() {}
+  disconnect() {}
+}
+
+// The mock's cut-off chat, end to end: the sidebar row says so, the transcript
+// explains it, and Continue fills the composer without sending or losing a draft.
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function settle(rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  }
+}
+
+const TITLE = "Write the event ledger migration";
+const cutOffRow = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")]
+  .find(row => (row.dataset.tip ?? "").startsWith(`${TITLE} — `));
+const composer = () => [...container.querySelectorAll<HTMLTextAreaElement>("textarea")]
+  .find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
+const marker = () => container.querySelector<HTMLElement>("[data-interrupted-marker]");
+const continueButton = () => [...(marker()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(button => button.textContent === "Continue");
+
+async function click(element: Element) {
+  await act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+  await settle(2);
+}
+
+async function type(text: string) {
+  const box = composer()!;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+    setter.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function openCutOffChat() {
+  const row = cutOffRow();
+  expect(row, "the mock has a cut-off demo chat in the sidebar").toBeTruthy();
+  await click(row!);
+  expect(marker(), "the cut-off chat shows its marker").toBeTruthy();
+  expect(composer(), "the cut-off chat has a composer").toBeTruthy();
+}
+
+beforeAll(async () => {
+  vi.stubGlobal("ResizeObserver", MockResizeObserver);
+  await bridgeApi.resetModelProfiles();
+});
+
+beforeEach(async () => {
+  resetActiveTurnInputForTests();
+  acceptApplicationChatDefaults({ application: { revision: 0, defaults: {} } });
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value); },
+      removeItem: (key: string) => { store.delete(key); },
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    },
+  });
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<App />));
+  await settle();
+  const recommended = [...container.querySelectorAll("button")].find(button => button.textContent === "Use recommended defaults");
+  if (recommended) { await click(recommended); await settle(4); }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  act(() => root?.unmount());
+  container?.remove();
+});
+
+describe("a chat Bridge closed mid-turn", () => {
+  it("reads as cut off in the sidebar, with the whole account in the row's hover", () => {
+    const row = cutOffRow();
+    expect(row).toBeTruthy();
+    expect(row!.textContent).toContain("cut off");
+    expect(row!.dataset.tip).toContain(INTERRUPTED_EXPLANATION);
+  });
+
+  it("puts the note in an empty composer, focuses it, and sends nothing", async () => {
+    await openCutOffChat();
+    const submit = vi.spyOn(bridgeApi, "submitInput");
+    const start = vi.spyOn(bridgeApi, "startChat");
+    await click(continueButton()!);
+    expect(composer()!.value).toBe(CONTINUATION_TEXT);
+    expect(document.activeElement).toBe(composer());
+    await settle(2);
+    expect(submit).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("keeps a draft already in the composer and adds the note below it, once", async () => {
+    await openCutOffChat();
+    await type("Also rename the table to event_ledger.");
+    await click(continueButton()!);
+    expect(composer()!.value).toBe(`Also rename the table to event_ledger.\n${CONTINUATION_TEXT}`);
+    await click(continueButton()!);
+    expect(composer()!.value).toBe(`Also rename the table to event_ledger.\n${CONTINUATION_TEXT}`);
+  });
+
+  it("stops saying cut off, in the transcript and the sidebar, once the person sends", async () => {
+    await openCutOffChat();
+    await click(continueButton()!);
+    const box = composer()!;
+    await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await settle(8);
+    expect(composer()!.value, "the note was sent").toBe("");
+    expect(marker(), "the marker goes once a new turn starts").toBeNull();
+    expect(cutOffRow(), "the chat is still in the sidebar").toBeTruthy();
+    expect(cutOffRow()!.textContent).not.toContain("cut off");
+    expect(cutOffRow()?.dataset.tip ?? "").not.toContain(INTERRUPTED_EXPLANATION);
+  });
+});

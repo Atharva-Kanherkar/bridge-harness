@@ -641,6 +641,7 @@ impl BridgeCore {
     ) -> Result<WorkspaceSessionPlan, BridgeError> {
         let (selection, workspace_title, workspace_path, project_id) = {
             let db = self.db.lock().unwrap();
+            crate::project_archive::refuse_if_archived(&db, workspace_id)?;
             let selection = match kind {
                 WorkspaceSessionKind::Orchestrator => resolve_orchestrator_selection(&db, &self.adapter_registry)?,
                 WorkspaceSessionKind::Direct => resolve_direct_selection(&self.adapter_registry, direct_harness, direct_model)?,
@@ -1097,10 +1098,20 @@ impl BridgeCore {
             _ => "stopped",
         };
         session_supervisor::SessionSupervisor::clear_adapter_process_in_transaction(&transaction, session_id)?;
+        // A chat this exit stops mid-turn was cut off as surely as by a crash,
+        // and the next open will not find it working to mark: mark it here.
+        let cut_off = crate::session_interruption::turn_was_open(&previous_status);
         transaction.execute(
             "UPDATE sessions SET status=?2,active_turn_id=NULL,
-             ended_at=CASE WHEN status=?2 THEN ended_at ELSE ?3 END WHERE id=?1",
-            params![session_id, status, chrono::Utc::now().to_rfc3339()],
+             ended_at=CASE WHEN status=?2 THEN ended_at ELSE ?3 END,
+             stop_reason=CASE WHEN ?4 THEN ?5 ELSE stop_reason END WHERE id=?1",
+            params![
+                session_id,
+                status,
+                chrono::Utc::now().to_rfc3339(),
+                cut_off,
+                crate::session_interruption::ServedStopReason::Interrupted.as_str(),
+            ],
         )?;
         session_forest::append_in_transaction(
             &transaction,
@@ -5663,6 +5674,46 @@ mod tests {
                 && entry.payload["reason"].as_str().is_some_and(|reason| reason.contains("app_shutdown"))));
             assert_eq!(entries.last().unwrap().payload["interrupted"], incoming_runtime);
             assert!(matches!(events.try_recv().unwrap(), crate::events::CoreEvent::StateChanged));
+        }
+    }
+
+    #[test]
+    fn app_shutdown_marks_a_chat_it_stops_mid_turn_as_cut_off() {
+        for (status, turn, cut_off) in [
+            ("working", Some("turn-1"), true),
+            ("waiting", Some("turn-1"), true),
+            ("ready", None, false),
+            ("idle", None, false),
+        ] {
+            let (_scratch, core) = fixture();
+            let session_id = core
+                .create_chat_id(&Harness::Codex, Some("stub-fast"), None)
+                .unwrap();
+            core.adapters.lock().unwrap().insert(
+                session_id.clone(),
+                Box::new(RecordingRuntime {
+                    interrupted: Default::default(),
+                    usage_requested: Default::default(),
+                }),
+            );
+            core.db.lock().unwrap().execute(
+                "UPDATE sessions SET status=?2,active_turn_id=?3 WHERE id=?1",
+                params![session_id, status, turn],
+            ).unwrap();
+
+            core.shutdown_session_adapter(&session_id).unwrap();
+
+            let db = core.db.lock().unwrap();
+            let (saved_status, reason): (String, Option<String>) = db.query_row(
+                "SELECT status,stop_reason FROM sessions WHERE id=?1",
+                params![session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(saved_status, "stopped", "{status}");
+            assert_eq!(reason.as_deref(), cut_off.then_some("interrupted"), "{status}");
+            // The history still says how the chat ended.
+            let entries = store::session_entries(&db, &session_id).unwrap();
+            assert_eq!(entries.last().unwrap().payload["reason"], "app_shutdown", "{status}");
         }
     }
 

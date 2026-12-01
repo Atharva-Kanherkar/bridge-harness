@@ -23,7 +23,7 @@ export default function Compare() {
               Everyone runs agents in parallel. We govern them.
             </h1>
             <p className="mt-5 max-w-2xl text-[15.5px] leading-7 text-muted-foreground">
-              Bridge next to Conductor, Orca, Superset, and T3 Code. Only shipped features are in these tables.
+              Bridge next to Conductor, Orca, Paradev (formerly Superset), and T3 Code. Only shipped features are in these tables.
               {" "}
               {scope}
             </p>
@@ -80,7 +80,7 @@ export default function Compare() {
           <div className="mx-auto max-w-6xl px-6 py-12">
             <p className="text-[12.5px] leading-6 text-muted-foreground">
               Checked against each product&rsquo;s public site and documentation in {comparedOn}. Prices are the published list
-              prices for a single seat. This category moves fast. If a row is out of date,{" "}
+              prices for a single seat. A cell that says Not verified is one we could not confirm from that product&rsquo;s own pages, so we make no claim. This category moves fast. If a row is out of date,{" "}
               <a href={issuesUrl} className="underline underline-offset-4 hover:text-muted-foreground">
                 open an issue
               </a>{" "}

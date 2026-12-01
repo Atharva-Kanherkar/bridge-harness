@@ -49,6 +49,7 @@ import {
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { INTERRUPTED_EXPLANATION, isInterrupted } from "./InterruptedMarker";
 
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 400;
@@ -73,11 +74,14 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
 // Working, waiting, and failure states pair a status dot with readable text.
 // An unread request anywhere in the chat's tree reads as waiting too: workers
 // never get a row, so their approvals surface on the chat that started them.
-function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind): { label: string; dot: string } | null {
+// A chat Bridge closed mid-turn reads as cut off until its next turn starts,
+// with the same warning dot: it is waiting on a person to look at it.
+function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false): { label: string; dot: string } | null {
   const bucket = statusBucket(status);
   if (bucket === "waiting" || unread === "needsYou") return { label: "needs you", dot: "bg-warning" };
   if (bucket === "active") return { label: "working", dot: "bg-success" };
   if (bucket === "failed") return { label: "failed", dot: "bg-destructive" };
+  if (interrupted) return { label: "cut off", dot: "bg-warning" };
   // The orchestrator's turn is over but the agents it started are not. A
   // different dot, because the chat is busy without being the one working.
   if (liveAgents > 0) return { label: `${liveAgents} ${liveAgents === 1 ? "agent" : "agents"} working`, dot: "bg-info" };
@@ -154,8 +158,10 @@ function ChatRow({
   const name = chatName(chat);
   // The hover names the chat in full: the ladder's longest rung, whatever width shows.
   const full = chat.titleLadder?.at(-1) ?? name;
-  const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}`;
-  const status = rowStatus(chat.status, liveAgents, unread);
+  const interrupted = isInterrupted(chat);
+  // The row only has room for "cut off"; the hover carries the whole account.
+  const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
+  const status = rowStatus(chat.status, liveAgents, unread, interrupted);
   const pr = sidebarPrChip(pullRequests);
   const intent = usePrefetchIntent(active ? undefined : onPrefetch);
   return (
@@ -388,6 +394,45 @@ function ChatRowMenu({
   );
 }
 
+const PROJECT_MENU_HEIGHT_ESTIMATE = 80;
+
+/** A project group's own actions, beside its "+". Shown on hover and focus,
+ *  like a chat row's. */
+function ProjectGroupMenu({ name, onArchive }: { name: string; onArchive: () => void }) {
+  const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: PROJECT_MENU_HEIGHT_ESTIMATE });
+  return (
+    <>
+      <span
+        className={cn(
+          "flex shrink-0 transition-opacity has-focus-visible:opacity-100 group-hover:opacity-100",
+          menu.open ? "opacity-100" : "opacity-0",
+        )}
+      >
+        <Button
+          ref={menu.triggerRef}
+          variant="quiet"
+          size="icon-xs"
+          onClick={event => { event.stopPropagation(); menu.toggle(); }}
+          tooltip={`Project actions for ${name}`}
+          aria-label={`Project actions for ${name}`}
+          aria-haspopup="menu"
+          aria-expanded={menu.open}
+        >
+          <MoreHorizontal strokeWidth={1.7} aria-hidden="true" />
+        </Button>
+      </span>
+      <MenuPanel controller={menu} label={`Project actions for ${name}`}>
+        <MenuItem
+          label="Archive project"
+          ariaLabel={`Archive project ${name}`}
+          onClick={() => { onArchive(); menu.close(); }}
+          leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+        />
+      </MenuPanel>
+    </>
+  );
+}
+
 /**
  * The opt-out of one chat. It shows only while the global switch is on, because a chat cannot turn the feature on.
  * The host decides which chat the feature covers, so the row tests no harness.
@@ -598,6 +643,8 @@ export type BridgeSidebarProps = {
   /** Per-project "+" on a project group header, grouped-by-project only —
    * skips the picker step since the group already names the workspace. */
   onNewChatInProject?: (workspaceId: string) => void;
+  /** "Archive project" in a project group's menu, grouped-by-project only. */
+  onArchiveProject?: (workspaceId: string) => void;
   /** The Projects header's "New folder" action. */
   onOpenProjects: () => void;
   /** The Apps row opens the launcher, where every app lives. */
@@ -665,6 +712,7 @@ export function BridgeSidebar({
   onCloseMobile,
   onOpenNewChat,
   onNewChatInProject,
+  onArchiveProject,
   onOpenProjects,
   onOpenApps,
   appsBadge,
@@ -1085,16 +1133,21 @@ export function BridgeSidebar({
                     count={group.chats.length}
                     folded={folded}
                     active={group.chats.some(chat => chat.id === activeSessionId)}
-                    action={isProjectGroup && onNewChatInProject && (
-                      <Button
-                        variant="quiet"
-                        size="icon-xs"
-                        onClick={() => onNewChatInProject(group.key)}
-                        tooltip={`New chat in ${group.label}`}
-                        aria-label={`New chat in ${group.label}`}
-                      >
-                        <Plus strokeWidth={1.7} aria-hidden="true" />
-                      </Button>
+                    action={isProjectGroup && (onNewChatInProject || onArchiveProject) && (
+                      <>
+                        {onArchiveProject && <ProjectGroupMenu name={group.label} onArchive={() => onArchiveProject(group.key)} />}
+                        {onNewChatInProject && (
+                          <Button
+                            variant="quiet"
+                            size="icon-xs"
+                            onClick={() => onNewChatInProject(group.key)}
+                            tooltip={`New chat in ${group.label}`}
+                            aria-label={`New chat in ${group.label}`}
+                          >
+                            <Plus strokeWidth={1.7} aria-hidden="true" />
+                          </Button>
+                        )}
+                      </>
                     )}
                     icon={projectIcon}
                     onToggle={() => toggleFold(group.key)}

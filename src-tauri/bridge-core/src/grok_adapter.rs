@@ -20,37 +20,20 @@
 //! logs, and events.
 
 use crate::{
+    acp_harness::{self, HarnessIdentity},
     acp_session::{AcpCapabilities, AcpError, AcpLaunch, AcpSession, AcpSessionState},
-    adapters::{
-        AdapterRuntime, ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase,
-    },
+    adapters::{ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase},
     agent::NormalizedEvent,
     binary,
-    context_inventory::{
-        AdapterContextInventory, ContextInventoryScope, ContextLifecyclePhase, ContextSegmentClass,
-        ContextSegmentObservation,
-    },
+    context_inventory::{AdapterContextInventory, ContextLifecyclePhase},
     delegation::WriteMode,
-    model::{
-        AdapterDescriptor, AuthState, CapabilityTier, ModelCatalogDiagnostics, ModelCatalogSource,
-        ModelLifecycle, ModelOption,
-    },
-    model_catalog::{self, CatalogCandidate},
+    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption},
     BridgeError,
 };
-use agent_client_protocol::schema::v1::{
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
-    SessionConfigSelectOptions,
-};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
-    collections::BTreeMap,
-    io::{BufRead, Read},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex, RwLock,
-    },
+    sync::{Arc, Mutex, RwLock},
     thread,
     time::Duration,
 };
@@ -75,9 +58,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Vendor identification markers.
 const VENDOR_MARKERS: [&str; 2] = ["grok", "xai"];
-
-/// How often the event pump moves the session's queue onto the reader.
-const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 const CAPABILITIES: &[&str] = crate::builtin_compatibility::CURSOR_CAPABILITIES;
 
@@ -386,12 +366,8 @@ fn read_profile(
     capabilities: &AcpCapabilities,
     state: &AcpSessionState,
 ) -> Result<GrokProfile, GrokUnavailable> {
-    let models = model_options(&state.config_options);
-    let default_model = models
-        .iter()
-        .find(|model| model.default_for_tier && model.tier == CapabilityTier::Standard)
-        .or_else(|| models.iter().find(|model| model.default_for_tier))
-        .map(|model| model.id.clone());
+    let models = acp_harness::model_options(&state.config_options);
+    let default_model = acp_harness::default_model(&models);
     Ok(GrokProfile {
         executable: executable.path.clone(),
         version: executable.version.clone(),
@@ -449,13 +425,8 @@ fn profile_after_session(profile: &GrokProfile, session: &AcpSession) -> GrokPro
         .modes
         .as_ref()
         .map(|modes| modes.current_mode_id.0.to_string());
-    refreshed.models = model_options(&session.session_state().config_options);
-    refreshed.default_model = refreshed
-        .models
-        .iter()
-        .find(|model| model.default_for_tier && model.tier == CapabilityTier::Standard)
-        .or_else(|| refreshed.models.iter().find(|model| model.default_for_tier))
-        .map(|model| model.id.clone());
+    refreshed.models = acp_harness::model_options(&session.session_state().config_options);
+    refreshed.default_model = acp_harness::default_model(&refreshed.models);
     refreshed
 }
 
@@ -463,459 +434,18 @@ pub fn advertised_auth_method(profile: &GrokProfile) -> Option<&str> {
     profile.auth_methods.first().map(String::as_str)
 }
 
-fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
-    let Some(select) = model_selector(options) else {
-        return Vec::new();
-    };
-    let values = flatten_options(&select.options);
-    let current = select.current_value.0.to_string();
-    let models: Vec<ModelOption> = values
-        .into_iter()
-        .map(|(id, label)| ModelOption {
-            id,
-            label,
-            tier: CapabilityTier::Standard,
-            available: true,
-            compatible: true,
-            lifecycle: ModelLifecycle::Unknown,
-            source: ModelCatalogSource::RuntimeApi,
-            supported_effort_levels: Vec::new(),
-            speed_tiers: Vec::new(),
-            default_for_tier: false,
-        })
-        .collect();
-    model_catalog::normalize(
-        ModelCatalogSource::RuntimeApi,
-        models.into_iter().map(|model| {
-            let provider_default = model.id == current;
-            CatalogCandidate {
-                id: model.id,
-                label: model.label,
-                tier: model.tier,
-                available: model.available,
-                compatible: model.compatible,
-                lifecycle: if provider_default {
-                    ModelLifecycle::Stable
-                } else {
-                    model.lifecycle
-                },
-                supported_effort_levels: model.supported_effort_levels,
-                speed_tiers: model.speed_tiers,
-                promotion_priority: i64::from(provider_default),
-            }
-        }),
-    )
-}
-
-fn model_selector(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
-    options.iter().find_map(|option| {
-        matches!(option.category, Some(SessionConfigOptionCategory::Model))
-            .then(|| match &option.kind {
-                SessionConfigKind::Select(select) => Some(select),
-                _ => None,
-            })
-            .flatten()
-    })
-}
-
-fn flatten_options(options: &SessionConfigSelectOptions) -> Vec<(String, String)> {
-    match options {
-        SessionConfigSelectOptions::Ungrouped(values) => values
-            .iter()
-            .map(|value| (value.value.0.to_string(), value.name.clone()))
-            .collect(),
-        SessionConfigSelectOptions::Grouped(groups) => groups
-            .iter()
-            .flat_map(|group| {
-                group.options.iter().map(move |value| {
-                    (
-                        value.value.0.to_string(),
-                        format!("{} · {}", group.name, value.name),
-                    )
-                })
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 pub(crate) fn grok_context_inventory(
     lifecycle_phase: ContextLifecyclePhase,
 ) -> Result<Vec<AdapterContextInventory>, BridgeError> {
-    let observations = || {
-        vec![
-            ContextSegmentObservation::unavailable(
-                ContextSegmentClass::ProviderBaseInstructions,
-                match lifecycle_phase {
-                    ContextLifecyclePhase::Start => "The agent protocol has no field in which Grok reports the base instructions it opens a session with",
-                    ContextLifecyclePhase::Resume => "The agent protocol has no field in which Grok reports the base instructions retained for a reloaded session",
-                    ContextLifecyclePhase::PerTurn => "A prompt carries content blocks and nothing about the provider instructions Grok prepends to them",
-                },
-            ),
-            ContextSegmentObservation::unavailable(
-                ContextSegmentClass::ToolSchemas,
-                "Grok reports tool calls as they happen and never the schemas it presented to the model",
-            ),
-            ContextSegmentObservation::unavailable(
-                ContextSegmentClass::McpDynamicTools,
-                "Bridge names the connectors a session may use and Grok does not report which of them reached the model",
-            ),
-            ContextSegmentObservation::unavailable(
-                ContextSegmentClass::SkillsPlugins,
-                "Grok advertises slash commands without saying which skills or plugins contribute context behind them",
-            ),
-            ContextSegmentObservation::unavailable(
-                ContextSegmentClass::AgentDefinitions,
-                "Grok runs its own sub-agents and the protocol carries no definition of them",
-            ),
-        ]
-    };
-    let mut inventories = Vec::new();
-    if lifecycle_phase != ContextLifecyclePhase::PerTurn {
-        inventories.push(AdapterContextInventory::new(
-            HARNESS_ID,
-            ContextInventoryScope::Catalog,
-            lifecycle_phase,
-            observations(),
-        )?);
-    }
-    inventories.push(AdapterContextInventory::new(
+    crate::acp_harness::context_inventory(HARNESS_ID, "Grok", lifecycle_phase)
+}
+
+fn identity() -> HarnessIdentity {
+    HarnessIdentity::new(
         HARNESS_ID,
-        ContextInventoryScope::TurnPresented,
-        lifecycle_phase,
-        observations(),
-    )?);
-    Ok(inventories)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct OfferedOption {
-    id: String,
-    kind: String,
-}
-
-fn option_for_decision<'a>(decision: &str, options: &'a [OfferedOption]) -> Option<&'a str> {
-    let by_kind = |wanted: &str| {
-        options
-            .iter()
-            .find(|option| option.kind == wanted)
-            .map(|option| option.id.as_str())
-    };
-    match decision {
-        "accept" => by_kind("allow_once"),
-        "acceptForSession" => by_kind("allow_always").or_else(|| by_kind("allow_once")),
-        "decline" | "cancel" => by_kind("reject_once").or_else(|| by_kind("reject_always")),
-        _ => None,
-    }
-}
-
-pub struct GrokRuntime {
-    session: Arc<AcpSession>,
-    provider_session_id: String,
-    current_turn: Arc<Mutex<Option<String>>>,
-    approvals: Arc<Mutex<BTreeMap<u64, Vec<OfferedOption>>>>,
-    events: Arc<Mutex<Option<mpsc::Sender<String>>>>,
-    pending_instructions: Mutex<Option<String>>,
-    pumping: Arc<AtomicBool>,
-    context_inventory: Mutex<Vec<AdapterContextInventory>>,
-    stopped: bool,
-}
-
-impl GrokRuntime {
-    fn closed(&self) -> BridgeError {
-        BridgeError::Invalid(format!(
-            "The Grok session is no longer running{}",
-            self.session
-                .failure_context()
-                .map(|context| format!(": {}", redact(&context, &configured_keys())))
-                .unwrap_or_default()
-        ))
-    }
-}
-
-impl AdapterRuntime for GrokRuntime {
-    fn process_id(&self) -> u32 {
-        self.session.process_id().unwrap_or_default()
-    }
-
-    fn provider_session_id(&self) -> &str {
-        &self.provider_session_id
-    }
-
-    fn current_turn(&self) -> Arc<Mutex<Option<String>>> {
-        self.current_turn.clone()
-    }
-
-    fn event_queue_metrics(&self) -> Option<crate::frame_queue::QueueMetricsSnapshot> {
-        Some(self.session.queue_metrics())
-    }
-
-    fn context_inventory(&self) -> Vec<AdapterContextInventory> {
-        self.context_inventory.lock().unwrap().clone()
-    }
-
-    fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
-        self.send_turn_with_context(text, crate::adapters::TurnContext::default())
-    }
-
-    /// ACP has no system channel: the compiled prompt already reaches the
-    /// agent folded into the first user message. Bridge's per-turn context
-    /// joins that same preamble, which is the only channel there is.
-    fn send_turn_with_context(
-        &self,
-        text: &str,
-        context: crate::adapters::TurnContext<'_>,
-    ) -> Result<(), BridgeError> {
-        if self.session.is_closed() {
-            return Err(self.closed());
-        }
-        let events = self
-            .events
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| self.closed())?;
-        let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
-        let mut started = NormalizedEvent::new("turn.started");
-        started.data = json!({"turnId": turn_id});
-        events
-            .send(encode_event(&started))
-            .map_err(|_| self.closed())?;
-        let text = crate::adapters::folded_message(
-            self.pending_instructions.lock().unwrap().take(),
-            context,
-            text,
-        );
-        let session = self.session.clone();
-        thread::Builder::new()
-            .name("grok-turn".into())
-            .spawn(move || {
-                if let Err(error) = session.prompt(&text) {
-                    let reason = redact(&error.to_string(), &configured_keys());
-                    let event = crate::acp_events::runtime_failed_event(error.code(), &reason);
-                    drop(events.send(encode_event(&event)));
-                }
-            })
-            .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-        crate::context_inventory::record_runtime_inventory(
-            &self.context_inventory,
-            grok_context_inventory(ContextLifecyclePhase::PerTurn)?,
-        );
-        Ok(())
-    }
-
-    fn interrupt(&self) -> Result<(), BridgeError> {
-        self.session
-            .cancel()
-            .map_err(|error| BridgeError::Invalid(error.to_string()))
-    }
-
-    fn respond(&self, request_id: Value, decision: &str) -> Result<(), BridgeError> {
-        self.respond_with_option(request_id, decision, None)
-    }
-
-    fn respond_with_option(
-        &self,
-        request_id: Value,
-        decision: &str,
-        exact_option_id: Option<&str>,
-    ) -> Result<(), BridgeError> {
-        let request_id = request_id.as_u64().ok_or_else(|| {
-            BridgeError::Invalid(format!("Grok approval id {request_id} is not a number"))
-        })?;
-        let options = self
-            .approvals
-            .lock()
-            .unwrap()
-            .get(&request_id)
-            .cloned()
-            .ok_or_else(|| {
-                BridgeError::Invalid("This Grok approval is no longer outstanding".into())
-            })?;
-        let option_id = if let Some(exact) = exact_option_id {
-            let offered = options
-                .iter()
-                .find(|option| option.id == exact)
-                .ok_or_else(|| {
-                    BridgeError::Invalid(format!("Grok did not offer option {exact:?}"))
-                })?;
-            let compatible = option_for_decision(decision, std::slice::from_ref(offered));
-            compatible.ok_or_else(|| {
-                BridgeError::Invalid(format!(
-                    "Grok option {exact:?} does not represent decision {decision:?}"
-                ))
-            })?
-        } else {
-            option_for_decision(decision, &options).ok_or_else(|| {
-                BridgeError::Invalid(format!(
-                    "Grok did not offer an option for the decision {decision:?}"
-                ))
-            })?
-        };
-        self.session
-            .answer_approval(request_id, option_id)
-            .map_err(|error| BridgeError::Invalid(error.to_string()))
-    }
-
-    fn failure_context(&mut self) -> Option<String> {
-        self.session
-            .failure_context()
-            .map(|context| redact(&context, &configured_keys()))
-    }
-
-    fn stop(&mut self, reason: ShutdownReason) {
-        if self.stopped {
-            return;
-        }
-        self.stopped = true;
-        self.session.shutdown(reason);
-        self.pumping.store(false, Ordering::Release);
-        drop(self.events.lock().unwrap().take());
-    }
-}
-
-impl Drop for GrokRuntime {
-    fn drop(&mut self) {
-        self.stop(ShutdownReason::AppShutdown);
-    }
-}
-
-pub struct GrokEventReader {
-    lines: mpsc::Receiver<String>,
-    pending: Vec<u8>,
-    consumed: usize,
-}
-
-impl Read for GrokEventReader {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let taken = {
-            let available = self.fill_buf()?;
-            let taken = available.len().min(buffer.len());
-            buffer[..taken].copy_from_slice(&available[..taken]);
-            taken
-        };
-        self.consume(taken);
-        Ok(taken)
-    }
-}
-
-impl BufRead for GrokEventReader {
-    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-        if self.consumed == self.pending.len() {
-            match self.lines.recv() {
-                Ok(line) => {
-                    self.pending = line.into_bytes();
-                    self.pending.push(b'\n');
-                    self.consumed = 0;
-                }
-                Err(_) => {
-                    self.pending.clear();
-                    self.consumed = 0;
-                }
-            }
-        }
-        Ok(&self.pending[self.consumed..])
-    }
-
-    fn consume(&mut self, amount: usize) {
-        self.consumed = (self.consumed + amount).min(self.pending.len());
-    }
-}
-
-fn encode_event(event: &NormalizedEvent) -> String {
-    json!({
-        "kind": event.kind,
-        "itemId": event.item_id,
-        "role": event.role,
-        "status": event.status,
-        "title": event.title,
-        "text": event.text,
-        "data": event.data,
-    })
-    .to_string()
-}
-
-fn decode_event(value: &Value) -> Option<NormalizedEvent> {
-    let text_at = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some(NormalizedEvent {
-        kind: value.get("kind").and_then(Value::as_str)?.to_owned(),
-        item_id: text_at("itemId"),
-        role: text_at("role"),
-        status: text_at("status"),
-        title: text_at("title"),
-        text: text_at("text"),
-        data: value.get("data").cloned().unwrap_or(Value::Null),
-    })
-}
-
-fn pump_events(
-    session: Arc<AcpSession>,
-    events: mpsc::Sender<String>,
-    runtime_sender: Arc<Mutex<Option<mpsc::Sender<String>>>>,
-    approvals: Arc<Mutex<BTreeMap<u64, Vec<OfferedOption>>>>,
-    pumping: Arc<AtomicBool>,
-) {
-    'pump: loop {
-        let drained = session.drain();
-        let idle = drained.is_empty();
-        for event in &drained {
-            record_approval(&approvals, event);
-            if events.send(encode_event(event)).is_err() {
-                break 'pump;
-            }
-        }
-        if idle {
-            if session.is_closed() || !pumping.load(Ordering::Acquire) {
-                for event in session.drain() {
-                    record_approval(&approvals, &event);
-                    if events.send(encode_event(&event)).is_err() {
-                        break 'pump;
-                    }
-                }
-                break 'pump;
-            }
-            thread::sleep(EVENT_POLL_INTERVAL);
-        }
-    }
-    drop(runtime_sender.lock().unwrap().take());
-}
-
-fn record_approval(
-    approvals: &Arc<Mutex<BTreeMap<u64, Vec<OfferedOption>>>>,
-    event: &NormalizedEvent,
-) {
-    let Some(request_id) = event.data.pointer("/requestId").and_then(Value::as_u64) else {
-        return;
-    };
-    match event.kind.as_str() {
-        "permission.requested" => {
-            let offered = event
-                .data
-                .pointer("/options")
-                .and_then(Value::as_array)
-                .map(|options| {
-                    options
-                        .iter()
-                        .filter_map(|option| {
-                            Some(OfferedOption {
-                                id: option.get("id").and_then(Value::as_str)?.to_owned(),
-                                kind: option
-                                    .get("kind")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            approvals.lock().unwrap().insert(request_id, offered);
-        }
-        "approval.settled" => {
-            approvals.lock().unwrap().remove(&request_id);
-        }
-        _ => {}
-    }
+        "Grok",
+        Arc::new(|text: &str| redact(text, &configured_keys())),
+    )
 }
 
 fn launch(
@@ -937,98 +467,8 @@ fn launch(
     ))
     .map_err(|error| launch_error(&error, &keys))?;
     let established_profile = profile_after_session(profile, &session);
-    if let Some(on_progress) = on_progress {
-        on_progress(StartupPhase::Handshake);
-    }
-    if let Some(model) = model {
-        if let Err(error) = apply_model(&session, model) {
-            session.shutdown(ShutdownReason::Failed);
-            return Err(error);
-        }
-    }
-    let session = Arc::new(session);
-    if let Some(on_progress) = on_progress {
-        on_progress(StartupPhase::SessionOpen);
-    }
-    let (sender, receiver) = mpsc::channel();
-    let approvals = Arc::new(Mutex::new(BTreeMap::new()));
-    let pumping = Arc::new(AtomicBool::new(true));
-    let runtime_sender = Arc::new(Mutex::new(Some(sender.clone())));
-    thread::Builder::new()
-        .name("grok-events".into())
-        .spawn({
-            let session = session.clone();
-            let sender = sender.clone();
-            let runtime_sender = runtime_sender.clone();
-            let approvals = approvals.clone();
-            let pumping = pumping.clone();
-            move || pump_events(session, sender, runtime_sender, approvals, pumping)
-        })
-        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    let runtime = GrokRuntime {
-        provider_session_id: session.provider_session_id().to_owned(),
-        session,
-        current_turn: Arc::new(Mutex::new(None)),
-        approvals,
-        events: runtime_sender,
-        pending_instructions: Mutex::new(
-            instructions
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-        ),
-        pumping,
-        context_inventory: Mutex::new(grok_context_inventory(ContextLifecyclePhase::Start)?),
-        stopped: false,
-    };
-    Ok((
-        StartedAdapter {
-            runtime: Box::new(runtime),
-            reader: Box::new(GrokEventReader {
-                lines: receiver,
-                pending: Vec::new(),
-                consumed: 0,
-            }),
-            startup_messages: Vec::new(),
-            skills_dropped: false,
-        },
-        established_profile,
-    ))
-}
-
-fn apply_model(session: &AcpSession, model: &str) -> Result<(), BridgeError> {
-    let models = model_options(&session.session_state().config_options);
-    let advertised = models
-        .iter()
-        .find(|option| option.id == model)
-        .ok_or_else(|| {
-            BridgeError::Invalid(format!(
-                "Grok model {model:?} is not one this build of the agent offers"
-            ))
-        })?;
-    let Some(option_id) = model_selector_id(&session.session_state().config_options) else {
-        return Err(BridgeError::Invalid(
-            "Grok did not advertise a model selector for this session".into(),
-        ));
-    };
-    session
-        .set_config_option(
-            &option_id,
-            agent_client_protocol::schema::v1::SessionConfigOptionValue::value_id(
-                advertised.id.clone(),
-            ),
-        )
-        .map_err(|error| BridgeError::Invalid(error.to_string()))
-}
-
-fn model_selector_id(options: &[SessionConfigOption]) -> Option<String> {
-    options
-        .iter()
-        .find(|option| {
-            matches!(option.category, Some(SessionConfigOptionCategory::Model))
-                && matches!(option.kind, SessionConfigKind::Select(_))
-        })
-        .map(|option| option.id.0.to_string())
+    let started = acp_harness::run_session(identity(), session, model, instructions, on_progress)?;
+    Ok((started, established_profile))
 }
 
 fn launch_error(error: &AcpError, keys: &[(&'static str, String)]) -> BridgeError {
@@ -1316,13 +756,15 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
     }
 
     fn normalize(&self, value: &Value) -> Vec<NormalizedEvent> {
-        decode_event(value).into_iter().collect()
+        acp_harness::decode_event(value).into_iter().collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp_harness::{decode_event, option_for_decision, OfferedOption};
+    use crate::model::{CapabilityTier, ModelLifecycle};
     use crate::adapters::HarnessAdapter;
 
     #[allow(dead_code)]

@@ -309,14 +309,25 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.68 client still pairs with a 1.69 daemon; a 1.68 daemon refuses a 1.69
 /// client, which needs the new methods. See [`SESSION_PUSH_MINOR`].
 ///
-/// **1.70 adds sync devices and cloud data deletion**:
+/// **1.70 archives a project with its chats**: `workspaces/archive_project`,
+/// `workspaces/unarchive_project` and `workspaces/list_archived_projects`.
+/// App state omits an archived project. Additive: a 1.69 client still pairs
+/// and never calls them; a 1.69 daemon refuses a 1.70 client, which needs them.
+///
+/// **1.71 marks interrupted chats**: `Session.stopReason` (optional, present
+/// only while `status` is `stopped`) says a chat stopped because Bridge closed
+/// before its last turn finished, and error code 1007 `worktree_missing`
+/// refuses a turn whose worktree is gone and could not be restored from its
+/// branch. Additive: a 1.70 client still pairs and shows the chat as stopped.
+///
+/// **1.72 adds sync devices and cloud data deletion**:
 /// `sync/list_sync_devices`, `sync/revoke_sync_device` and
 /// `sync/delete_cloud_data`. None carries a token, an owner id or a record
-/// payload. Additive: a 1.69 client still pairs with a 1.70 daemon; a 1.69
-/// daemon refuses a 1.70 client, which needs the new methods.
+/// payload. Additive: a 1.71 client still pairs with a 1.72 daemon; a 1.71
+/// daemon refuses a 1.72 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 70,
+    minor: 72,
 };
 
 /// The first minor with the chat commit and push methods. Not a
@@ -743,6 +754,17 @@ mod tests {
     }
 
     #[test]
+    fn archived_projects_are_additive_over_1_69() {
+        let before = ProtocolVersion { major: 1, minor: 69 };
+        let archive = ProtocolVersion { major: 1, minor: 70 };
+        assert!(archive.accepts(before), "a 1.69 client never calls the project archive methods");
+        assert!(!before.accepts(archive), "a 1.70 client needs workspaces/archive_project");
+        for method in ["workspaces/archive_project", "workspaces/unarchive_project", "workspaces/list_archived_projects"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn on_demand_session_reads_are_additive_over_1_66() {
         let before = ProtocolVersion { major: 1, minor: 66 };
         let on_demand = ProtocolVersion { major: 1, minor: 67 };
@@ -762,19 +784,19 @@ mod tests {
     }
 
     #[test]
-    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_69() {
-        let before = ProtocolVersion { major: 1, minor: 69 };
-        let devices = ProtocolVersion { major: 1, minor: 70 };
+    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_71() {
+        let before = ProtocolVersion { major: 1, minor: 71 };
+        let devices = ProtocolVersion { major: 1, minor: 72 };
         assert_eq!(PROTOCOL_VERSION, devices);
-        assert!(devices.accepts(before), "a 1.69 client never calls the device or delete methods");
+        assert!(devices.accepts(before), "a 1.71 client never calls the device or delete methods");
         assert!(
             !before.accepts(devices),
-            "a 1.70 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
+            "a 1.72 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
         );
         assert!(devices.accepts(devices));
         assert!(
             !devices.accepts(ProtocolVersion { major: 1, minor: 64 }),
-            "1.70 preserves the 1.65 multi-step workflow boundary"
+            "1.72 preserves the 1.65 multi-step workflow boundary"
         );
     }
 
@@ -799,6 +821,29 @@ mod tests {
         assert!(
             push.accepts(ProtocolVersion { major: 1, minor: 67 }),
             "a 1.67 client still pairs; its GitHub writes are refused at decode"
+        );
+    }
+
+    #[test]
+    fn interrupted_chat_marks_are_additive_over_1_70() {
+        let before = ProtocolVersion { major: 1, minor: 70 };
+        let marked = ProtocolVersion { major: 1, minor: 71 };
+        assert!(
+            marked.accepts(before),
+            "a 1.70 client ignores Session.stopReason and shows the chat as stopped"
+        );
+        assert!(
+            marked.accepts(ProtocolVersion { major: 1, minor: SESSION_PUSH_MINOR }),
+            "a 1.69 client still pairs, as it did with 1.70"
+        );
+        assert!(marked.accepts(marked));
+        assert!(
+            marked.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "1.71 keeps the 1.67 client paired, as 1.70 did"
+        );
+        assert!(
+            !marked.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.71 preserves the 1.65 multi-step workflow boundary"
         );
     }
 

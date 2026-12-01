@@ -24,5 +24,30 @@ it("reads a result only once the worker has reported, and keeps the shapes it ca
   expect(reportedResult("reported", null)).toBeUndefined();
   expect(reportedResult("reported", last)).toEqual({
     status: "completed", summary: "Rotation added.", filesChanged: ["src/auth/store.rs"], tests: [{ command: "cargo test auth", status: "passed" }],
+    decisions: [], risks: [], remainingWork: [],
   });
+});
+it("carries every typed field of a full result", () => {
+  const full = {
+    status: "completed", summary: "Rotation added.", filesChanged: ["a.rs"], tests: [],
+    decisions: ["Kept the old order readable.", 3], risks: ["Half-converted table after a crash."], remainingWork: ["Drop the shim."],
+    suggestedNextAction: "follow_up", suggestedRole: "documentation", suggestedTask: " Document the migration. ",
+  };
+  expect(reportedResult("reported", full)).toMatchObject({
+    decisions: ["Kept the old order readable."], risks: ["Half-converted table after a crash."], remainingWork: ["Drop the shim."],
+    suggestedNextAction: "follow_up", suggestedRole: "documentation", suggestedTask: "Document the migration.",
+  });
+});
+it("trims list items and drops blank ones", () => {
+  expect(reportedResult("reported", { status: "completed", risks: ["  a risk ", " ", ""] })?.risks).toEqual(["a risk"]);
+});
+it("reads a minimal result as empty lists and no suggestion", () => {
+  expect(reportedResult("reported", { status: "completed", summary: "Done." })).toEqual({
+    status: "completed", summary: "Done.", filesChanged: [], tests: [], decisions: [], risks: [], remainingWork: [],
+    suggestedNextAction: undefined, suggestedRole: undefined, suggestedTask: undefined,
+  });
+});
+it("keeps a failed result's status and what it left behind", () => {
+  const failed = reportedResult("reported", { status: "failed", summary: "The guard still fails.", risks: ["Do not adopt this branch."], remainingWork: ["Fix the guard."], suggestedNextAction: "retry" });
+  expect(failed).toMatchObject({ status: "failed", risks: ["Do not adopt this branch."], remainingWork: ["Fix the guard."], suggestedNextAction: "retry" });
 });
