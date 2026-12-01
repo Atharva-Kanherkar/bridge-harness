@@ -119,6 +119,11 @@ pub mod github_poll;
 pub mod github_policy;
 pub mod handoff;
 pub mod health;
+pub mod handoff_facts;
+#[cfg(test)]
+mod handoff_eval;
+#[cfg(test)]
+mod handoff_properties;
 pub mod history_tools;
 #[cfg(test)]
 mod history_tools_eval;
@@ -200,6 +205,7 @@ pub mod session_reference;
 pub mod session_titles;
 pub mod title_jobs;
 pub mod token_report;
+pub mod tool_facts;
 pub mod tool_limit;
 pub mod tool_selection;
 pub mod trails;
@@ -214,6 +220,7 @@ pub mod store;
 pub mod usage_import;
 pub mod suggestion_engine;
 pub mod terminal_workspace;
+pub mod thread_carry;
 pub mod transcript_export;
 pub mod switch_summary;
 pub mod verification_pipeline;
