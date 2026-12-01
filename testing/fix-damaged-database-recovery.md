@@ -11,48 +11,57 @@ choosing it.
 | # | Situation | Required behaviour |
 | --- | --- | --- |
 | C1 | Opening or migrating `bridge.db` fails with SQLite's "not a database" or "malformed" codes (`SQLITE_NOTADB`, `SQLITE_CORRUPT`). | Classified **damaged**. Boot returns a damaged-database error that both hosts can tell apart. |
-| C2 | Any other open failure: a locked or busy file, permission denied, an I/O error, a full disk, a schema newer than this build, a migration logic error. | Classified **other**. Today's message and behaviour, unchanged. |
+| C2 | Any other open failure: a locked or busy file, permission denied, an I/O error, a full disk, a schema newer than this build, a "malformed database schema" error (an older SQLite meeting newer schema syntax), a migration logic error. | Classified **other**. Today's message and behaviour, unchanged. |
 | C3 | The normal open path. | Gains no new integrity check: classification reads the error the open already raised. |
 | S1 | Looking up the newest restorable snapshot. | Newest first; a snapshot counts only when its file checksum matches its manifest, it opens read-only, its schema is one this build supports, and `PRAGMA integrity_check` says `ok`. A failing one is skipped and the next older one tried. The answer carries the snapshot's own date. No snapshot: none. |
 | R1 | Recovery is requested. | It re-checks the database through the normal open path at that moment. A database that opens is left exactly where it is: nothing is moved, nothing is copied. A failure that is not damage is returned as is, with nothing moved. |
-| R2 | Recovery on a damaged database. | `bridge.db`, `bridge.db-wal` and `bridge.db-shm` (those present) are renamed to `<name>.damaged-<UTC timestamp>` in the data directory, in the migration-backup timestamp style. A taken name gets a numbered suffix; nothing is overwritten and nothing is deleted. |
-| R3 | A rename fails. | Recovery stops with the error. Files already renamed are put back. No snapshot is copied and no database is created. |
-| R4 | Restore. | The snapshot is copied into place (the snapshot stays where it was), the copy's checksum is checked against the manifest, and the copy is opened through the normal open path so migrations run. With no restorable snapshot, restore is refused before anything is moved. |
+| R2 | Recovery on a damaged database. | The old migration backups are renamed to `<name>.before-recovery-<UTC timestamp>`. Then `bridge.db-wal`, `bridge.db-shm` and `bridge.db-journal` (those present), and `bridge.db` last, are renamed to `<name>.damaged-<UTC timestamp>` in the data directory, in the migration-backup timestamp style. A taken name gets a numbered suffix; renames never replace a file (`renamex_np` with `RENAME_EXCL` on macOS); nothing is deleted. A process stopped between two renames leaves `bridge.db` in place and damaged. |
+| R3 | Any step after the first rename fails: a rename, the copy, the checksum, the rename into place, the open, setting the snapshot folder aside. | Recovery rolls back and returns the error. The partial copy is removed. Whatever the attempt left under the store's names (and any migration backup its open made) is kept under a `.failed-recovery-` name. Every moved file goes back under its original name, `bridge.db` first, so the next start finds the damage and asks again. |
+| R4 | Restore. | The snapshot is copied to a pending name (the snapshot stays where it was), flushed, its checksum checked against the manifest, the directory flushed, and the copy renamed into place without replacing anything, then opened through the normal open path so migrations run. With no restorable snapshot, restore is refused before anything is moved. |
+| R7 | After a successful recovery. | `history-snapshots/` is renamed to `history-snapshots.before-recovery-<UTC timestamp>/`, so the new store's snapshots and retention never push out the pre-damage ones, and a later restore lookup never reads it. The old migration backups stay under their `.before-recovery-` names, which retention does not prune. |
+| K1 | A stop signal during recovery. | `bridged` holds off SIGINT/SIGTERM while it recovers and stops once recovery has finished or rolled back. The desktop launcher waits up to 30 minutes, not 30 seconds, for a start that carries a recovery choice. |
 | R5 | Start fresh. | After the move, the normal open path creates an empty database. |
 | R6 | Ownership. | Recovery needs the data directory's ownership lease (`bridge_core::ownership`). A lease for another directory is refused before anything is touched. |
 | D1 | `bridged` meets a damaged database. | It exits with a distinct exit code and a message that names `--recover-database`. It never restores or resets by itself. |
 | D2 | `bridged --recover-database restore-snapshot|start-fresh`. | One start only: it recovers under its lease, then starts normally. Any other value is a usage error. |
-| A1 | Desktop app, daemon or embedded host. | A damaged database shows a native dialog with Restore (naming the snapshot date and that everything after it is lost), Start fresh and Quit. With no restorable snapshot: Start fresh and Quit. Daemon mode recovers through a one-shot `bridged --recover-database`; embedded mode recovers in-process under the lease it already holds. Auto mode does not fall back to embedded on a damaged database. |
+| A1 | Desktop app, daemon or embedded host. | A damaged database shows a native dialog with Quit (the first and so the default button), Restore (naming the snapshot date and that everything after it is lost) and Start fresh. With no restorable snapshot: Quit and Start fresh. Only a button's own label counts as a choice. The snapshot lookup runs off the main thread. A recovery choice the launcher did not use for a spawn is dropped on any successful attach. Daemon mode recovers through a one-shot `bridged --recover-database`; embedded mode recovers in-process under the lease it already holds. Auto mode does not fall back to embedded on a damaged database. |
 
 ## Unit Tests (Rust, temporary directories only)
 
 - `database_recovery`:
   - a truncated store, a file of random bytes, and a store with a valid header and overwritten interior pages are each classified damaged through `store::open` (C1);
-  - an exclusively locked store and an unreadable (mode 000) store are classified other; so is a schema newer than this build (C2);
-  - the newest snapshot that verifies is chosen; a newer one whose checksum does not match and a newer one that is itself damaged are skipped; the date returned is the chosen snapshot's own (S1);
+  - an exclusively locked store in WAL mode and an unreadable (mode 000) store are classified other; so are a schema newer than this build and schema syntax this SQLite cannot parse (C2);
+  - the newest snapshot that verifies is chosen; a newer one whose checksum does not match, a newer one that is itself damaged and a newer one with a schema newer than this build are skipped; the date returned is the chosen snapshot's own (S1);
   - an empty or missing snapshot directory gives none (S1);
   - after restore and after start fresh, the damaged file and its `-wal` and `-shm` side files exist under `.damaged-` names with their original bytes (the `-shm` index excepted: SQLite rebuilds it on every open attempt, the failed boot open included, and it holds no data of its own), the snapshot file is still in place, and the new store opens (R2, R4, R5);
-  - a taken `.damaged-` name is never overwritten (R2);
+  - a taken `.damaged-` name is never overwritten, and the rename itself refuses to replace a file (R2);
+  - a `-journal` file is moved aside with its bytes (R2); a hot journal beside a damaged store makes the read-only re-check fail with `SQLITE_READONLY_ROLLBACK`, which is other, so nothing moves (C2, R1);
+  - side files move before the store: at every rename `bridge.db` is still in place (R2, K1);
   - a failing rename (injected on the second file) stops recovery, puts the first file back, and creates nothing (R3); a read-only data directory refuses the first rename and leaves the directory unchanged (R3);
+  - a failure injected at each later step (copy, checksum mismatch, rename into place, open, setting the snapshot folder aside; restore and start fresh) rolls back: the damaged files and the old backups are back under their names with their bytes, no pending copy is left, the snapshot folder is unchanged, and the store is classified damaged again (R3);
+  - after a restore, the old migration backups and the snapshot folder are under `.before-recovery-` names with their contents, survive the next open's retention, and are not seen by a restore lookup (R7);
   - restore with no restorable snapshot refuses and moves nothing (R4);
   - a recovery request on a healthy store moves nothing and keeps its rows (R1);
   - a recovery request with a lease for another directory is refused and moves nothing (R6).
 - `runtime` / boot: a damaged `bridge.db` makes `BridgeCore::boot` fail with the damaged variant (C1).
-- `bridged` `main`: `--recover-database` parses both values, rejects others and a missing value (D2).
+- `bridged` `main`: `--recover-database` parses both values, rejects others and a missing value (D2). With stop signals held off, a SIGTERM sets the flag and the process keeps running (K1).
 - `bridged` lib: `StartupError::DatabaseDamaged` maps to the distinct exit code and its message names the flag; every other variant keeps exit code 1 (D1).
-- Desktop `daemon_host`: a child that exits with the damaged code makes the launcher return its damaged error, not the generic one; the recovery flag is passed on the first spawn only (A1).
+- Desktop `daemon_host`: a child that exits with the damaged code makes the launcher return its damaged error, not the generic one; the recovery flag is passed on the first spawn only; attaching to a running daemon drops a pending choice; a start that recovers gets the 30-minute deadline (A1, K1).
+- Desktop `recovery_prompt`: Quit is the first button in both variants; only labels map to choices, and positional answers quit (A1).
 
 ## Integration Tests
 
-- `bridged/tests/daemon.rs`, through the existing helpers on a temporary data directory: `Daemon::start` on a damaged store fails with `StartupError::DatabaseDamaged`; starting again with restore-snapshot recovery serves from the restored snapshot, and the damaged file is still there under its new name with its original bytes (D1, D2).
+- `bridged/tests/daemon.rs`, through the existing helpers on a temporary data directory: `Daemon::start` on a damaged store fails with `StartupError::DatabaseDamaged`; starting again with restore-snapshot recovery serves from the restored snapshot (the seeded harness setting comes back over `config/get_config_state`), and the damaged file is still there under its new name with its original bytes (D1, D2).
 - The real `bridged` binary on a temporary `--data-dir` with a damaged store exits with the damaged code and names the flag on stderr (D1).
 
 ## Not covered by automated tests
 
-- The native dialog itself (A1) needs a running desktop app; it is a hand test, on a throwaway `BRIDGE_DATA_DIR` only.
+- The native dialog itself (A1) needs a running desktop app; it is a hand test, on a throwaway `BRIDGE_DATA_DIR` only. Which button is the default rests on the dialog plugin's and `rfd`'s button order, read from their sources, not observed on screen.
+- A SIGKILL, or the app quitting while a recovering daemon runs past the launcher's shutdown grace, cannot be held off; the move order (K1) is what keeps such a stop safe.
 
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core --lib database_recovery::
 cargo test --manifest-path src-tauri/Cargo.toml -p bridged
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-deck --lib daemon_host::
+cargo test --manifest-path src-tauri/Cargo.toml -p bridge-deck --lib recovery_prompt::
 ```
