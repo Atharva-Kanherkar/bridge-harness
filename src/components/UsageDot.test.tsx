@@ -117,6 +117,22 @@ describe("UsageDot", () => {
     expect(html).toContain("Open Usage");
     expect(html).toContain("Refresh usage");
   });
+
+  it("says why an installed agent cannot run instead of calling it not installed", () => {
+    const codex = snapshot("codex", []);
+    const reason = "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
+    const old = [{ id: "codex", label: "Codex", available: false, authState: "signed_in", version: "codex-cli 0.150.0", capabilities: [], unavailableReason: reason, models: [] }] as never;
+    const html = renderToStaticMarkup(<UsageDot overviews={overviews(codex)} adapters={old} nowMs={NOW_MS} />);
+    expect(html).toContain(reason);
+    expect(html).toContain("Unavailable");
+    expect(html).not.toMatch(/not installed/i);
+
+    // With no reason at all, it says unavailable, not a guess at why.
+    const silent = [{ id: "codex", label: "Codex", available: false, authState: "unknown", version: null, capabilities: [], unavailableReason: null, models: [] }] as never;
+    const bare = renderToStaticMarkup(<UsageDot overviews={overviews(codex)} adapters={silent} nowMs={NOW_MS} />);
+    expect(bare).toContain("Codex is unavailable.");
+    expect(bare).not.toMatch(/not installed/i);
+  });
 });
 
 describe("extra accounts", () => {

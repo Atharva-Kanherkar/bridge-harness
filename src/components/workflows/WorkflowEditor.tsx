@@ -197,7 +197,7 @@ function StepCard({ definition, index, options, onChange, onRemove }: { definiti
           const next = options?.harnesses.find(candidate => candidate.id === value);
           onChange({ harness: value, model: next?.defaultModel ?? next?.models[0]?.id ?? "" });
         }} options={(options?.harnesses ?? []).map(candidate => {
-          const reason = stepRefusal(options, definition, index, candidate.id) ?? (candidate.available ? null : "not installed");
+          const reason = stepRefusal(options, definition, index, candidate.id) ?? (candidate.available ? null : "unavailable");
           return { value: candidate.id, label: `${candidate.label}${reason ? ` (${reason})` : ""}`, disabled: Boolean(reason) && candidate.id !== step.harness };
         })}/>
       </label>
@@ -402,7 +402,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
               return <Tip key={candidate.id} label={reason}><label className={cn("flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-ui", selected ? "bg-accent text-foreground" : reason ? "text-muted-foreground opacity-70" : "text-foreground")}>
                 <Radio value={candidate.id} aria-label={candidate.label} disabled={!!reason || !candidate.available}/>
                 <span className="shrink-0">{candidate.label}</span>
-                <span className="ml-auto min-w-0 line-clamp-2 text-right text-caption text-muted-foreground">{reason ?? (candidate.available ? "" : "not installed")}</span>
+                <span className="ml-auto min-w-0 line-clamp-2 text-right text-caption text-muted-foreground">{reason ?? (candidate.available ? "" : "unavailable")}</span>
               </label></Tip>;
             })}
           </div></RadioGroup>
