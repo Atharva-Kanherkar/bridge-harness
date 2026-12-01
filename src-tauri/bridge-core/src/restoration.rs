@@ -243,6 +243,8 @@ pub struct RestorationHandoff {
     pub carried_entries: usize,
     /// Conversation entries the projection held, carried or not.
     pub eligible_entries: usize,
+    /// What Bridge wrote itself from the branch, with no model.
+    pub facts: crate::handoff_facts::HandoffFacts,
 }
 
 pub fn restoration_handoff(
@@ -280,14 +282,51 @@ pub fn restoration_handoff(
     // checkpoint is not repeated below it.
     let entries = projection.render_entries.iter().collect::<Vec<_>>();
     let eligible_entries = entries.iter().filter(|entry| entry_text(entry).is_some()).count();
-    let tail = render_tail(&entries, budget.saturating_sub(header_bytes), restoration_entry_bytes(budget));
-    if header.is_empty() && tail.is_empty() {
+    // Bridge's own facts follow the model's summary, and never wait on one.
+    // Their widest form (the first ask, and a pointer with the largest numbers
+    // it can hold) is reserved before the tail is cut, so whatever the tail
+    // turns out to carry, the final block fits the room it was given.
+    let facts = crate::handoff_facts::collect(&branch);
+    let reads_history = crate::history_tools::reads_own_history(db, session_id);
+    let past_newest = branch.iter().map(|entry| entry.sequence).max().unwrap_or(0).saturating_add(1);
+    let widest = facts.lines(
+        false,
+        reads_history.then(|| crate::handoff_facts::earlier_line(eligible_entries, past_newest)),
+    );
+    let facts_room = crate::handoff_facts::MAX_FACTS_BYTES.min(MAX_RESTORATION_BUDGET_BYTES.saturating_sub(header_bytes));
+    let reserved = crate::handoff_facts::bound(widest, facts_room)
+        .iter()
+        .map(|line| line.len() + 1)
+        .sum::<usize>();
+    let tail = render_tail(
+        &entries,
+        budget.saturating_sub(header_bytes + reserved),
+        restoration_entry_bytes(budget),
+    );
+    let first_ask_carried = facts
+        .first_ask
+        .as_ref()
+        .is_some_and(|(sequence, _)| tail.oldest_sequence.is_some_and(|oldest| oldest <= *sequence));
+    let older = eligible_entries.saturating_sub(tail.messages);
+    // Where the rest is: older messages when the tail left some out, else the
+    // tool output no handoff carries. The wider of the two was reserved.
+    let earlier = if !reads_history {
+        None
+    } else if older > 0 {
+        Some(crate::handoff_facts::earlier_line(older, tail.oldest_sequence.unwrap_or(past_newest)))
+    } else {
+        facts.has_tool_calls.then(crate::handoff_facts::tool_output_line)
+    };
+    let facts_lines = crate::handoff_facts::bound(facts.lines(first_ask_carried, earlier), reserved);
+    if header.is_empty() && facts_lines.is_empty() && tail.lines.is_empty() {
         return Ok(None);
     }
-    let carried_entries = tail.len();
+    let carried_entries = tail.messages;
     let mut lines = header;
-    lines.extend(tail);
-    // By construction: header ≤ MAX, tail ≤ budget − header ≤ MAX − header.
+    lines.extend(facts_lines);
+    lines.extend(tail.lines);
+    // By construction: header ≤ MAX, facts ≤ MAX − header, and
+    // tail ≤ budget − header − facts.
     let context = lines.join("\n");
     Ok(Some(RestorationHandoff {
         text: format!(
@@ -296,6 +335,7 @@ pub fn restoration_handoff(
         header: source,
         carried_entries,
         eligible_entries,
+        facts,
     }))
 }
 
@@ -319,20 +359,76 @@ pub(crate) fn entry_text(entry: &crate::model::SessionEntry) -> Option<&str> {
     .filter(|value| !value.is_empty())
 }
 
+/// What [`render_tail`] carried.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Tail {
+    /// The lines, oldest first.
+    pub lines: Vec<String>,
+    /// How many of the lines are conversation entries (not `tools:` lines).
+    pub messages: usize,
+    /// The sequence of the oldest conversation entry carried.
+    pub oldest_sequence: Option<i64>,
+}
+
+/// One thing a tail can carry: a conversation entry, or the facts of the tool
+/// calls that ran between two of them.
+enum TailItem<'a> {
+    Message(&'a crate::model::SessionEntry, &'a str),
+    Tools(Vec<crate::tool_facts::ToolFact>),
+}
+
+/// `entries` (oldest first) as tail items: each conversation entry on its own,
+/// and each run of completed tool calls between two of them as one item.
+fn tail_items<'a>(entries: &[&'a crate::model::SessionEntry]) -> Vec<TailItem<'a>> {
+    let started = crate::tool_facts::StartedIndex::new(entries.iter().copied());
+    let mut items = Vec::new();
+    let mut run = Vec::new();
+    for entry in entries {
+        if let Some(text) = entry_text(entry) {
+            if !run.is_empty() {
+                items.push(TailItem::Tools(std::mem::take(&mut run)));
+            }
+            items.push(TailItem::Message(entry, text));
+        } else if let Some(fact) = crate::tool_facts::fact(entry, &started) {
+            run.push(fact);
+        }
+    }
+    if !run.is_empty() {
+        items.push(TailItem::Tools(run));
+    }
+    items
+}
+
 /// Labelled lines for `entries` (oldest first), kept newest-first until
 /// `budget` bytes are spent, each clipped to `entry_allowance`, and returned
 /// oldest first. If even the newest entry does not fit, its most recent bytes
 /// are kept rather than nothing.
+///
+/// The tool calls between two conversation entries ride as one `tools:` line
+/// ([`crate::tool_facts::line`]): what ran and what it touched, never its
+/// output. They spend the same budget, so a tool-heavy turn costs a line.
 pub(crate) fn render_tail(
     entries: &[&crate::model::SessionEntry],
     budget: usize,
     entry_allowance: usize,
-) -> Vec<String> {
+) -> Tail {
     let mut remaining = budget;
-    let mut tail = Vec::new();
-    for entry in entries.iter().rev() {
-        let Some(value) = entry_text(entry) else {
-            continue;
+    let mut tail = Tail::default();
+    for item in tail_items(entries).iter().rev() {
+        let (entry, value) = match item {
+            TailItem::Message(entry, value) => (*entry, *value),
+            TailItem::Tools(facts) => {
+                let Some(line) = crate::tool_facts::line(facts) else {
+                    continue;
+                };
+                let cost = line.len() + 1;
+                if cost > remaining {
+                    break;
+                }
+                remaining -= cost;
+                tail.lines.push(line);
+                continue;
+            }
         };
         let clipped = clip_middle(value, entry_allowance);
         let value = clipped.as_str();
@@ -340,17 +436,21 @@ pub(crate) fn render_tail(
         let cost = line.len() + 1;
         if cost <= remaining {
             remaining -= cost;
-            tail.push(line);
+            tail.lines.push(line);
+            tail.messages += 1;
+            tail.oldest_sequence = Some(entry.sequence);
             continue;
         }
         let prefix = format!("{}: …", entry.kind);
-        if tail.is_empty() && remaining > prefix.len() + 1 {
+        if tail.lines.is_empty() && remaining > prefix.len() + 1 {
             let kept = keep_tail(value, remaining - prefix.len() - 1);
-            tail.push(format!("{prefix}{kept}"));
+            tail.lines.push(format!("{prefix}{kept}"));
+            tail.messages += 1;
+            tail.oldest_sequence = Some(entry.sequence);
         }
         break;
     }
-    tail.reverse();
+    tail.lines.reverse();
     tail
 }
 
@@ -511,7 +611,7 @@ pub fn set_head_state(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::session_forest::EntryKind;
     use std::path::Path;
@@ -680,6 +780,168 @@ mod tests {
         assert_eq!(header.label, "checkpoint");
         assert_eq!(header.files_touched, vec!["scripts/probe.sh".to_owned()]);
         assert_eq!((handoff.carried_entries, handoff.eligible_entries), (2, 2));
+    }
+
+    /// A tool entry as an adapter writes it: through the normalized-event
+    /// envelope, not `forest.append`.
+    pub(crate) fn tool_event(db: &Connection, session: &str, kind: &str, item: &str, title: Option<&str>, text: Option<&str>, data: serde_json::Value) {
+        let mut event = crate::agent::NormalizedEvent::new(kind);
+        event.item_id = Some(item.into());
+        event.title = title.map(str::to_owned);
+        event.text = text.map(str::to_owned);
+        event.status = Some(if kind.ends_with(".started") { "inProgress" } else { "completed" }.into());
+        event.data = data;
+        store::session_event(db, session, &event, &serde_json::json!({})).unwrap();
+    }
+
+    #[test]
+    fn tool_lines_ride_in_the_tail_and_messages_are_still_what_is_counted() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"run the tests and open the PR"})).unwrap();
+        tool_event(&db, "s", "command.started", "exec-1", Some("/bin/zsh -lc 'cargo test'"), None, serde_json::json!({"command":"/bin/zsh -lc 'cargo test'"}));
+        tool_event(&db, "s", "command.output_delta", "exec-1", None, Some("RAW TEST OUTPUT"), serde_json::json!({}));
+        tool_event(&db, "s", "command.completed", "exec-1", None, Some("RAW TEST OUTPUT"), serde_json::json!({"command":"/bin/zsh -lc 'cargo test'","exitCode":101,"aggregatedOutput":"RAW TEST OUTPUT"}));
+        tool_event(&db, "s", "file_change.completed", "exec-2", None, None, serde_json::json!({"type":"fileChange","changes":[{"path":"src/retry.rs","diff":"RAW DIFF"}]}));
+        forest.append("s", EntryKind::AssistantMessage, serde_json::json!({"text":"one test fails; I fixed retry.rs"})).unwrap();
+        tool_event(&db, "s", "command.completed", "exec-3", None, None, serde_json::json!({"command":"gh pr create --fill","exitCode":0}));
+
+        let handoff = restoration_handoff(&db, "s", 200_000).unwrap().unwrap();
+        let text = &handoff.text;
+        let lines = text.lines().collect::<Vec<_>>();
+        let at = |needle: &str| lines.iter().position(|line| line.contains(needle)).unwrap_or_else(|| panic!("no {needle} in {text}"));
+        assert!(at("user.message: run the tests") < at("tools: ran `cargo test` (exit 101); edited src/retry.rs"), "{text}");
+        assert!(at("tools: ran `cargo test`") < at("assistant.message: one test fails"), "{text}");
+        assert!(at("assistant.message: one test fails") < at("tools: ran `gh pr create --fill` (exit 0)"), "{text}");
+        assert!(!text.contains("RAW"), "no output reaches the handoff: {text}");
+        assert_eq!((handoff.carried_entries, handoff.eligible_entries), (2, 2), "tool lines are not messages");
+    }
+
+    #[test]
+    fn a_tool_line_that_does_not_fit_stops_the_tail_like_a_message() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"older ask"})).unwrap();
+        for index in 0..6 {
+            tool_event(&db, "s", "command.completed", &format!("e{index}"), None, None, serde_json::json!({"command": format!("echo {}", "y".repeat(70)), "exitCode": 0}));
+        }
+        forest.append("s", EntryKind::AssistantMessage, serde_json::json!({"text":"newest reply"})).unwrap();
+        let entries = SessionForest::new(&db).active_branch("s").unwrap();
+        let refs = entries.iter().collect::<Vec<_>>();
+        let newest_only = "assistant.message: newest reply".len() + 1;
+        let tail = render_tail(&refs, newest_only + 10, 2_000);
+        assert_eq!(tail.lines, vec!["assistant.message: newest reply".to_owned()]);
+        assert_eq!((tail.messages, tail.oldest_sequence), (1, Some(entries.last().unwrap().sequence)));
+        let all = render_tail(&refs, 10_000, 2_000);
+        assert_eq!(all.lines.len(), 3, "{:?}", all.lines);
+        assert_eq!(all.messages, 2);
+        assert_eq!(all.oldest_sequence, Some(entries[0].sequence));
+    }
+
+    #[test]
+    fn the_facts_header_exists_without_any_summary() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"ship the importer"})).unwrap();
+        tool_event(&db, "s", "file_change.completed", "x", None, None, serde_json::json!({"changes":[{"path":"src/import.rs"}]}));
+        tool_event(&db, "s", "command.completed", "y", None, Some("https://github.com/acme/app/pull/41"), serde_json::json!({"command":"gh pr create","exitCode":0}));
+        forest.append("s", EntryKind::AssistantMessage, serde_json::json!({"text":"opened the PR"})).unwrap();
+        let handoff = restoration_handoff(&db, "s", 200_000).unwrap().unwrap();
+        assert!(handoff.header.is_none(), "no model summary");
+        let text = &handoff.text;
+        for line in ["goal: ship the importer", "files touched: src/import.rs", "links: https://github.com/acme/app/pull/41"] {
+            assert!(text.lines().any(|candidate| candidate == line), "{line} missing: {text}");
+        }
+        assert!(!text.contains("earlier:"), "everything fit: {text}");
+        assert!(text.lines().any(|line| line == "tool output: not in this handoff; call chats_history to read it."), "{text}");
+        assert!(text.find("links:").unwrap() < text.find("user.message: ship").unwrap(), "facts head the tail: {text}");
+        assert_eq!((handoff.facts.file_count(), handoff.facts.links.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_model_summary_comes_first_and_the_facts_follow() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"audit the token store"})).unwrap();
+        forest.append("s", EntryKind::Checkpoint, serde_json::json!({
+            "schemaVersion":1,"summary":"audited the store","decisions":["keep SQLite"],
+            "filesTouched":["src/store.rs"],"openWork":["rotate keys"],"reason":"before_downgrade"
+        })).unwrap();
+        let text = restoration_handoff(&db, "s", 200_000).unwrap().unwrap().text;
+        let order = ["checkpoint: audited the store", "decision: keep SQLite", "still open: rotate keys", "goal: audit the token store", "files touched: src/store.rs", "user.message: audit the token store"]
+            .iter()
+            .map(|needle| text.find(needle).unwrap_or_else(|| panic!("{needle} missing: {text}")))
+            .collect::<Vec<_>>();
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}: {text}");
+    }
+
+    #[test]
+    fn started_with_appears_only_when_the_tail_lost_the_first_ask() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"FIRST ASK: build the Conductor importer"})).unwrap();
+        for index in 0..30 {
+            forest.append("s", EntryKind::AssistantMessage, serde_json::json!({"text": format!("{index} {}", "z".repeat(900))})).unwrap();
+        }
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"now add tests"})).unwrap();
+        let narrow = restoration_handoff(&db, "s", 1_000).unwrap().unwrap();
+        assert!(narrow.text.contains("started with: FIRST ASK: build the Conductor importer"), "{}", narrow.text);
+        assert!(!narrow.text.contains("user.message: FIRST ASK"), "the tail lost it");
+        let wide = restoration_handoff(&db, "s", 1_000_000).unwrap().unwrap();
+        assert!(wide.text.contains("user.message: FIRST ASK"));
+        assert!(!wide.text.contains("started with:"), "carried in the tail, so not said twice");
+        let envelope = "Bridge checkpoint-restoration context (stored history, not native provider resume):\n".len();
+        assert!(narrow.text.len() - envelope <= MIN_RESTORATION_BUDGET_BYTES, "{}", narrow.text.len());
+    }
+
+    #[test]
+    fn the_handoff_names_chats_history_and_the_oldest_carried_sequence() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        for index in 0..40 {
+            forest.append("s", EntryKind::UserMessage, serde_json::json!({"text": format!("{index}: {}", "x".repeat(900))})).unwrap();
+        }
+        let handoff = restoration_handoff(&db, "s", 1_000).unwrap().unwrap();
+        let entries = SessionForest::new(&db).active_branch("s").unwrap();
+        let oldest_carried = entries
+            .iter()
+            .find(|entry| handoff.text.contains(&format!("\nuser.message: {}: ", entry.payload["text"].as_str().unwrap().split(':').next().unwrap())))
+            .unwrap()
+            .sequence;
+        let older = handoff.eligible_entries - handoff.carried_entries;
+        let expected = format!(
+            "earlier: {older} older messages are not in this handoff; call chats_history with before={oldest_carried} to read them, tool output included."
+        );
+        assert!(handoff.text.lines().any(|line| line == expected), "{expected}\n{}", handoff.text);
+        let envelope = "Bridge checkpoint-restoration context (stored history, not native provider resume):\n".len();
+        assert!(handoff.text.len() - envelope <= MIN_RESTORATION_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn a_worker_handoff_never_names_chats_history() {
+        let db = database();
+        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id) VALUES('child','w','codex','Worker','stopped','reported','s')", []).unwrap();
+        let forest = SessionForest::new(&db);
+        for index in 0..40 {
+            forest.append("child", EntryKind::UserMessage, serde_json::json!({"text": format!("{index}: {}", "x".repeat(900))})).unwrap();
+        }
+        let handoff = restoration_handoff(&db, "child", 1_000).unwrap().unwrap();
+        assert!(handoff.carried_entries < handoff.eligible_entries);
+        assert!(!handoff.text.contains("chats_history"), "{}", handoff.text);
+    }
+
+    #[test]
+    fn the_facts_header_is_deterministic() {
+        let db = database();
+        let forest = SessionForest::new(&db);
+        forest.append("s", EntryKind::UserMessage, serde_json::json!({"text":"see https://github.com/a/b/issues/1 and https://github.com/a/b/pull/2"})).unwrap();
+        for index in 0..5 {
+            tool_event(&db, "s", "file_change.completed", &format!("f{index}"), None, None, serde_json::json!({"changes":[{"path": format!("src/{index}.rs")}]}));
+        }
+        let first = restoration_handoff(&db, "s", 64_000).unwrap().unwrap().text;
+        for _ in 0..5 {
+            assert_eq!(restoration_handoff(&db, "s", 64_000).unwrap().unwrap().text, first);
+        }
     }
 
     #[test]

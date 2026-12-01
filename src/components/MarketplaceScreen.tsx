@@ -54,7 +54,7 @@ function ServiceIcon({ service, size = "md" }: { service: MarketplaceService; si
   const icon = [service.variants.find(variant => variant.iconDataUrl)?.iconDataUrl, verifiedBrandLogoUrl(service)]
     .find(candidate => candidate && !failedIcons.includes(candidate));
   const dimensions = size === "sm" ? "h-8 w-8" : size === "lg" ? "h-12 w-12" : "h-9 w-9";
-  const rounding = size === "lg" ? "rounded-xl" : "rounded-lg";
+  const rounding = size === "lg" ? "rounded-panel" : "rounded-lg";
   const text = size === "sm" ? "text-caption" : size === "lg" ? "text-lg" : "text-ui";
   if (icon) return <span className={`inline-flex shrink-0 items-center justify-center overflow-hidden ${rounding} border border-border bg-muted p-1.5 ${dimensions}`} aria-hidden="true"><img src={icon} alt="" referrerPolicy="no-referrer" onError={() => setFailedIcons(current => current.includes(icon) ? current : [...current, icon])} className="h-full w-full object-contain" /></span>;
   return <span className={`inline-flex shrink-0 items-center justify-center ${rounding} border border-border bg-accent font-display font-semibold text-foreground ${dimensions} ${text}`} aria-hidden="true">{initials}</span>;
@@ -169,7 +169,7 @@ function PluginDetailPage({ service, busyKey, target, results, onBack, onTarget,
             const canToggle = variant.supportedActions.includes(nextToggle);
             const isCodexApp = variant.provider === "codex" && variant.connectorType === "app";
             const canAuthenticate = variant.supportedActions.includes("authenticate") && ((isCodexApp && variant.authenticationState.toLowerCase() !== "connected") || variant.authenticationState.toLowerCase() === "required");
-            return <div key={`${variant.provider}:${variant.pluginId}`} className="u-surface rounded-2xl p-4">
+            return <div key={`${variant.provider}:${variant.pluginId}`} className="u-surface rounded-card p-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
                   <div className="mb-1 text-ui font-semibold text-foreground">{providerLabel(variant.provider)} {variant.version && <span className="ml-1 font-mono text-caption font-normal text-muted-foreground">v{variant.version}</span>}</div>
@@ -188,7 +188,7 @@ function PluginDetailPage({ service, busyKey, target, results, onBack, onTarget,
       </section>
 
       {installable && <section className="mt-6">
-        <div className="u-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+        <div className="u-surface flex flex-wrap items-center justify-between gap-3 rounded-card p-4">
           <SegmentedGroup label="Install for">
             {(["codex", "claude", "both"] as InstallTarget[]).map(value => {
               const disabled = (value === "codex" && !hasCodex) || (value === "claude" && !hasClaude) || (value === "both" && (!hasCodex || !hasClaude));
@@ -200,7 +200,7 @@ function PluginDetailPage({ service, busyKey, target, results, onBack, onTarget,
       </section>}
 
       {!!results.length && <section className="mt-6">
-        <div className="u-surface rounded-2xl p-4 text-caption">
+        <div className="u-surface rounded-card p-4 text-caption">
           {results.map(result => <div key={`${result.provider}:${result.pluginId}`} className="flex items-start gap-2 py-1">{result.success ? <Check className="mt-0.5 shrink-0 text-success" size={12} /> : <X className="mt-0.5 shrink-0 text-destructive" size={12} />}<span className="min-w-0 break-words text-muted-foreground"><b className="font-medium text-foreground">{providerLabel(result.provider)}:</b> {result.error ? friendlyError(result.error, `Couldn't ${result.action} it.`) : result.message}</span></div>)}
           {!!failed.length && <Button size="xs" variant="secondary" className="mt-2" disabled={!!busyKey} onClick={onRetry}><RefreshCw size={10} /> Retry failed provider</Button>}
         </div>
@@ -216,7 +216,7 @@ function PluginListSkeleton() {
 }
 
 function PluginEmptyState({ title, detail }: { title: string; detail: string }) {
-  return <div className="u-surface mt-3.5 flex min-h-44 flex-col items-center justify-center rounded-2xl px-4 text-center"><Unplug className="mb-2.5 text-muted-foreground" size={22} /><p className="text-ui font-medium text-foreground">{title}</p><p className="mt-1 text-caption text-muted-foreground">{detail}</p></div>;
+  return <div className="u-surface mt-3.5 flex min-h-44 flex-col items-center justify-center rounded-card px-4 text-center"><Unplug className="mb-2.5 text-muted-foreground" size={22} /><p className="text-ui font-medium text-foreground">{title}</p><p className="mt-1 text-caption text-muted-foreground">{detail}</p></div>;
 }
 
 function ServiceList({ services, busyKey, onOpen, onInstall }: {
@@ -225,7 +225,7 @@ function ServiceList({ services, busyKey, onOpen, onInstall }: {
   onOpen: (service: MarketplaceService) => void;
   onInstall: (service: MarketplaceService) => void;
 }) {
-  return <div className="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">{services.map(service => <ServiceRow key={service.id} service={service} busyKey={busyKey} onOpen={() => onOpen(service)} onInstall={() => onInstall(service)} />)}</div>;
+  return <div className="mt-3 divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{services.map(service => <ServiceRow key={service.id} service={service} busyKey={busyKey} onOpen={() => onOpen(service)} onInstall={() => onInstall(service)} />)}</div>;
 }
 
 function ShowMore({ remaining, onClick }: { remaining: number; onClick: () => void }) {
@@ -363,7 +363,7 @@ function PluginMarketplace() {
       <ScreenHeading title="Plugins" action={<Button variant="quiet" size="icon-sm" onClick={() => { void refresh(); void refreshAuth(); }} disabled={loading} loading={loading} aria-label="Refresh apps" tooltip="Refresh apps"><RefreshCw aria-hidden="true" /></Button>} />
       <InputGroup className="mt-4"><InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon><InputGroupInput size="sm" value={query} onChange={event => setQuery(event.target.value)} aria-label="Search apps" placeholder="Search apps" /></InputGroup>
 
-      {catalog?.providers.map(item => item.error && <div key={item.provider} className="mt-3 flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-warning"><AlertCircle className="mt-0.5 shrink-0" size={12} /><span className="min-w-0 break-words"><b>{providerLabel(item.provider)}:</b> {friendlyError(item.error, "Couldn't load its plugins.")}</span></div>)}
+      {catalog?.providers.map(item => item.error && <div key={item.provider} className="mt-3 flex items-start gap-2 rounded-panel border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-warning"><AlertCircle className="mt-0.5 shrink-0" size={12} /><span className="min-w-0 break-words"><b>{providerLabel(item.provider)}:</b> {friendlyError(item.error, "Couldn't load its plugins.")}</span></div>)}
       {resolvingNames && <SkeletonRegion label="Resolving connector names" className="mt-3"><Skeleton className="h-2.5 w-40" /></SkeletonRegion>}
       {namesFailed && <p role="status" className="mt-3 flex flex-wrap items-center gap-2 text-caption text-warning"><AlertCircle size={12} aria-hidden="true" />Connector names could not be resolved.<Button variant="link" size="inline" onClick={() => void refreshAuth()}>Retry</Button></p>}
       {loading && !catalog && <PluginListSkeleton />}

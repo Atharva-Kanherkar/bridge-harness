@@ -141,7 +141,7 @@ export const WikiMenu = forwardRef<WikiMenuHandle, { state: WikiState }>(functio
     role="listbox"
     aria-label="Page links"
     style={{ left: Math.min(rect.left, window.innerWidth - 300), top: below ? rect.bottom + 6 : undefined, bottom: below ? undefined : window.innerHeight - rect.top + 6 }}
-    className="fixed z-50 max-h-64 w-72 overflow-y-auto rounded-xl bg-popover p-1 shadow-lg ring-1 ring-border"
+    className="fixed z-50 max-h-64 w-72 overflow-y-auto rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border"
     onMouseDown={event => event.preventDefault()}
   >
     {choices.length

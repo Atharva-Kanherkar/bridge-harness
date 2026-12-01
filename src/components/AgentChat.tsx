@@ -121,7 +121,7 @@ const RESULT_TONE: Record<string, { dot: string; text: string }> = {
 function ResultCard({ result }: { result: ReportedResult }) {
   const tone = RESULT_TONE[result.status ?? ""] ?? { dot: "bg-warning", text: "text-warning" };
   const failing = result.tests.filter(test => test.status === "failed").length;
-  return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card">
+  return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-panel border border-border bg-card">
     <header className="flex items-center gap-2 px-3.5 pb-2 pt-2.5">
       <span className={cn("size-[7px] flex-none rounded-full", tone.dot)} aria-hidden="true" />
       <b className="text-ui font-medium text-foreground">Result</b>

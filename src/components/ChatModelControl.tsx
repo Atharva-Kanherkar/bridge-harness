@@ -626,7 +626,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       <div
         ref={dialogRef}
         role="dialog" aria-label="Choose a model"
-        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
+        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-float border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
         style={fit ? { maxHeight: fit.maxHeight } : undefined}
         onKeyDown={onPickerKeyDown}
       >

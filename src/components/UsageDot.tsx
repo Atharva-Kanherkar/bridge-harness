@@ -345,7 +345,7 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
         open ? "visible translate-y-0 pointer-events-auto opacity-100" : "invisible translate-y-1 pointer-events-none opacity-0",
       )}
     >
-      <div style={rail && railAnchor ? { maxHeight: railAnchor.maxHeight } : compact && availableHeight !== undefined ? { maxHeight: availableHeight } : undefined} className="u-glass-popover flex max-h-[70dvh] w-full flex-col overflow-hidden rounded-2xl">
+      <div style={rail && railAnchor ? { maxHeight: railAnchor.maxHeight } : compact && availableHeight !== undefined ? { maxHeight: availableHeight } : undefined} className="u-glass-popover flex max-h-[70dvh] w-full flex-col overflow-hidden rounded-float-card">
         <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
           <h2 className="font-display text-sm font-semibold text-foreground">Usage</h2>
           <span className="truncate text-caption tabular-nums text-muted-foreground">{worst == null ? "no live limits" : `${percentLabel(worst.used)} · ${worstName} ${worst.window.label}`}</span>

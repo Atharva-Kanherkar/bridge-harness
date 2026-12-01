@@ -224,6 +224,7 @@ typed_methods![
     (GithubRepository, GithubRepositoryParams, GithubRepositoryResult),
     (GithubMergeConfig, GithubMergeConfigParams, GithubMergeConfigResult),
     (GithubMedia, GithubMediaParams, GithubMediaResult),
+    (GithubPrepareAct, GithubPrepareActParams, GithubPrepareActResult),
     (GithubAct, GithubActParams, GithubActResult),
     (GithubReview, GithubReviewParams, GithubReviewResult),
     (GithubCheckout, GithubCheckoutParams, GithubCheckoutResult),
@@ -255,6 +256,9 @@ typed_methods![
     (ArchiveWorkspace, ArchiveWorkspaceParams, BridgeState),
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
+    (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),
+    (PreparePushSessionBranch, PreparePushSessionBranchParams, PreparePushSessionBranchResult),
+    (PushSessionBranch, PushSessionBranchParams, PushSessionBranchResult),
     // sessions
     (GetSession, GetSessionParams, GetSessionResult),
     (ListSessions, ListSessionsParams, ListSessionsResult),

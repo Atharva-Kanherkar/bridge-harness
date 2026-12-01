@@ -15,7 +15,7 @@
 use std::{
     collections::HashSet,
     env,
-    ffi::{CStr, OsStr},
+    ffi::OsStr,
     io::Read,
     os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -27,7 +27,9 @@ use std::{
 use super::LoginShellOutcome;
 
 /// How long the login shell may take to print its `PATH` before it is ended.
-const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+/// The read is off Bridge's start-up path and happens once per process, so a
+/// slow rc file gets room.
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most login-shell output read; a `PATH` is far smaller than this.
 const OUTPUT_CAP: usize = 1024 * 1024;
 /// How long background jobs an rc file started get to finish after SIGHUP.
@@ -46,24 +48,9 @@ const POSIX_PRINT_PATH: &str =
 const FISH_PRINT_PATH: &str = "builtin printf '\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__; builtin string join -- : $PATH; builtin printf '%s%s\\n' __BRIDGE_LOGIN_PATH _END__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShellKind {
+pub(super) enum ShellKind {
     Posix,
     Fish,
-}
-
-/// One run of a login shell, with everything it depends on passed in.
-#[derive(Debug)]
-pub(super) struct LoginShellRun<'a> {
-    pub(super) shell: Option<PathBuf>,
-    /// The contents of `/etc/shells`.
-    pub(super) allowed_shells: Option<&'a str>,
-    /// Replaces `HOME` for the run when given.
-    pub(super) home: Option<&'a Path>,
-    pub(super) timeout: Duration,
-    /// Start the shell with an empty environment plus `HOME` and a system
-    /// `PATH`, so a test cannot pick up a developer's `ZDOTDIR`, `BASH_ENV` or
-    /// version-manager settings. Production inherits the environment.
-    pub(super) clean_environment: bool,
 }
 
 /// Read this process's login-shell `PATH`, if its own `PATH` says it needs one.
@@ -74,41 +61,31 @@ pub(super) fn probe_for_this_process(home: Option<&Path>) -> LoginShellOutcome {
     match plan_probe(
         env::var_os("PATH").as_deref(),
         env::var_os("SHELL").as_deref(),
-        account_shell,
         allowed_shells.as_deref(),
-        home,
     ) {
-        Ok(run) => login_shell_path(&run),
+        Ok((shell, kind)) => login_shell_path(&shell, kind, home, LOGIN_SHELL_TIMEOUT),
         Err(skipped) => skipped,
     }
 }
 
-/// The run [`probe_for_this_process`] would make for these values, or why it
-/// makes none. The account's shell is only looked up when the `PATH` calls for
-/// a probe and `SHELL` is unset or empty.
-fn plan_probe<'a>(
+/// The shell [`probe_for_this_process`] would run for these values, and which
+/// kind it is, or why it runs none. `allowed_shells` is the contents of
+/// `/etc/shells`.
+fn plan_probe(
     path: Option<&OsStr>,
     shell_variable: Option<&OsStr>,
-    account_shell: impl FnOnce() -> Option<PathBuf>,
-    allowed_shells: Option<&'a str>,
-    home: Option<&'a Path>,
-) -> Result<LoginShellRun<'a>, LoginShellOutcome> {
+    allowed_shells: Option<&str>,
+) -> Result<(PathBuf, ShellKind), LoginShellOutcome> {
     if !path_is_system_only(path) {
         return Err(LoginShellOutcome::Skipped(None));
     }
-    let Some(shell) = choose_shell(shell_variable, account_shell).filter(|shell| !shell.as_os_str().is_empty()) else {
-        return Err(LoginShellOutcome::Skipped(Some("no login shell is known".into())));
+    let Some(shell) = shell_variable.filter(|shell| !shell.is_empty()).map(PathBuf::from) else {
+        return Err(LoginShellOutcome::Skipped(Some("SHELL is not set".into())));
     };
-    if let Err(reason) = shell_kind(&shell, allowed_shells) {
-        return Err(LoginShellOutcome::Skipped(Some(reason)));
+    match shell_kind(&shell, allowed_shells) {
+        Ok(kind) => Ok((shell, kind)),
+        Err(reason) => Err(LoginShellOutcome::Skipped(Some(reason))),
     }
-    Ok(LoginShellRun {
-        shell: Some(shell),
-        allowed_shells,
-        home,
-        timeout: LOGIN_SHELL_TIMEOUT,
-        clean_environment: false,
-    })
 }
 
 /// Whether `path` holds nothing but system directories, as the `PATH` launchd
@@ -134,46 +111,6 @@ fn is_system_directory(directory: &Path) -> bool {
             .any(|prefix| bytes.starts_with(prefix))
 }
 
-/// `$SHELL` when it is set and not empty, otherwise the account's shell from
-/// the user database. The allow-list applies to either.
-fn choose_shell(shell_variable: Option<&OsStr>, account_shell: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-    match shell_variable {
-        Some(shell) if !shell.is_empty() => Some(PathBuf::from(shell)),
-        _ => account_shell(),
-    }
-}
-
-/// The login shell recorded for this process's user. Reads only the user
-/// database.
-fn account_shell() -> Option<PathBuf> {
-    // SAFETY: getuid takes no arguments, cannot fail and touches no memory of ours.
-    let uid = unsafe { libc::getuid() };
-    let mut size = 4096usize;
-    while size <= 1024 * 1024 {
-        let mut buffer = vec![0 as libc::c_char; size];
-        // SAFETY: `passwd` is plain old data (integers and raw pointers), so the
-        // all-zero bit pattern is a valid value.
-        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut found: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: `entry` and `found` are valid for writes; the buffer pointer and
-        // length describe the same live allocation, and `buffer` outlives every
-        // use of `entry`, whose strings point into it.
-        let status = unsafe { libc::getpwuid_r(uid, &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
-        if status == libc::ERANGE {
-            size *= 2;
-            continue;
-        }
-        if status != 0 || found.is_null() || entry.pw_shell.is_null() {
-            return None;
-        }
-        // SAFETY: on success `pw_shell` is a NUL-terminated string inside
-        // `buffer`, which is still alive here and not written again.
-        let shell = unsafe { CStr::from_ptr(entry.pw_shell) };
-        return (!shell.to_bytes().is_empty()).then(|| PathBuf::from(OsStr::from_bytes(shell.to_bytes())));
-    }
-    None
-}
-
 /// Which supported shell `shell` is: zsh, bash or fish, and listed in
 /// `allowed_shells` (the contents of `/etc/shells`).
 fn shell_kind(shell: &Path, allowed_shells: Option<&str>) -> Result<ShellKind, String> {
@@ -195,18 +132,13 @@ fn shell_kind(shell: &Path, allowed_shells: Option<&str>) -> Result<ShellKind, S
     Ok(kind)
 }
 
-/// Run the shell as an interactive login shell and return the directories of
-/// the `PATH` it ends up with.
-///
-/// A missing, unknown or unlisted shell is skipped without running anything.
-pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
-    let Some(shell) = run.shell.as_deref().filter(|shell| !shell.as_os_str().is_empty()) else {
-        return LoginShellOutcome::Skipped(Some("no login shell is known".into()));
-    };
-    let script = match shell_kind(shell, run.allowed_shells) {
-        Ok(ShellKind::Posix) => POSIX_PRINT_PATH,
-        Ok(ShellKind::Fish) => FISH_PRINT_PATH,
-        Err(reason) => return LoginShellOutcome::Skipped(Some(reason)),
+/// Run `shell`, already checked by [`plan_probe`], as an interactive login
+/// shell and return the directories of the `PATH` it ends up with. `home`
+/// becomes `HOME` and the working directory.
+pub(super) fn login_shell_path(shell: &Path, kind: ShellKind, home: Option<&Path>, timeout: Duration) -> LoginShellOutcome {
+    let script = match kind {
+        ShellKind::Posix => POSIX_PRINT_PATH,
+        ShellKind::Fish => FISH_PRINT_PATH,
     };
     let mut command = Command::new(shell);
     command
@@ -215,10 +147,12 @@ pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if run.clean_environment {
-        command.env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
-    }
-    if let Some(home) = run.home {
+    // Tests start the shell with an empty environment plus `HOME` and a system
+    // `PATH`, so they cannot pick up a developer's `ZDOTDIR`, `BASH_ENV` or
+    // version-manager settings. Production inherits the environment.
+    #[cfg(test)]
+    command.env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    if let Some(home) = home {
         command.env("HOME", home).current_dir(home);
     }
     // A new session: no controlling terminal for an rc file to wait on, and one
@@ -235,7 +169,7 @@ pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
             }
         });
     }
-    let mut child = match spawn_retrying_busy_text(&mut command) {
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return LoginShellOutcome::Failed(format!("{} could not start: {error}", shell.display())),
     };
@@ -255,7 +189,7 @@ pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
             }
         }
     });
-    let deadline = Instant::now() + run.timeout;
+    let deadline = Instant::now() + timeout;
     let mut scanner = MarkerScanner::default();
     let outcome = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -275,7 +209,7 @@ pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
                 Scan::Pending => {}
             },
             Err(RecvTimeoutError::Timeout) => {
-                break LoginShellOutcome::Failed(format!("{} did not print PATH within {:?}", shell.display(), run.timeout));
+                break LoginShellOutcome::Failed(format!("{} did not print PATH within {timeout:?}", shell.display()));
             }
             Err(RecvTimeoutError::Disconnected) => {
                 break LoginShellOutcome::Failed(format!("{} exited without printing PATH", shell.display()));
@@ -327,20 +261,6 @@ fn end_process_group(child: &mut Child) {
     }
     child.kill().ok();
     child.wait().ok();
-}
-
-/// Spawn, trying once more after a short pause if the executable is busy
-/// (`ETXTBSY`). That happens when the file was written moments ago and another
-/// thread's fork still holds the write descriptor; a fake shell in a test is
-/// the usual case, and an rc-managed shell being replaced is the rare one.
-fn spawn_retrying_busy_text(command: &mut Command) -> std::io::Result<Child> {
-    match command.spawn() {
-        Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
-            std::thread::sleep(Duration::from_millis(100));
-            command.spawn()
-        }
-        result => result,
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -414,28 +334,39 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    /// The argument that makes a fake shell exit before its body runs.
+    const READY_CHECK: &str = "--bridge-test-ready";
+
     /// A fake shell named `name` in `directory`, running `body` under `/bin/sh`.
+    ///
+    /// Returns once the file can be executed. Right after it is written,
+    /// another test thread's fork can still hold the write descriptor until
+    /// that child execs, and starting the file then fails with `ETXTBSY`; the
+    /// helper runs the shell's ready check until that has passed.
     fn fake_shell(directory: &Path, name: &str, body: &str) -> PathBuf {
         let shell = directory.join(name);
-        fs::write(&shell, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::write(&shell, format!("#!/bin/sh\n[ \"$1\" = \"{READY_CHECK}\" ] && exit 0\n{body}\n")).unwrap();
         let mut permissions = fs::metadata(&shell).unwrap().permissions();
         permissions.set_mode(0o700);
         fs::set_permissions(&shell, permissions).unwrap();
-        shell
-    }
-
-    fn listed(shell: &Path) -> String {
-        format!("# List of acceptable shells\n/bin/sh\n{}\n", shell.display())
-    }
-
-    fn run<'a>(shell: &'a Path, allowed: &'a str, home: &'a Path, timeout: Duration) -> LoginShellRun<'a> {
-        LoginShellRun {
-            shell: Some(shell.to_path_buf()),
-            allowed_shells: Some(allowed),
-            home: Some(home),
-            timeout,
-            clean_environment: true,
+        let limit = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Command::new(&shell).arg(READY_CHECK).status() {
+                Ok(status) => {
+                    assert!(status.success(), "{} failed its ready check", shell.display());
+                    return shell;
+                }
+                Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && Instant::now() < limit => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!("{} could not start: {error}", shell.display()),
+            }
         }
+    }
+
+    /// Run a POSIX fake shell with `home` as its home.
+    fn read(shell: &Path, home: &Path, timeout: Duration) -> LoginShellOutcome {
+        login_shell_path(shell, ShellKind::Posix, Some(home), timeout)
     }
 
     /// Wait up to ten seconds for the process whose pid `home/<name>` holds to
@@ -484,9 +415,9 @@ mod tests {
         }
     }
 
-    fn skipped(outcome: LoginShellOutcome) -> String {
-        match outcome {
-            LoginShellOutcome::Skipped(Some(reason)) => reason,
+    fn skipped<T: std::fmt::Debug>(planned: Result<T, LoginShellOutcome>) -> String {
+        match planned {
+            Err(LoginShellOutcome::Skipped(Some(reason))) => reason,
             other => panic!("expected a skip with a reason, got {other:?}"),
         }
     }
@@ -516,23 +447,6 @@ mod tests {
         ] {
             assert_eq!(path_is_system_only(path.map(OsStr::new)), probes, "{path:?}");
         }
-    }
-
-    #[test]
-    fn the_account_shell_stands_in_for_an_unset_or_empty_shell_variable() {
-        let account = || Some(PathBuf::from("/bin/zsh"));
-        assert_eq!(
-            choose_shell(Some(OsStr::new("/opt/homebrew/bin/fish")), || panic!("the account is not read when SHELL is set")),
-            Some(PathBuf::from("/opt/homebrew/bin/fish"))
-        );
-        assert_eq!(choose_shell(None, account), Some(PathBuf::from("/bin/zsh")));
-        assert_eq!(choose_shell(Some(OsStr::new("")), account), Some(PathBuf::from("/bin/zsh")));
-        assert_eq!(choose_shell(None, || None), None);
-        // The account's shell still has to pass the allow-list.
-        let directory = tempfile::tempdir().unwrap();
-        let shell = choose_shell(None, || Some(PathBuf::from("/bin/dash"))).unwrap();
-        let reason = skipped(login_shell_path(&run(&shell, "/bin/dash\n", directory.path(), Duration::from_secs(1))));
-        assert!(reason.contains("is not zsh, bash or fish"), "{reason}");
     }
 
     #[test]
@@ -579,31 +493,41 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_unknown_or_unlisted_shell_is_skipped() {
-        let all = "/bin/zsh\n/bin/bash\n/bin/dash\n/usr/local/bin/fish\n";
-        let directory = tempfile::tempdir().unwrap();
-        let timeout = Duration::from_secs(1);
-        let unset = LoginShellRun { shell: None, allowed_shells: Some(all), home: None, timeout, clean_environment: true };
-        assert!(skipped(login_shell_path(&unset)).contains("no login shell is known"));
-        let empty = LoginShellRun { shell: Some(PathBuf::new()), ..unset };
-        assert!(skipped(login_shell_path(&empty)).contains("no login shell is known"));
-        let unknown = skipped(login_shell_path(&run(Path::new("/bin/dash"), all, directory.path(), timeout)));
-        assert!(unknown.contains("is not zsh, bash or fish"), "{unknown}");
+    fn the_plan_runs_a_listed_shell_only_for_a_system_only_path() {
+        let system = Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
+        let all = "/bin/zsh\n/bin/bash\n/bin/dash\n/opt/homebrew/bin/fish\n";
+        assert_eq!(
+            plan_probe(system, Some(OsStr::new("/bin/zsh")), Some(all)).unwrap(),
+            (PathBuf::from("/bin/zsh"), ShellKind::Posix)
+        );
+        assert_eq!(
+            plan_probe(system, Some(OsStr::new("/opt/homebrew/bin/fish")), Some(all)).unwrap(),
+            (PathBuf::from("/opt/homebrew/bin/fish"), ShellKind::Fish)
+        );
+        assert_eq!(
+            plan_probe(system, Some(OsStr::new("/bin/bash")), Some(" /bin/bash \n")).unwrap(),
+            (PathBuf::from("/bin/bash"), ShellKind::Posix),
+            "surrounding spaces in /etc/shells are ignored"
+        );
 
-        // A shell that would leave a trace if it ran proves the skip runs nothing.
-        let ran = directory.path().join("ran");
-        let shell = fake_shell(directory.path(), "zsh", &format!("touch '{}'", ran.display()));
-        for allowed in [None, Some(all), Some("# a comment naming nothing\n")] {
-            let unlisted = LoginShellRun { shell: Some(shell.clone()), allowed_shells: allowed, home: None, timeout, clean_environment: true };
-            let reason = skipped(login_shell_path(&unlisted));
-            assert!(reason.contains("is not listed in /etc/shells"), "{reason}");
+        // A PATH a shell built: skipped without a diagnostics line.
+        let personal = Some(OsStr::new("/opt/homebrew/bin:/usr/bin:/bin"));
+        assert_eq!(plan_probe(personal, Some(OsStr::new("/bin/zsh")), Some(all)), Err(LoginShellOutcome::Skipped(None)));
+    }
+
+    #[test]
+    fn an_unset_unknown_or_unlisted_shell_is_skipped_with_a_reason() {
+        let system = Some(OsStr::new("/usr/bin:/bin"));
+        let all = "/bin/zsh\n/bin/bash\n/bin/dash\n";
+        for unset in [None, Some(OsStr::new(""))] {
+            assert_eq!(skipped(plan_probe(system, unset, Some(all))), "SHELL is not set");
         }
-        let commented = format!("# {}\n", shell.display());
-        skipped(login_shell_path(&run(&shell, &commented, directory.path(), timeout)));
-        assert!(!ran.exists(), "a skipped shell must not run");
-
-        assert_eq!(shell_kind(Path::new("/opt/homebrew/bin/fish"), Some("/opt/homebrew/bin/fish")), Ok(ShellKind::Fish));
-        assert_eq!(shell_kind(Path::new("/bin/bash"), Some(" /bin/bash \n")), Ok(ShellKind::Posix));
+        let unknown = skipped(plan_probe(system, Some(OsStr::new("/bin/dash")), Some(all)));
+        assert!(unknown.contains("is not zsh, bash or fish"), "{unknown}");
+        for allowed in [None, Some("/bin/bash\n"), Some("# /bin/zsh\n")] {
+            let unlisted = skipped(plan_probe(system, Some(OsStr::new("/bin/zsh")), allowed));
+            assert!(unlisted.contains("is not listed in /etc/shells"), "{unlisted}");
+        }
     }
 
     #[test]
@@ -626,7 +550,7 @@ mod tests {
                 bash().display()
             ),
         );
-        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        let directories = found(read(&shell, home.path(), Duration::from_secs(20)));
         assert_eq!(
             directories,
             [home.path().join(".nvm/versions/node/v22.1.0/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
@@ -637,8 +561,15 @@ mod tests {
     fn a_shell_that_exits_without_markers_is_a_failure() {
         let directory = tempfile::tempdir().unwrap();
         let shell = fake_shell(directory.path(), "bash", "echo 'an rc file that exits early'\nexit 1");
-        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), directory.path(), Duration::from_secs(20))));
+        let reason = failed(read(&shell, directory.path(), Duration::from_secs(20)));
         assert!(reason.contains("exited without printing PATH"), "{reason}");
+    }
+
+    #[test]
+    fn a_shell_that_cannot_start_is_a_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let reason = failed(read(&directory.path().join("zsh"), directory.path(), Duration::from_secs(20)));
+        assert!(reason.contains("could not start"), "{reason}");
     }
 
     #[test]
@@ -654,7 +585,7 @@ mod tests {
             ),
         );
         let started = Instant::now();
-        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), directory.path(), Duration::from_secs(20))));
+        let reason = failed(read(&shell, directory.path(), Duration::from_secs(20)));
         assert!(reason.contains("without a PATH"), "{reason}");
         assert!(started.elapsed() < Duration::from_secs(15), "the capped read did not stop early");
     }
@@ -673,11 +604,12 @@ mod tests {
                 record_pid("$!", "child.pid")
             ),
         );
-        // A test-only timeout, longer than production's so a loaded machine
-        // still writes both pid files before it.
+        // A test-only timeout, shorter than production's so the test stays
+        // quick, and long enough that a loaded machine still writes both pid
+        // files before it.
         let timeout = Duration::from_secs(5);
         let started = Instant::now();
-        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), home.path(), timeout)));
+        let reason = failed(read(&shell, home.path(), timeout));
         let elapsed = started.elapsed();
         assert!(reason.contains("did not print PATH"), "{reason}");
         assert!(elapsed >= timeout, "returned before the timeout: {elapsed:?}");
@@ -695,7 +627,7 @@ mod tests {
             "zsh",
             &format!("sleep 300 &\n{}\n'{}' -c \"$2\"", record_pid("$!", "job.pid"), bash().display()),
         );
-        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        let directories = found(read(&shell, home.path(), Duration::from_secs(20)));
         assert!(!directories.is_empty());
         assert_gone(home.path(), "job.pid");
     }
@@ -712,7 +644,7 @@ mod tests {
                 bash().display()
             ),
         );
-        found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        found(read(&shell, home.path(), Duration::from_secs(20)));
         assert_eq!(fs::read_to_string(home.path().join("logout")).unwrap(), "started and finished");
     }
 
@@ -725,7 +657,7 @@ mod tests {
             &format!("{}\n'{}' -c \"$2\"\nwhile :; do sleep 1; done", record_pid("$$", "shell.pid"), bash().display()),
         );
         let started = Instant::now();
-        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        let directories = found(read(&shell, home.path(), Duration::from_secs(20)));
         let elapsed = started.elapsed();
         assert!(!directories.is_empty());
         // The exit wait is bounded well below the 20-second timeout.
@@ -741,7 +673,7 @@ mod tests {
             "zsh",
             &format!("PATH=\"$(printf '/opt/caf\\351/bin'):/usr/bin:/bin\"\nexport PATH\n'{}' -c \"$2\"", bash().display()),
         );
-        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        let directories = found(read(&shell, home.path(), Duration::from_secs(20)));
         assert_eq!(
             directories,
             [PathBuf::from(OsStr::from_bytes(b"/opt/caf\xe9/bin")), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
@@ -759,7 +691,7 @@ mod tests {
             &format!("read line\nprintf '%s' \"$?\" > \"$HOME/read-status\"\n'{}' -c \"$2\"", bash().display()),
         );
         let started = Instant::now();
-        found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        found(read(&shell, home.path(), Duration::from_secs(20)));
         assert!(started.elapsed() < Duration::from_secs(10), "the shell waited on standard input");
         assert_ne!(fs::read_to_string(home.path().join("read-status")).unwrap(), "0", "read got a line");
     }
@@ -772,7 +704,7 @@ mod tests {
             "zsh",
             &format!("pwd -P > \"$HOME/cwd\"\n'{}' -c \"$2\"", bash().display()),
         );
-        found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        found(read(&shell, home.path(), Duration::from_secs(20)));
         let recorded = fs::read_to_string(home.path().join("cwd")).unwrap();
         assert_eq!(Path::new(recorded.trim_end()), home.path().canonicalize().unwrap());
     }
@@ -785,55 +717,9 @@ mod tests {
             "zsh",
             &format!("(trap '' HUP; exec sleep 300) &\n{}\nwait", record_pid("$!", "stubborn.pid")),
         );
-        let reason = failed(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(5))));
+        let reason = failed(read(&shell, home.path(), Duration::from_secs(5)));
         assert!(reason.contains("did not print PATH"), "{reason}");
         assert_gone(home.path(), "stubborn.pid");
-    }
-
-    #[test]
-    fn the_account_shell_is_absolute_when_the_user_database_has_one() {
-        if let Some(shell) = account_shell() {
-            assert!(shell.is_absolute(), "{}", shell.display());
-        }
-    }
-
-    #[test]
-    fn the_plan_runs_a_listed_shell_only_for_a_system_only_path() {
-        let directory = tempfile::tempdir().unwrap();
-        let shell = fake_shell(directory.path(), "zsh", "exit 0");
-        let allowed = listed(&shell);
-        let system = Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
-        let never = || -> Option<PathBuf> { panic!("the account shell must not be read") };
-
-        let planned = plan_probe(system, Some(shell.as_os_str()), never, Some(&allowed), Some(directory.path()))
-            .unwrap_or_else(|outcome| panic!("expected a run, got {outcome:?}"));
-        assert_eq!(planned.shell.as_deref(), Some(shell.as_path()));
-        assert_eq!(planned.timeout, LOGIN_SHELL_TIMEOUT);
-        assert!(!planned.clean_environment);
-        assert_eq!(planned.home, Some(directory.path()));
-
-        let personal = Some(OsStr::new("/opt/homebrew/bin:/usr/bin:/bin"));
-        assert!(matches!(
-            plan_probe(personal, None, never, Some(&allowed), None),
-            Err(LoginShellOutcome::Skipped(None))
-        ));
-
-        for unset in [None, Some(OsStr::new(""))] {
-            let planned = plan_probe(system, unset, || Some(shell.clone()), Some(&allowed), None)
-                .unwrap_or_else(|outcome| panic!("expected a run, got {outcome:?}"));
-            assert_eq!(planned.shell.as_deref(), Some(shell.as_path()));
-            assert!(matches!(
-                plan_probe(system, unset, || None, Some(&allowed), None),
-                Err(LoginShellOutcome::Skipped(Some(_)))
-            ));
-        }
-
-        match plan_probe(system, Some(shell.as_os_str()), never, Some("/bin/zsh\n/bin/bash\n"), None) {
-            Err(LoginShellOutcome::Skipped(Some(reason))) => {
-                assert!(reason.contains("is not listed in /etc/shells"), "{reason}");
-            }
-            other => panic!("expected an unlisted skip, got {other:?}"),
-        }
     }
 
     /// The real system shells, with an empty home and a cleared environment so
@@ -842,7 +728,7 @@ mod tests {
     fn a_real_login_shell_reports_an_absolute_path() {
         let home = tempfile::tempdir().unwrap();
         for shell in ["/bin/zsh", "/bin/bash"].map(Path::new).into_iter().filter(|shell| shell.is_file()) {
-            let directories = found(login_shell_path(&run(shell, &listed(shell), home.path(), Duration::from_secs(20))));
+            let directories = found(read(shell, home.path(), Duration::from_secs(20)));
             assert!(!directories.is_empty(), "{} printed an empty PATH", shell.display());
             assert!(directories.iter().all(|directory| directory.is_absolute()), "{directories:?}");
         }
@@ -859,7 +745,7 @@ mod tests {
             return;
         };
         let home = tempfile::tempdir().unwrap();
-        let directories = found(login_shell_path(&run(fish, &listed(fish), home.path(), Duration::from_secs(20))));
+        let directories = found(login_shell_path(fish, ShellKind::Fish, Some(home.path()), Duration::from_secs(20)));
         assert!(directories.contains(&PathBuf::from("/usr/bin")), "{directories:?}");
     }
 }

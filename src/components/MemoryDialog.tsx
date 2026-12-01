@@ -456,7 +456,7 @@ export function MemoryDialog({
         <SegmentedItem active={tab === "activity"} onClick={() => setTab("activity")}>Activity</SegmentedItem>
         <SegmentedItem active={tab === "insights"} onClick={() => setTab("insights")}>Insights</SegmentedItem>
       </SegmentedGroup>
-      {full && budget && <div role="status" className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-border-card bg-card px-4 py-3">
+      {full && budget && <div role="status" className="mb-6 flex flex-wrap items-center gap-3 rounded-panel border border-border-card bg-card px-4 py-3">
         <p className="min-w-0 flex-1 basis-64 text-caption text-muted-foreground">
           <span className="font-medium text-foreground">Memory is full.</span>{" "}
           It holds <span className="tabular-nums">{budget.held}</span> of <span className="tabular-nums">{budget.max}</span> memories, so nothing new is saved or approved. Proposals still wait for you. Forget memories you no longer need, or let unused ones retire.
@@ -464,7 +464,7 @@ export function MemoryDialog({
         {(retiredList?.total ?? 0) > 0 && tab !== "pins" && <Button variant="ghost" size="xs" onClick={() => setTab("pins")}>Retired {retiredList?.total}</Button>}
       </div>}
       {tab === "pins" && <div>
-        <section aria-label="Memory editor" className="overflow-hidden rounded-xl border border-border-card bg-card transition-colors focus-within:border-ring/60">
+        <section aria-label="Memory editor" className="overflow-hidden rounded-panel border border-border-card bg-card transition-colors focus-within:border-ring/60">
           {editingId && <p className="px-4 pt-3 text-caption text-muted-foreground">Editing memory</p>}
           <div className="px-1 py-1.5 text-ui leading-relaxed">
           <Textarea
@@ -524,10 +524,10 @@ export function MemoryDialog({
         {records === undefined
           ? <div data-testid="memory-loading"><SkeletonRows label="Loading memories" rows={3} /></div>
           : visible.length === 0
-          ? <p className="rounded-xl border border-dashed border-border px-4 py-10 text-center text-caption text-muted-foreground">
+          ? <p className="rounded-panel border border-dashed border-border px-4 py-10 text-center text-caption text-muted-foreground">
             {query.trim() ? "No memories match your search." : filter ? `No ${KIND_PLURAL[filter as Kind].toLowerCase()} yet.` : "Nothing remembered yet. Add a memory above, or use /pin in any chat."}
           </p>
-          : <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+          : <ul className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
             {visible.map(record => {
               const stat = statById.get(record.id);
               return <li key={record.id} className={cn("group flex items-start gap-3 px-4 py-3 transition-colors", editingId === record.id && "bg-accent/50")}>
@@ -565,7 +565,7 @@ export function MemoryDialog({
         {retiredList !== undefined && retiredList.total > 0 && <section aria-label="Retired memories" className="mt-10">
           <h2 className="mb-1 px-0.5 text-caption font-medium text-muted-foreground">Retired <span className="tabular-nums text-faint">{retiredList.total}</span></h2>
           <p className="mb-2 px-0.5 text-caption text-faint">Memories that expired or went unused. They no longer reach chats until you restore them.</p>
-          <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+          <ul className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
             {retiredList.records.map(record => <li key={record.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
               <div className="min-w-0 flex-1 basis-64">
                 <p className="whitespace-pre-wrap break-words text-ui leading-relaxed text-muted-foreground">{record.body}</p>
@@ -602,7 +602,7 @@ export function MemoryDialog({
       {tab === "queue" && <div className="space-y-8">
         <section>
           <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">When a chat goes quiet</h2>
-          <div role="group" aria-label="Extraction mode" className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+          <div role="group" aria-label="Extraction mode" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
             {MODES.map(mode => {
               const selected = settings?.mode === mode.id;
               return <RowButton
@@ -628,7 +628,7 @@ export function MemoryDialog({
           <p className="mt-2 px-0.5 text-caption text-faint">Invalid, unsafe, duplicate, or over-budget output is refused.</p>
         </section>
         <section>
-          <div className="rounded-xl border border-border-card bg-card px-4 py-3">
+          <div className="rounded-panel border border-border-card bg-card px-4 py-3">
             <div className="flex flex-wrap items-center gap-3">
               <span className="min-w-0 flex-1 basis-48">
                 <span className="block text-ui text-foreground">Memory model</span>
@@ -671,7 +671,7 @@ export function MemoryDialog({
           )}
         </section>
         <section aria-label="Clean up">
-          <div className="rounded-xl border border-border-card bg-card px-4 py-3">
+          <div className="rounded-panel border border-border-card bg-card px-4 py-3">
             <div className="flex flex-wrap items-center gap-3">
               <span className="min-w-0 flex-1 basis-48">
                 <span className="block text-ui text-foreground">Clean up</span>
@@ -701,7 +701,7 @@ export function MemoryDialog({
         <section>
           <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">Waiting for review</h2>
           {proposed !== undefined && proposed.length === 0
-            ? <p className="rounded-xl border border-dashed border-border px-4 py-10 text-center text-caption text-muted-foreground">
+            ? <p className="rounded-panel border border-dashed border-border px-4 py-10 text-center text-caption text-muted-foreground">
               Nothing to review. Candidates that need your approval land here.
             </p>
             : <>
@@ -726,7 +726,7 @@ export function MemoryDialog({
                   <Button size="xs" disabled={busy} onClick={() => void review(true)}><Check size={12} aria-hidden="true" />Approve selected</Button>
                 </div>}
               </div>}
-              <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+              <ul className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
                 {(proposed ?? []).map(record => (
                   <li key={record.id} className={cn("flex flex-wrap items-start gap-3 px-4 py-3 transition-colors", selected.has(record.id) && "bg-accent/50")}>
                     <Checkbox
@@ -766,13 +766,13 @@ export function MemoryDialog({
       </div>}
       {tab === "activity" && <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
-          <section className="rounded-xl border border-border-card bg-card px-4 py-3.5">
+          <section className="rounded-panel border border-border-card bg-card px-4 py-3.5">
             <p className="text-caption text-muted-foreground">Recalls · 14 days</p>
             <p className="mt-1 font-display text-title font-semibold tabular-nums tracking-tight text-foreground">{totalInjections}</p>
             <Sparkbars values={injections} className="mt-3" />
             <p className="mt-2 text-caption tabular-nums text-faint">peak {peakInjections} injections / day</p>
           </section>
-          <section className="rounded-xl border border-border-card bg-card px-4 py-3.5">
+          <section className="rounded-panel border border-border-card bg-card px-4 py-3.5">
             <p className="text-caption text-muted-foreground">Packet budget</p>
             <p className="mt-1 font-display text-title font-semibold tabular-nums tracking-tight text-foreground">{budgetPct}%</p>
             <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-foreground/10" role="meter" aria-label="Packet budget" aria-valuenow={budgetPct} aria-valuemin={0} aria-valuemax={100}>
@@ -783,7 +783,7 @@ export function MemoryDialog({
             </p>
           </section>
         </div>
-        <section className="rounded-xl border border-border-card bg-card px-4 py-3.5" aria-label="Memory use">
+        <section className="rounded-panel border border-border-card bg-card px-4 py-3.5" aria-label="Memory use">
           <div className="flex items-baseline justify-between gap-3">
             <p className="text-caption text-muted-foreground">Memory use · 14 days</p>
             <p className="text-caption tabular-nums text-faint">{stats?.packetsWithMemories ?? 0} of {stats?.packets ?? 0} packets carried a memory</p>
@@ -818,7 +818,7 @@ export function MemoryDialog({
           </div>}
           <p className="mt-3 text-caption text-faint">Counts what reached a prompt. It does not measure whether a memory helped.</p>
         </section>
-        <section className="rounded-xl border border-border-card bg-card px-4 py-3.5">
+        <section className="rounded-panel border border-border-card bg-card px-4 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-caption text-muted-foreground">Recent runs</p>
             <div className="flex items-center gap-2">

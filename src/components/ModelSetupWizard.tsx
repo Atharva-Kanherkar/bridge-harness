@@ -55,9 +55,9 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   const reason = adapter?.unavailableReason ? friendlyError(adapter.unavailableReason, `${agent.label} cannot start on this computer.`) : undefined;
   const reasonLine = reason && <p className="break-words text-xs text-muted-foreground" data-testid="onboarding-agent-reason">{reason}</p>;
   const codexUpdate = onUpdateCodex && adapter?.unavailableReason && isCodexVersionError(adapter.unavailableReason);
-  return <article className="u-glass-soft rounded-2xl border border-border-card p-4" data-testid={`onboarding-agent-${agent.agentId}`}>
+  return <article className="u-glass-soft rounded-card border border-border-card p-4" data-testid={`onboarding-agent-${agent.agentId}`}>
     <div className="flex items-start gap-3">
-      <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background"><HarnessMark harness={agent.agentId} size={18} /></span>
+      <span className="grid size-10 shrink-0 place-items-center rounded-tile border border-border bg-background"><HarnessMark harness={agent.agentId} size={18} /></span>
       <div className="min-w-0 flex-1"><h2 className="text-sm font-medium">{agent.label}</h2><p className="mt-1 break-words text-xs text-muted-foreground">{installationLabel(agent)}</p></div>
       {ready && <CheckCircle2 size={18} className="shrink-0 text-success" aria-label="Sign-in found" />}
     </div>
@@ -168,13 +168,13 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
   return <main className="relative z-50 flex h-[100dvh] w-full flex-col overflow-y-auto bg-background px-4 py-8 text-foreground">
     <div className="mx-auto my-auto w-full max-w-2xl">
       <header className="mb-6 flex items-center justify-between gap-3"><span className="inline-flex items-center gap-2 font-display text-base font-semibold"><Bot size={18} />Bridge</span><span className="text-xs text-muted-foreground">{stage === "choose" ? "1. Choose agents" : "2. Install & sign in"}</span></header>
-      <section className="u-glass-popover rounded-3xl border border-border-card p-5 sm:p-8">
+      <section className="u-glass-popover rounded-float border border-border-card p-5 sm:p-8">
         <h1 className="font-display text-2xl font-semibold tracking-tight">{stage === "choose" ? "Which coding agents do you want to use?" : "Connect your coding agents"}</h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{stage === "choose" ? "Choose one or more. We'll help you install what's missing and sign in." : "Each selected agent needs an installation and sign-in before you enter Bridge."}</p>
-        {stage === "choose" && <div className="mt-5 rounded-xl border border-border bg-muted/30 p-4 text-xs leading-relaxed text-muted-foreground"><p><strong className="text-foreground">Already on your computer:</strong> Bridge uses the copy you installed. You manage its updates.</p><p className="mt-2"><strong className="text-foreground">Installed by Bridge:</strong> a separate copy Bridge can update and remove. You still sign in with your agent account.</p></div>}
+        {stage === "choose" && <div className="mt-5 rounded-panel border border-border bg-muted/30 p-4 text-xs leading-relaxed text-muted-foreground"><p><strong className="text-foreground">Already on your computer:</strong> Bridge uses the copy you installed. You manage its updates.</p><p className="mt-2"><strong className="text-foreground">Installed by Bridge:</strong> a separate copy Bridge can update and remove. You still sign in with your agent account.</p></div>}
         {managed.listError && <div className="mt-4 space-y-2"><p role="alert" className="text-sm text-destructive">{managed.listError}</p><p className="text-xs text-muted-foreground">You can retry, or use agents found by the sign-in and availability check. Bridge cannot manage those installations until detection recovers.</p>{!useDetectedAgents && <Button variant="outline" size="sm" onClick={() => setUseDetectedAgents(true)}>Use detected agents</Button>}</div>}
         {!managed.agents && !managed.listError ? <SkeletonRows label="Checking this computer" rows={3} lead="icon" className="mt-5" density="card" />
-          : stage === "choose" ? <fieldset className="mt-5 space-y-2"><legend className="sr-only">Coding agents to use</legend>{choices.map(agent => <label key={agent.agentId} className="u-glass-soft flex cursor-pointer items-center gap-3 rounded-xl border border-border-card p-4">
+          : stage === "choose" ? <fieldset className="mt-5 space-y-2"><legend className="sr-only">Coding agents to use</legend>{choices.map(agent => <label key={agent.agentId} className="u-glass-soft flex cursor-pointer items-center gap-3 rounded-panel border border-border-card p-4">
             <Checkbox checked={selected.includes(agent.agentId)} onCheckedChange={checked => { setError(undefined); setSelected(ids => checked ? [...ids, agent.agentId] : ids.filter(id => id !== agent.agentId)); }} />
             <HarnessMark harness={agent.agentId} size={18} /><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{agent.label}</span><span className="mt-1 block text-xs text-muted-foreground">{installationLabel(agent)}</span></span>
           </label>)}</fieldset>

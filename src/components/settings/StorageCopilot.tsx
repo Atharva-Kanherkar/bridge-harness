@@ -72,7 +72,7 @@ function QuickAsks({ selectedCount, disabled, onAsk }: { selectedCount: number; 
   const asks = selectedCount > 0
     ? [{ label: `Explain the ${selectedCount} selected`, prompt: selectedAsk(selectedCount), icon: ListChecks, series: "bg-ctx-6" }, ...STORAGE_QUICK_ASKS]
     : STORAGE_QUICK_ASKS;
-  return <ul aria-label="Quick asks" className="divide-y divide-border/60 overflow-hidden rounded-xl bg-muted/40 ring-1 ring-inset ring-border/60">
+  return <ul aria-label="Quick asks" className="divide-y divide-border/60 overflow-hidden rounded-panel bg-muted/40 ring-1 ring-inset ring-border/60">
     {asks.map(ask => {
       const Icon = ask.icon;
       return <li key={ask.label}>
@@ -95,10 +95,10 @@ function StorageCopilotIntro({ selectedCount, starting, recent, onOpenRecent, on
   };
   // Shaped like the chat it becomes: what it can do on top, the starting
   // points in the middle, the composer pinned to the bottom.
-  return <aside aria-label="Ask Bridge" className={cn(RAIL, "overflow-hidden rounded-2xl border border-border bg-card shadow-sm")}>
+  return <aside aria-label="Ask Bridge" className={cn(RAIL, "overflow-hidden rounded-card border border-border bg-card shadow-sm")}>
     <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-6">
       <div className="flex flex-col items-center text-center">
-        <span aria-hidden="true" className="grid size-10 place-items-center rounded-xl bg-gradient-to-b from-foreground/90 to-foreground/70 text-background shadow-sm"><HardDrive size={18} /></span>
+        <span aria-hidden="true" className="grid size-10 place-items-center rounded-tile bg-gradient-to-b from-foreground/90 to-foreground/70 text-background shadow-sm"><HardDrive size={18} /></span>
         <h3 className="mt-3 font-display text-ui font-semibold text-foreground">Storage assistant</h3>
         <p className="mt-1 max-w-[18rem] text-caption leading-relaxed text-muted-foreground">
           Sees what this page measured, digs deeper with read-only commands, and proposes cleanups you approve. Nothing moves without you.
@@ -108,7 +108,7 @@ function StorageCopilotIntro({ selectedCount, starting, recent, onOpenRecent, on
       <QuickAsks selectedCount={selectedCount} disabled={starting} onAsk={submit} />
       {recent.length > 0 && onOpenRecent && <>
         <p className="mb-1.5 mt-5 px-1 text-caption font-medium text-muted-foreground">Recent</p>
-        <ul aria-label="Recent storage chats" className="divide-y divide-border/60 overflow-hidden rounded-xl bg-muted/40 ring-1 ring-inset ring-border/60">
+        <ul aria-label="Recent storage chats" className="divide-y divide-border/60 overflow-hidden rounded-panel bg-muted/40 ring-1 ring-inset ring-border/60">
           {recent.map(item => <li key={item.id}>
             <RowButton size="bare" tone="default" shape="card" onClick={() => onOpenRecent(item.id)}><span className="flex w-full items-center gap-2.5 px-2.5 py-2 text-caption">
               <MessageSquare size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
@@ -119,7 +119,7 @@ function StorageCopilotIntro({ selectedCount, starting, recent, onOpenRecent, on
         </ul>
       </>}
     </div>
-    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 mt-0 flex shrink-0 items-end gap-2 rounded-xl border border-border bg-background p-1.5 text-ui transition-shadow focus-within:border-ring/60 focus-within:ring-3 focus-within:ring-ring/20">
+    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 mt-0 flex shrink-0 items-end gap-2 rounded-panel border border-border bg-background p-1.5 text-ui transition-shadow focus-within:border-ring/60 focus-within:ring-3 focus-within:ring-ring/20">
       <Textarea unstyled size="bare"
         aria-label="Ask about your storage"
         value={question}
