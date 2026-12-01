@@ -369,6 +369,15 @@ pub fn dispatch(
             let p: wire::PushSessionBranchParams = decode(method, params)?;
             reply(api::push_session_branch(core, &p.session_id, &p.approval_id))
         }
+        MethodName::GithubPrepareOpenPullRequest => {
+            let p: wire::GithubPrepareOpenPullRequestParams = decode(method, params)?;
+            reply(api::prepare_open_pull_request(core, &p.session_id, &p.title, &p.body, p.draft, p.base.as_deref()))
+        }
+        MethodName::GithubOpenPullRequest => {
+            let p: wire::GithubOpenPullRequestParams = decode(method, params)?;
+            let request = api::OpenPullRequestRequest { title: &p.title, body: &p.body, draft: p.draft, base: &p.base };
+            reply(api::open_pull_request(core, &p.session_id, &p.approval_id, &request))
+        }
 
         MethodName::GetSession => {
             let p: wire::GetSessionParams = decode(method, params)?;

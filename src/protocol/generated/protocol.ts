@@ -33,6 +33,8 @@ export type BridgeMethod =
   | "github/github_media"
   | "github/github_prepare_act"
   | "github/github_act"
+  | "github/github_prepare_open_pull_request"
+  | "github/github_open_pull_request"
   | "github/github_review"
   | "github/github_checkout"
   | "github/github_connect"
@@ -445,6 +447,8 @@ export const BRIDGE_METHODS = [
   { method: "github/github_media", domain: "github", command: "github_media" },
   { method: "github/github_prepare_act", domain: "github", command: "github_prepare_act" },
   { method: "github/github_act", domain: "github", command: "github_act" },
+  { method: "github/github_prepare_open_pull_request", domain: "github", command: "github_prepare_open_pull_request" },
+  { method: "github/github_open_pull_request", domain: "github", command: "github_open_pull_request" },
   { method: "github/github_review", domain: "github", command: "github_review" },
   { method: "github/github_checkout", domain: "github", command: "github_checkout" },
   { method: "github/github_connect", domain: "github", command: "github_connect" },
@@ -973,6 +977,8 @@ export interface BridgeMethodParams {
   "github/github_media": GithubMediaParams;
   "github/github_prepare_act": GithubPrepareActParams;
   "github/github_act": GithubActParams;
+  "github/github_prepare_open_pull_request": GithubPrepareOpenPullRequestParams;
+  "github/github_open_pull_request": GithubOpenPullRequestParams;
   "github/github_review": GithubReviewParams;
   "github/github_checkout": GithubCheckoutParams;
   "github/github_connect": GithubConnectParams;
@@ -1387,6 +1393,8 @@ export interface BridgeMethodResults {
   "github/github_media": GithubMediaResult;
   "github/github_prepare_act": GithubPrepareActResult;
   "github/github_act": GithubActResult;
+  "github/github_prepare_open_pull_request": GithubPrepareOpenPullRequestResult;
+  "github/github_open_pull_request": GithubOpenPullRequestResult;
   "github/github_review": GithubReviewResult;
   "github/github_checkout": GithubCheckoutResult;
   "github/github_connect": GithubConnectResult;
@@ -3223,6 +3231,8 @@ export interface NoteViewProperty {
   visible: boolean;
   width?: number | null;
 }
+
+export type OpenPullRequestRefusalReason = "no_checkout" | "detached_head" | "empty_title" | "title_too_long" | "body_too_long" | "no_github_repository" | "no_remote" | "ambiguous_remote" | "auth_failed" | "remote_unreachable" | "timed_out" | "default_branch_unknown" | "base_missing" | "head_is_base" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "title_changed" | "body_changed" | "base_changed" | "draft_changed" | "branch_changed" | "head_moved" | "repository_changed" | "worker_checkout" | "invalid_title" | "invalid_base" | "github_unavailable" | "repository_mismatch" | "branch_not_on_remote" | "remote_branch_not_at_head" | "nothing_to_open" | "github_refused";
 
 export interface OutgoingAttachment {
   bytes: number;
@@ -5257,6 +5267,27 @@ export interface GithubActResult {
   executed: boolean;
   message: string;
 }
+
+export interface GithubPrepareOpenPullRequestParams {
+  base?: string | null;
+  body: string;
+  draft?: boolean;
+  sessionId: string;
+  title: string;
+}
+
+export type GithubPrepareOpenPullRequestResult = { approvalId: string; base: string; draft: boolean; expiresAt: string; head: string; headSha: string; repository: string; statement: string; status: "prepared" } | { availability?: GithubAvailability | null; detail?: string | null; message: string; reason: OpenPullRequestRefusalReason; status: "refused" };
+
+export interface GithubOpenPullRequestParams {
+  approvalId: string;
+  base: string;
+  body: string;
+  draft?: boolean;
+  sessionId: string;
+  title: string;
+}
+
+export type GithubOpenPullRequestResult = { pullRequest: SessionPullRequest; status: "created" } | { pullRequest: SessionPullRequest; status: "existing" } | { availability?: GithubAvailability | null; detail?: string | null; message: string; reason: OpenPullRequestRefusalReason; status: "refused" };
 
 export interface GithubReviewParams {
   harness: string;

@@ -129,7 +129,7 @@
           "type": "string"
         },
         "attribution": {
-          "description": "`toolCompletion` (verified `gh pr create`) or `manual` (Attach PR).",
+          "description": "`toolCompletion` (verified `gh pr create`), `manual` (Attach PR) or `bridgeOpened` (Bridge opened it at a person's request).",
           "type": "string"
         },
         "checkDetails": {

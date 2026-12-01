@@ -15,7 +15,7 @@ after the person agreed.
 
 ## Functional behaviour
 
-1. `github/prepare_open_pull_request { sessionId, title, body, draft, base? }`
+1. `github/github_prepare_open_pull_request { sessionId, title, body, draft, base? }`
    resolves the chat's checkout the same way `workspaces/prepare_push_session_branch`
    does (`sessions.cwd`, else the workspace path; it must be a Git repository and
    the chat must belong to a workspace).
@@ -42,7 +42,7 @@ after the person agreed.
 8. `statement` is the host's own sentence, for example: Open a pull request in
    owner/repo: `feat/x` into `main` (head 1a2b3c4), titled "Add the thing".
    A draft reads "Open a draft pull request in ...".
-9. `github/open_pull_request { sessionId, approvalId, title, body, draft, base }`
+9. `github/github_open_pull_request { sessionId, approvalId, title, body, draft, base }`
    refuses a worker's session first (before the approval is spent, before any
    process), then spends the approval (removed from the store, then checked),
    and only then looks at anything else.

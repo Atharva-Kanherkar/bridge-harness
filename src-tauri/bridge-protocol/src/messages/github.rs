@@ -648,7 +648,8 @@ pub struct SessionPullRequest {
     pub head_sha: String,
     pub checks: CheckRollup,
     pub check_details: Vec<PullRequestCheck>,
-    /// `toolCompletion` (verified `gh pr create`) or `manual` (Attach PR).
+    /// `toolCompletion` (verified `gh pr create`), `manual` (Attach PR) or
+    /// `bridgeOpened` (Bridge opened it at a person's request).
     pub attribution: String,
     pub attached_at: String,
     pub fetched_at: Option<String>,
@@ -708,11 +709,218 @@ pub struct GithubAttachPrResult {
     pub pull_request: Option<SessionPullRequest>,
 }
 
+// --- opening a pull request for a chat's branch ------------------------------
+
+/// `github/github_prepare_open_pull_request`: record a pull request for the chat's own
+/// branch and issue a single-use approval for it. Nothing is written here.
+/// Person-initiated; never offered to an agent as a tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GithubPrepareOpenPullRequestParams {
+    pub session_id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub draft: bool,
+    /// The branch to merge into. Absent: the remote's default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// Why a pull request was not prepared or not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenPullRequestRefusalReason {
+    NoCheckout,
+    /// The session is a worker; its branch is not opened from here.
+    WorkerCheckout,
+    DetachedHead,
+    EmptyTitle,
+    TitleTooLong,
+    /// The title has a line break or another control character.
+    InvalidTitle,
+    BodyTooLong,
+    /// The base is not a valid branch name.
+    InvalidBase,
+    /// `gh` is not installed or not signed in; see `availability`.
+    GithubUnavailable,
+    NoGithubRepository,
+    NoRemote,
+    AmbiguousRemote,
+    /// The remote points at another GitHub repository (a fork head is out of scope).
+    RepositoryMismatch,
+    AuthFailed,
+    RemoteUnreachable,
+    TimedOut,
+    /// The remote has no branch of that name: push first.
+    BranchNotOnRemote,
+    /// The remote branch is not at the local head: push first.
+    RemoteBranchNotAtHead,
+    DefaultBranchUnknown,
+    BaseMissing,
+    HeadIsBase,
+    /// The head has no commit the base lacks.
+    NothingToOpen,
+    ApprovalUnknown,
+    ApprovalExpired,
+    ApprovalWrongSession,
+    TitleChanged,
+    BodyChanged,
+    BaseChanged,
+    DraftChanged,
+    BranchChanged,
+    HeadMoved,
+    RepositoryChanged,
+    /// `gh pr create` failed for another reason; see `detail`.
+    GithubRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum GithubPrepareOpenPullRequestResult {
+    Prepared {
+        #[serde(rename = "approvalId")]
+        approval_id: String,
+        /// RFC 3339.
+        #[serde(rename = "expiresAt")]
+        expires_at: String,
+        /// The host's own sentence naming what will be opened where.
+        statement: String,
+        /// `owner/repo`, or `host/owner/repo` off github.com.
+        repository: String,
+        head: String,
+        #[serde(rename = "headSha")]
+        head_sha: String,
+        base: String,
+        draft: bool,
+    },
+    Refused {
+        reason: OpenPullRequestRefusalReason,
+        message: String,
+        /// Git's or `gh`'s own words, when the refusal came from them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        /// Why `gh` cannot be used, for `github_unavailable`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        availability: Option<GithubAvailability>,
+    },
+}
+
+/// `github/github_open_pull_request`: open the pull request prepared by
+/// `github/github_prepare_open_pull_request`, once. The title, body, base and draft
+/// flag must be the ones approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GithubOpenPullRequestParams {
+    pub session_id: String,
+    pub approval_id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub draft: bool,
+    pub base: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum GithubOpenPullRequestResult {
+    /// Bridge opened the pull request and linked it to the chat.
+    Created {
+        #[serde(rename = "pullRequest")]
+        pull_request: SessionPullRequest,
+    },
+    /// An open pull request for the branch already existed; it was linked and
+    /// nothing was created.
+    Existing {
+        #[serde(rename = "pullRequest")]
+        pull_request: SessionPullRequest,
+    },
+    Refused {
+        reason: OpenPullRequestRefusalReason,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        availability: Option<GithubAvailability>,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::messages::common::round_trip;
     use serde_json::json;
+
+    #[test]
+    fn open_pull_request_payloads_carry_camel_case_fields_under_a_status_tag() {
+        let prepare = GithubPrepareOpenPullRequestParams {
+            session_id: "chat".into(),
+            title: "Add the thing".into(),
+            body: "Body".into(),
+            draft: true,
+            base: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&prepare).unwrap(),
+            json!({"sessionId": "chat", "title": "Add the thing", "body": "Body", "draft": true})
+        );
+        assert_eq!(round_trip(&prepare), prepare);
+        let defaults: GithubPrepareOpenPullRequestParams =
+            serde_json::from_value(json!({"sessionId": "chat", "title": "t", "body": ""})).unwrap();
+        assert!(!defaults.draft);
+        // The head is never the client's to name.
+        assert!(serde_json::from_value::<GithubPrepareOpenPullRequestParams>(
+            json!({"sessionId": "chat", "title": "t", "body": "", "head": "main"})
+        )
+        .is_err());
+        let prepared = serde_json::to_value(GithubPrepareOpenPullRequestResult::Prepared {
+            approval_id: "a".into(),
+            expires_at: "2026-12-01T00:02:00+00:00".into(),
+            statement: "s".into(),
+            repository: "o/r".into(),
+            head: "feat/x".into(),
+            head_sha: "abc".into(),
+            base: "main".into(),
+            draft: false,
+        })
+        .unwrap();
+        assert_eq!(prepared["status"], "prepared");
+        assert_eq!(prepared["approvalId"], "a");
+        assert_eq!(prepared["headSha"], "abc");
+        let refused = serde_json::to_value(GithubPrepareOpenPullRequestResult::Refused {
+            reason: OpenPullRequestRefusalReason::GithubUnavailable,
+            message: "m".into(),
+            detail: None,
+            availability: Some(GithubAvailability::NotAuthenticated { remediation: "gh auth login".into() }),
+        })
+        .unwrap();
+        assert_eq!(
+            refused,
+            json!({"status": "refused", "reason": "github_unavailable", "message": "m",
+                   "availability": {"status": "notAuthenticated", "remediation": "gh auth login"}})
+        );
+        let act = GithubOpenPullRequestParams {
+            session_id: "chat".into(),
+            approval_id: "a".into(),
+            title: "t".into(),
+            body: "b".into(),
+            draft: false,
+            base: "main".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&act).unwrap(),
+            json!({"sessionId": "chat", "approvalId": "a", "title": "t", "body": "b", "draft": false, "base": "main"})
+        );
+        assert_eq!(round_trip(&act), act);
+        let refused = serde_json::to_value(GithubOpenPullRequestResult::Refused {
+            reason: OpenPullRequestRefusalReason::RemoteBranchNotAtHead,
+            message: "m".into(),
+            detail: None,
+            availability: None,
+        })
+        .unwrap();
+        assert_eq!(refused, json!({"status": "refused", "reason": "remote_branch_not_at_head", "message": "m"}));
+    }
 
     #[test]
     fn github_checkout_payloads_round_trip_camel_case_and_reject_unknown_fields() {

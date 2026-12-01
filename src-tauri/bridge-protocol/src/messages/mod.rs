@@ -226,6 +226,12 @@ typed_methods![
     (GithubMedia, GithubMediaParams, GithubMediaResult),
     (GithubPrepareAct, GithubPrepareActParams, GithubPrepareActResult),
     (GithubAct, GithubActParams, GithubActResult),
+    (
+        GithubPrepareOpenPullRequest,
+        GithubPrepareOpenPullRequestParams,
+        GithubPrepareOpenPullRequestResult
+    ),
+    (GithubOpenPullRequest, GithubOpenPullRequestParams, GithubOpenPullRequestResult),
     (GithubReview, GithubReviewParams, GithubReviewResult),
     (GithubCheckout, GithubCheckoutParams, GithubCheckoutResult),
     (GithubConnect, GithubConnectParams, GithubConnectResult),

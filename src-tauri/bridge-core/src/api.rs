@@ -2213,6 +2213,461 @@ pub fn push_session_branch(
     }
 }
 
+// --- opening a pull request for a chat's branch ------------------------------
+
+/// The longest pull request title, in characters.
+const PULL_REQUEST_TITLE_LIMIT: usize = 256;
+/// The largest pull request body, in bytes.
+const PULL_REQUEST_BODY_LIMIT: usize = 65_536;
+/// How much of `gh`'s own words a refusal carries.
+const GH_DETAIL_LIMIT: usize = 1024;
+
+/// A refusal to prepare or open a pull request, before it takes the shape of
+/// either method's answer.
+struct OpenRefusal {
+    reason: wire::OpenPullRequestRefusalReason,
+    message: String,
+    detail: Option<String>,
+    availability: Option<wire::GithubAvailability>,
+}
+
+impl OpenRefusal {
+    fn new(reason: wire::OpenPullRequestRefusalReason, message: impl Into<String>) -> Self {
+        Self { reason, message: message.into(), detail: None, availability: None }
+    }
+
+    fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        let detail = git::bounded_detail(&detail.into(), GH_DETAIL_LIMIT);
+        self.detail = (!detail.trim().is_empty()).then_some(detail);
+        self
+    }
+
+    fn prepare(self) -> wire::GithubPrepareOpenPullRequestResult {
+        wire::GithubPrepareOpenPullRequestResult::Refused {
+            reason: self.reason,
+            message: self.message,
+            detail: self.detail,
+            availability: self.availability,
+        }
+    }
+
+    fn open(self) -> wire::GithubOpenPullRequestResult {
+        wire::GithubOpenPullRequestResult::Refused {
+            reason: self.reason,
+            message: self.message,
+            detail: self.detail,
+            availability: self.availability,
+        }
+    }
+}
+
+/// Unwrap a step of the open-pull-request checks, or answer its refusal.
+macro_rules! open_step {
+    ($step:expr, $shape:ident) => {
+        match $step {
+            Ok(value) => value,
+            Err(refusal) => return Ok(OpenRefusal::$shape(refusal)),
+        }
+    };
+}
+
+fn same_repository(left: &crate::github_surface::GithubRepository, right: &crate::github_surface::GithubRepository) -> bool {
+    left.host.eq_ignore_ascii_case(&right.host)
+        && left.owner.eq_ignore_ascii_case(&right.owner)
+        && left.name.trim_end_matches(".git").eq_ignore_ascii_case(right.name.trim_end_matches(".git"))
+}
+
+/// The chat's checkout, its workspace, and the branch and commit it is on.
+struct ChatHead {
+    root: PathBuf,
+    workspace_id: String,
+    /// `None`: detached HEAD.
+    branch: Option<(String, String)>,
+}
+
+fn chat_head(core: &BridgeCore, session_id: &str) -> Result<Result<ChatHead, OpenRefusal>, BridgeError> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    let Some((root, Some(workspace_id))) = session_checkout(core, session_id) else {
+        return Ok(Err(OpenRefusal::new(Reason::NoCheckout, "This chat has no Git checkout in a workspace to open a pull request from.")));
+    };
+    let branch = git::branch_and_head(&root)?;
+    Ok(Ok(ChatHead { root, workspace_id, branch }))
+}
+
+/// The repository every GitHub write from this checkout targets, resolved
+/// fresh, once `gh` is installed and signed in.
+fn chat_repository(
+    core: &BridgeCore,
+    root: &Path,
+) -> Result<Result<crate::github_surface::GithubRepository, OpenRefusal>, BridgeError> {
+    use crate::github_surface::{GithubAvailability, GithubSurfaceError};
+    use wire::OpenPullRequestRefusalReason as Reason;
+    let status = core.github_surface.availability();
+    if status != GithubAvailability::Available {
+        let message = GithubSurfaceError::Unavailable { status: status.clone() }.user_message();
+        let mut refusal = OpenRefusal::new(Reason::GithubUnavailable, message);
+        refusal.availability = Some(github_wire(status)?);
+        return Ok(Err(refusal));
+    }
+    Ok(core.github_surface.approval_repository(root).map_err(|error| {
+        OpenRefusal::new(Reason::NoGithubRepository, error.user_message()).with_detail(error.to_string())
+    }))
+}
+
+fn remote_refusal(refusal: git::PushRefusal) -> OpenRefusal {
+    use git::PushRefusal as Refusal;
+    use wire::OpenPullRequestRefusalReason as Reason;
+    match refusal {
+        Refusal::NoRemote => OpenRefusal::new(Reason::NoRemote, "This repository has no remote, so GitHub has no branch to open a pull request from."),
+        Refusal::AmbiguousRemote(_) => {
+            let message = refusal.message();
+            OpenRefusal::new(Reason::AmbiguousRemote, message)
+        }
+        Refusal::AuthFailed(detail) => OpenRefusal::new(
+            Reason::AuthFailed,
+            "The remote refused the credentials, or none were available without a prompt.",
+        )
+        .with_detail(detail),
+        Refusal::RemoteQueryTimedOut | Refusal::TimedOut => OpenRefusal::new(
+            Reason::TimedOut,
+            "The remote did not answer in time. Nothing was opened.",
+        ),
+        Refusal::RemoteUnreachable(detail) => {
+            OpenRefusal::new(Reason::RemoteUnreachable, "The remote could not be reached. Nothing was opened.").with_detail(detail)
+        }
+        other => OpenRefusal::new(Reason::RemoteUnreachable, other.message()),
+    }
+}
+
+/// Read the remote and check that a pull request from `head` at `head_sha`
+/// into `base` (or the remote's default branch) can be opened. Answers the base.
+fn check_remote_for_pull_request(
+    root: &Path,
+    repository: &crate::github_surface::GithubRepository,
+    head: &str,
+    head_sha: &str,
+    base: Option<&str>,
+) -> Result<Result<String, OpenRefusal>, BridgeError> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    let remote = match git::pull_request_remote(root, head)? {
+        Ok(remote) => remote,
+        Err(refusal) => return Ok(Err(remote_refusal(refusal))),
+    };
+    if let Some(other) = remote
+        .urls
+        .iter()
+        .filter_map(|url| crate::github_surface::parse_remote_url(url))
+        .find(|named| !same_repository(named, repository))
+    {
+        return Ok(Err(OpenRefusal::new(
+            Reason::RepositoryMismatch,
+            format!(
+                "`{}` points at {}, but this checkout opens pull requests in {}. Bridge does not open a pull request from another repository.",
+                remote.name,
+                other.selector(),
+                repository.selector()
+            ),
+        )));
+    }
+    let mut asked = vec![head];
+    asked.extend(base);
+    let read = match git::read_remote_branches(root, &remote.name, &asked)? {
+        Ok(read) => read,
+        Err(refusal) => return Ok(Err(remote_refusal(refusal))),
+    };
+    let base = match base.map(str::to_owned).or(read.default_branch.clone()) {
+        Some(base) => base,
+        None => {
+            return Ok(Err(OpenRefusal::new(
+                Reason::DefaultBranchUnknown,
+                format!("`{}` did not say which branch is its default. Name the branch to merge into.", remote.name),
+            )))
+        }
+    };
+    if base == head {
+        return Ok(Err(OpenRefusal::new(
+            Reason::HeadIsBase,
+            format!("`{head}` is the branch to merge into. Move the work to its own branch first."),
+        )));
+    }
+    let Some(remote_head) = read.branch_sha(head) else {
+        return Ok(Err(OpenRefusal::new(
+            Reason::BranchNotOnRemote,
+            format!("`{}` has no branch `{head}`. Push first.", remote.name),
+        )));
+    };
+    if remote_head != head_sha {
+        return Ok(Err(OpenRefusal::new(
+            Reason::RemoteBranchNotAtHead,
+            format!(
+                "`{}/{head}` is at {}, not at this checkout's {}. Push first.",
+                remote.name,
+                remote_head.get(..7).unwrap_or(remote_head),
+                head_sha.get(..7).unwrap_or(head_sha)
+            ),
+        )));
+    }
+    // The default branch is read from the HEAD line when it was not asked for.
+    let Some(base_sha) = read.branch_sha(&base) else {
+        return Ok(Err(OpenRefusal::new(
+            Reason::BaseMissing,
+            format!("`{}` has no branch `{base}` to merge into.", remote.name),
+        )));
+    };
+    if git::commits_not_in(root, base_sha, head_sha) == Some(0) {
+        return Ok(Err(OpenRefusal::new(
+            Reason::NothingToOpen,
+            format!("`{head}` has no commit that `{base}` does not already have."),
+        )));
+    }
+    Ok(Ok(base))
+}
+
+/// Check a pull request for the chat's own branch can be opened and issue a
+/// single-use, two-minute approval for exactly it: the repository, the branch,
+/// its commit, the base, the title, the body and the draft flag. Nothing is
+/// written. A person-initiated host method; agents are never offered it.
+pub fn prepare_open_pull_request(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+    base: Option<&str>,
+) -> Result<wire::GithubPrepareOpenPullRequestResult, BridgeError> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    if is_worker_session(core, session_id)? {
+        return Ok(OpenRefusal::new(Reason::WorkerCheckout, "This is a worker's checkout. Its work reaches GitHub through the chat that adopts it.").prepare());
+    }
+    let chat = open_step!(chat_head(core, session_id)?, prepare);
+    if title.trim().is_empty() {
+        return Ok(OpenRefusal::new(Reason::EmptyTitle, "A pull request needs a title.").prepare());
+    }
+    if title.chars().count() > PULL_REQUEST_TITLE_LIMIT {
+        return Ok(OpenRefusal::new(Reason::TitleTooLong, format!("The title is longer than {PULL_REQUEST_TITLE_LIMIT} characters.")).prepare());
+    }
+    if title.chars().any(char::is_control) {
+        return Ok(OpenRefusal::new(Reason::InvalidTitle, "The title must be one line without control characters.").prepare());
+    }
+    if body.len() > PULL_REQUEST_BODY_LIMIT {
+        return Ok(OpenRefusal::new(Reason::BodyTooLong, format!("The description is larger than {} KiB.", PULL_REQUEST_BODY_LIMIT / 1024)).prepare());
+    }
+    let Some((head, head_sha)) = chat.branch else {
+        return Ok(OpenRefusal::new(Reason::DetachedHead, "The checkout is not on a branch (detached HEAD), so there is no branch to open a pull request from.").prepare());
+    };
+    if let Some(base) = base {
+        if !git::valid_branch_name(&chat.root, base) {
+            return Ok(OpenRefusal::new(Reason::InvalidBase, format!("{base:?} is not a branch name.")).prepare());
+        }
+    }
+    let repository = open_step!(chat_repository(core, &chat.root)?, prepare);
+    let base = open_step!(check_remote_for_pull_request(&chat.root, &repository, &head, &head_sha, base)?, prepare);
+    let selector = repository.selector();
+    let statement = crate::github_policy::describe_open_pull_request(&selector, &head, &head_sha, &base, title, draft);
+    let target = crate::github_policy::OpenPullRequestTarget {
+        repository,
+        head: head.clone(),
+        head_sha: head_sha.clone(),
+        base: base.clone(),
+        title: title.to_owned(),
+        body_sha256: crate::github_policy::body_digest(body),
+        draft,
+    };
+    let (approval_id, expires_at) = core.pull_request_approvals.issue(session_id, target);
+    Ok(wire::GithubPrepareOpenPullRequestResult::Prepared {
+        approval_id,
+        expires_at: chrono::DateTime::from_timestamp(expires_at, 0).unwrap_or_default().to_rfc3339(),
+        statement,
+        repository: selector,
+        head,
+        head_sha,
+        base,
+        draft,
+    })
+}
+
+/// What the client sends to `github/github_open_pull_request` besides the approval.
+pub struct OpenPullRequestRequest<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+    pub base: &'a str,
+}
+
+/// Open the pull request prepared by [`prepare_open_pull_request`], once. The
+/// approval is spent before anything else is looked at. An open pull request
+/// already on the branch is linked instead of a second one being opened, which
+/// makes preparing again after a timeout safe.
+pub fn open_pull_request(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    approval_id: &str,
+    request: &OpenPullRequestRequest<'_>,
+) -> Result<wire::GithubOpenPullRequestResult, BridgeError> {
+    use crate::approvals::ApprovalRefusal;
+    use crate::github_surface::{PullRequestBrief, PullRequestCreate, PullRequestCreateFailure, PullRequestState, Mergeability};
+    use wire::OpenPullRequestRefusalReason as Reason;
+    // Checked before the approval is spent and before any process: a worker
+    // never opens a pull request from here, whatever id it holds.
+    if is_worker_session(core, session_id)? {
+        return Ok(OpenRefusal::new(Reason::WorkerCheckout, "This is a worker's checkout. Its work reaches GitHub through the chat that adopts it.").open());
+    }
+    let approved = match core.pull_request_approvals.consume(approval_id, session_id) {
+        Ok(approved) => approved,
+        Err(ApprovalRefusal::Unknown) => {
+            return Ok(OpenRefusal::new(Reason::ApprovalUnknown, "That approval is unknown or was already used. Prepare the pull request again.").open())
+        }
+        Err(ApprovalRefusal::Expired) => {
+            return Ok(OpenRefusal::new(Reason::ApprovalExpired, "That approval expired. Prepare the pull request again.").open())
+        }
+        Err(ApprovalRefusal::WrongSubject) => {
+            return Ok(OpenRefusal::new(Reason::ApprovalWrongSession, "That approval belongs to another chat.").open())
+        }
+    };
+    let changed = |reason, what: &str| {
+        OpenRefusal::new(reason, format!("The {what} differs from the one you approved. Prepare the pull request again.")).open()
+    };
+    if request.title != approved.title {
+        return Ok(changed(Reason::TitleChanged, "title"));
+    }
+    if crate::github_policy::body_digest(request.body) != approved.body_sha256 {
+        return Ok(changed(Reason::BodyChanged, "description"));
+    }
+    if request.base != approved.base {
+        return Ok(changed(Reason::BaseChanged, "branch to merge into"));
+    }
+    if request.draft != approved.draft {
+        return Ok(changed(Reason::DraftChanged, "draft setting"));
+    }
+    let chat = open_step!(chat_head(core, session_id)?, open);
+    let head_sha = match &chat.branch {
+        Some((branch, sha)) if *branch == approved.head => sha.clone(),
+        Some((branch, _)) => {
+            return Ok(OpenRefusal::new(Reason::BranchChanged, format!("The checkout moved from `{}` to `{branch}` after you approved the pull request.", approved.head)).open())
+        }
+        None => {
+            return Ok(OpenRefusal::new(Reason::BranchChanged, format!("The checkout left `{}` (detached HEAD) after you approved the pull request.", approved.head)).open())
+        }
+    };
+    if head_sha != approved.head_sha {
+        return Ok(OpenRefusal::new(
+            Reason::HeadMoved,
+            format!(
+                "`{}` moved from {} to {} after you approved the pull request.",
+                approved.head,
+                approved.head_sha.get(..7).unwrap_or(&approved.head_sha),
+                head_sha.get(..7).unwrap_or(&head_sha)
+            ),
+        )
+        .open());
+    }
+    let repository = open_step!(chat_repository(core, &chat.root)?, open);
+    if !same_repository(&repository, &approved.repository) {
+        return Ok(OpenRefusal::new(
+            Reason::RepositoryChanged,
+            format!("This checkout now points at {} instead of {}.", repository.selector(), approved.repository.selector()),
+        )
+        .open());
+    }
+    let repository = approved.repository.clone();
+    open_step!(
+        check_remote_for_pull_request(&chat.root, &repository, &approved.head, &approved.head_sha, Some(&approved.base))?,
+        open
+    );
+    let brief = |number: u64, title: String, url: String, is_draft: bool, head_sha: String| PullRequestBrief {
+        number,
+        title,
+        state: PullRequestState::Open,
+        is_draft,
+        head_branch: approved.head.clone(),
+        head_sha: if head_sha.is_empty() { approved.head_sha.clone() } else { head_sha },
+        url,
+        mergeability: Mergeability::Unknown,
+        repository: repository.clone(),
+    };
+    let link = |brief: &PullRequestBrief, created: bool| -> Result<wire::SessionPullRequest, BridgeError> {
+        github_wire(crate::session_prs::link_opened(core, session_id, &chat.workspace_id, &chat.root, brief, created)?)
+    };
+    let lookup_refused = |error: crate::github_surface::GithubSurfaceError| {
+        OpenRefusal::new(Reason::GithubRefused, error.user_message()).with_detail(error.to_string()).open()
+    };
+    let find_existing = || core.github_surface.open_pull_request_for_head(&chat.root, &repository, &approved.head);
+    match find_existing() {
+        Ok(Some(found)) => {
+            let pull_request = link(&brief(found.number, found.title, found.url, found.is_draft, found.head_sha), false)?;
+            return Ok(wire::GithubOpenPullRequestResult::Existing { pull_request });
+        }
+        Ok(None) => {}
+        Err(error) => return Ok(lookup_refused(error)),
+    }
+    let create = PullRequestCreate {
+        head: &approved.head,
+        base: &approved.base,
+        title: &approved.title,
+        body: request.body,
+        draft: approved.draft,
+    };
+    let printed = match core.github_surface.create_pull_request(&chat.root, &repository, &create) {
+        Ok(Ok(printed)) => printed,
+        Ok(Err(PullRequestCreateFailure::TimedOut)) => {
+            return Ok(OpenRefusal::new(
+                Reason::TimedOut,
+                "GitHub did not answer in time, so the pull request may have been opened. Preparing again is safe: Bridge links an open pull request for this branch instead of opening a second.",
+            )
+            .open())
+        }
+        Ok(Err(PullRequestCreateFailure::NoCommits(said))) => {
+            return Ok(OpenRefusal::new(Reason::NothingToOpen, format!("GitHub says `{}` has no commit that `{}` does not already have.", approved.head, approved.base))
+                .with_detail(said)
+                .open())
+        }
+        Ok(Err(PullRequestCreateFailure::AlreadyExists(said))) => {
+            return match find_existing() {
+                Ok(Some(found)) => {
+                    let pull_request = link(&brief(found.number, found.title, found.url, found.is_draft, found.head_sha), false)?;
+                    Ok(wire::GithubOpenPullRequestResult::Existing { pull_request })
+                }
+                Ok(None) => Ok(OpenRefusal::new(Reason::GithubRefused, "GitHub says a pull request for this branch already exists, but Bridge could not find it open.")
+                    .with_detail(said)
+                    .open()),
+                Err(error) => Ok(lookup_refused(error)),
+            }
+        }
+        Ok(Err(PullRequestCreateFailure::Refused(said))) => {
+            let message = crate::github_surface::GithubSurfaceError::CommandFailed { operation: "pr create", stderr: said.clone() }.user_message();
+            return Ok(OpenRefusal::new(Reason::GithubRefused, message).with_detail(said).open());
+        }
+        Err(error) => return Ok(lookup_refused(error)),
+    };
+    let opened = printed
+        .lines()
+        .rev()
+        .find_map(crate::session_prs::parse_pull_request_url)
+        .filter(|url| {
+            same_repository(
+                &crate::github_surface::GithubRepository { host: url.host.clone(), owner: url.owner.clone(), name: url.name.clone() },
+                &repository,
+            )
+        });
+    let Some(opened) = opened else {
+        return Ok(OpenRefusal::new(
+            Reason::GithubRefused,
+            "GitHub did not name the pull request it opened in this repository. Check the branch on GitHub; preparing again links an open pull request instead of opening a second.",
+        )
+        .with_detail(printed)
+        .open());
+    };
+    let url = printed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| crate::session_prs::parse_pull_request_url(line).is_some_and(|url| url.number == opened.number))
+        .unwrap_or_default()
+        .to_owned();
+    let pull_request = link(&brief(opened.number, approved.title.clone(), url, approved.draft, approved.head_sha.clone()), true)?;
+    Ok(wire::GithubOpenPullRequestResult::Created { pull_request })
+}
+
 pub fn archive_workspace(
     core: &Arc<BridgeCore>,
     workspace_id: &str,
@@ -10698,8 +11153,15 @@ mod commit_and_push_session_tests {
     /// A chat `chat` whose checkout is a repository on `feat/x`, with a local
     /// bare `origin`. Nothing here touches the network.
     fn fixture() -> Fixture {
+        fixture_with(|_, _| {})
+    }
+
+    /// [`fixture`], with the core adjusted before it is shared.
+    fn fixture_with(configure: impl FnOnce(&mut BridgeCore, &Path)) -> Fixture {
         let scratch = tempfile::tempdir().unwrap();
-        let core = Arc::new(BridgeCore::for_tests(scratch.path()));
+        let mut core = BridgeCore::for_tests(scratch.path());
+        configure(&mut core, scratch.path());
+        let core = Arc::new(core);
         let base = std::fs::canonicalize(scratch.path()).unwrap();
         let repo = base.join("repo");
         let remote = base.join("remote.git");
@@ -10970,5 +11432,385 @@ mod commit_and_push_session_tests {
         assert_eq!(refusal_reason(&push_session_branch(&f.core, "nested", &approval_id).unwrap()), "worker_checkout");
         let pushed = push_session_branch(&f.core, "chat", &approval_id).unwrap();
         assert!(matches!(pushed, wire::PushSessionBranchResult::Pushed { .. }), "{pushed:?}");
+    }
+
+    // --- opening a pull request --------------------------------------------------
+
+    /// A `gh` that answers from files next to it and records what it was asked.
+    /// `repo`: the `gh repo set-default --view` answer. `open.json`: the open
+    /// pull requests. `open.after`: becomes `open.json` when a create fails.
+    /// `create.hang` / `create.fail`: a create that never ends / fails with
+    /// the file's text. A create records its arguments one per line and stdin.
+    const FAKE_GH: &str = r#"#!/bin/sh
+root=$(cd "$(dirname "$0")" && pwd)
+printf '%s\n' "$*" >> "$root/gh.log"
+case "$1 $2" in
+  "auth status") if [ -f "$root/signed-out" ]; then exit 1; fi; exit 0 ;;
+  "repo set-default") cat "$root/repo" ;;
+  "pr list") if [ -f "$root/open.json" ]; then cat "$root/open.json"; else echo '[]'; fi ;;
+  "pr create")
+    for arg in "$@"; do printf '%s\n' "$arg"; done > "$root/create.args"
+    cat > "$root/create.body"
+    if [ -f "$root/create.hang" ]; then sleep 10; exit 1; fi
+    if [ -f "$root/create.fail" ]; then
+      if [ -f "$root/open.after" ]; then mv "$root/open.after" "$root/open.json"; fi
+      cat "$root/create.fail" >&2; exit 1
+    fi
+    echo "https://github.com/o/r/pull/7"
+    ;;
+  *) exit 1 ;;
+esac
+"#;
+
+    struct PrFixture {
+        f: Fixture,
+        gh: PathBuf,
+    }
+
+    impl PrFixture {
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.gh.join("gh.log")).unwrap_or_default()
+        }
+        fn creates(&self) -> usize {
+            self.log().lines().filter(|line| line.starts_with("pr create")).count()
+        }
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.gh.join(name), text).unwrap();
+        }
+    }
+
+    fn pr_fixture() -> PrFixture {
+        use std::os::unix::fs::PermissionsExt;
+        let mut gh = PathBuf::new();
+        let f = fixture_with(|core, scratch| {
+            gh = scratch.join("gh-bin");
+            std::fs::create_dir_all(&gh).unwrap();
+            std::fs::write(gh.join("gh"), FAKE_GH).unwrap();
+            std::fs::set_permissions(gh.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(gh.join("repo"), "o/r\n").unwrap();
+            core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh)
+                .with_command_timeout(std::time::Duration::from_secs(2));
+        });
+        PrFixture { f, gh }
+    }
+
+    /// One commit on `feat/x`, pushed to the remote branch of the same name.
+    fn push_feature(f: &Fixture) {
+        std::fs::write(f.repo.join("feature.txt"), "feature\n").unwrap();
+        git(&f.repo, &["add", "."]);
+        git(&f.repo, &["commit", "-q", "-m", "feature"]);
+        git(&f.repo, &["push", "-q", "origin", "feat/x"]);
+    }
+
+    fn prepare_pr(core: &Arc<BridgeCore>, session: &str, title: &str, body: &str, draft: bool, base: Option<&str>) -> wire::GithubPrepareOpenPullRequestResult {
+        prepare_open_pull_request(core, session, title, body, draft, base).unwrap()
+    }
+
+    fn approved_pr(core: &Arc<BridgeCore>, title: &str, body: &str, draft: bool) -> String {
+        match prepare_pr(core, "chat", title, body, draft, None) {
+            wire::GithubPrepareOpenPullRequestResult::Prepared { approval_id, .. } => approval_id,
+            other => panic!("not prepared: {other:?}"),
+        }
+    }
+
+    fn open_pr(core: &Arc<BridgeCore>, session: &str, approval_id: &str, title: &str, body: &str, draft: bool, base: &str) -> wire::GithubOpenPullRequestResult {
+        open_pull_request(core, session, approval_id, &OpenPullRequestRequest { title, body, draft, base }).unwrap()
+    }
+
+    fn opened(result: &wire::GithubOpenPullRequestResult) -> (String, serde_json::Value) {
+        let value = serde_json::to_value(result).unwrap();
+        (value["status"].as_str().unwrap().to_owned(), value["pullRequest"].clone())
+    }
+
+    #[test]
+    fn an_approved_pull_request_is_opened_once_with_the_title_as_one_argument_and_the_body_on_stdin() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let title = "--draft \"quoted\" $(touch pwned) `id`; echo x";
+        let body = "Body with $(touch pwned) and `id` and 'quotes' \"too\"; rm -rf nothing\n\n&& $HOME | cat\n";
+        let prepared = prepare_pr(&p.f.core, "chat", title, body, false, None);
+        let wire::GithubPrepareOpenPullRequestResult::Prepared { approval_id, statement, repository, head, head_sha, base, draft, .. } = prepared.clone() else {
+            panic!("not prepared: {prepared:?}");
+        };
+        assert_eq!((repository.as_str(), head.as_str(), base.as_str(), draft), ("o/r", "feat/x", "main", false));
+        assert_eq!(head_sha, git(&p.f.repo, &["rev-parse", "HEAD"]));
+        assert!(statement.starts_with("Open a pull request in o/r: `feat/x` into `main` (head "), "{statement}");
+        assert_eq!(p.creates(), 0, "prepare writes nothing");
+        let result = open_pr(&p.f.core, "chat", &approval_id, title, body, false, "main");
+        let (status, pull_request) = opened(&result);
+        assert_eq!(status, "created", "{result:?}");
+        assert_eq!(pull_request["number"], 7);
+        assert_eq!(pull_request["url"], "https://github.com/o/r/pull/7");
+        assert_eq!(pull_request["attribution"], "bridgeOpened");
+        assert_eq!(pull_request["headSha"], head_sha.as_str());
+        assert_eq!(pull_request["isDraft"], false);
+        let args = std::fs::read_to_string(p.gh.join("create.args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        let title_arg = format!("--title={title}");
+        assert_eq!(
+            args,
+            ["pr", "create", "--repo", "o/r", "--head=feat/x", "--base=main", title_arg.as_str(), "--body-file", "-"],
+            "the title is one argument and no --draft was added"
+        );
+        assert_eq!(std::fs::read(p.gh.join("create.body")).unwrap(), body.as_bytes(), "the body arrives byte for byte");
+        assert!(!p.f.repo.join("pwned").exists() && !p.gh.join("pwned").exists(), "nothing was run through a shell");
+        let rows = crate::session_prs::list(&p.f.core.db.lock().unwrap(), "chat").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attribution, crate::session_prs::ATTRIBUTION_BRIDGE_OPENED);
+        assert_eq!(refusal_reason(&open_pr(&p.f.core, "chat", &approval_id, title, body, false, "main")), "approval_unknown");
+        assert_eq!(p.creates(), 1, "opened once");
+    }
+
+    #[test]
+    fn a_draft_is_opened_as_a_draft() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let approval_id = approved_pr(&p.f.core, "Draft", "", true);
+        let (status, pull_request) = opened(&open_pr(&p.f.core, "chat", &approval_id, "Draft", "", true, "main"));
+        assert_eq!(status, "created");
+        assert_eq!(pull_request["isDraft"], true);
+        assert!(std::fs::read_to_string(p.gh.join("create.args")).unwrap().lines().any(|line| line == "--draft"));
+    }
+
+    #[test]
+    fn an_open_pull_request_for_the_branch_is_linked_and_a_fork_with_the_same_branch_is_ignored() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let head = git(&p.f.repo, &["rev-parse", "HEAD"]);
+        let fork = serde_json::json!({"number": 3, "title": "Fork", "url": "https://github.com/o/r/pull/3", "isDraft": false,
+            "headRefName": "feat/x", "headRefOid": "f00", "isCrossRepository": true});
+        let own = serde_json::json!({"number": 5, "title": "Already open", "url": "https://github.com/o/r/pull/5", "isDraft": true,
+            "headRefName": "feat/x", "headRefOid": head, "isCrossRepository": false});
+        // Only a fork's pull request: it is not this branch's, so one is opened.
+        p.write("open.json", &serde_json::json!([fork]).to_string());
+        let approval_id = approved_pr(&p.f.core, "T", "B", false);
+        let (status, pull_request) = opened(&open_pr(&p.f.core, "chat", &approval_id, "T", "B", false, "main"));
+        assert_eq!((status.as_str(), pull_request["number"].as_u64()), ("created", Some(7)));
+        assert_eq!(p.creates(), 1);
+        // This repository's own open pull request: linked, nothing created.
+        p.write("open.json", &serde_json::json!([fork, own]).to_string());
+        let approval_id = approved_pr(&p.f.core, "T", "B", false);
+        let (status, pull_request) = opened(&open_pr(&p.f.core, "chat", &approval_id, "T", "B", false, "main"));
+        assert_eq!(status, "existing");
+        assert_eq!(pull_request["number"], 5);
+        assert_eq!(pull_request["title"], "Already open");
+        assert_eq!(pull_request["attribution"], "manual", "Bridge did not open it");
+        assert_eq!(p.creates(), 1, "no second create");
+        let numbers: Vec<u64> = crate::session_prs::list(&p.f.core.db.lock().unwrap(), "chat").unwrap().iter().map(|row| row.number).collect();
+        assert_eq!(numbers.len(), 2);
+        assert!(numbers.contains(&5) && numbers.contains(&7) && !numbers.contains(&3), "{numbers:?}");
+    }
+
+    #[test]
+    fn each_prepare_refusal_names_its_reason_and_issues_nothing() {
+        let p = pr_fixture();
+        let core = &p.f.core;
+        let reason = |session: &str, title: &str, body: &str, base: Option<&str>| refusal_reason(&prepare_pr(core, session, title, body, false, base));
+        assert_eq!(reason("nobody", "T", "", None), "no_checkout");
+        assert_eq!(reason("chat", "  ", "", None), "empty_title");
+        assert_eq!(reason("chat", &"x".repeat(257), "", None), "title_too_long");
+        assert_eq!(reason("chat", &"é".repeat(256), "", Some("bad..name")), "invalid_base", "256 characters is not too long");
+        assert_eq!(reason("chat", "line\nbreak", "", None), "invalid_title");
+        assert_eq!(reason("chat", "T", &"b".repeat(65_537), None), "body_too_long");
+        assert_eq!(reason("chat", "T", "", Some("-x")), "invalid_base");
+        // feat/x is at main's commit and not on the remote yet.
+        assert_eq!(reason("chat", "T", "", None), "branch_not_on_remote");
+        git(&p.f.repo, &["push", "-q", "origin", "feat/x"]);
+        assert_eq!(reason("chat", "T", "", None), "nothing_to_open");
+        push_feature(&p.f);
+        assert_eq!(reason("chat", "T", "", Some("feat/x")), "head_is_base");
+        assert_eq!(reason("chat", "T", "", Some("release")), "base_missing");
+        git(&p.f.repo, &["commit", "-q", "--allow-empty", "-m", "not pushed"]);
+        let refused = prepare_pr(core, "chat", "T", "", false, None);
+        assert_eq!(refusal_reason(&refused), "remote_branch_not_at_head");
+        assert!(serde_json::to_value(&refused).unwrap()["message"].as_str().unwrap().contains("Push first"), "{refused:?}");
+        git(&p.f.repo, &["push", "-q", "origin", "feat/x"]);
+        git(&p.f.remote, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
+        assert_eq!(reason("chat", "T", "", None), "default_branch_unknown");
+        assert!(matches!(prepare_pr(core, "chat", "T", "", false, Some("main")), wire::GithubPrepareOpenPullRequestResult::Prepared { .. }));
+        git(&p.f.repo, &["checkout", "-q", "--detach"]);
+        assert_eq!(reason("chat", "T", "", Some("main")), "detached_head");
+        git(&p.f.repo, &["checkout", "-q", "feat/x"]);
+        p.write("repo", "");
+        assert_eq!(reason("chat", "T", "", Some("main")), "no_github_repository");
+        p.write("repo", "o/r\n");
+        git(&p.f.repo, &["remote", "set-url", "origin", "https://github.com/someone/fork.git"]);
+        assert_eq!(reason("chat", "T", "", Some("main")), "repository_mismatch");
+        git(&p.f.repo, &["remote", "rename", "origin", "a"]);
+        git(&p.f.repo, &["remote", "add", "b", p.f.remote.to_str().unwrap()]);
+        assert_eq!(reason("chat", "T", "", Some("main")), "ambiguous_remote");
+        git(&p.f.repo, &["remote", "remove", "a"]);
+        git(&p.f.repo, &["remote", "remove", "b"]);
+        assert_eq!(reason("chat", "T", "", Some("main")), "no_remote");
+        assert_eq!(p.creates(), 0);
+        assert!(!p.log().contains("pr list"), "a refused prepare asks GitHub for nothing");
+    }
+
+    #[test]
+    fn a_missing_or_signed_out_gh_is_refused_with_its_availability() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        p.write("signed-out", "");
+        p.f.core.github_surface.refresh_availability();
+        let refused = serde_json::to_value(prepare_pr(&p.f.core, "chat", "T", "", false, None)).unwrap();
+        assert_eq!(refused["reason"], "github_unavailable");
+        assert_eq!(refused["availability"], serde_json::json!({"status": "notAuthenticated", "remediation": "gh auth login"}));
+        let missing = fixture_with(|core, _| core.github_surface = crate::github_surface::GithubSurface::unavailable_for_tests());
+        let refused = serde_json::to_value(prepare_pr(&missing.core, "chat", "T", "", false, Some("main"))).unwrap();
+        assert_eq!(refused["reason"], "github_unavailable");
+        assert_eq!(refused["availability"], serde_json::json!({"status": "notInstalled"}));
+    }
+
+    #[test]
+    fn an_approval_is_spent_once_and_refused_when_what_was_approved_changed() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let core = &p.f.core;
+        for (title, body, draft, base, expected) in [
+            ("Other", "B", false, "main", "title_changed"),
+            ("T", "B2", false, "main", "body_changed"),
+            ("T", "B", false, "develop", "base_changed"),
+            ("T", "B", true, "main", "draft_changed"),
+        ] {
+            let approval_id = approved_pr(core, "T", "B", false);
+            assert_eq!(refusal_reason(&open_pr(core, "chat", &approval_id, title, body, draft, base)), expected);
+            assert_eq!(refusal_reason(&open_pr(core, "chat", &approval_id, "T", "B", false, "main")), "approval_unknown", "spent by the refused attempt");
+        }
+        assert_eq!(p.creates(), 0);
+        assert!(!p.log().contains("pr list"));
+    }
+
+    #[test]
+    fn a_moved_head_a_branch_pushed_again_or_another_repository_after_prepare_is_refused() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let core = &p.f.core;
+        let open = |approval_id: &str| refusal_reason(&open_pr(core, "chat", approval_id, "T", "B", false, "main"));
+        // The local head moved.
+        let approval_id = approved_pr(core, "T", "B", false);
+        git(&p.f.repo, &["commit", "-q", "--allow-empty", "-m", "after approval"]);
+        assert_eq!(open(&approval_id), "head_moved");
+        git(&p.f.repo, &["push", "-q", "origin", "feat/x"]);
+        // The remote branch was pushed again from elsewhere; the checkout did not move.
+        let approval_id = approved_pr(core, "T", "B", false);
+        git(&p.f.repo, &["checkout", "-q", "-b", "elsewhere"]);
+        git(&p.f.repo, &["commit", "-q", "--allow-empty", "-m", "pushed from elsewhere"]);
+        git(&p.f.repo, &["push", "-q", "-f", "origin", "elsewhere:feat/x"]);
+        git(&p.f.repo, &["checkout", "-q", "feat/x"]);
+        assert_eq!(open(&approval_id), "remote_branch_not_at_head");
+        git(&p.f.repo, &["push", "-q", "-f", "origin", "feat/x"]);
+        // The checkout left the branch.
+        let approval_id = approved_pr(core, "T", "B", false);
+        git(&p.f.repo, &["checkout", "-q", "elsewhere"]);
+        assert_eq!(open(&approval_id), "branch_changed");
+        git(&p.f.repo, &["checkout", "-q", "feat/x"]);
+        // The checkout now resolves to another repository.
+        let approval_id = approved_pr(core, "T", "B", false);
+        p.write("repo", "o/other\n");
+        assert_eq!(open(&approval_id), "repository_changed");
+        assert_eq!(p.creates(), 0);
+    }
+
+    #[test]
+    fn an_expired_unknown_or_foreign_approval_starts_no_process() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let core = &p.f.core;
+        let target = crate::github_policy::OpenPullRequestTarget {
+            repository: crate::github_surface::GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() },
+            head: "feat/x".into(),
+            head_sha: git(&p.f.repo, &["rev-parse", "HEAD"]),
+            base: "main".into(),
+            title: "T".into(),
+            body_sha256: crate::github_policy::body_digest("B"),
+            draft: false,
+        };
+        // Issuing prunes expired approvals, so the live one is issued first.
+        let approval_id = approved_pr(core, "T", "B", false);
+        let (expired, _) = core.pull_request_approvals.issue_at("chat", target, chrono::Utc::now().timestamp() - 3600);
+        let (git_before, log_before) = (git::git_processes_started_on_this_thread(), p.log());
+        assert_eq!(refusal_reason(&open_pr(core, "chat", &expired, "T", "B", false, "main")), "approval_expired");
+        assert_eq!(refusal_reason(&open_pr(core, "chat", "made-up", "T", "B", false, "main")), "approval_unknown");
+        assert_eq!(refusal_reason(&open_pr(core, "worker", &approval_id, "T", "B", false, "main")), "approval_wrong_session");
+        assert_eq!(refusal_reason(&open_pr(core, "chat", &approval_id, "T", "B", false, "main")), "approval_unknown", "spent by the foreign attempt");
+        assert_eq!(git::git_processes_started_on_this_thread(), git_before, "no git process started");
+        assert_eq!(p.log(), log_before, "no gh process started");
+    }
+
+    #[test]
+    fn a_worker_session_is_refused_by_both_methods_and_leaves_the_chats_approval_unspent() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        {
+            let db = p.f.core.db.lock().unwrap();
+            for (id, depth) in [("nested", 1), ("runtime-worker", 0)] {
+                db.execute(
+                    "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth,parent_session_id)
+                     VALUES(?1,'w','claude','Worker','idle','estimated','worker',?2,?3,'chat')",
+                    params![id, p.f.repo.to_string_lossy(), depth],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,updated_at)
+                 VALUES('runtime-worker','chat','active','code','key','now')",
+                [],
+            )
+            .unwrap();
+        }
+        let approval_id = approved_pr(&p.f.core, "T", "B", false);
+        for worker in ["nested", "runtime-worker"] {
+            let (git_before, log_before) = (git::git_processes_started_on_this_thread(), p.log());
+            assert_eq!(refusal_reason(&prepare_pr(&p.f.core, worker, "T", "B", false, None)), "worker_checkout");
+            assert_eq!(refusal_reason(&open_pr(&p.f.core, worker, &approval_id, "T", "B", false, "main")), "worker_checkout");
+            assert_eq!(git::git_processes_started_on_this_thread(), git_before, "no git process started for {worker}");
+            assert_eq!(p.log(), log_before, "no gh process started for {worker}");
+        }
+        let (status, _) = opened(&open_pr(&p.f.core, "chat", &approval_id, "T", "B", false, "main"));
+        assert_eq!(status, "created", "the chat's approval was not spent by the workers");
+    }
+
+    #[test]
+    fn a_timed_out_create_says_preparing_again_is_safe_and_the_retry_links_what_it_made() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        p.write("create.hang", "");
+        let approval_id = approved_pr(&p.f.core, "T", "B", false);
+        let refused = serde_json::to_value(open_pr(&p.f.core, "chat", &approval_id, "T", "B", false, "main")).unwrap();
+        assert_eq!(refused["reason"], "timed_out");
+        assert!(refused["message"].as_str().unwrap().contains("Preparing again is safe"), "{refused}");
+        // GitHub opened it after all.
+        std::fs::remove_file(p.gh.join("create.hang")).unwrap();
+        let head = git(&p.f.repo, &["rev-parse", "HEAD"]);
+        p.write("open.json", &serde_json::json!([{"number": 7, "title": "T", "url": "https://github.com/o/r/pull/7", "isDraft": false,
+            "headRefName": "feat/x", "headRefOid": head, "isCrossRepository": false}]).to_string());
+        let approval_id = approved_pr(&p.f.core, "T", "B", false);
+        let (status, pull_request) = opened(&open_pr(&p.f.core, "chat", &approval_id, "T", "B", false, "main"));
+        assert_eq!((status.as_str(), pull_request["number"].as_u64()), ("existing", Some(7)));
+        assert_eq!(p.creates(), 1, "the retry opened nothing");
+    }
+
+    #[test]
+    fn a_create_github_refuses_is_classified() {
+        let p = pr_fixture();
+        push_feature(&p.f);
+        let core = &p.f.core;
+        p.write("create.fail", "pull request create failed: GraphQL: No commits between main and feat/x (createPullRequest)\n");
+        let approval_id = approved_pr(core, "T", "B", false);
+        let refused = serde_json::to_value(open_pr(core, "chat", &approval_id, "T", "B", false, "main")).unwrap();
+        assert_eq!(refused["reason"], "nothing_to_open");
+        assert!(refused["detail"].as_str().unwrap().contains("No commits between"), "{refused}");
+        p.write("create.fail", "GraphQL: Resource not accessible by integration (createPullRequest)\n");
+        let approval_id = approved_pr(core, "T", "B", false);
+        let refused = serde_json::to_value(open_pr(core, "chat", &approval_id, "T", "B", false, "main")).unwrap();
+        assert_eq!(refused["reason"], "github_refused");
+        assert!(refused["detail"].as_str().unwrap().contains("Resource not accessible"), "{refused}");
+        // Opened between the lookup and the create: found on the second look.
+        p.write("create.fail", "a pull request for branch \"feat/x\" into branch \"main\" already exists:\nhttps://github.com/o/r/pull/9\n");
+        p.write("open.after", r#"[{"number": 9, "title": "Raced", "url": "https://github.com/o/r/pull/9", "isDraft": false, "headRefName": "feat/x", "headRefOid": "", "isCrossRepository": false}]"#);
+        let approval_id = approved_pr(core, "T", "B", false);
+        let (status, pull_request) = opened(&open_pr(core, "chat", &approval_id, "T", "B", false, "main"));
+        assert_eq!((status.as_str(), pull_request["number"].as_u64()), ("existing", Some(9)));
+        assert!(crate::session_prs::list(&core.db.lock().unwrap(), "chat").unwrap().iter().all(|row| row.number == 9));
     }
 }

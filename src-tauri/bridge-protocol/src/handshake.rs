@@ -319,14 +319,24 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// before its last turn finished, and error code 1007 `worktree_missing`
 /// refuses a turn whose worktree is gone and could not be restored from its
 /// branch. Additive: a 1.70 client still pairs and shows the chat as stopped.
+///
+/// **1.72 lets a person open a pull request for a chat's branch**:
+/// `github/github_prepare_open_pull_request` for a single-use approval bound to the
+/// branch, its commit, the base, the title, the body and the draft flag, then
+/// `github/github_open_pull_request`. Additive: older clients still pair with a 1.72
+/// daemon; an older daemon refuses a 1.72 client. See [`OPEN_PULL_REQUEST_MINOR`].
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 71,
+    minor: 72,
 };
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
 pub const SESSION_PUSH_MINOR: u32 = 69;
+
+/// The first minor with the open-pull-request methods. Not a minimum-client
+/// boundary: the methods are additive, so older clients pair.
+pub const OPEN_PULL_REQUEST_MINOR: u32 = 72;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -805,7 +815,6 @@ mod tests {
     fn interrupted_chat_marks_are_additive_over_1_70() {
         let before = ProtocolVersion { major: 1, minor: 70 };
         let marked = ProtocolVersion { major: 1, minor: 71 };
-        assert_eq!(PROTOCOL_VERSION, marked);
         assert!(
             marked.accepts(before),
             "a 1.70 client ignores Session.stopReason and shows the chat as stopped"
@@ -822,6 +831,21 @@ mod tests {
         assert!(
             !marked.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.71 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
+    fn open_pull_request_methods_are_additive_for_older_clients() {
+        let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
+        assert_eq!(PROTOCOL_VERSION, open);
+        for minor in [70, 71] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
+            assert!(!before.accepts(open), "a 1.72 client needs github/github_open_pull_request");
+        }
+        assert!(
+            open.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "a 1.67 client still pairs; its GitHub writes are refused at decode"
         );
     }
 
