@@ -8,8 +8,8 @@ import type { AgentDefinition } from "../types";
 // every chat. Implementation workers get the whole project (`**`) in their own
 // worktree, and the policy engine asks first unless the chat has full access
 // (see `policy.rs` and `policy_coordinator.rs`); every other role is read only.
-export const IMPLEMENTATION_SCOPE = "Writes across the whole project, in its own worktree. Asks you first unless this chat has full access.";
-export const READ_ONLY_SCOPE = "Read only";
+const IMPLEMENTATION_SCOPE = "Writes across the whole project, in its own worktree. Asks you first unless this chat has full access.";
+const READ_ONLY_SCOPE = "Read only";
 
 export function workerScopeLine(role: AgentDefinition["role"]): string {
   return role === "implementation" ? IMPLEMENTATION_SCOPE : READ_ONLY_SCOPE;
