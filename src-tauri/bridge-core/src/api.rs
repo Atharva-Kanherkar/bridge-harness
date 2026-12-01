@@ -5032,9 +5032,20 @@ pub fn resolve_slash_command(
             switch_harness: false,
         }));
     }
-    let available = available_adapter_ids(core);
+    // The chat's own agent stays in the catalogue even when it cannot start,
+    // so a command it offers resolves to it and the user hears why it cannot
+    // run, instead of the chat quietly moving to another agent.
+    let own_descriptor = core
+        .adapter_registry
+        .descriptors()
+        .into_iter()
+        .find(|descriptor| descriptor.id == session_harness);
+    let mut listed = available_adapter_ids(core);
+    if own_descriptor.is_some() {
+        listed.insert(session_harness.clone());
+    }
     let project = cwd.as_deref().map(Path::new);
-    let catalog = slash::list_commands_for_project(&available, project);
+    let catalog = slash::list_commands_for_project(&listed, project);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
@@ -5056,6 +5067,12 @@ pub fn resolve_slash_command(
         .or_else(|| matches.first())
         .map(|command| (*command).clone())
         .expect("matches non-empty");
+    if let Some(own) = own_descriptor.filter(|own| own.id == chosen.harness && !own.available) {
+        return Err(BridgeError::Invalid(
+            own.unavailable_reason
+                .unwrap_or_else(|| format!("{} is unavailable", own.label)),
+        ));
+    }
     let switch_harness = kind == "direct" && chosen.harness != session_harness;
     Ok(Some(SlashCommandResolve {
         name: chosen.name.clone(),
@@ -8300,6 +8317,81 @@ mod tests {
         // unfiltered catalog rather than an empty menu.
         let unfiltered = super::filter_catalog_for_session_harness(catalog, None);
         assert_eq!(unfiltered.len(), 4);
+    }
+
+    /// An agent known only by its descriptor, for slash command resolution.
+    struct SlashAgent {
+        id: &'static str,
+        label: &'static str,
+        unavailable_reason: Option<String>,
+    }
+    impl crate::adapters::HarnessAdapter for SlashAgent {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> crate::model::AdapterDescriptor {
+            let mut descriptor: crate::model::AdapterDescriptor = serde_json::from_value(serde_json::json!({
+                "id": self.id, "label": self.label, "available": true, "authState": "unknown",
+                "capabilities": [], "sandboxModes": [], "models": []
+            }))
+            .unwrap();
+            descriptor.available = self.unavailable_reason.is_none();
+            descriptor.unavailable_reason = self.unavailable_reason.clone();
+            descriptor
+        }
+        fn start(&self, _: crate::adapters::StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, crate::BridgeError> {
+            panic!("resolving a slash command must not start an agent")
+        }
+        fn resume(&self, _: crate::adapters::ResumeRequest<'_>) -> Result<crate::adapters::StartedAdapter, crate::BridgeError> {
+            panic!("resolving a slash command must not resume an agent")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &serde_json::Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+
+    fn slash_core(
+        scratch: &Path,
+        codex_reason: Option<String>,
+    ) -> std::sync::Arc<crate::runtime::BridgeCore> {
+        let mut core = crate::runtime::BridgeCore::for_tests(scratch);
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry
+            .register(Box::new(SlashAgent { id: "codex", label: "Codex", unavailable_reason: codex_reason }))
+            .unwrap();
+        registry
+            .register(Box::new(SlashAgent { id: "claude", label: "Claude Code", unavailable_reason: None }))
+            .unwrap();
+        core.adapter_registry = std::sync::Arc::new(registry);
+        crate::trails::timeline::tests::add_session(&core.db.lock().unwrap(), "chat", "codex", "Chat", None);
+        std::sync::Arc::new(core)
+    }
+
+    #[test]
+    fn a_slash_command_on_an_unavailable_chat_agent_says_why_instead_of_switching() {
+        let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
+
+        // Both agents offer /compact: the chat's own agent is the one meant,
+        // so the chat stays where it is and the user hears why it cannot run.
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), Some(old.clone()));
+        match super::resolve_slash_command(&core, "/compact", "chat") {
+            Err(crate::BridgeError::Invalid(message)) => assert_eq!(message, old),
+            other => panic!("expected the Codex version sentence, got {other:?}"),
+        }
+
+        // Only Claude Code offers /agents: moving the chat there is still right.
+        let resolved = super::resolve_slash_command(&core, "/agents", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("claude", true));
+
+        // A healthy Codex keeps its own command, as before.
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), None);
+        let resolved = super::resolve_slash_command(&core, "/compact", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
     }
 
     fn git_cmd(cwd: &Path, args: &[&str]) -> String {
