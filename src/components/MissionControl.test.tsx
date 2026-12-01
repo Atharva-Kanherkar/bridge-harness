@@ -916,6 +916,11 @@ describe("worker strip and the Worker chats control", () => {
       await render({ sessions: [session("x", "working"), session("p", "ready", { title: "Release prep" }), session("w", "waiting", { parentSessionId: "p", title: "Port the grid" })] });
       const part = (selector: string) => entry("w")!.querySelector(selector)!.className;
       expect(part("[data-worker-role]")).toContain("shrink-[1000]");
+      // each shortened piece keeps room for a letter and its ellipsis.
+      for (const selector of ["[data-worker-role]", "[data-worker-from]", "[data-worker-reason]"]) {
+        expect(part(selector).split(/\s+/)).toEqual(expect.arrayContaining(["min-w-[3ch]", "truncate"]));
+        expect(part(selector).split(/\s+/)).not.toContain("min-w-0");
+      }
       expect(part("[data-worker-from]")).toContain("shrink-[100]");
       expect(part("[data-worker-reason]")).toMatch(/\bshrink\b/);
       expect(part("[data-worker-reason]")).not.toContain("shrink-[");

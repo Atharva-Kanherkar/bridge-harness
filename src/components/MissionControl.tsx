@@ -97,10 +97,10 @@ function WorkerStrip({ entries, onJump, label = "Workers", showLabel = false, cl
       tooltip={text} aria-label={text} onClick={() => onJump(session.id)} className={ENTRY}>
       <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_INK[status.tone].dot)} />
       <span className="shrink-0 font-medium text-foreground">{name}</span>
-      <span data-worker-role className={cn("min-w-0 truncate text-muted-foreground", SHRINK_ROLE)}>{role}</span>
+      <span data-worker-role className={cn("min-w-[3ch] truncate text-muted-foreground", SHRINK_ROLE)}>{role}</span>
       <span className={cn("shrink-0", TONE_INK[status.tone].text)}>{sentenceCase(status.label)}</span>
-      {reason && <span data-worker-reason className={cn("min-w-0 truncate font-mono text-micro text-muted-foreground", SHRINK_REASON)}>{reason}</span>}
-      {from && <span data-worker-from className={cn("min-w-0 truncate text-muted-foreground", SHRINK_CHAT)}>in {from}</span>}
+      {reason && <span data-worker-reason className={cn("min-w-[3ch] truncate font-mono text-micro text-muted-foreground", SHRINK_REASON)}>{reason}</span>}
+      {from && <span data-worker-from className={cn("min-w-[3ch] truncate text-muted-foreground", SHRINK_CHAT)}>in {from}</span>}
     </Button>)}
     {(hidden > 0 || open) && <Button variant="quiet" size="2xs" className="shrink-0" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Show fewer" : `+${hidden} more`}</Button>}
   </div>;

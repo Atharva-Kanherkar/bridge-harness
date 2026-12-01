@@ -25,11 +25,13 @@ files.
    (the button primitive's own `shrink-0` and `justify-center` are replaced).
    Inside an entry the parts are in the order name, role or topic, status,
    reason, then (board-level strip only) "in <chat>". They give up width in this
-   order: the role first (it may collapse to nothing), then the chat, then the
+   order: the role first (down to its minimum), then the chat, then the
    reason. The name and the status never truncate. Classes: role `shrink-[1000]`,
    chat `shrink-[100]`, reason `shrink`, name and status `shrink-0`; the label and
-   "+N more" are `shrink-0`. When even name plus status of every shown entry do
-   not fit, the row clips at its edge; the tooltip and accessible name of each
+   "+N more" are `shrink-0`. The role, chat and reason spans also carry `truncate`
+   and `min-w-[3ch]`, so a shortened piece always ends in an ellipsis (room for one
+   letter and the "…"). When even those minimum widths and the name and status of
+   every shown entry do not fit, the row clips at its edge; the tooltip and accessible name of each
    entry carry the full text, and "+N more" opens the rest.
 2. **One status rule.** The live session status decides whether an entry is
    working or waiting; the cached runtime only adds the waiting reason, and only
