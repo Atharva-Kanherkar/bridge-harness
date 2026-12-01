@@ -91,6 +91,8 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         add_column_if_missing(&transaction, "sessions", "speed", "TEXT")?;
         transaction.commit()?;
     }
+    // Why a chat stopped when nobody stopped it. See `session_interruption`.
+    crate::session_interruption::install_store(&mut connection)?;
     // Chats created before titles existed still read "Orchestrator"; name them
     // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
@@ -125,10 +127,10 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
          )",
         params![now],
     )?;
-    connection.execute(
-        "UPDATE sessions SET status='stopped', ended_at=?1, active_turn_id=NULL WHERE status IN ('working','waiting')",
-        params![now],
-    )?;
+    // A chat still `working` or `waiting` was busy when Bridge last closed.
+    // Each one gets a history entry that says so before it is stopped, so it
+    // never reads like a chat a person stopped.
+    crate::session_interruption::mark_interrupted_at_open(&connection, &now)?;
     // The invariant the composer renders from: a session in a terminal state
     // has no active turn. Crash recoveries used to stop sessions without
     // clearing the turn id, and each one left a composer stuck on Stop/Steer
@@ -3363,7 +3365,7 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
         .optional()?)
 }
 
-const SESSION_COLUMNS: &str = "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed";
+const SESSION_COLUMNS: &str = "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END";
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -3394,6 +3396,10 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         account: r.get(24)?,
         title_ladder: crate::title_jobs::read_ladder(r.get::<_, Option<String>>(25)?.as_deref()),
         speed: r.get(26)?,
+        stop_reason: r
+            .get::<_, Option<String>>(27)?
+            .as_deref()
+            .and_then(crate::session_interruption::ServedStopReason::from_storage),
     })
 }
 
@@ -3558,7 +3564,7 @@ pub fn list_sessions(
     let mut stmt = db.prepare(&page_sql)?;
     let mut rows: Vec<(Session, i64)> = stmt
         .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-            Ok((session_from_row(row)?, row.get::<_, i64>(27)?))
+            Ok((session_from_row(row)?, row.get::<_, i64>(28)?))
         })?
         .collect::<Result<_, _>>()?;
 
@@ -6978,8 +6984,9 @@ mod tests {
             transaction.commit().unwrap();
         }
 
-        // Legacy agent_events were backfilled into the immutable forest.
-        assert_eq!(session_entries(&db, "s").unwrap().len(), 2);
+        // Legacy agent_events were backfilled into the immutable forest, and
+        // the fixture's `working` chat gained its interrupted mark on top.
+        assert_eq!(session_entries(&db, "s").unwrap().len(), 3);
         drop(db);
         let backups = backup_paths(dir.path());
         assert_eq!(backups.len(), 1);
@@ -8023,7 +8030,9 @@ mod tests {
         let entries: i64 = db
             .query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(entries, 2, "backfilled entries survive the Work migration");
+        // Two backfilled entries plus the interrupted mark for the fixture's
+        // `working` chat.
+        assert_eq!(entries, 3, "backfilled entries survive the Work migration");
     }
 
     #[test]
@@ -8361,17 +8370,22 @@ mod tests {
         create_legacy_fixture(&path);
         let db = open(&path).unwrap();
         let entries = session_entries(&db, "s").unwrap();
-        assert_eq!(entries.len(), 2);
+        // The two legacy events, then the mark open writes because the
+        // fixture's chat was still `working` when Bridge closed.
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[2].kind, "session.status");
+        assert_eq!(entries[2].payload["reason"], "interrupted");
+        assert_eq!(entries[2].parent_entry_id.as_deref(), Some(&*entries[1].id));
         assert_eq!(entries[0].sequence, 1);
         assert_eq!(entries[0].parent_entry_id, None);
         assert_eq!(entries[1].parent_entry_id.as_deref(), Some(&*entries[0].id));
         assert_eq!(entries[1].payload["providerMeta"]["rawId"], 2);
         assert_eq!(entries[1].provider_event_id.as_deref(), Some("m2"));
-        assert!(entries
+        assert!(entries[..2]
             .iter()
             .all(|entry| entry.semantic_schema_version == 1));
         let head = session_head(&db, "s").unwrap().unwrap();
-        assert_eq!(head.active_entry_id.as_deref(), Some(&*entries[1].id));
+        assert_eq!(head.active_entry_id.as_deref(), Some(&*entries[2].id));
         assert_eq!(head.native_provider_session_id.as_deref(), Some("native-s"));
         assert_eq!(head.restoration_mode, RestorationMode::Fresh);
         assert_eq!(head.resume_eligibility, ResumeEligibility::Native);

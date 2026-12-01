@@ -7,6 +7,7 @@ use crate::{
     learning_router,
     model::SessionEntry,
     session_forest::{self, EntryKind},
+    session_interruption::StopReason,
     worker_lifecycle::{validate_transition, WorkerLifecycleState},
     BridgeError,
 };
@@ -146,17 +147,17 @@ impl SessionSupervisor {
                 params![session_id],
             )?;
             let now = Utc::now().to_rfc3339();
-            let warning = if was_mid_turn {
-                "Bridge restarted during an active provider turn; worktree changes may be partial and no checkpoint is implied"
-            } else {
-                "Bridge restarted with a tracked provider process; restoration is required before continuation"
-            };
+            // A chat that was `working` or `waiting` was already stopped and
+            // marked `interrupted` by `store::open`, so it is not active here
+            // and gets no second entry. This path covers the other live states.
+            let reason = StopReason::SupervisorRestartOrphan;
+            let warning = reason.warning(was_mid_turn);
             if active {
                 session_forest::append_in_transaction(
                     &transaction,
                     &session_id,
                     EntryKind::SessionStatus,
-                    serde_json::json!({"status":"failed","reason":"supervisor_restart_orphan","recoverable":true,"warning":warning}),
+                    serde_json::json!({"status":"failed","reason":reason.as_str(),"recoverable":true,"warning":warning}),
                 ).map_err(|error| BridgeError::Invalid(error.to_string()))?;
                 transaction.execute("UPDATE sessions SET status='failed',active_turn_id=NULL,ended_at=?2 WHERE id=?1", params![session_id,now])?;
                 transaction.execute("INSERT INTO events(source,kind,entity_id,body,created_at) VALUES('adapter','adapter.request_failed',?1,?2,?3)", params![session_id,warning,now])?;

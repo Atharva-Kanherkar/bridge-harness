@@ -619,6 +619,10 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     { id: "session-2", workspaceId: "demo-2", harness: "codex", label: "Orchestrator", status: "ready", startedAt: now, endedAt: null, contextPercent: 12, usagePercent: 8, metricSource: "reported", providerSessionId: "mock-thread-2", activeTurnId: null, model: "gpt-5.6-luna", requestedTier: "fast", effort: null, parentSessionId: null, depth: 0, restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" },
     { id: "session-2w", workspaceId: "demo-2", harness: "opencode", label: "Docs · fast", title: "Sidebar running section", status: "working", startedAt: now, endedAt: null, contextPercent: 7, usagePercent: 3, metricSource: "reported", providerSessionId: "mock-opencode-2w", activeTurnId: "mock-turn-2w", model: "opencode/space-bunny-free", requestedTier: "fast", effort: null, parentSessionId: "session-2", depth: 1, restorationMode: "native", continuationFidelity: "native", kind: "worker" },
     ...mockDeckWorkers(now),
+    // A chat Bridge closed mid-turn, so the cut-off marker and its Continue
+    // button are reachable in the browser mock. It sits in its own workspace,
+    // started an hour back, so it never becomes the chat the app opens on.
+    { id: "session-interrupted", workspaceId: "demo-3", harness: "claude", label: "Orchestrator", title: "Write the event ledger migration", status: "stopped", stopReason: "interrupted", startedAt: new Date(Date.parse(now) - 3_600_000).toISOString(), endedAt: now, contextPercent: 17, usagePercent: 9, metricSource: "reported", providerSessionId: "mock-claude-interrupted", activeTurnId: null, model: "fable", requestedTier: "strong", effort: "high", parentSessionId: null, depth: 0, restorationMode: "native", continuationFidelity: "native", kind: "orchestrator" },
   ],
   events: [
     { id: 2, source: "git", kind: "workspace.changed", entityId: "demo-1", body: "4 files changed · +284 −31", createdAt: now },
@@ -653,7 +657,11 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(21, "session-1w", "file_change.completed", { itemId: "tool-1w-client", status: "completed", title: "client.ts", data: { path: "src/auth/client.ts", additions: 4, deletions: 1, durationMs: 300 } }),
     agentEvent(22, "session-1w", "file_change.started", { itemId: "tool-1w-store", status: "inProgress", title: "store.rs", data: { path: "src/auth/store.rs", additions: 18, deletions: 6 } }),
     agentEvent(23, "session-2w", "tool.completed", { itemId: "tool-2w-read", status: "completed", title: "Read shell.md", data: { type: "readFile", path: "docs/deck/shell.md" } }),
-    agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } })
+    agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } }),
+    // The cut-off chat: a turn that started, edited one file and never finished.
+    agentEvent(25, "session-interrupted", "message.completed", { itemId: "user-cut-off", role: "user", status: "completed", text: "Write the migration that adds the event ledger table, then backfill it." }),
+    agentEvent(26, "session-interrupted", "message.completed", { itemId: "assistant-cut-off", role: "assistant", status: "completed", text: "Adding the table first, then the backfill in batches of 500." }),
+    agentEvent(27, "session-interrupted", "file_change.completed", { itemId: "tool-cut-off", status: "completed", title: "ledger.sql", data: { path: "migrations/ledger.sql", additions: 24, deletions: 0 } })
   ]
 };
 
@@ -4339,7 +4347,7 @@ export const bridgeApi = {
     if (session?.activeTurnId) throw new Error("Wait for the current response before switching models");
     if (session && ["direct", "orchestrator"].includes(session.kind ?? "")) {
       const nextAccount = account === undefined ? (session.harness === harness ? session.account ?? null : null) : normalizeAccount(harness, account);
-      session.harness = harness; session.model = model; session.account = nextAccount; if (effort) session.effort = effort; if (speed !== undefined) session.speed = speed; session.status = "idle"; session.providerSessionId = null; session.restorationMode = "fresh";
+      session.harness = harness; session.model = model; session.account = nextAccount; if (effort) session.effort = effort; if (speed !== undefined) session.speed = speed; session.status = "idle"; session.stopReason = null; session.providerSessionId = null; session.restorationMode = "fresh";
     }
     emitState(); return snapshot();
   },
@@ -4379,7 +4387,7 @@ export const bridgeApi = {
   startChat: async (sessionId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/start_chat", { sessionId });
     const session = mockState.sessions.find(item => item.id === sessionId);
-    if (session) { session.status = "working"; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.restorationMode = "fresh"; appendAgent(session.id, "session.started", { status: "working" }); }
+    if (session) { session.status = "working"; session.stopReason = null; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.restorationMode = "fresh"; appendAgent(session.id, "session.started", { status: "working" }); }
     emitState(); return snapshot();
   },
   startSession: async (workspaceId: string, harness?: Harness | null, model?: string | null): Promise<BridgeState> => {
@@ -4387,13 +4395,13 @@ export const bridgeApi = {
     const resolvedHarness = harness ?? "codex";
     let session = mockState.sessions.find(item => item.workspaceId === workspaceId && item.harness === resolvedHarness);
     if (!session) { session = { id: crypto.randomUUID(), workspaceId, harness: resolvedHarness, label: "Orchestrator", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", model: model ?? "gpt-5.6-luna", requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" }; mockState.sessions.push(session); }
-    session.restorationMode = session.providerSessionId ? "native" : "fresh"; session.status = "working"; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.model = model ?? session.model ?? "gpt-5.6-luna"; session.label = "Orchestrator";
+    session.restorationMode = session.providerSessionId ? "native" : "fresh"; session.status = "working"; session.stopReason = null; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.model = model ?? session.model ?? "gpt-5.6-luna"; session.label = "Orchestrator";
     const workspace = mockState.workspaces.find(item => item.id === workspaceId); if (workspace) workspace.status = "working";
     appendAgent(session.id, "session.started", { status: "working" }); emitState(); return snapshot();
   },
   stopSession: async (sessionId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/stop_session", { sessionId });
-    const session = mockState.sessions.find(item => item.id === sessionId); if (session) { session.status = "stopped"; session.endedAt = new Date().toISOString(); session.activeTurnId = null; }
+    const session = mockState.sessions.find(item => item.id === sessionId); if (session) { session.status = "stopped"; session.stopReason = null; session.endedAt = new Date().toISOString(); session.activeTurnId = null; }
     emitState(); return snapshot();
   },
   recordClientLatency: (sessionId: string, flow: "new_chat" | "send", steps: { name: string; atMs: number }[]): Promise<void> => hasBackend()
@@ -4405,7 +4413,8 @@ export const bridgeApi = {
   sendTurn: async (sessionId: string, text: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/send_turn", { sessionId, text }));
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
-    session.status = "working"; session.activeTurnId = `mock-turn-${nextEventId}`;
+    // A new turn ends the cut-off mark, as the store does.
+    session.status = "working"; session.stopReason = null; session.activeTurnId = `mock-turn-${nextEventId}`;
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
     const assistantItemId = `assistant-${nextEventId}`;
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });

@@ -36,6 +36,7 @@ import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { AgentConversation } from "./components/AgentConversation";
+import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
@@ -1235,6 +1236,12 @@ function AppContent() {
   // edit or send. Nothing a view asks for is ever sent on its own.
   const followUpToComposer = useCallback((text: string) => {
     setComposer(current => current.trim() ? `${current.trimEnd()}\n${text}` : text);
+    composerRef.current?.focus();
+  }, [setComposer]);
+  // Continue a chat Bridge closed mid-turn: a note lands in the composer and
+  // waits for Send. A draft already there is kept; the note joins it below.
+  const continueToComposer = useCallback(() => {
+    setComposer(current => appendContinuation(current));
     composerRef.current?.focus();
   }, [setComposer]);
   // Reply on an earlier agent message: the composer answers that message
@@ -4369,6 +4376,7 @@ function AppContent() {
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
