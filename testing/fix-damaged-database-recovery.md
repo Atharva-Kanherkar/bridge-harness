@@ -88,6 +88,10 @@ choosing it.
 
 `scripts/mutants-database-recovery.sh` runs cargo-mutants over the lines this branch changed in `bridge-core` (`database_recovery.rs`, boot), `bridged` (`lib.rs`, `main.rs`) and the desktop shell (`daemon_host.rs`, `recovery_prompt.rs`, `lib.rs`), each against the tests that own them. Every surviving mutant is killed with a test or listed in the PR as equivalent, with the reason. The code that needs a running desktop app (the dialog, the restart after a choice, the Tauri setup) is excluded and covered by the hand test above; the decisions it makes live in small functions that are mutated.
 
+## Fuzzing
+
+`src-tauri/bridge-core/fuzz/fuzz_targets/recovery_record.rs` feeds `bridge.db.recovering` arbitrary bytes, with the record's store identity set to a real file whenever the input is a JSON object so the undo runs for real, in a data directory holding a damaged store, its side files, a migration backup, snapshots, an earlier attempt's moved-aside store and set-aside snapshot folder, beside an outside folder with a restorable snapshot and a file. For any record, the prompt's snapshot lookup and `recover` never panic, never offer a snapshot outside the data directory, never create or change anything outside it, and never delete what it held (every file's bytes are still somewhere in it). Seeds include records that climb out through a folder that is there, so only the name checks stop them; with the plain-name check removed, the target fails within seconds.
+
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core --lib database_recovery::
 cargo test --manifest-path src-tauri/Cargo.toml -p bridged
@@ -95,4 +99,5 @@ cargo test --manifest-path src-tauri/Cargo.toml -p bridge-deck --lib daemon_host
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-deck --lib recovery_prompt::
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-deck --lib tests::host_
 scripts/mutants-database-recovery.sh
+(cd src-tauri/bridge-core/fuzz && cargo +nightly fuzz run recovery_record corpus/recovery_record seeds/recovery_record -- -max_total_time=300)
 ```
