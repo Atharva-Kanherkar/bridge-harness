@@ -622,7 +622,7 @@ fn unknown_mergeability() -> Mergeability {
     Mergeability::Unknown
 }
 
-const OPEN_HEAD_FIELDS: &str = "number,title,url,isDraft,headRefName,headRefOid,isCrossRepository";
+const OPEN_HEAD_FIELDS: &str = "number,title,url,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -637,6 +637,8 @@ struct RawOpenPullRequest {
     #[serde(default)]
     head_ref_oid: String,
     #[serde(default)]
+    base_ref_name: String,
+    #[serde(default)]
     is_cross_repository: bool,
 }
 
@@ -648,7 +650,19 @@ pub struct BranchPullRequest {
     pub url: String,
     pub is_draft: bool,
     pub head_branch: String,
+    /// GitHub's head commit; empty when it did not say.
     pub head_sha: String,
+    pub base: String,
+}
+
+/// A pull request's head commit and base as GitHub reports them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReadBack {
+    #[serde(rename = "headRefOid")]
+    pub head_sha: String,
+    #[serde(rename = "baseRefName")]
+    pub base: String,
 }
 
 /// What [`GithubSurface::create_pull_request`] opens.
@@ -1949,14 +1963,15 @@ impl GithubSurface {
         self.resolve_repository_fresh(workspace)
     }
 
-    /// The open pull request whose head is `branch` in `repository` itself, if
-    /// any. A pull request from a fork with the same branch name is not it.
-    pub fn open_pull_request_for_head(
+    /// The open pull requests whose head is `branch` in `repository` itself,
+    /// oldest first, whatever their base. A pull request from a fork with the
+    /// same branch name is not one of them.
+    pub fn open_pull_requests_for_head(
         &self,
         workspace: &Path,
         repository: &GithubRepository,
         branch: &str,
-    ) -> Result<Option<BranchPullRequest>, GithubSurfaceError> {
+    ) -> Result<Vec<BranchPullRequest>, GithubSurfaceError> {
         let bytes = self.run_gh(
             workspace,
             "pr list by head",
@@ -1976,10 +1991,9 @@ impl GithubSurface {
             false,
         )?;
         let found: Vec<RawOpenPullRequest> = parse_json("open pull requests", &bytes)?;
-        Ok(found
+        let mut own: Vec<BranchPullRequest> = found
             .into_iter()
             .filter(|pull| !pull.is_cross_repository && pull.head_ref_name == branch)
-            .min_by_key(|pull| pull.number)
             .map(|pull| BranchPullRequest {
                 number: pull.number,
                 title: pull.title,
@@ -1987,7 +2001,36 @@ impl GithubSurface {
                 is_draft: pull.is_draft,
                 head_branch: pull.head_ref_name,
                 head_sha: pull.head_ref_oid,
-            }))
+                base: pull.base_ref_name,
+            })
+            .collect();
+        own.sort_by_key(|pull| pull.number);
+        Ok(own)
+    }
+
+    /// GitHub's head commit and base for pull request `number` in
+    /// `repository`, read with `gh pr view`.
+    pub fn pull_request_read_back(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        number: u64,
+    ) -> Result<PullRequestReadBack, GithubSurfaceError> {
+        let bytes = self.run_gh(
+            workspace,
+            "pr view",
+            &[
+                "pr".into(),
+                "view".into(),
+                number.to_string(),
+                "--repo".into(),
+                repository.selector(),
+                "--json".into(),
+                "headRefOid,baseRefName".into(),
+            ],
+            false,
+        )?;
+        parse_json("pull request head", &bytes)
     }
 
     /// `gh pr create` for a head branch of `repository` itself. The title is one

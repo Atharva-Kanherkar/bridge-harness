@@ -744,10 +744,14 @@ pub enum OpenPullRequestRefusalReason {
     InvalidBase,
     /// `gh` is not installed or not signed in; see `availability`.
     GithubUnavailable,
-    NoGithubRepository,
     NoRemote,
     AmbiguousRemote,
-    /// The remote points at another GitHub repository (a fork head is out of scope).
+    /// The remote a push goes to has several push URLs or is a mirror.
+    UnsupportedRemote,
+    /// The remote's push URL does not name a GitHub repository (a local path,
+    /// another host's alias). Bridge does not guess a repository for it.
+    RemoteNotGithub,
+    /// The remote reads from one GitHub repository and pushes to another.
     RepositoryMismatch,
     AuthFailed,
     RemoteUnreachable,
@@ -770,9 +774,47 @@ pub enum OpenPullRequestRefusalReason {
     DraftChanged,
     BranchChanged,
     HeadMoved,
+    /// The branch now pushes to another remote or another address of the
+    /// same repository.
+    RemoteChanged,
+    /// The branch now pushes to another GitHub repository.
     RepositoryChanged,
+    /// An open pull request for the branch merges into another base; `detail`
+    /// carries its address. Nothing was linked or opened.
+    AlreadyOpenIntoAnotherBase,
     /// `gh pr create` failed for another reason; see `detail`.
     GithubRefused,
+}
+
+/// What GitHub says the pull request it just opened is, read back after the
+/// create, against what was approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum OpenedPullRequestReadBack {
+    /// GitHub's head commit and base are the approved ones.
+    Confirmed {
+        #[serde(rename = "headSha")]
+        head_sha: String,
+        base: String,
+    },
+    /// GitHub's head commit or base is not the approved one. The pull request
+    /// exists; it records GitHub's commit.
+    Differs {
+        #[serde(rename = "approvedHeadSha")]
+        approved_head_sha: String,
+        #[serde(rename = "githubHeadSha")]
+        github_head_sha: String,
+        #[serde(rename = "approvedBase")]
+        approved_base: String,
+        #[serde(rename = "githubBase")]
+        github_base: String,
+    },
+    /// The read-back failed, so the head commit is not confirmed and none was
+    /// recorded.
+    Unconfirmed {
+        #[serde(rename = "approvedHeadSha")]
+        approved_head_sha: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -824,13 +866,24 @@ pub struct GithubOpenPullRequestParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum GithubOpenPullRequestResult {
-    /// Bridge opened the pull request and linked it to the chat.
+    /// GitHub opened the pull request. It is linked to the chat unless
+    /// `recorded` is false.
     Created {
         #[serde(rename = "pullRequest")]
         pull_request: SessionPullRequest,
+        /// GitHub's head commit and base, read back after the create.
+        #[serde(rename = "readBack")]
+        read_back: OpenedPullRequestReadBack,
+        /// False: the pull request exists but Bridge could not record the
+        /// link on this chat.
+        recorded: bool,
+        /// What the person should know when the read-back did not confirm
+        /// the approval or the link was not recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notice: Option<String>,
     },
-    /// An open pull request for the branch already existed; it was linked and
-    /// nothing was created.
+    /// An open pull request for the branch into the same base already
+    /// existed; it was linked with GitHub's head commit and nothing was created.
     Existing {
         #[serde(rename = "pullRequest")]
         pull_request: SessionPullRequest,
@@ -920,6 +973,26 @@ mod tests {
         })
         .unwrap();
         assert_eq!(refused, json!({"status": "refused", "reason": "remote_branch_not_at_head", "message": "m"}));
+        let differs = OpenedPullRequestReadBack::Differs {
+            approved_head_sha: "a".into(),
+            github_head_sha: "g".into(),
+            approved_base: "main".into(),
+            github_base: "main".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&differs).unwrap(),
+            json!({"status": "differs", "approvedHeadSha": "a", "githubHeadSha": "g", "approvedBase": "main", "githubBase": "main"})
+        );
+        assert_eq!(round_trip(&differs), differs);
+        assert_eq!(
+            serde_json::to_value(OpenedPullRequestReadBack::Unconfirmed { approved_head_sha: "a".into() }).unwrap(),
+            json!({"status": "unconfirmed", "approvedHeadSha": "a"})
+        );
+        assert_eq!(
+            serde_json::to_value(OpenPullRequestRefusalReason::AlreadyOpenIntoAnotherBase).unwrap(),
+            json!("already_open_into_another_base")
+        );
+        assert_eq!(serde_json::to_value(OpenPullRequestRefusalReason::RemoteNotGithub).unwrap(), json!("remote_not_github"));
     }
 
     #[test]

@@ -357,6 +357,12 @@ pub fn link_opened(
     Ok(build_view(brief, Vec::new(), &row.attribution, &row.created_at))
 }
 
+/// The view of a pull request Bridge opened but could not record on the chat:
+/// built from `brief` alone, attributed `bridgeOpened`, attached now.
+pub fn unrecorded_opened_view(brief: &PullRequestBrief) -> SessionPrView {
+    build_view(brief, Vec::new(), ATTRIBUTION_BRIDGE_OPENED, &Utc::now().to_rfc3339())
+}
+
 fn build_view(
     brief: &PullRequestBrief,
     checks: Vec<PullRequestCheck>,

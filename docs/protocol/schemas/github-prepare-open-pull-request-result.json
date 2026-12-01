@@ -62,7 +62,6 @@
             "empty_title",
             "title_too_long",
             "body_too_long",
-            "no_github_repository",
             "no_remote",
             "ambiguous_remote",
             "auth_failed",
@@ -79,8 +78,7 @@
             "base_changed",
             "draft_changed",
             "branch_changed",
-            "head_moved",
-            "repository_changed"
+            "head_moved"
           ],
           "type": "string"
         },
@@ -113,7 +111,21 @@
           "type": "string"
         },
         {
-          "description": "The remote points at another GitHub repository (a fork head is out of scope).",
+          "description": "The remote a push goes to has several push URLs or is a mirror.",
+          "enum": [
+            "unsupported_remote"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The remote's push URL does not name a GitHub repository (a local path, another host's alias). Bridge does not guess a repository for it.",
+          "enum": [
+            "remote_not_github"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The remote reads from one GitHub repository and pushes to another.",
           "enum": [
             "repository_mismatch"
           ],
@@ -137,6 +149,27 @@
           "description": "The head has no commit the base lacks.",
           "enum": [
             "nothing_to_open"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The branch now pushes to another remote or another address of the same repository.",
+          "enum": [
+            "remote_changed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The branch now pushes to another GitHub repository.",
+          "enum": [
+            "repository_changed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "An open pull request for the branch merges into another base; `detail` carries its address. Nothing was linked or opened.",
+          "enum": [
+            "already_open_into_another_base"
           ],
           "type": "string"
         },

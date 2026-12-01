@@ -3109,29 +3109,38 @@ pub fn valid_branch_name(worktree: &Path, name: &str) -> bool {
         && run(worktree, ["check-ref-format", &format!("refs/heads/{name}")]).is_ok()
 }
 
-/// What a pull request's head remote is, and the addresses it pushes to.
+/// The remote a pull request's head branch was pushed to, and its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestRemote {
     pub name: String,
-    /// The remote's fetch and push URLs as configured. Compared, never shown.
-    pub urls: Vec<String>,
+    /// Its one push URL, after Git's own rewriting: the address a push of the
+    /// branch actually reaches.
+    pub push_url: String,
+    /// Its fetch URL, when it has one.
+    pub fetch_url: Option<String>,
 }
 
-/// The remote a pull request for `branch` is opened from: the same choice a
-/// push makes.
+/// The remote a pull request for `branch` is opened from: exactly the remote
+/// and push URL [`plan_push`] picks, with the same refusals for several push
+/// URLs and for a mirror.
 pub fn pull_request_remote(worktree: &Path, branch: &str) -> Result<Result<PullRequestRemote, PushRefusal>, BridgeError> {
     let name = match choose_remote(worktree, branch)? {
         Ok((name, _)) => name,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let mut urls = remote_push_urls(worktree, &name);
-    if let Ok(fetch) = run(worktree, ["remote", "get-url", &name]) {
-        let fetch = fetch.trim().to_owned();
-        if !fetch.is_empty() && !urls.contains(&fetch) {
-            urls.push(fetch);
-        }
+    let push_url = match remote_push_urls(worktree, &name).as_slice() {
+        [] => return Err(BridgeError::Git(format!("remote `{name}` has no URL"))),
+        [url] => url.clone(),
+        _ => return Ok(Err(PushRefusal::MultiplePushUrls { remote: name })),
+    };
+    if remote_is_mirror(worktree, &name) {
+        return Ok(Err(PushRefusal::MirrorRemote { remote: name }));
     }
-    Ok(Ok(PullRequestRemote { name, urls }))
+    let fetch_url = run(worktree, ["remote", "get-url", "--", &name])
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
+    Ok(Ok(PullRequestRemote { name, push_url, fetch_url }))
 }
 
 /// What one `git ls-remote` said about a remote: the branch its HEAD names and
@@ -3153,16 +3162,16 @@ impl RemoteBranches {
     }
 }
 
-/// Read the remote's default branch and the named branches in one
-/// `git ls-remote --symref`, without a prompt and within 15 seconds. Nothing
-/// is fetched or recorded.
+/// Read the default branch and the named branches at `address` (a remote URL)
+/// in one `git ls-remote --symref`, without a prompt and within 15 seconds.
+/// Nothing is fetched or recorded.
 pub fn read_remote_branches(
     worktree: &Path,
-    remote: &str,
+    address: &str,
     branches: &[&str],
 ) -> Result<Result<RemoteBranches, PushRefusal>, BridgeError> {
     let mut command = no_prompt_git(worktree);
-    command.args(["ls-remote", "--symref", remote, "HEAD"]);
+    command.args(["ls-remote", "--symref", "--", address, "HEAD"]);
     for branch in branches {
         command.arg(format!("refs/heads/{branch}"));
     }

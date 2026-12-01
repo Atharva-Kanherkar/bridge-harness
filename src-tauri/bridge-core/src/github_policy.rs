@@ -200,7 +200,12 @@ pub fn describe(action: &GithubAction, repository: &str) -> String {
 /// runs only if every field is still what the person approved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPullRequestTarget {
+    /// Named by `push_url`; never resolved any other way.
     pub repository: GithubRepository,
+    /// The remote the branch was pushed to, by the push rule.
+    pub remote: String,
+    /// That remote's one push URL, where the head commit was checked.
+    pub push_url: String,
     pub head: String,
     pub head_sha: String,
     pub base: String,

@@ -3232,7 +3232,9 @@ export interface NoteViewProperty {
   width?: number | null;
 }
 
-export type OpenPullRequestRefusalReason = "no_checkout" | "detached_head" | "empty_title" | "title_too_long" | "body_too_long" | "no_github_repository" | "no_remote" | "ambiguous_remote" | "auth_failed" | "remote_unreachable" | "timed_out" | "default_branch_unknown" | "base_missing" | "head_is_base" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "title_changed" | "body_changed" | "base_changed" | "draft_changed" | "branch_changed" | "head_moved" | "repository_changed" | "worker_checkout" | "invalid_title" | "invalid_base" | "github_unavailable" | "repository_mismatch" | "branch_not_on_remote" | "remote_branch_not_at_head" | "nothing_to_open" | "github_refused";
+export type OpenPullRequestRefusalReason = "no_checkout" | "detached_head" | "empty_title" | "title_too_long" | "body_too_long" | "no_remote" | "ambiguous_remote" | "auth_failed" | "remote_unreachable" | "timed_out" | "default_branch_unknown" | "base_missing" | "head_is_base" | "approval_unknown" | "approval_expired" | "approval_wrong_session" | "title_changed" | "body_changed" | "base_changed" | "draft_changed" | "branch_changed" | "head_moved" | "worker_checkout" | "invalid_title" | "invalid_base" | "github_unavailable" | "unsupported_remote" | "remote_not_github" | "repository_mismatch" | "branch_not_on_remote" | "remote_branch_not_at_head" | "nothing_to_open" | "remote_changed" | "repository_changed" | "already_open_into_another_base" | "github_refused";
+
+export type OpenedPullRequestReadBack = { base: string; headSha: string; status: "confirmed" } | { approvedBase: string; approvedHeadSha: string; githubBase: string; githubHeadSha: string; status: "differs" } | { approvedHeadSha: string; status: "unconfirmed" };
 
 export interface OutgoingAttachment {
   bytes: number;
@@ -5287,7 +5289,7 @@ export interface GithubOpenPullRequestParams {
   title: string;
 }
 
-export type GithubOpenPullRequestResult = { pullRequest: SessionPullRequest; status: "created" } | { pullRequest: SessionPullRequest; status: "existing" } | { availability?: GithubAvailability | null; detail?: string | null; message: string; reason: OpenPullRequestRefusalReason; status: "refused" };
+export type GithubOpenPullRequestResult = { notice?: string | null; pullRequest: SessionPullRequest; readBack: OpenedPullRequestReadBack; recorded: boolean; status: "created" } | { pullRequest: SessionPullRequest; status: "existing" } | { availability?: GithubAvailability | null; detail?: string | null; message: string; reason: OpenPullRequestRefusalReason; status: "refused" };
 
 export interface GithubReviewParams {
   harness: string;
