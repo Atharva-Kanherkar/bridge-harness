@@ -10,6 +10,11 @@
 //! from a chat a person stopped is [`StopReason::Interrupted`] in the history
 //! and [`ServedStopReason::Interrupted`] in `sessions.stop_reason`, served as
 //! `Session.stopReason`. The orphan path's reason is history only.
+//!
+//! A clean exit (the daemon told to stop) never leaves a chat `working` for
+//! the open step to find: it stops every live chat itself and records
+//! `app_shutdown` in the history. A chat it stops mid-turn gets the same row
+//! reason (see [`turn_was_open`]), so a quit reads the same as a crash.
 
 use crate::{
     session_forest::{self, EntryKind, ForestError},
@@ -18,8 +23,14 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+/// Whether a chat in `status` had a turn open: what both the open step and a
+/// clean exit mark as cut off when Bridge closes under it.
+pub(crate) fn turn_was_open(status: &str) -> bool {
+    matches!(status, "working" | "waiting")
+}
+
 /// The reason a chat's row keeps while it stays stopped, served to clients.
-/// Only the open step sets one.
+/// Set by the open step and by a clean exit that stops a chat mid-turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServedStopReason {
@@ -556,6 +567,16 @@ mod tests {
                 assert_eq!(interrupted_entries(&db, id).len(), 1, "round {round}: {id}");
                 assert_eq!(row(&db, id).1.as_deref(), Some("interrupted"), "round {round}: {id}");
             }
+        }
+    }
+
+    #[test]
+    fn a_turn_was_open_only_while_working_or_waiting() {
+        for status in ["working", "waiting"] {
+            assert!(turn_was_open(status), "{status}");
+        }
+        for status in ["idle", "starting", "warm", "checkpointing", "ready", "stopped", "resuming", "restored", "failed", "completed", "cancelled"] {
+            assert!(!turn_was_open(status), "{status}");
         }
     }
 

@@ -23,6 +23,7 @@ silently created an empty folder at its old path and ran the agent there.
 | B11 | The marker's Continue is a real button, reachable by keyboard. It puts a continuation note in the composer and focuses it; it never sends. An empty composer takes the note as it is. A draft keeps its words, loses only trailing spaces and blank lines, and gains the note on a new line below it; pressing Continue again adds nothing. A read-only transcript, a preview, a worker's view (it has the steer box, not the main composer) and a harness subagent show the marker without Continue. |
 | B12 | The sidebar row of a cut-off chat reads "cut off" with a dot in the warning tone, and its hover (`Tip`) carries the whole explanation. |
 | B13 | In mock mode (`bun run dev`) the demo chat "Write the event ledger migration", under the "Add event ledger" task, is cut off, so B10 to B12 can be seen without a backend. Sending in it clears the marker and the "cut off" row. Every test that reads demo chats stays green with its assertions unchanged. |
+| B14 | A clean exit (the daemon stopped with Ctrl+C or SIGTERM) stops every live chat itself, so the next open finds none `working`. A chat it stops while `working` or `waiting` keeps the same row reason, `interrupted`, and its history keeps the `app_shutdown` entry it already wrote. A chat it stops while idle or ready gains no reason. |
 
 ## Unit Tests
 
@@ -31,6 +32,7 @@ silently created an empty folder at its old path and ran the agent there.
 - `worktree_registry`: the checkout holding a path is found when its folders are gone, the nearest one wins, and a shared name prefix is not a parent.
 - `bridge_core` error mapping: `WorktreeMissing` maps to code 1007 and its message names the branch.
 - `bridge_protocol::handshake`: 1.71 accepts 1.70, 1.69 and 1.67, and rejects a client older than the multi-step window (B7).
+- `sessions` (Rust): B14, a clean exit marks a chat it stops mid-turn and leaves an idle or ready one unmarked.
 - `protocol_mirror`: the core and wire stop reasons share their wire words; a populated `Session` round-trips with `stopReason`.
 - `src/components/InterruptedMarker.test.tsx`: `isInterrupted`, `continuesInComposer`, `appendContinuation`, and B10, B11 on `AgentConversation`.
 
