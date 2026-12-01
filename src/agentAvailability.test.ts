@@ -6,9 +6,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isCodexVersionError } from "./codexUpdate";
-import { agentAvailabilitySentence, describeError, friendlyError, unavailableHarnessText } from "./errors";
+import { agentAvailabilitySentence, agentStartBlockerSentence, describeError, friendlyError, unavailableHarnessText } from "./errors";
 import { applyMockAgents, MOCK_AGENT_STATES } from "./api";
 import type { Health } from "./types";
+import type { ManagedAgentList } from "./protocol/generated/protocol";
 
 type Reason = { agent: string; label: string; text: string; example: { path?: string; version?: string } };
 const fixture = JSON.parse(readFileSync(new URL("../testing/fixtures/agent-availability/reasons.json", import.meta.url), "utf8")) as { reasons: Record<string, Reason> };
@@ -45,6 +46,24 @@ describe("agent availability sentences", () => {
 
   it("offers Update Codex only for the Codex version sentence", () => {
     for (const { key, text } of reasons) expect(isCodexVersionError(text), key).toBe(key === "codex_version_incompatible");
+  });
+
+  it("counts every sentence but OpenCode's readiness ones as a start blocker", () => {
+    for (const { key, text } of reasons) {
+      expect(agentStartBlockerSentence(text), key).toBe(key === "opencode_no_models" || key === "opencode_starting" ? undefined : text);
+    }
+  });
+
+  it("never reads a Cursor or Grok reason as one of these", () => {
+    for (const text of [
+      "Cursor is not installed; Bridge looked for cursor-agent on PATH",
+      "Cursor is not signed in; run cursor-agent login",
+      "Grok is not installed; install the grok CLI or check that it is on PATH",
+      "Grok is not signed in; run grok login",
+    ]) {
+      expect(agentAvailabilitySentence(text), text).toBeUndefined();
+      expect(agentStartBlockerSentence(text), text).toBeUndefined();
+    }
   });
 
   it("names the agent and keeps its whole reason in the composer's refusal", () => {
@@ -93,5 +112,19 @@ describe("mockAgents", () => {
     applyMockAgents("?resetMock=none", untouched, data);
     expect(untouched).toEqual(health());
     expect(data.projects).toHaveLength(1);
+  });
+
+  it("drops the installed version wherever the mock says it could not be read", () => {
+    const unread = Object.entries(MOCK_AGENT_STATES).filter(([, blocked]) => blocked.version === null);
+    expect(unread.length).toBeGreaterThan(0);
+    for (const [state, blocked] of unread) {
+      const managed = { agents: [{ agentId: blocked.id, version: "0.147.0" }, { agentId: "cursor", version: "9.9.9" }] } as unknown as ManagedAgentList;
+      applyMockAgents(`?mockAgents=${state}`, health(), { projects: [], workspaces: [], sessions: [] }, managed);
+      expect(managed.agents[0].version, state).toBeUndefined();
+      expect(managed.agents[1].version, state).toBe("9.9.9");
+    }
+    const kept = { agents: [{ agentId: "codex", version: "0.147.0" }] } as unknown as ManagedAgentList;
+    applyMockAgents("?mockAgents=codex-old", health(), { projects: [], workspaces: [], sessions: [] }, kept);
+    expect(kept.agents[0].version).toBe("0.147.0");
   });
 });

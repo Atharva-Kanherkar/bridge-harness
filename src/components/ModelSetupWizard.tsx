@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { ArrowLeft, ArrowRight, Bot, CheckCircle2, RefreshCw } from "lucide-react";
 import { bridgeApi } from "../api";
-import { agentAvailabilitySentence, friendlyError } from "../errors";
+import { agentStartBlockerSentence, friendlyError } from "../errors";
 import { isCodexVersionError } from "../codexUpdate";
 import type { AdapterDescriptor, ModelSetupState } from "../types";
 import type { UsageProvider } from "../usage";
@@ -48,10 +48,10 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   const supportsLogin = LOGIN_AGENTS.has(agent.agentId);
   // Installed but unable to start (Node.js too old, Codex too old): signing in
   // would not help, so the card says why and offers the repair instead. An
-  // agent whose unavailability may be its sign-in (Cursor, Grok report both
-  // at once) still gets the sign-in.
+  // agent whose unavailability may be its sign-in (Cursor and Grok report
+  // both at once; a signed-out OpenCode has no models yet) still gets it.
   const cannotStart = !!adapter && !adapter.available
-    &&(adapter.authState === "signed_in" || !!agentAvailabilitySentence(adapter.unavailableReason ?? ""));
+    && (adapter.authState === "signed_in" || !!agentStartBlockerSentence(adapter.unavailableReason ?? ""));
   const reason = adapter?.unavailableReason ? friendlyError(adapter.unavailableReason, `${agent.label} cannot start on this computer.`) : undefined;
   const reasonLine = reason && <p className="break-words text-xs text-muted-foreground" data-testid="onboarding-agent-reason">{reason}</p>;
   const codexUpdate = onUpdateCodex && adapter?.unavailableReason && isCodexVersionError(adapter.unavailableReason);

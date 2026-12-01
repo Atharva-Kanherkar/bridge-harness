@@ -252,6 +252,23 @@ describe("first-run choose and connect", () => {
     expect(Boolean(offersUpdate)).toBe(text.includes("is incompatible with Bridge"));
     if (offersUpdate) { await act(async () => { offersUpdate.click(); await flush(); }); expect(update).toHaveBeenCalledOnce(); }
   });
+  // OpenCode reports "no models" and "not finished starting" while signed out
+  // too, so those leave the sign-in in place; a runtime it cannot start does not.
+  const openCodeAgent: ManagedAgentStatus = { ...installed, agentId: "opencode", label: "OpenCode" };
+  const openCodeRows = Object.entries(fixture.reasons)
+    .filter(([, reason]) => reason.agent === "opencode" && reason.text !== "OpenCode binary is not installed")
+    .map(([key, reason]) => ({ key, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? ""),
+      signIn: key === "opencode_no_models" || key === "opencode_starting" }));
+  it.each(openCodeRows)("a signed-out OpenCode with $key offers sign-in only when signing in can help", async ({ text, signIn }) => {
+    agents = [installed, openCodeAgent];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_out", unavailableReason: text }];
+    await render(); await select("OpenCode"); await click("Continue");
+    const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent === "Sign in to OpenCode")).toBe(signIn);
+    expect(card.textContent?.includes("cannot start yet")).toBe(!signIn);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent === "Check again")).toBe(true);
+  });
   it("Check again turns a fixed agent ready", async () => {
     agents = [installed];
     adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];

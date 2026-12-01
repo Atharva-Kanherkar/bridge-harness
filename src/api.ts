@@ -5131,12 +5131,15 @@ export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; ver
   "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", version: null },
 };
 
-export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }): void {
+export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }, managed?: ManagedAgentList): void {
   const parts = (new URLSearchParams(search).get("mockAgents") ?? "").split(",").map(part => part.trim());
   for (const part of parts) {
     const blocked = MOCK_AGENT_STATES[part];
     const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
     if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, version: blocked.version });
+    // A version that could not be read is not shown anywhere else either.
+    const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
+    if (installation) delete installation.version;
   }
   if (parts.includes("onboarding")) {
     state.projects.length = 0;
@@ -5145,7 +5148,7 @@ export function applyMockAgents(search: string, health: Health, state: { project
   }
 }
 
-if (typeof window !== "undefined" && !isTauri() && !webDaemon()) applyMockAgents(window.location.search, mockHealth, mockState);
+if (typeof window !== "undefined" && !isTauri() && !webDaemon()) applyMockAgents(window.location.search, mockHealth, mockState, mockManagedAgents);
 
 function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind): Promise<ManagedAgentOperationResult> {
   const agent = mockManagedAgents.agents.find(item => item.agentId === agentId);
