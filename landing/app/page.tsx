@@ -6,7 +6,7 @@ import HeroBackdrop from "./components/HeroBackdrop";
 import AppDemo from "./components/AppDemo";
 import ActionButton from "./components/ActionButton";
 import { pageMetadata, softwareApplicationJsonLd } from "./content/seo";
-import { latestReleaseUrl } from "./content/site";
+import { releasesUrl } from "./content/site";
 import DownloadButtons from "./components/DownloadButtons";
 import GithubButton from "./components/GithubButton";
 import SiteFooter from "./components/SiteFooter";
@@ -66,7 +66,7 @@ export default function Home() {
       <section className="border-t border-border">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-center gap-6 px-6 py-20">
           <DownloadButtons />
-          <ActionButton href={latestReleaseUrl} label="Latest stable release" external />
+          <ActionButton href={releasesUrl} label="All releases" external />
         </div>
       </section>
 
