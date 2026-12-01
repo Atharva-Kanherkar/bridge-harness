@@ -1175,7 +1175,7 @@ fn an_expired_token_is_refreshed_once_for_a_device_call() {
     assert_eq!(refused.auth.refreshes.load(Ordering::SeqCst), 1, "once, then it gives up");
 }
 
-const SOMEONE_ELSE: &str = "Someone else signed in to Bridge, so nothing was changed.";
+const DELETED_THEN_SOMEONE_ELSE: &str = "The cloud data was deleted, and someone else has signed in to Bridge since.";
 
 /// A cloud data delete on another thread.
 fn delete_in_background(
@@ -1279,7 +1279,7 @@ fn a_person_change_mid_delete_returns_the_error_and_cleans_up_only_the_first_per
     mac.sign_in("ben");
 
     let error = delete.join().unwrap().unwrap_err();
-    assert_eq!(error.to_string(), crate::BridgeError::Invalid(SOMEONE_ELSE.into()).to_string(), "not Ben's status");
+    assert_eq!(error.to_string(), crate::BridgeError::Invalid(DELETED_THEN_SOMEONE_ELSE.into()).to_string(), "not Ben's status");
     let db = mac.core.db.lock().unwrap();
     assert!(store::switches(&db, "ana").unwrap().iter().all(|switch| !switch.enabled), "Ana's cleanup still ran");
     assert!(store::switches(&db, "ben").unwrap().iter().any(|switch| switch.collection == ITEMS && switch.enabled), "Ben's switch is untouched");

@@ -63,8 +63,8 @@ change: the endpoints merged with C1. No organizations or teams on this page
 - No sync pass runs from the start of a delete to the end of its local
   cleanup, and a pass that waited reads the switches as the delete left them.
 - If someone else signs in while a delete runs, the first person's cleanup
-  still runs and the call returns the "someone else signed in" error, not the
-  new person's status.
+  still runs and the call returns the error "The cloud data was deleted, and
+  someone else has signed in to Bridge since.", not the new person's status.
 - Revoking compares the device id against the one of the session that sends
   the request.
 - After a delete, turning a collection on again works: the person gets a

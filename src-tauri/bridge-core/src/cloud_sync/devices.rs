@@ -19,6 +19,7 @@ const THIS_MAC: &str = "This is the Mac you are using, so it cannot be removed h
 const NOT_YOURS: &str = "That device is not one of yours.";
 const NO_PERSONAL_OWNER: &str = "Bridge Cloud has no data of your own to delete.";
 const SOMEONE_ELSE: &str = "Someone else signed in to Bridge, so nothing was changed.";
+const DELETED_THEN_SOMEONE_ELSE: &str = "The cloud data was deleted, and someone else has signed in to Bridge since.";
 
 pub fn list_devices(core: &Arc<BridgeCore>) -> Result<SyncDevices, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
@@ -113,7 +114,7 @@ pub(crate) fn delete_cloud_data_with(core: &BridgeCore, config: Option<&Config>,
     // to this person's delete.
     let now_signed_in = crate::bridge_account::stored_user(&*core.try_db()?)?.map(|person| person.id);
     if now_signed_in.as_deref() != Some(session.person_id()) {
-        return Err(BridgeError::Invalid(SOMEONE_ELSE.into()));
+        return Err(BridgeError::Invalid(DELETED_THEN_SOMEONE_ELSE.into()));
     }
     status_with(core, Some(config), account_available)
 }
