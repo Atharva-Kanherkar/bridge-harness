@@ -2507,6 +2507,22 @@ mod tests {
             matches!(selection, FallbackSelection::Selected { ref target, .. } if target.harness == "custom" && target.model.as_deref() == Some("c-1")),
             "{selection:?}"
         );
+
+        // Exact cooldown boundary: `cooled_down_until == now` has already expired and is eligible again.
+        let mut codex_expired = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
+        codex_expired.cooled_down_until = Some(now());
+        let expired_selection = select_fallback(
+            &sel("claude", "opus"),
+            Some(CapabilityTier::Strong),
+            None,
+            &[candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]), codex_expired],
+            &RoutingConstraints::default(),
+            now(),
+        );
+        assert!(
+            matches!(expired_selection, FallbackSelection::Selected { ref target, .. } if target.harness == "codex"),
+            "cooldown ending at exactly now must be eligible: {expired_selection:?}"
+        );
     }
 
     #[test]
