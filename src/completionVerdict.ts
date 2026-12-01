@@ -48,6 +48,22 @@ export const NOT_REVIEWED_NOTE = "No agent from another model family was signed 
 /** A gate with checks planned and none of them a build or test command. */
 export const NO_COMMANDS_NOTE = "No build or test command was found for these files.";
 
+/** A gate closed because its reviewer never ran: nothing was found wrong. */
+export const REVIEW_NOT_STARTED_TITLE = "Review could not start";
+const NOT_STARTED_PREFIX = "The reviewer could not start: ";
+
+/**
+ * The reason a gate's reviewer never started, or undefined when it did. The
+ * host closes such a gate by blocking its review with this detail; an empty
+ * string means it said so without a reason.
+ */
+function reviewerNeverStarted(summary: VerdictInput): string | undefined {
+  const blocked = summary.checks.find(check => check.kind === "scrutiny" && check.status === "blocked" && check.detail?.startsWith(NOT_STARTED_PREFIX));
+  if (!blocked?.detail) return undefined;
+  const reason = blocked.detail.slice(NOT_STARTED_PREFIX.length).trim();
+  return reason ? reason.charAt(0).toUpperCase() + reason.slice(1) : "";
+}
+
 /** The gate planned checks, and none of them runs a command. */
 function plannedNoCommand(summary: VerdictInput): boolean {
   return summary.checks.length > 0 && !summary.checks.some(check => check.executor === "bridge.shell");
@@ -67,8 +83,12 @@ function verdictWording(summary: VerdictInput): VerdictWording {
       return { title: "Verified with waiver", tone: "waived" };
     case "changes_requested":
       return { title: "Changes requested", tone: "failed" };
-    case "failed":
-      return { title: "Verification failed", tone: "failed" };
+    case "failed": {
+      const cause = reviewerNeverStarted(summary);
+      return cause === undefined
+        ? { title: "Verification failed", tone: "failed" }
+        : { title: REVIEW_NOT_STARTED_TITLE, tone: "failed", ...(cause ? { note: cause } : {}) };
+    }
     case "superseded":
       return { title: "Evidence superseded", tone: "pending" };
     default:

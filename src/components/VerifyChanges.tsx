@@ -100,9 +100,9 @@ export function useVerifyChanges(verify: VerifyChanges | undefined, scope: strin
 /** True of a checks-only gate too: the review is asked for, and runs only when another family can do it. */
 export const VERIFY_TOOLTIP = "Check these changes against the base branch: the build and tests where Bridge finds them, and a review by an agent from another model family when one is available";
 
-export function VerifyButton({ pending, onClick, label = "Verify these changes", size = "xs", disabled = false }: { pending: boolean; onClick: () => void; label?: string; size?: "xs" | "2xs"; disabled?: boolean }) {
+export function VerifyButton({ pending, onClick, label = "Verify these changes", size = "xs", disabled = false, tooltipSide }: { pending: boolean; onClick: () => void; label?: string; size?: "xs" | "2xs"; disabled?: boolean; tooltipSide?: "top" | "bottom" }) {
   return <Button variant="outline" size={size} loading={pending} disabled={disabled} onClick={onClick}
-    aria-label="Verify these changes" tooltip={VERIFY_TOOLTIP}>
+    aria-label="Verify these changes" tooltip={VERIFY_TOOLTIP} tooltipSide={tooltipSide}>
     <ShieldCheck aria-hidden="true" />{label}
   </Button>;
 }

@@ -514,7 +514,7 @@ describe("ChangesPanel in the dock", () => {
         card.tabIndex = -1;
         document.body.append(card);
         await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={vi.fn().mockResolvedValue({ kind: "opened", completion: gate({ attemptId: "gate-2" }) })} />);
-        expect(container.textContent).toContain("Checks every change on this branch against the base branch.");
+        expect(container.textContent).toContain("Checks every commit on this branch and every uncommitted edit against the base branch, whichever view is shown.");
         await click(verifyButton()!);
         expect(statusLine()!.getAttribute("role")).toBe("status");
         expect(statusLine()!.textContent).toContain("Verification started.");
@@ -538,6 +538,21 @@ describe("ChangesPanel in the dock", () => {
         expect(verifyButton()!.disabled).toBe(true);
         expect(statusLine()!.textContent).toContain("These changes are being verified.");
         expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+      });
+
+      it("keeps Verify on the All uncommitted view, saying it checks the whole branch", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("src/mine.ts"), fileChange("other/agent.ts")]));
+        const onVerify = vi.fn().mockResolvedValue({ kind: "opened", completion: gate() });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={onVerify} />);
+        await click([...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "All uncommitted")!);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        expect(container.textContent).toContain("2 files changed");
+        expect(container.querySelector("[data-changes-actions]")!.textContent).toContain("Checks every commit on this branch and every uncommitted edit against the base branch, whichever view is shown.");
+        // One disclosure per file row; Verify adds none.
+        expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(2);
+        await click(verifyButton()!);
+        expect(onVerify).toHaveBeenCalledWith(false);
       });
 
       it("offers Verify for commits the base branch lacks on a clean tree", async () => {

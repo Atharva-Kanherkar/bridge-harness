@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatConversationItems, chatOverview, checksRow, divergencePhrase, formatTurnDuration, overviewPath, summarizeTurnChanges, turnHistory, turnTitle } from "./chatOverview";
+import { chatConversationItems, chatOverview, checksRow, divergencePhrase, formatTurnDuration, overviewPath, summarizeTurnChanges, turnHistory, turnTitle, WORKER_CHECKS_DETAIL } from "./chatOverview";
 import { turnChangesByTurn } from "./turnChanges";
 import { asWireKind } from "./transcript/wire";
 import type { AgentEvent, BaseBranchDivergence, CompletionSummary } from "./types";
@@ -89,6 +89,9 @@ describe("chat overview rows", () => {
     const dirty = { files: 2, additions: 1, deletions: 1 };
     // Changes and no checks yet: a pending row the action can sit on.
     expect(chatOverview({ changes: dirty, items: [], turnActive: false }).rows.at(-1)).toEqual({ kind: "checks", tone: "pending", label: "Not verified", detail: "No checks have run on these changes", verifiable: true });
+    // A worker's chat keeps the row and says where its changes get verified.
+    expect(chatOverview({ changes: dirty, items: [], turnActive: false, worker: true }).rows.at(-1)).toMatchObject({ label: "Not verified", detail: WORKER_CHECKS_DETAIL });
+    expect(WORKER_CHECKS_DETAIL).toBe("Verified from the chat that started this worker");
     // Commits ahead of the base count as changes too.
     expect(chatOverview({ changes: { files: 0, additions: 0, deletions: 0 }, divergence: divergence({ ahead: 1 }), items: [], turnActive: false }).rows.at(-1)).toMatchObject({ kind: "checks", verifiable: true });
     // A settled gate can be asked again; a running one, a running turn or a clean tree cannot.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completionReviewed, completionVerdict, NO_COMMANDS_NOTE, NOT_REVIEWED_TITLE } from "./completionVerdict";
+import { completionReviewed, completionVerdict, NO_COMMANDS_NOTE, NOT_REVIEWED_TITLE, REVIEW_NOT_STARTED_TITLE } from "./completionVerdict";
 import type { CompletionSummary } from "./types";
 
 type Check = CompletionSummary["checks"][number];
@@ -53,6 +53,17 @@ describe("completionVerdict", () => {
     expect(NO_COMMANDS_NOTE).toBe("No build or test command was found for these files.");
     expect(completionVerdict({ verdict: "verified", checks: [review()], reviewed: true }).note).toBe(NO_COMMANDS_NOTE);
     expect(completionVerdict({ verdict: "verifying", checks: [shell("build"), review({ status: "pending" })] }).note).toBeUndefined();
+  });
+
+  it("says the review could not start, with the reason, for a gate closed before any reviewer ran", () => {
+    const blocked = (detail: string) => review({ status: "blocked", executor: "bridge.system", verifierFamily: null, detail });
+    const notRun = { ...shell("build"), status: "blocked" as const, executor: "bridge.system", detail: "Not run: the reviewer could not start, so Bridge closed this gate." };
+    expect(completionVerdict({ verdict: "failed", checks: [notRun, blocked("The reviewer could not start: no reviewer from another family is signed in")] }))
+      .toEqual({ title: REVIEW_NOT_STARTED_TITLE, tone: "failed", note: "No reviewer from another family is signed in" });
+    expect(REVIEW_NOT_STARTED_TITLE).toBe("Review could not start");
+    // A review that ran and found problems is still a failed verification.
+    expect(completionVerdict({ verdict: "failed", checks: [shell("build"), review({ status: "failed", detail: "The change breaks login" })] }).title).toBe("Verification failed");
+    expect(completionVerdict({ verdict: "failed", checks: [notRun] }).title).toBe("Verification failed");
   });
 
   it("words every other verdict without claiming a pass", () => {
