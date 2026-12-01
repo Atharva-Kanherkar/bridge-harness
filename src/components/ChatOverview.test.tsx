@@ -159,6 +159,69 @@ describe("ChatOverview", () => {
   });
 });
 
+describe("ChatOverview Verify", () => {
+  const verifyButton = () => [...host.querySelectorAll<HTMLButtonElement>("[data-overview-row=checks] button")].find(element => element.textContent?.includes("Verify"));
+  const checksOnlyButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === "Run checks only");
+  const mount = async (onVerify: Parameters<typeof ChatOverview>[0]["onVerify"]) => {
+    vi.spyOn(bridgeApi, "workspaceBaseDivergence").mockResolvedValue(null as never);
+    await act(async () => root.render(<ChatOverview session={session} workspace={workspace} events={[]} turnActive={false} visible onOpenPane={() => undefined} onVerify={onVerify} />));
+  };
+
+  it("offers Verify on a Not verified checks row, and asks for the full gate", async () => {
+    const onVerify = vi.fn().mockResolvedValue({ kind: "opened", completion: {} });
+    await mount(onVerify);
+    expect(host.querySelector("[data-overview-row=checks]")!.textContent).toContain("Not verified");
+    await act(async () => verifyButton()!.click());
+    expect(onVerify).toHaveBeenCalledWith(false);
+    expect(host.querySelector("[data-verify-refusal]")).toBeNull();
+  });
+
+  it("is disabled while the request is in flight", async () => {
+    let settle!: (value: unknown) => void;
+    const onVerify = vi.fn(() => new Promise(resolve => { settle = resolve; }));
+    await mount(onVerify as never);
+    await act(async () => verifyButton()!.click());
+    expect(verifyButton()!.disabled).toBe(true);
+    await act(async () => verifyButton()!.click());
+    expect(onVerify).toHaveBeenCalledTimes(1);
+    await act(async () => settle({ kind: "opened", completion: {} }));
+    expect(verifyButton()!.disabled).toBe(false);
+  });
+
+  it("shows a refusal inline, and offers checks only when no other family can review", async () => {
+    const onVerify = vi.fn()
+      .mockResolvedValueOnce({ kind: "refused", reason: "no_eligible_verifier", message: "Review needs an agent from another model family, and none is available. The build and test checks can run alone." })
+      .mockResolvedValueOnce({ kind: "opened", completion: {} });
+    await mount(onVerify);
+    await act(async () => verifyButton()!.click());
+    const note = host.querySelector("[data-verify-refusal=no_eligible_verifier]")!;
+    expect(note.textContent).toContain("Review needs an agent from another model family");
+    await act(async () => checksOnlyButton()!.click());
+    expect(onVerify).toHaveBeenLastCalledWith(true);
+    expect(host.querySelector("[data-verify-refusal]")).toBeNull();
+  });
+
+  it("offers no checks-only path for any other refusal", async () => {
+    await mount(vi.fn().mockResolvedValue({ kind: "refused", reason: "turn_running", message: "A turn is still running on this checkout." }));
+    await act(async () => verifyButton()!.click());
+    expect(host.querySelector("[data-verify-refusal=turn_running]")!.textContent).toContain("A turn is still running");
+    expect(checksOnlyButton()).toBeUndefined();
+  });
+
+  it("shows a failed request inline as an error, with no checks-only path", async () => {
+    await mount(vi.fn().mockRejectedValue(new Error("socket closed")));
+    await act(async () => verifyButton()!.click());
+    expect(host.querySelector("[data-verify-refusal=error]")).not.toBeNull();
+    expect(checksOnlyButton()).toBeUndefined();
+    expect(verifyButton()!.disabled).toBe(false);
+  });
+
+  it("offers no Verify without a handler", async () => {
+    await mount(undefined);
+    expect(verifyButton()).toBeUndefined();
+  });
+});
+
 describe("WorkPane overview slot", () => {
   it("draws the overview above the pull requests", () => {
     act(() => root.render(<WorkPane overview={<ChatOverviewView model={full} />} prs={[]} tasks={[]} refreshing={false} onAttach={async () => undefined} onRetry={() => undefined} />));

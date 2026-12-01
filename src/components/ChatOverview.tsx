@@ -11,13 +11,15 @@ import { Kbd } from "./ui/kbd";
 import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
+import { useVerifyChanges, VerifyButton, VerifyRefusalNote, type VerifyChanges, type VerifyRefusal } from "./VerifyChanges";
 
 // The head of the dock's Work pane: where this chat runs, which branch, what
 // it has not committed, how its last checks went, and what each turn did. It
 // takes the place of a floating details card, so nothing covers the chat.
 // Rows hide when Bridge holds no fact for them. There is no Commit or Open PR
 // button: Bridge has no path that commits or opens a pull request for a chat's
-// worktree, and a button that only pretends would be worse than none.
+// worktree, and a button that only pretends would be worse than none. The
+// Checks row's Verify asks the host to open a gate for the chat's own changes.
 
 const TURNS_SHOWN = 5;
 
@@ -56,7 +58,7 @@ function PaneButton({ label, pane, ariaLabel, icon: Icon, onClick }: { label: st
   </Button>;
 }
 
-function Row({ row, onReview, onOpenCode }: { row: OverviewRow; onReview?: () => void; onOpenCode?: () => void }) {
+function Row({ row, onReview, onOpenCode, onVerify, verifying = false }: { row: OverviewRow; onReview?: () => void; onOpenCode?: () => void; onVerify?: () => void; verifying?: boolean }) {
   let icon: ReactNode;
   let main: ReactNode;
   let title: string | undefined;
@@ -96,6 +98,7 @@ function Row({ row, onReview, onOpenCode }: { row: OverviewRow; onReview?: () =>
       main = row.label;
       title = row.label;
       detail = row.detail;
+      if (row.verifiable && onVerify) action = <VerifyButton size="2xs" label="Verify" pending={verifying} onClick={onVerify} />;
       break;
     }
   }
@@ -143,9 +146,15 @@ export type ChatOverviewViewProps = {
   onOpenCode?: () => void;
   /** Scrolls the conversation to the prompt that opened a turn. */
   onOpenTurn?: (entryId: string) => void;
+  /** Asks for a gate on the chat's changes; `true` runs the build and test checks without a review. */
+  onVerify?: (checksOnly: boolean) => void;
+  /** A Verify request is in flight. */
+  verifying?: boolean;
+  /** Why the last Verify request opened nothing. */
+  verifyRefusal?: VerifyRefusal | null;
 };
 
-export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenTurn }: ChatOverviewViewProps) {
+export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenTurn, onVerify, verifying = false, verifyRefusal }: ChatOverviewViewProps) {
   const [allTurns, setAllTurns] = useState(false);
   const turns = allTurns ? model.turns : model.turns.slice(0, TURNS_SHOWN);
   const hidden = model.turns.length - turns.length;
@@ -155,8 +164,10 @@ export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenT
       {model.headline && <h2 className="mt-0.5 font-display text-heading text-foreground">{model.headline}</h2>}
     </div>
     {model.rows.length > 0 && <div className="mt-3 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-      {model.rows.map(row => <Row key={row.kind} row={row} onReview={onReview} onOpenCode={onOpenCode} />)}
+      {model.rows.map(row => <Row key={row.kind} row={row} onReview={onReview} onOpenCode={onOpenCode}
+        onVerify={onVerify ? () => onVerify(false) : undefined} verifying={verifying} />)}
     </div>}
+    {verifyRefusal && onVerify && <VerifyRefusalNote className="mt-2" refusal={verifyRefusal} pending={verifying} onChecksOnly={() => onVerify(true)} />}
     {model.turns.length > 0 && <div className="mt-4">
       <h3 className="mb-1 flex items-center gap-2 px-2 text-caption font-medium text-faint">
         Turn history<span className="ml-auto tabular-nums">{model.turns.length} {model.turns.length === 1 ? "turn" : "turns"}</span>
@@ -185,10 +196,12 @@ export type ChatOverviewProps = {
   visible: boolean;
   onOpenPane: (pane: DockPaneId) => void;
   onOpenTurn?: (entryId: string) => void;
+  /** Opens a gate for this chat's changes. Absent where the host cannot verify. */
+  onVerify?: VerifyChanges;
 };
 
 /** The overview for the open chat, reading the facts the app already holds. */
-export function ChatOverview({ session, workspace, projectName, entries, activeLeafId = null, events, completion, turnActive, visible, onOpenPane, onOpenTurn }: ChatOverviewProps) {
+export function ChatOverview({ session, workspace, projectName, entries, activeLeafId = null, events, completion, turnActive, visible, onOpenPane, onOpenTurn, onVerify }: ChatOverviewProps) {
   // Ahead/behind is a read of the base branch with no fetch: no network, and
   // only while the pane is open. It is read again when the tree changes and
   // when a turn settles, which is when a commit could have moved it.
@@ -229,11 +242,16 @@ export function ChatOverview({ session, workspace, projectName, entries, activeL
     turnActive,
   }), [session.cwd, workspace, projectName, hasRepo, divergence, completion, items, turnActive]);
 
+  const verify = useVerifyChanges(onVerify, sessionId);
+
   return <ChatOverviewView
     model={model}
     harness={session.harness}
     onReview={hasRepo ? () => onOpenPane("changes") : undefined}
     onOpenCode={hasRepo ? () => onOpenPane("code") : undefined}
     onOpenTurn={onOpenTurn}
+    onVerify={onVerify && hasRepo ? checksOnly => void verify.run(checksOnly) : undefined}
+    verifying={verify.pending}
+    verifyRefusal={verify.refusal}
   />;
 }
