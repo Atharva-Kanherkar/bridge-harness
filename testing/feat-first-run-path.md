@@ -15,7 +15,7 @@ no Rust, no change to stored chat defaults, access or approvals.
 - Nothing is stored in `app_preferences`, the chat defaults or sync.
 
 ### Where
-- On the new-chat screen, between the product line and the composer. It is not
+- On the new-chat screen, between the headline and the composer. It is not
   drawn in an open chat.
 - Built from the primitives: the frame is `Card` (rendered as a `section`
   labelled by its heading through `aria-labelledby`) with layout classes only,
