@@ -336,6 +336,7 @@ pub fn recover(
         lease,
         choice,
         &Hooks {
+            heartbeat: MARKER_HEARTBEAT,
             rename: &rename_no_clobber,
             swap: &swap_names,
             before: &|_, _| Ok(()),
@@ -356,6 +357,8 @@ enum Step {
     AfterSwap,
     SetSnapshotsAside,
     Open,
+    /// The open has returned; the record has not been touched after it.
+    Opened,
     Finish,
     /// In an undo: the damaged store has been swapped back into place and
     /// what was under `bridge.db` is at its old name, not yet kept aside.
@@ -384,8 +387,10 @@ impl From<std::io::Error> for Stop {
     }
 }
 
-/// Every rename and swap recovery makes, and a hook run at each [`Step`].
+/// Every rename and swap recovery makes, a hook run at each [`Step`], and
+/// how often the record is touched while the store opens.
 struct Hooks<'a> {
+    heartbeat: std::time::Duration,
     rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
     swap: &'a dyn Fn(&Path, &Path) -> std::io::Result<bool>,
     before: &'a dyn Fn(Step, &Path) -> Result<(), Stop>,
@@ -579,8 +584,45 @@ fn finish_interrupted_recovery(data_dir: &Path, hooks: &Hooks<'_>) -> Result<Vec
 
 /// How long after the record's time the attempt's own last write to the
 /// store may land. The record is touched after each step that writes under
-/// the store's names, so this covers only the step a stop cut short.
+/// the store's names and every [`MARKER_HEARTBEAT`] while the store opens, so
+/// this covers only the step a stop cut short.
 const OWN_WRITE_ALLOWANCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How often the record is touched while the store opens and migrates. Well
+/// inside [`OWN_WRITE_ALLOWANCE`].
+const MARKER_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run `work` while touching the record every `interval`, and stop touching
+/// it once `work` returns or panics.
+fn with_marker_heartbeat<T>(data_dir: &Path, interval: std::time::Duration, work: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// Ends the heartbeat when dropped, so a panic in `work` cannot leave
+    /// the scope waiting on it.
+    struct EndBeat<'a> {
+        done: &'a AtomicBool,
+        beat: std::thread::Thread,
+    }
+    impl Drop for EndBeat<'_> {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::SeqCst);
+            self.beat.unpark();
+        }
+    }
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let beat = scope.spawn(|| loop {
+            std::thread::park_timeout(interval);
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            // A record that cannot be touched only makes a later undo more
+            // cautious.
+            touch_marker(data_dir).ok();
+        });
+        let _end = EndBeat { done: &done, beat: beat.thread().clone() };
+        work()
+    })
+}
 
 /// Refuse to undo when the store under `bridge.db` is not the damaged one,
 /// opens, and was written after the record: a Bridge build that does not
@@ -913,9 +955,15 @@ fn run_recovery(
         rename_planned(data_dir, entry, hooks)?;
     }
     // The normal open path: migrations run on a restored store, and a fresh
-    // one is created when nothing is there.
-    (hooks.before)(Step::Open, &database)?;
-    drop(store::open(&database)?);
+    // one is created when nothing is there. Migrating a large restored store
+    // can take minutes, so the record is touched while it runs: a stop
+    // during it still leaves the record within the allowance of the open's
+    // own writes (see `refuse_if_used_since`).
+    with_marker_heartbeat(data_dir, hooks.heartbeat, || -> Result<(), Stop> {
+        (hooks.before)(Step::Open, &database)?;
+        drop(store::open(&database)?);
+        (hooks.before)(Step::Opened, &database)
+    })?;
     touch_marker(data_dir)?;
     sync_directory(data_dir)?;
     (hooks.before)(Step::Finish, data_dir)?;
@@ -1647,7 +1695,7 @@ mod tests {
             }
             std::fs::rename(from, to)
         };
-        let hooks = Hooks { rename: &failing, swap: &swap_names, before: &|_, _| Ok(()) };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &failing, swap: &swap_names, before: &|_, _| Ok(()) };
         let error = recover_with(data_dir, &lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap_err();
         assert!(error.to_string().contains("injected"), "{error}");
         assert!(error.to_string().contains("rolled back"), "{error}");
@@ -1808,7 +1856,7 @@ mod tests {
             order.borrow_mut().push(from.file_name().unwrap().to_string_lossy().into_owned());
             rename_no_clobber(from, to)
         };
-        let hooks = Hooks { rename: &recording, swap: &swap_names, before: &|_, _| Ok(()) };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &recording, swap: &swap_names, before: &|_, _| Ok(()) };
         recover_with(data_dir, &lease, RecoveryChoice::StartFresh, &hooks).unwrap();
         assert_eq!(
             order.into_inner(),
@@ -1918,7 +1966,7 @@ mod tests {
         Ok(false)
     }
 
-    const RESTORE_STEPS: [Step; 8] = [
+    const RESTORE_STEPS: [Step; 9] = [
         Step::Copy,
         Step::Checksum,
         Step::SetBackupsAside,
@@ -1927,13 +1975,15 @@ mod tests {
         Step::AfterSwap,
         Step::SetSnapshotsAside,
         Step::Open,
+        Step::Opened,
     ];
-    const FRESH_STEPS: [Step; 5] = [
+    const FRESH_STEPS: [Step; 6] = [
         Step::SetBackupsAside,
         Step::MoveSideFiles,
         Step::PlaceStore,
         Step::SetSnapshotsAside,
         Step::Open,
+        Step::Opened,
     ];
 
     fn cases(extra: &[Step]) -> Vec<(RecoveryChoice, Step)> {
@@ -1971,7 +2021,7 @@ mod tests {
                         _ => Err(Stop::Fail(BridgeError::Invalid("injected failure".into()))),
                     }
                 };
-                let hooks = Hooks { rename: &rename_no_clobber, swap, before: &sabotage };
+                let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap, before: &sabotage };
                 let error = recover_with(scene.dir(), &scene.lease, choice, &hooks).unwrap_err();
                 let case = format!("{choice:?} failing at {failing_step:?}: {error}");
                 assert!(reached.get(), "{case}");
@@ -2000,7 +2050,7 @@ mod tests {
                     }
                     Err(Stop::Abandon)
                 };
-                let hooks = Hooks { rename: &rename_no_clobber, swap, before: &stop };
+                let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap, before: &stop };
                 let case = format!("{choice:?} stopped at {stopping_step:?}");
                 recover_with(scene.dir(), &scene.lease, choice, &hooks).unwrap_err();
                 assert!(interrupted_recovery(scene.dir()), "{case}: the marker stays");
@@ -2034,7 +2084,7 @@ mod tests {
             }
             Ok(())
         };
-        let hooks = Hooks { rename: &refuse_wal_put_back, swap: &swap_names, before: &fail_open };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &refuse_wal_put_back, swap: &swap_names, before: &fail_open };
         let error = recover_with(scene.dir(), &scene.lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap_err();
         assert!(error.to_string().contains("as far as it could"), "{error}");
         assert!(error.to_string().contains(RECOVERY_MARKER), "{error}");
@@ -2063,7 +2113,7 @@ mod tests {
                 }
                 Ok(())
             };
-            let hooks = Hooks { rename: &rename_no_clobber, swap: &swap_names, before: &stop };
+            let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap: &swap_names, before: &stop };
             recover_with(scene.dir(), &scene.lease, RecoveryChoice::StartFresh, &hooks).unwrap_err();
             let store = scene.dir().join(DATABASE_FILE);
             assert_eq!(store.exists(), store_in_place, "{stopping_step:?}");
@@ -2100,7 +2150,7 @@ mod tests {
             }
             Ok(())
         };
-        let hooks = Hooks { rename: &rename_no_clobber, swap: &swap_names, before: &check_open };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap: &swap_names, before: &check_open };
         let outcome = recover_with(scene.dir(), &scene.lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap();
         assert_eq!(seen_at_open.into_inner(), Some((false, 1)), "snapshots set aside before the open");
         let RecoveryOutcome::Recovered { moved_aside, .. } = &outcome else {
@@ -2136,7 +2186,7 @@ mod tests {
             }
             Ok(())
         };
-        let hooks = Hooks { rename: &rename_no_clobber, swap: &swap_names, before: &stop };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap: &swap_names, before: &stop };
         recover_with(scene.dir(), &scene.lease, choice, &hooks).unwrap_err();
         assert!(interrupted_recovery(scene.dir()), "stopped at {step:?}: the record stays");
     }
@@ -2152,6 +2202,84 @@ mod tests {
                 (name, bytes)
             })
             .collect()
+    }
+
+    fn set_marker_time(data_dir: &Path, time: std::time::SystemTime) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(data_dir.join(RECOVERY_MARKER))
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    fn marker_time(data_dir: &Path) -> std::time::SystemTime {
+        std::fs::metadata(data_dir.join(RECOVERY_MARKER)).unwrap().modified().unwrap()
+    }
+
+    /// The heartbeat touches the record while its work runs, and not after.
+    #[test]
+    fn the_heartbeat_touches_the_record_while_its_work_runs() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        std::fs::write(data_dir.join(RECOVERY_MARKER), b"{}").unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        let one_hour_ago = two_hours_ago + std::time::Duration::from_secs(60 * 60);
+        let during = with_marker_heartbeat(data_dir, std::time::Duration::from_millis(20), || {
+            set_marker_time(data_dir, two_hours_ago);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            marker_time(data_dir)
+        });
+        assert!(during > one_hour_ago, "the record was touched while the work ran");
+        set_marker_time(data_dir, two_hours_ago);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(marker_time(data_dir) < one_hour_ago, "the heartbeat stopped with the work");
+        let panicked = std::panic::catch_unwind(|| {
+            with_marker_heartbeat::<()>(data_dir, std::time::Duration::from_millis(20), || panic!("the open panicked"))
+        });
+        assert!(panicked.is_err(), "a panic in the work ends the heartbeat instead of hanging");
+    }
+
+    /// An open that migrates for a long time, stopped right after its last
+    /// write: the record stayed within the allowance of that write, so the
+    /// next recovery undoes the attempt and restores instead of refusing it
+    /// as a store used since.
+    #[test]
+    fn a_stop_during_a_long_open_is_undone_and_recovered() {
+        let scene = Scene::new();
+        let data_dir = scene.dir();
+        let long_open = |step: Step, path: &Path| -> Result<(), Stop> {
+            match step {
+                // The open has been migrating for two hours when its last
+                // write lands; the heartbeat keeps touching the record.
+                Step::Open => {
+                    set_marker_time(data_dir, std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60));
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    Ok(())
+                }
+                // The migration's last write, then a kill.
+                Step::Opened => {
+                    Connection::open(path)
+                        .unwrap()
+                        .execute_batch("CREATE TABLE migrated(id INTEGER PRIMARY KEY);")
+                        .unwrap();
+                    Err(Stop::Abandon)
+                }
+                _ => Ok(()),
+            }
+        };
+        let hooks = Hooks {
+            heartbeat: std::time::Duration::from_millis(20),
+            rename: &rename_no_clobber,
+            swap: &swap_names,
+            before: &long_open,
+        };
+        recover_with(data_dir, &scene.lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap_err();
+        assert!(interrupted_recovery(data_dir), "the record stays");
+
+        let outcome = recover(data_dir, &scene.lease, RecoveryChoice::RestoreSnapshot)
+            .unwrap_or_else(|error| panic!("the attempt's own writes were taken for newer work: {error}"));
+        scene.assert_recovered(outcome, RecoveryChoice::RestoreSnapshot, "after a stop during a long open");
     }
 
     /// A stop after the open, then a Bridge build that ignores the record
@@ -2223,7 +2351,7 @@ mod tests {
             }
             Ok(())
         };
-        let hooks = Hooks { rename: &rename_no_clobber, swap: &swap_names, before: &fail_open };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap: &swap_names, before: &fail_open };
         let error = recover_with(scene.dir(), &scene.lease, RecoveryChoice::StartFresh, &hooks).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("undone first"), "{message}");
@@ -2301,7 +2429,7 @@ mod tests {
             }
             Ok(())
         };
-        let hooks = Hooks { rename: &rename_no_clobber, swap: &swap_names, before: &stop_after_swap };
+        let hooks = Hooks { heartbeat: MARKER_HEARTBEAT, rename: &rename_no_clobber, swap: &swap_names, before: &stop_after_swap };
         let error = recover_with(scene.dir(), &scene.lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap_err();
         assert!(error.to_string().contains("abandoned"), "{error}");
         assert!(interrupted_recovery(scene.dir()), "the record stays");

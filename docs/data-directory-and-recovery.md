@@ -72,7 +72,7 @@ The dialog offers the snapshot the recovery will really restore: after a stopped
 Bridge refuses to undo on its own in two cases, moves nothing, and says so:
 
 - The damaged database is under none of the names the attempt gave it. The usual cause is a data folder copied, moved to another disk or restored from a backup since the recovery stopped: a copy gets new inodes. (The identity leaves out the disk's device number, so a disk that is only mounted again still matches.)
-- The database at `bridge.db` is not the damaged one, opens, and it or its `bridge.db-wal` was changed more than a minute after the record was last written. A Bridge build too old to know the record may have used it since, so it may hold newer work. Recovery updates the record's time after each step that writes under the database's names, so its own writes never count. A recovery stopped during a very slow open can still leave writes later than that minute, and then Bridge refuses too: the cautious side.
+- The database at `bridge.db` is not the damaged one, opens, and it or its `bridge.db-wal` was changed more than a minute after the record was last written. A Bridge build too old to know the record may have used it since, so it may hold newer work. Recovery updates the record's time after each step that writes under the database's names, and every 10 seconds while the database opens and migrates, so its own writes never count, even when a recovery is stopped partway through a long migration.
 
 In either case, follow "By hand" below and choose which database to keep.
 
