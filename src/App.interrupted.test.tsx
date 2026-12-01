@@ -139,4 +139,17 @@ describe("a chat Bridge closed mid-turn", () => {
     await click(continueButton()!);
     expect(composer()!.value).toBe(`Also rename the table to event_ledger.\n${CONTINUATION_TEXT}`);
   });
+
+  it("stops saying cut off, in the transcript and the sidebar, once the person sends", async () => {
+    await openCutOffChat();
+    await click(continueButton()!);
+    const box = composer()!;
+    await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await settle(8);
+    expect(composer()!.value, "the note was sent").toBe("");
+    expect(marker(), "the marker goes once a new turn starts").toBeNull();
+    expect(cutOffRow(), "the chat is still in the sidebar").toBeTruthy();
+    expect(cutOffRow()!.textContent).not.toContain("cut off");
+    expect(cutOffRow()?.dataset.tip ?? "").not.toContain(INTERRUPTED_EXPLANATION);
+  });
 });

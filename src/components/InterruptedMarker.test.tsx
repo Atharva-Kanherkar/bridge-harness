@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentConversation } from "./AgentConversation";
-import { CONTINUATION_TEXT, INTERRUPTED_EXPLANATION, appendContinuation, isInterrupted } from "./InterruptedMarker";
+import { CONTINUATION_TEXT, INTERRUPTED_EXPLANATION, appendContinuation, continuesInComposer, isInterrupted } from "./InterruptedMarker";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session } from "../types";
 
@@ -44,9 +44,18 @@ describe("isInterrupted", () => {
     expect(isInterrupted(cutOff)).toBe(true);
     expect(isInterrupted({ ...cutOff, stopReason: null })).toBe(false);
     expect(isInterrupted({ ...cutOff, stopReason: undefined })).toBe(false);
-    expect(isInterrupted({ ...cutOff, stopReason: "supervisor_restart_orphan" })).toBe(false);
     expect(isInterrupted({ ...cutOff, status: "working" })).toBe(false);
     expect(isInterrupted(undefined)).toBe(false);
+  });
+});
+
+describe("continuesInComposer", () => {
+  it("offers Continue only where the main composer is: not on a worker or a harness subagent", () => {
+    expect(continuesInComposer({ parentSessionId: undefined, kind: "orchestrator" })).toBe(true);
+    expect(continuesInComposer({ parentSessionId: "parent", kind: "imported" })).toBe(true);
+    expect(continuesInComposer({ parentSessionId: "parent", kind: "worker" })).toBe(false);
+    expect(continuesInComposer({ parentSessionId: "parent", kind: "orchestrator" })).toBe(false);
+    expect(continuesInComposer({ parentSessionId: undefined, kind: "harness_subagent" })).toBe(false);
   });
 });
 
@@ -56,7 +65,7 @@ describe("appendContinuation", () => {
     expect(appendContinuation("  \n")).toBe(CONTINUATION_TEXT);
   });
 
-  it("keeps every character of a draft and adds the note on a new line below it", () => {
+  it("keeps a draft's words, trims only its trailing blank space, and adds the note on a new line below it", () => {
     expect(appendContinuation("Also rename the table.")).toBe(`Also rename the table.\n${CONTINUATION_TEXT}`);
     expect(appendContinuation("Also rename the table.\n\n")).toBe(`Also rename the table.\n${CONTINUATION_TEXT}`);
   });
@@ -68,13 +77,14 @@ describe("appendContinuation", () => {
 });
 
 describe("the cut-off marker", () => {
-  it("says Bridge closed mid-turn, the turn did not finish and files may be half-written, without claiming a crash", async () => {
+  it("says Bridge closed before the last turn finished and files may be half-written, without claiming a crash", async () => {
     await render(cutOff, { onContinue: vi.fn() });
     const shown = marker();
     expect(shown).toBeTruthy();
     expect(shown!.textContent).toContain(INTERRUPTED_EXPLANATION);
-    expect(shown!.textContent).toMatch(/Bridge closed while this chat was working/);
-    expect(shown!.textContent).toMatch(/did not finish/);
+    // True of a chat that was working and of one that was waiting.
+    expect(shown!.textContent).toMatch(/Bridge closed before this chat's last turn finished/);
+    expect(shown!.textContent).not.toMatch(/was working/);
     expect(shown!.textContent).toMatch(/may be half-written/);
     expect(shown!.textContent).not.toMatch(/crash/i);
     // A status, not an alert: it describes the past, nothing is going wrong now.

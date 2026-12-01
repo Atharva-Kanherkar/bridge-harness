@@ -2,13 +2,14 @@ import { AlertTriangle } from "lucide-react";
 import type { Session } from "../types";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { isWorkerSession } from "./sidebarChats";
 
 /// The marker's own words. Bridge knows the chat was mid-turn when it closed
 /// and that the turn never finished; it does not know why it closed or what
 /// the agent had already written, so it says neither.
 export const INTERRUPTED_TITLE = "This chat was cut off";
 export const INTERRUPTED_EXPLANATION =
-  "Bridge closed while this chat was working. The last turn did not finish, and files it was changing may be half-written.";
+  "Bridge closed before this chat's last turn finished. Files it was changing may be half-written.";
 
 /// What Continue puts in the composer. It is never sent on its own: the person
 /// reads it, edits it, and sends it when they are ready.
@@ -23,12 +24,20 @@ export function isInterrupted(session: Pick<Session, "status" | "stopReason"> | 
 }
 
 /// Continue never destroys a draft. An empty composer takes the text as it is;
-/// a draft keeps every character and gains the text on a new line below it, the
-/// way a visual's follow-up joins a draft. Pressing Continue twice adds nothing.
+/// a draft keeps its words, loses only trailing spaces and blank lines, and
+/// gains the text on a new line below it, the way a visual's follow-up joins a
+/// draft. Pressing Continue twice adds nothing.
 export function appendContinuation(draft: string, text: string = CONTINUATION_TEXT): string {
   if (!draft.trim()) return text;
   if (draft.includes(text)) return draft;
   return `${draft.replace(/\s+$/, "")}\n${text}`;
+}
+
+/// Continue fills the main composer, so it is offered only where there is one:
+/// not on a worker, whose view has the steer box instead, and not on a harness
+/// subagent. The marker itself still shows there.
+export function continuesInComposer(session: Pick<Session, "parentSessionId" | "kind">): boolean {
+  return !isWorkerSession(session) && session.kind !== "harness_subagent";
 }
 
 export function InterruptedMarker({ onContinue }: { onContinue?: () => void }) {
