@@ -256,6 +256,9 @@ typed_methods![
     (ArchiveWorkspace, ArchiveWorkspaceParams, BridgeState),
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
+    (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),
+    (PreparePushSessionBranch, PreparePushSessionBranchParams, PreparePushSessionBranchResult),
+    (PushSessionBranch, PushSessionBranchParams, PushSessionBranchResult),
     // sessions
     (GetSession, GetSessionParams, GetSessionResult),
     (ListSessions, ListSessionsParams, ListSessionsResult),

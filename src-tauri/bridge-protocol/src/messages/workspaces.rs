@@ -288,10 +288,176 @@ pub struct SessionChangesResult {
     pub changes: Option<WorkspaceChangesResult>,
 }
 
+/// `workspaces/commit_session_changes`: commit what is in a chat's checkout.
+/// Person-initiated; never offered to an agent as a tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommitSessionChangesParams {
+    pub session_id: String,
+    /// The commit message, committed verbatim.
+    pub message: String,
+    /// Commit exactly these checkout-relative paths. Absent: commit everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+}
+
+/// Why a commit was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitRefusalReason {
+    NoCheckout,
+    TurnActive,
+    DetachedHead,
+    NothingToCommit,
+    EmptyMessage,
+    PathOutsideCheckout,
+    IdentityMissing,
+    HookFailed,
+    TimedOut,
+}
+
+/// `rename_all` on a tagged enum renames variants, not the fields inside
+/// them, so multi-word fields are renamed one by one (see
+/// `ResolveReferenceResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CommitSessionChangesResult {
+    Committed {
+        sha: String,
+        branch: String,
+        #[serde(rename = "filesChanged")]
+        files_changed: i64,
+        insertions: i64,
+        deletions: i64,
+    },
+    Refused {
+        reason: CommitRefusalReason,
+        message: String,
+        /// The end of a failing hook's output, at most 4 KiB.
+        #[serde(rename = "hookOutput", default, skip_serializing_if = "Option::is_none")]
+        hook_output: Option<String>,
+    },
+}
+
+/// `workspaces/prepare_push_session_branch`: record a push of the chat's
+/// branch and issue a single-use approval for it. Nothing is pushed here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparePushSessionBranchParams {
+    pub session_id: String,
+}
+
+/// Why a push was not prepared or not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PushRefusalReason {
+    NoCheckout,
+    TurnActive,
+    DetachedHead,
+    NoRemote,
+    AmbiguousRemote,
+    DefaultBranch,
+    ApprovalUnknown,
+    ApprovalExpired,
+    ApprovalWrongSession,
+    BranchChanged,
+    HeadMoved,
+    RemoteChanged,
+    NonFastForward,
+    AuthFailed,
+    TimedOut,
+    RemoteUnreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum PreparePushSessionBranchResult {
+    Prepared {
+        #[serde(rename = "approvalId")]
+        approval_id: String,
+        /// RFC 3339.
+        #[serde(rename = "expiresAt")]
+        expires_at: String,
+        /// The host's own sentence naming what will be pushed where.
+        statement: String,
+        remote: String,
+        branch: String,
+        #[serde(rename = "headSha")]
+        head_sha: String,
+    },
+    Refused {
+        reason: PushRefusalReason,
+        message: String,
+    },
+}
+
+/// `workspaces/push_session_branch`: run a push prepared by
+/// `workspaces/prepare_push_session_branch`, once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PushSessionBranchParams {
+    pub session_id: String,
+    pub approval_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum PushSessionBranchResult {
+    Pushed {
+        remote: String,
+        branch: String,
+        #[serde(rename = "headSha")]
+        head_sha: String,
+        #[serde(rename = "upToDate")]
+        up_to_date: bool,
+        #[serde(rename = "setUpstream")]
+        set_upstream: bool,
+    },
+    Refused {
+        reason: PushRefusalReason,
+        message: String,
+        /// Git's own words, when the refusal came from Git.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::messages::common::round_trip;
+
+    #[test]
+    fn commit_and_push_results_carry_camel_case_fields_under_a_status_tag() {
+        let committed = serde_json::to_value(CommitSessionChangesResult::Committed {
+            sha: "abc".into(),
+            branch: "feat/x".into(),
+            files_changed: 2,
+            insertions: 3,
+            deletions: 0,
+        })
+        .unwrap();
+        assert_eq!(committed["status"], "committed");
+        assert_eq!(committed["filesChanged"], 2);
+        let refused = serde_json::to_value(PushSessionBranchResult::Refused {
+            reason: PushRefusalReason::NonFastForward,
+            message: "m".into(),
+            detail: None,
+        })
+        .unwrap();
+        assert_eq!(refused, json!({"status": "refused", "reason": "non_fast_forward", "message": "m"}));
+        let pushed = serde_json::to_value(PushSessionBranchResult::Pushed {
+            remote: "origin".into(),
+            branch: "feat/x".into(),
+            head_sha: "abc".into(),
+            up_to_date: true,
+            set_upstream: false,
+        })
+        .unwrap();
+        assert_eq!(pushed["upToDate"], true);
+        assert_eq!(pushed["setUpstream"], false);
+        assert!(serde_json::from_value::<PushSessionBranchParams>(json!({"sessionId": "s", "approvalId": "a", "force": true})).is_err());
+    }
     use serde_json::json;
 
     #[test]

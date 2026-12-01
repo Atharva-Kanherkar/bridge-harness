@@ -299,10 +299,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// caller-supplied `confirmed` flag and the action on `github_act` are gone.
 /// Breaking both ways: a 1.67 client would send `confirmed` and fail every
 /// write mid-session, and a 1.67 daemon has no `github_prepare_act`.
+///
+/// **1.69 lets a person commit and push a chat's checkout**:
+/// `workspaces/commit_session_changes`, then
+/// `workspaces/prepare_push_session_branch` for a single-use approval and
+/// `workspaces/push_session_branch { sessionId, approvalId }`. Additive: a
+/// 1.68 client still pairs with a 1.69 daemon; a 1.68 daemon refuses a 1.69
+/// client, which needs the new methods. See [`SESSION_PUSH_MINOR`].
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 68,
+    minor: 69,
 };
+
+/// The first minor with the chat commit and push methods. Not a
+/// minimum-client boundary: the methods are additive, so older clients pair.
+pub const SESSION_PUSH_MINOR: u32 = 69;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -752,10 +763,22 @@ mod tests {
     fn server_issued_github_approvals_pair_only_with_a_matching_daemon_and_client() {
         let before = ProtocolVersion { major: 1, minor: 67 };
         let approvals = ProtocolVersion { major: 1, minor: 68 };
-        assert_eq!(PROTOCOL_VERSION, approvals);
         assert!(!approvals.accepts(before), "a 1.67 client sends `confirmed`, which a 1.68 daemon refuses");
         assert!(!before.accepts(approvals), "a 1.68 client needs github/github_prepare_act");
         assert!(approvals.accepts(approvals));
+    }
+
+    #[test]
+    fn chat_commit_and_push_methods_are_additive_for_1_68_clients() {
+        let before = ProtocolVersion { major: 1, minor: 68 };
+        let push = ProtocolVersion { major: 1, minor: SESSION_PUSH_MINOR };
+        assert_eq!(PROTOCOL_VERSION, push);
+        assert!(push.accepts(before), "a 1.68 client never calls the commit or push methods");
+        assert!(!before.accepts(push), "a 1.69 client needs workspaces/push_session_branch");
+        assert!(
+            !push.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "1.69 keeps the 1.68 GitHub approval boundary"
+        );
     }
 
     #[test]
