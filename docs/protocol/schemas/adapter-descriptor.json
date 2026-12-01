@@ -167,14 +167,14 @@
       "description": "Mirrors `bridge_core::model::UnavailableKind`.",
       "oneOf": [
         {
-          "description": "The agent cannot start whatever the person signs in to: no executable, an unusable version or runtime.",
+          "description": "The agent cannot start whatever the person signs in to: no executable, an unusable version or runtime, a failed probe, or disabled in Settings.",
           "enum": [
             "cannot_start"
           ],
           "type": "string"
         },
         {
-          "description": "The agent starts but is not ready to chat yet (no connected models, still starting); signing in may be the repair.",
+          "description": "The agent starts but is not ready to chat yet (signed out, no connected or usable models, still starting); signing in may be the repair.",
           "enum": [
             "not_ready"
           ],
@@ -245,7 +245,7 @@
           "type": "null"
         }
       ],
-      "description": "Which kind of problem `unavailable_reason` names, set exactly when it is, by the adapters that report one. Absent from older daemons and from adapters that do not report a kind."
+      "description": "Which kind of problem `unavailable_reason` names, set exactly when it is. Absent only from daemons older than this field."
     },
     "unavailableReason": {
       "type": [

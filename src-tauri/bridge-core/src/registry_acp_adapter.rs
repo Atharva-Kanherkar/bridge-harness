@@ -25,7 +25,7 @@ use crate::{
     adapters::{ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase},
     agent::NormalizedEvent,
     delegation::WriteMode,
-    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption},
+    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption, UnavailableKind},
     BridgeError,
 };
 use serde_json::Value;
@@ -101,6 +101,15 @@ impl RegistryUnavailable {
             ),
             Self::ProbeFailed { reason } => format!("{label} could not start: {reason}"),
             Self::Starting => format!("{label} has not finished starting"),
+        }
+    }
+
+    /// Signing in or waiting can repair a sign-in or a probe still running;
+    /// nothing a person does in the agent fixes the rest.
+    pub const fn kind(&self) -> UnavailableKind {
+        match self {
+            Self::NeedsSignIn { .. } | Self::Starting => UnavailableKind::NotReady,
+            Self::Missing { .. } | Self::NotProtocol { .. } | Self::ProbeFailed { .. } => UnavailableKind::CannotStart,
         }
     }
 
@@ -657,6 +666,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
                 .map(str::to_owned)
                 .collect(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
+            unavailable_kind: unavailable.as_ref().map(RegistryUnavailable::kind),
             unavailable_reason: unavailable.as_ref().map(|reason| reason.reason(&self.receipt.name)),
             models: profile.map(|profile| profile.models.clone()).unwrap_or_default(),
             default_model: profile.and_then(|profile| profile.default_model.clone()),
@@ -862,6 +872,15 @@ mod tests {
     }
 
     #[test]
+    fn signing_in_and_starting_are_not_ready_and_the_rest_cannot_start() {
+        assert_eq!(RegistryUnavailable::Starting.kind(), UnavailableKind::NotReady);
+        assert_eq!(RegistryUnavailable::NeedsSignIn { methods: vec![] }.kind(), UnavailableKind::NotReady);
+        assert_eq!(RegistryUnavailable::Missing { path: "/gone".into() }.kind(), UnavailableKind::CannotStart);
+        assert_eq!(RegistryUnavailable::NotProtocol { output: None }.kind(), UnavailableKind::CannotStart);
+        assert_eq!(RegistryUnavailable::ProbeFailed { reason: "boom".into() }.kind(), UnavailableKind::CannotStart);
+    }
+
+    #[test]
     fn a_missing_executable_reports_how_to_fix_it() {
         let directory = tempfile::tempdir().unwrap();
         let mut receipt = fake_receipt(directory.path(), &[]);
@@ -870,6 +889,7 @@ mod tests {
         settled(&adapter);
         let descriptor = adapter.descriptor();
         assert!(!descriptor.available);
+        assert_eq!(descriptor.unavailable_kind, Some(UnavailableKind::CannotStart));
         assert!(descriptor.unavailable_reason.unwrap().contains("add it again"));
     }
 

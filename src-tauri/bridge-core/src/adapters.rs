@@ -3047,7 +3047,7 @@ mod tests {
                 auth_state: crate::model::AuthState::SignedIn,
                 version: Some("codex-cli 0.150.0".into()),
                 capabilities: vec!["messages".into()],
-                unavailable_kind: None,
+                unavailable_kind: Some(crate::model::UnavailableKind::CannotStart),
                 unavailable_reason: Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")),
                 models: vec![],
                 default_model: None,
@@ -3098,6 +3098,64 @@ mod tests {
             Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()),
         );
         assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
+    }
+
+    /// An OpenCode that starts but has no models yet sends the readiness
+    /// sentence with `NotReady`; once a usable model arrives it sends neither.
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_descriptor_is_not_ready_until_a_model_is_usable() {
+        use crate::model::UnavailableKind;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("opencode");
+        std::fs::write(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::binary::forget_failed_versions();
+        let settings = opencode_adapter::OpenCodeSettings {
+            executable_path: Some(executable.to_string_lossy().into_owned()),
+            visible_models: vec![],
+        };
+        // Built by hand: `new` starts a real discovery in the background,
+        // which would race the states this test sets.
+        let adapter = OpenCodeAdapter {
+            streams: Mutex::new(HashMap::new()),
+            session_roots: Mutex::new(HashMap::new()),
+            settings: RwLock::new(settings),
+            catalog: Arc::new(RwLock::new(None)),
+            catalog_error: Arc::new(RwLock::new(None)),
+            model_catalog: Arc::new(RwLock::new(model_catalog::ResolvedCatalog {
+                models: vec![],
+                diagnostics: ModelCatalogDiagnostics::curated(),
+            })),
+            cache_path: None,
+        };
+
+        let starting = adapter.descriptor();
+        assert!(!starting.available);
+        assert_eq!(starting.unavailable_reason.as_deref(), Some(OPENCODE_STARTING));
+        assert_eq!(starting.unavailable_kind, Some(UnavailableKind::NotReady));
+
+        *adapter.catalog.write().unwrap() = Some(opencode_adapter::OpenCodeCatalog {
+            executable_path: executable.to_string_lossy().into_owned(),
+            version: "1.18.3".into(),
+            providers: vec![],
+        });
+        let no_models = adapter.descriptor();
+        assert_eq!(no_models.unavailable_reason.as_deref(), Some(OPENCODE_NO_MODELS));
+        assert_eq!(no_models.unavailable_kind, Some(UnavailableKind::NotReady));
+
+        let model: crate::model::ModelOption = serde_json::from_value(serde_json::json!({
+            "id": "provider/model", "label": "Model", "tier": "standard", "defaultForTier": true, "supportedEffortLevels": []
+        }))
+        .unwrap();
+        adapter.model_catalog.write().unwrap().models = vec![model];
+        let ready = adapter.descriptor();
+        assert!(ready.available, "{:?}", ready.unavailable_reason);
+        assert_eq!(ready.unavailable_reason, None);
+        assert_eq!(ready.unavailable_kind, None);
     }
 
     #[test]
@@ -3614,7 +3672,7 @@ mod tests {
             version: None,
             capabilities: vec![],
             sandbox_modes: vec![],
-            unavailable_kind: None,
+            unavailable_kind: Some(crate::model::UnavailableKind::CannotStart),
             unavailable_reason: Some("Codex binary is not installed".into()),
             models: vec![],
             default_model: None,

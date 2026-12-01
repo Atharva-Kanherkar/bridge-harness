@@ -1024,6 +1024,7 @@ pub fn enabled_descriptors(db: &Connection, descriptors: &[AdapterDescriptor]) -
         .map(|mut descriptor| {
             if descriptor.available && !crate::agent_config::is_harness_enabled(db, &descriptor.id) {
                 descriptor.available = false;
+                descriptor.unavailable_kind = Some(crate::model::UnavailableKind::CannotStart);
                 descriptor.unavailable_reason = Some("disabled in Settings".into());
             }
             descriptor
@@ -3235,6 +3236,7 @@ mod tests {
         let db = routing_db();
         let mut descriptors = descriptors();
         descriptors[0].available = false;
+        descriptors[0].unavailable_kind = Some(crate::model::UnavailableKind::CannotStart);
         descriptors[0].unavailable_reason = Some("codex is not installed".into());
         let mut pinned = request();
         pinned.harness = Some("codex".into());
@@ -3740,6 +3742,7 @@ mod tests {
         .unwrap();
         let mut descriptors = tiered_descriptors();
         descriptors[1].available = false;
+        descriptors[1].unavailable_kind = Some(crate::model::UnavailableKind::CannotStart);
         descriptors[1].unavailable_reason = Some("codex is not installed".into());
         let mut pinned = request();
         pinned.harness = Some("codex".into());

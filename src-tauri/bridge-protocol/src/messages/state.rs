@@ -360,10 +360,12 @@ pub enum AuthState {
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableKind {
     /// The agent cannot start whatever the person signs in to: no
-    /// executable, an unusable version or runtime.
+    /// executable, an unusable version or runtime, a failed probe, or
+    /// disabled in Settings.
     CannotStart,
-    /// The agent starts but is not ready to chat yet (no connected models,
-    /// still starting); signing in may be the repair.
+    /// The agent starts but is not ready to chat yet (signed out, no
+    /// connected or usable models, still starting); signing in may be the
+    /// repair.
     NotReady,
 }
 
@@ -381,8 +383,7 @@ pub struct AdapterDescriptor {
     pub sandbox_modes: Vec<SandboxMode>,
     pub unavailable_reason: Option<String>,
     /// Which kind of problem `unavailable_reason` names, set exactly when it
-    /// is, by the adapters that report one. Absent from older daemons and
-    /// from adapters that do not report a kind.
+    /// is. Absent only from daemons older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_kind: Option<UnavailableKind>,
     pub models: Vec<ModelOption>,

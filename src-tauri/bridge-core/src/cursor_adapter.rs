@@ -76,7 +76,7 @@ use crate::{
     delegation::WriteMode,
     model::{
         AdapterDescriptor, AuthState, CapabilityTier, ModelCatalogDiagnostics, ModelCatalogSource,
-        ModelLifecycle, ModelOption,
+        ModelLifecycle, ModelOption, UnavailableKind,
     },
     model_catalog::{self, CatalogCandidate},
     BridgeError,
@@ -224,6 +224,20 @@ impl CursorUnavailable {
             Self::ProbeFailed { version, reason } => {
                 format!("Cursor {version} could not start an agent session: {reason}")
             }
+        }
+    }
+
+    /// Signing in repairs a signed-out Cursor; nothing a person does in
+    /// Cursor repairs a build that is missing, unreadable, not the agent
+    /// protocol, not Cursor, or that failed to open a session.
+    pub const fn kind(&self) -> UnavailableKind {
+        match self {
+            Self::NeedsSignIn { .. } => UnavailableKind::NotReady,
+            Self::NotInstalled
+            | Self::UnreadableVersion { .. }
+            | Self::NotProtocol { .. }
+            | Self::Unidentified { .. }
+            | Self::ProbeFailed { .. } => UnavailableKind::CannotStart,
         }
     }
 
@@ -1573,6 +1587,16 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         let outcome = cached.as_ref().map(|cached| &cached.outcome);
         let profile = outcome.and_then(|outcome| outcome.as_ref().ok());
         let unavailable = outcome.and_then(|outcome| outcome.as_ref().err());
+        // The kind comes from the same match as the sentence.
+        let blocked = profile.is_none().then(|| match unavailable {
+            Some(reason) => (reason.kind(), reason.reason()),
+            None if binary::resolve(PUBLISHED_EXECUTABLE).is_none()
+                && binary::resolve(AMBIGUOUS_EXECUTABLE).is_none() =>
+            {
+                (UnavailableKind::CannotStart, CursorUnavailable::NotInstalled.reason())
+            }
+            None => (UnavailableKind::NotReady, "Cursor has not finished starting".into()),
+        });
         AdapterDescriptor {
             id: HARNESS_ID.into(),
             label: HARNESS_LABEL.into(),
@@ -1596,16 +1620,8 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
             // Every unavailable state names a reason. Discovery that has not
             // landed yet is distinguished from an absent binary without
             // spawning anything: the descriptor is rebuilt on every state read.
-            unavailable_kind: None,
-            unavailable_reason: profile.is_none().then(|| match unavailable {
-                Some(reason) => reason.reason(),
-                None if binary::resolve(PUBLISHED_EXECUTABLE).is_none()
-                    && binary::resolve(AMBIGUOUS_EXECUTABLE).is_none() =>
-                {
-                    CursorUnavailable::NotInstalled.reason()
-                }
-                None => "Cursor has not finished starting".into(),
-            }),
+            unavailable_kind: blocked.as_ref().map(|(kind, _)| *kind),
+            unavailable_reason: blocked.map(|(_, reason)| reason),
             models: profile
                 .map(|profile| profile.models.clone())
                 .unwrap_or_default(),
@@ -2768,6 +2784,7 @@ mod tests {
         assert_eq!(descriptor.label, HARNESS_LABEL);
         assert!(descriptor.available);
         assert!(descriptor.unavailable_reason.is_none());
+        assert!(descriptor.unavailable_kind.is_none());
         assert_eq!(descriptor.auth_state, AuthState::Unknown);
         assert_eq!(
             descriptor.version.as_deref(),
@@ -2796,6 +2813,9 @@ mod tests {
             let descriptor = CursorAdapter::with_probe(Err(reason.clone())).descriptor();
             assert!(!descriptor.available, "{reason:?}");
             assert_eq!(descriptor.unavailable_reason, Some(reason.reason()));
+            // A kind exactly when a reason: signing in repairs only a sign-in.
+            let kind = if matches!(reason, CursorUnavailable::NeedsSignIn { .. }) { UnavailableKind::NotReady } else { UnavailableKind::CannotStart };
+            assert_eq!(descriptor.unavailable_kind, Some(kind), "{reason:?}");
             assert!(descriptor.models.is_empty(), "{reason:?}");
             assert!(descriptor.default_model.is_none(), "{reason:?}");
             assert!(descriptor.version.is_none(), "{reason:?}");

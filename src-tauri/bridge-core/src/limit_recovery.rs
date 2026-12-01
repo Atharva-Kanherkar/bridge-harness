@@ -2869,6 +2869,7 @@ mod tests {
             id: id.into(),
             label: label.into(),
             available: true,
+            unavailable_kind: None,
             unavailable_reason: None,
             auth_state: crate::model::AuthState::SignedIn,
             version: None,
