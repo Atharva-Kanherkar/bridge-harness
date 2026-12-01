@@ -5454,6 +5454,13 @@ pub enum WorkerLaunchOutcome {
 
 const DIRECT_AGENT_TURN_PREFIX: &str = "direct-agent-";
 
+/// A turn id for a worker the person started directly rather than one an
+/// orchestrator turn delegated: its launch failures are not reported back to
+/// an orchestrator as if it had asked.
+pub(crate) fn direct_agent_turn_id() -> String {
+    format!("{DIRECT_AGENT_TURN_PREFIX}{}", Uuid::new_v4())
+}
+
 fn is_direct_agent_turn(turn_id: &str) -> bool {
     turn_id.starts_with(DIRECT_AGENT_TURN_PREFIX)
 }
@@ -5773,6 +5780,67 @@ pub fn launch_worker_outcome(
         Ok(None) => Ok(serde_json::json!({"status": "unavailable"})),
         Err(error) => Err(error),
     };
+    if directive.role == delegation::WorkerRole::Verification {
+        // Bind the verifier to an implementation revision *before* routing and
+        // reserving it: an existing gate passes through untouched; edits the
+        // orchestrator made itself are recorded here straight from Git; anything
+        // else is refused as a delegation instead of surfacing later as a worker
+        // launch failure after a reservation was already created. Routing reads
+        // the implementer's family from the gate, so a gate opened after routing
+        // would let a verifier of the implementer's own family through.
+        let available_capabilities = live_available_capabilities(&state);
+        let resolution = completion::ensure_verification_target(
+            &state.db,
+            parent_session_id,
+            directive,
+            &available_capabilities,
+        );
+        match resolution {
+            Ok(completion::VerificationTargetResolution::Existing) => {}
+            Ok(completion::VerificationTargetResolution::SelfRecorded) => {
+                let db = state.db.lock().unwrap();
+                let _ = store::event(
+                    &db,
+                    "completion",
+                    "completion.self_recorded_revision",
+                    parent_session_id,
+                    "opened the verification gate over this session's own uncommitted edits",
+                );
+            }
+            Ok(completion::VerificationTargetResolution::Missing) => {
+                let reason = completion::verification_target_unavailable_reason();
+                {
+                    // No route was decided yet, so there is no decision to mark.
+                    let db = state.db.lock().unwrap();
+                    let _ = store::event(
+                        &db,
+                        "completion",
+                        "completion.verification_target_unavailable",
+                        parent_session_id,
+                        &reason,
+                    );
+                }
+                report_worker_launch_failure(
+                    core,
+                    parent_session_id,
+                    "verification_target",
+                    &reason,
+                    !is_direct_agent_turn(turn_id),
+                );
+                return WorkerLaunchOutcome::Failed;
+            }
+            Err(error) => {
+                report_worker_launch_failure(
+                    core,
+                    parent_session_id,
+                    "verification_target",
+                    &format!("Could not record or bind the implementation revision: {error}"),
+                    !is_direct_agent_turn(turn_id),
+                );
+                return WorkerLaunchOutcome::Failed;
+            }
+        }
+    }
     let routed = repository_state.and_then(|repository_state| {
         let db = state.db.lock().unwrap();
         learning_router::route_with_repository_state(
@@ -5870,69 +5938,6 @@ pub fn launch_worker_outcome(
             false,
             !is_direct_agent_turn(turn_id),
         );
-    }
-    if directive.role == delegation::WorkerRole::Verification {
-        // Bind the verifier to an implementation revision *before* reserving it
-        // (issue #327): an existing gate passes through untouched; edits the
-        // orchestrator made itself are recorded here straight from Git; anything
-        // else is refused as a delegation instead of surfacing later as a worker
-        // launch failure after a reservation was already created.
-        let available_capabilities = live_available_capabilities(&state);
-        let resolution = completion::ensure_verification_target(
-            &state.db,
-            parent_session_id,
-            directive,
-            &available_capabilities,
-        );
-        match resolution {
-            Ok(completion::VerificationTargetResolution::Existing) => {}
-            Ok(completion::VerificationTargetResolution::SelfRecorded) => {
-                let db = state.db.lock().unwrap();
-                let _ = store::event(
-                    &db,
-                    "completion",
-                    "completion.self_recorded_revision",
-                    parent_session_id,
-                    "opened the verification gate over this session's own uncommitted edits",
-                );
-            }
-            Ok(completion::VerificationTargetResolution::Missing) => {
-                let reason = completion::verification_target_unavailable_reason();
-                {
-                    let db = state.db.lock().unwrap();
-                    let _ = learning_router::record_route_status(
-                        &db,
-                        &routed.decision.id,
-                        completion::VERIFICATION_TARGET_UNAVAILABLE,
-                    );
-                    let _ = store::event(
-                        &db,
-                        "completion",
-                        "completion.verification_target_unavailable",
-                        parent_session_id,
-                        &reason,
-                    );
-                }
-                report_worker_launch_failure(
-                    core,
-                    parent_session_id,
-                    "verification_target",
-                    &reason,
-                    !is_direct_agent_turn(turn_id),
-                );
-                return WorkerLaunchOutcome::Failed;
-            }
-            Err(error) => {
-                report_worker_launch_failure(
-                    core,
-                    parent_session_id,
-                    "verification_target",
-                    &format!("Could not record or bind the implementation revision: {error}"),
-                    !is_direct_agent_turn(turn_id),
-                );
-                return WorkerLaunchOutcome::Failed;
-            }
-        }
     }
     let reservation = {
         let db = state.db.lock().unwrap();
@@ -12726,7 +12731,7 @@ pub fn submit_input_with_preference(
     submit_input_internal(core, session_id, text, false, attachments, preference)
 }
 
-fn configured_worker_request(
+pub(crate) fn configured_worker_request(
     agent: &agent_config::AgentDefinition,
     objective: String,
 ) -> Result<delegation::DelegationRequest, BridgeError> {

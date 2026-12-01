@@ -2942,3 +2942,71 @@ fn a_chat_with_no_project_still_gets_its_folder_created() {
     assert_eq!(launches(&core, &calls, &loose).len(), 1);
     assert!(elsewhere.is_dir());
 }
+
+/// A repository at `dir/repo` with one commit, owned by workspace `w`, and a
+/// top-level chat `parent` on `harness` in it.
+fn verification_repo(core: &BridgeCore, dir: &std::path::Path, harness: &str) -> std::path::PathBuf {
+    let repo = dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("lib.txt"), "one\n").unwrap();
+    for args in [&["init", "-q"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start"]] {
+        assert!(crate::git::git_command(&repo).args(args).status().unwrap().success());
+    }
+    let db = core.db.lock().unwrap();
+    db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", params![repo.to_string_lossy()]).unwrap();
+    db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task',?1,'idle','now')", params![repo.to_string_lossy()]).unwrap();
+    db.execute(
+        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind) VALUES('parent','w',?1,'Parent','idle','reported',0,'orchestrator')",
+        params![harness],
+    )
+    .unwrap();
+    repo
+}
+
+/// A verifier the person started by hand (`#verifier`), on a chat that edited
+/// its checkout itself and has no gate yet. The gate is what tells the router
+/// who made the change, so it must exist before the route is chosen; routed
+/// first, the chat's own family was a candidate for reviewing its own work.
+#[test]
+fn a_hand_started_verifier_is_routed_after_its_gate_exists() {
+    let (dir, core, _script) = live();
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let request = delegation::DelegationRequest {
+        schema_version: delegation::SCHEMA_VERSION,
+        role: delegation::WorkerRole::Verification,
+        objective: "Review the change".into(),
+        acceptance_criteria: vec!["The change is reviewed".into()],
+        known_facts: vec![],
+        decisions: vec![], evidence_ids: vec![], relevant_files: vec![],
+        owned_paths: vec![], write_mode: delegation::WorkerRole::Verification.default_write_mode(),
+        capability_tier: crate::model::CapabilityTier::Standard,
+        effort: delegation::Effort::Medium, network_access: false,
+        writable_output_paths: vec![], verification: vec![],
+        output_contract: delegation::WorkerRole::Verification.output_contract(),
+        harness: None, model: None,
+    };
+    let _ = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &request, false);
+    let db = core.db.lock().unwrap();
+    let implementer: Option<String> = db
+        .query_row("SELECT implementer_family FROM eval_attempts WHERE session_id='parent'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(implementer.as_deref(), Some("codex"), "the chat's own edits opened the gate");
+    let decision: String = db
+        .query_row("SELECT decision FROM router_decisions WHERE parent_session_id='parent' ORDER BY rowid LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let decision: Value = serde_json::from_str(&decision).unwrap();
+    let codex = decision["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|candidate| candidate["candidate"]["harness"] == json!("codex"))
+        .collect::<Vec<_>>();
+    assert!(!codex.is_empty(), "codex is installed: {decision:#}");
+    for candidate in codex {
+        assert!(
+            candidate["exclusions"].as_array().unwrap().contains(&json!("same_as_implementer")),
+            "the implementer's family reviewed its own change: {candidate:#}"
+        );
+    }
+}
