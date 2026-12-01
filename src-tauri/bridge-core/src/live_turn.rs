@@ -22899,6 +22899,62 @@ mod retry_settlement_tests {
             .expect("the quota signal is marked regardless of why the retry itself was declined");
         assert_eq!(harness, "claude");
     }
+
+    #[test]
+    fn typed_provider_limit_sets_provider_limit_failure_class_while_typed_auth_is_ignored() {
+        let (_fixture, core, _sent, _managed_root) = core_with_working_worker();
+        let auth_data = serde_json::json!({
+            "failure": {
+                "category": "auth",
+                "code": "unauthorized",
+                "retryable": false,
+                "source": "typed"
+            }
+        });
+        assert!(
+            record_provider_limit(
+                &core.db.lock().unwrap(),
+                "child",
+                &auth_data,
+                Some("401 unauthorized: 429 usage limit mentioned in body"),
+            )
+            .is_none(),
+            "typed auth failure must never record a provider limit"
+        );
+        assert!(!provider_limit_was_observed(&core.db.lock().unwrap(), "child"));
+
+        let limit_data = serde_json::json!({
+            "failure": {
+                "category": "usage_limit",
+                "code": "usageLimitExceeded",
+                "retryable": false,
+                "source": "typed"
+            }
+        });
+        let detected = record_provider_limit(
+            &core.db.lock().unwrap(),
+            "child",
+            &limit_data,
+            Some("Account cap reached for this window"),
+        )
+        .expect("typed usage_limit must be detected regardless of wording");
+        assert_eq!(detected.signal, "usageLimitExceeded");
+        assert!(provider_limit_was_observed(&core.db.lock().unwrap(), "child"));
+
+        let result = failed("Account cap reached for this window");
+        assert!(settle_worker_after_result(&core, "child", &result).unwrap());
+        let failure_class: Option<String> = core
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT failure_class FROM worker_runtime WHERE session_id='child'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(failure_class.as_deref(), Some("provider_limit"));
+    }
 }
 
 #[cfg(test)]
