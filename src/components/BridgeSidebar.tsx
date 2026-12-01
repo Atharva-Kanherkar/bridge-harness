@@ -394,6 +394,45 @@ function ChatRowMenu({
   );
 }
 
+const PROJECT_MENU_HEIGHT_ESTIMATE = 80;
+
+/** A project group's own actions, beside its "+". Shown on hover and focus,
+ *  like a chat row's. */
+function ProjectGroupMenu({ name, onArchive }: { name: string; onArchive: () => void }) {
+  const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: PROJECT_MENU_HEIGHT_ESTIMATE });
+  return (
+    <>
+      <span
+        className={cn(
+          "flex shrink-0 transition-opacity has-focus-visible:opacity-100 group-hover:opacity-100",
+          menu.open ? "opacity-100" : "opacity-0",
+        )}
+      >
+        <Button
+          ref={menu.triggerRef}
+          variant="quiet"
+          size="icon-xs"
+          onClick={event => { event.stopPropagation(); menu.toggle(); }}
+          tooltip={`Project actions for ${name}`}
+          aria-label={`Project actions for ${name}`}
+          aria-haspopup="menu"
+          aria-expanded={menu.open}
+        >
+          <MoreHorizontal strokeWidth={1.7} aria-hidden="true" />
+        </Button>
+      </span>
+      <MenuPanel controller={menu} label={`Project actions for ${name}`}>
+        <MenuItem
+          label="Archive project"
+          ariaLabel={`Archive project ${name}`}
+          onClick={() => { onArchive(); menu.close(); }}
+          leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+        />
+      </MenuPanel>
+    </>
+  );
+}
+
 /**
  * The opt-out of one chat. It shows only while the global switch is on, because a chat cannot turn the feature on.
  * The host decides which chat the feature covers, so the row tests no harness.
@@ -604,6 +643,8 @@ export type BridgeSidebarProps = {
   /** Per-project "+" on a project group header, grouped-by-project only —
    * skips the picker step since the group already names the workspace. */
   onNewChatInProject?: (workspaceId: string) => void;
+  /** "Archive project" in a project group's menu, grouped-by-project only. */
+  onArchiveProject?: (workspaceId: string) => void;
   /** The Projects header's "New folder" action. */
   onOpenProjects: () => void;
   /** The Apps row opens the launcher, where every app lives. */
@@ -671,6 +712,7 @@ export function BridgeSidebar({
   onCloseMobile,
   onOpenNewChat,
   onNewChatInProject,
+  onArchiveProject,
   onOpenProjects,
   onOpenApps,
   appsBadge,
@@ -1091,16 +1133,21 @@ export function BridgeSidebar({
                     count={group.chats.length}
                     folded={folded}
                     active={group.chats.some(chat => chat.id === activeSessionId)}
-                    action={isProjectGroup && onNewChatInProject && (
-                      <Button
-                        variant="quiet"
-                        size="icon-xs"
-                        onClick={() => onNewChatInProject(group.key)}
-                        tooltip={`New chat in ${group.label}`}
-                        aria-label={`New chat in ${group.label}`}
-                      >
-                        <Plus strokeWidth={1.7} aria-hidden="true" />
-                      </Button>
+                    action={isProjectGroup && (onNewChatInProject || onArchiveProject) && (
+                      <>
+                        {onArchiveProject && <ProjectGroupMenu name={group.label} onArchive={() => onArchiveProject(group.key)} />}
+                        {onNewChatInProject && (
+                          <Button
+                            variant="quiet"
+                            size="icon-xs"
+                            onClick={() => onNewChatInProject(group.key)}
+                            tooltip={`New chat in ${group.label}`}
+                            aria-label={`New chat in ${group.label}`}
+                          >
+                            <Plus strokeWidth={1.7} aria-hidden="true" />
+                          </Button>
+                        )}
+                      </>
                     )}
                     icon={projectIcon}
                     onToggle={() => toggleFold(group.key)}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { ArrowLeft, ArrowRight, Bot, CheckCircle2, RefreshCw } from "lucide-react";
 import { bridgeApi } from "../api";
@@ -72,8 +72,8 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   </article>;
 }
 
-export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, onError }: {
-  adapters: AdapterDescriptor[]; onComplete: (state: ModelSetupState) => void;
+export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, onError, notice }: {
+  adapters: AdapterDescriptor[]; notice?: ReactNode; onComplete: (state: ModelSetupState) => void;
   onHealthChange?: () => void; onError: (message: string) => void;
 }) {
   const [stage, setStage] = useState<Stage>("choose");
@@ -150,6 +150,7 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
   };
   return <main className="relative z-50 flex h-[100dvh] w-full flex-col overflow-y-auto bg-background px-4 py-8 text-foreground">
     <div className="mx-auto my-auto w-full max-w-2xl">
+      {notice}
       <header className="mb-6 flex items-center justify-between gap-3"><span className="inline-flex items-center gap-2 font-display text-base font-semibold"><Bot size={18} />Bridge</span><span className="text-xs text-muted-foreground">{stage === "choose" ? "1. Choose agents" : "2. Install & sign in"}</span></header>
       <section className="u-glass-popover rounded-float border border-border-card p-5 sm:p-8">
         <h1 className="font-display text-2xl font-semibold tracking-tight">{stage === "choose" ? "Which coding agents do you want to use?" : "Connect your coding agents"}</h1>

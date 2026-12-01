@@ -52,11 +52,26 @@ while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)","method".*/\1/p')
     case "$line" in
         *'"method":"initialize"'*)
-            printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[]}}\n' "$id"
+            printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"%s","version":"%s"},"authMethods":%s}}\n' \
+                "$id" "${BRIDGE_ACP_FAKE_AGENT_NAME:-fake-agent}" "${BRIDGE_ACP_FAKE_AGENT_VERSION:-0.0.1}" \
+                "${BRIDGE_ACP_FAKE_AUTH_METHODS:-[]}"
+            ;;
+        *'"method":"authenticate"'*)
+            # Record which method was asked for, then sign in for good.
+            if [ -n "${BRIDGE_ACP_FAKE_AUTH_LOG:-}" ]; then
+                printf '%s\n' "$line" | sed -n 's/.*"methodId":"\([^"]*\)".*/\1/p' >> "$BRIDGE_ACP_FAKE_AUTH_LOG"
+            fi
+            printf '{"jsonrpc":"2.0","id":"%s","result":{}}\n' "$id"
             ;;
         *'"method":"session/new"'*)
-            printf '{"jsonrpc":"2.0","id":"%s","result":{"sessionId":"%s"}}\n' \
-                "$id" "${BRIDGE_ACP_FAKE_SESSION_ID:-fake-session}"
+            if [ "${BRIDGE_ACP_FAKE_REQUIRE_AUTH:-}" = "1" ]; then
+                printf '{"jsonrpc":"2.0","id":"%s","error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+            elif [ -n "${BRIDGE_ACP_FAKE_SESSION_ERROR:-}" ]; then
+                printf '{"jsonrpc":"2.0","id":"%s","error":{"code":-32603,"message":"%s"}}\n' "$id" "$BRIDGE_ACP_FAKE_SESSION_ERROR"
+            else
+                printf '{"jsonrpc":"2.0","id":"%s","result":{"sessionId":"%s"}}\n' \
+                    "$id" "${BRIDGE_ACP_FAKE_SESSION_ID:-fake-session}"
+            fi
             ;;
         *'"method":"session/prompt"'*)
             if [ "${BRIDGE_ACP_FAKE_DIE_ON_PROMPT:-}" = "1" ]; then

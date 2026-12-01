@@ -122,6 +122,7 @@ impl BridgeCore {
             }
             None => (folder.to_string_lossy().to_string(), None, None),
         };
+        crate::project_archive::refuse_folder_of_archived(&db, workspace_id, &resolved_path)?;
         db.execute(
             "UPDATE workspaces SET path=?2,project_id=?3,branch=?4 WHERE id=?1",
             params![workspace_id, resolved_path, project_id, branch],

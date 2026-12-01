@@ -720,8 +720,324 @@ where
     })
 }
 
+/// Registry agents Bridge already runs through a hand-written adapter, keyed by
+/// registry id and naming the Bridge harness that serves them.
+///
+/// One agent, one harness: listing `claude-acp` as installable beside the
+/// built-in Claude harness would show the same product twice under two names,
+/// which is the confusion [`bridge_protocol::messages::HarnessId`] exists to
+/// prevent. A client shows these as built in and never installs them.
+pub const BUILT_IN_ALIASES: &[(&str, &str)] = &[
+    ("claude-acp", "claude"),
+    ("codex-acp", "codex"),
+    ("cursor", "cursor"),
+    ("grok-build", "grok"),
+    ("opencode", "opencode"),
+    ("opencode-v2", "opencode"),
+    ("pi-acp", "pi"),
+];
+
+/// The Bridge harness that already serves a registry agent, when one does.
+pub fn builtin_alias(registry_id: &str) -> Option<&'static str> {
+    BUILT_IN_ALIASES
+        .iter()
+        .find(|(id, _)| *id == registry_id)
+        .map(|(_, harness)| *harness)
+}
+
+/// Whether a registry id is safe to use as a harness id and a path segment:
+/// the same grammar as `HarnessId`.
+pub fn is_safe_agent_id(id: &str) -> bool {
+    bridge_protocol::messages::HarnessId::parse(id).is_ok()
+}
+
+/// The only origin Bridge loads agent icons from. An entry's `icon` that
+/// points anywhere else is ignored rather than fetched: a catalog entry must
+/// not be able to make the daemon request an arbitrary URL.
+pub const ICON_ORIGIN: &str = "https://cdn.agentclientprotocol.com/registry/v1/";
+
+/// Icons are small monochrome SVGs (the largest live one is a few KiB).
+pub const MAX_ICON_BYTES: usize = 128 * 1024;
+
+const ICON_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The icon URL Bridge will fetch for an agent: its declared icon when that is
+/// on the official CDN, otherwise the CDN's conventional `<id>.svg`.
+pub fn official_icon_url(agent: &RegistryAgent) -> Option<String> {
+    if !is_safe_agent_id(&agent.id) {
+        return None;
+    }
+    if let Some(icon) = agent.icon.as_deref() {
+        let trimmed = icon.trim();
+        if trimmed.starts_with(ICON_ORIGIN)
+            && !trimmed.contains('@')
+            && !trimmed.contains("..")
+            && !trimmed.contains('#')
+            && !trimmed.contains('?')
+        {
+            return Some(trimmed.to_owned());
+        }
+    }
+    Some(format!("{ICON_ORIGIN}latest/{}.svg", agent.id))
+}
+
+/// Accept an icon body only when it is a bounded UTF-8 SVG document.
+///
+/// The client renders the result as an image, never as markup, so a script in
+/// it would not run; this check keeps the daemon from caching and relaying
+/// something that is not an icon at all.
+pub fn validate_icon(bytes: &[u8]) -> Result<String, BridgeError> {
+    if bytes.len() > MAX_ICON_BYTES {
+        return Err(BridgeError::Invalid(format!(
+            "icon exceeds the {MAX_ICON_BYTES} byte limit"
+        )));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| BridgeError::Invalid("icon is not UTF-8 text".into()))?;
+    let lower = text.trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase();
+    let opens_as_svg = lower.starts_with("<svg")
+        || ((lower.starts_with("<?xml") || lower.starts_with("<!--") || lower.starts_with("<!doctype svg"))
+            && lower.contains("<svg"));
+    if !opens_as_svg || !lower.contains("</svg>") {
+        return Err(BridgeError::Invalid("icon is not an SVG document".into()));
+    }
+    Ok(text.to_owned())
+}
+
+/// An SVG as a `data:` URL a client can put in an image source.
+pub fn icon_data_url(svg: &str) -> String {
+    use base64::Engine;
+    format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
+    )
+}
+
+fn icon_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("acp-registry").join("icons")
+}
+
+fn icon_path(data_dir: &Path, id: &str, version: &str) -> Option<PathBuf> {
+    if !is_safe_agent_id(id) {
+        return None;
+    }
+    let version: String = version
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | '+') { character } else { '_' })
+        .take(64)
+        .collect();
+    Some(icon_dir(data_dir).join(format!("{id}@{version}.svg")))
+}
+
+/// The cached icon for an agent at a version, as a data URL. Falls back to
+/// any cached version of the same agent, so an update never blanks a logo
+/// while the new one downloads.
+pub fn cached_icon(data_dir: &Path, id: &str, version: &str) -> Option<String> {
+    let exact = icon_path(data_dir, id, version)?;
+    let read = |path: &Path| icon_data_url_at(path);
+    if let Some(found) = read(&exact) {
+        return Some(found);
+    }
+    let prefix = format!("{id}@");
+    let mut others: Vec<PathBuf> = fs::read_dir(icon_dir(data_dir))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".svg"))
+        })
+        .collect();
+    others.sort();
+    others.iter().rev().find_map(|path| read(path))
+}
+
+/// Encoded logos by file, valid while the file's length and modification time
+/// are unchanged. A catalog read draws every logo, and re-reading and
+/// re-encoding dozens of files for each one is work with nothing to show.
+type IconMemo = std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>, String)>;
+static ICON_MEMO: std::sync::Mutex<Option<IconMemo>> = std::sync::Mutex::new(None);
+
+fn icon_data_url_at(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    let stamp = (metadata.len(), metadata.modified().ok());
+    if let Some((_, _, url)) = ICON_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|memo| memo.get(path))
+        .filter(|(len, modified, _)| (*len, *modified) == stamp)
+    {
+        return Some(url.clone());
+    }
+    let bytes = fs::read(path).ok()?;
+    let url = icon_data_url(&validate_icon(&bytes).ok()?);
+    ICON_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(path.to_path_buf(), (stamp.0, stamp.1, url.clone()));
+    Some(url)
+}
+
+/// Consecutive failed logo requests after which the rest are left for the
+/// next refresh: an unreachable CDN should cost seconds, not minutes.
+const ICON_FAILURES_BEFORE_GIVING_UP: usize = 4;
+
+/// Fetch and cache the icon of every agent that does not have one for its
+/// current version. Failures are per agent and silent: an icon is never
+/// load-bearing, and the client falls back to a generic mark.
+///
+/// Returns how many icons were newly cached.
+pub fn fetch_missing_icons(data_dir: &Path, agents: &[RegistryAgent]) -> usize {
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(ICON_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return 0;
+    };
+    let mut fetched = 0;
+    let mut failures = 0;
+    for agent in agents {
+        let (Some(path), Some(url)) = (icon_path(data_dir, &agent.id, &agent.version), official_icon_url(agent)) else {
+            continue;
+        };
+        if path.exists() {
+            continue;
+        }
+        if fetch_icon_to(&client, &url, &path).is_ok() {
+            fetched += 1;
+            failures = 0;
+            prune_other_icon_versions(data_dir, &agent.id, &path);
+        } else {
+            failures += 1;
+            if failures >= ICON_FAILURES_BEFORE_GIVING_UP {
+                break;
+            }
+        }
+    }
+    fetched
+}
+
+fn fetch_icon_to(client: &reqwest::blocking::Client, url: &str, path: &Path) -> Result<(), BridgeError> {
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(BridgeError::Invalid(format!("icon request returned {}", response.status())));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_ICON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let svg = validate_icon(&bytes)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| BridgeError::Invalid("icon path has no parent".into()))?;
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(svg.as_bytes())?;
+    temp.persist(path).map_err(|error| BridgeError::Io(error.error))?;
+    Ok(())
+}
+
+fn prune_other_icon_versions(data_dir: &Path, id: &str, keep: &Path) {
+    let prefix = format!("{id}@");
+    let Ok(entries) = fs::read_dir(icon_dir(data_dir)) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let ours = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".svg"));
+        if ours && path != keep {
+            drop(fs::remove_file(path));
+        }
+    }
+}
+
+/// Read the cached catalog without touching the network.
+pub fn cached_catalog(data_dir: &Path) -> Option<Catalog> {
+    read_cache(&cache_path(data_dir))
+        .filter(|entry| entry.source_url == REGISTRY_INDEX_URL)
+        .and_then(|entry| entry.to_catalog(false).ok())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn builtin_alias_maps_registry_ids_to_bridge_harnesses() {
+        assert_eq!(super::builtin_alias("claude-acp"), Some("claude"));
+        assert_eq!(super::builtin_alias("codex-acp"), Some("codex"));
+        assert_eq!(super::builtin_alias("grok-build"), Some("grok"));
+        assert_eq!(super::builtin_alias("opencode-v2"), Some("opencode"));
+        assert_eq!(super::builtin_alias("pi-acp"), Some("pi"));
+        assert_eq!(super::builtin_alias("cursor"), Some("cursor"));
+        assert_eq!(super::builtin_alias("gemini"), None);
+        assert_eq!(super::builtin_alias("antigravity-acp"), None);
+        for (_, harness) in super::BUILT_IN_ALIASES {
+            assert!(crate::agent_config::VALID_HARNESS_IDS.contains(harness), "{harness} is not a Bridge harness");
+        }
+    }
+
+    #[test]
+    fn icon_url_must_be_the_official_cdn() {
+        let mut agent = super::parse_index(include_str!("../../../testing/fixtures/acp-registry-v1.json"))
+            .unwrap()
+            .agents
+            .remove(0);
+        agent.icon = Some(format!("{}latest/{}.svg", super::ICON_ORIGIN, agent.id));
+        assert_eq!(super::official_icon_url(&agent), agent.icon.clone());
+        for foreign in [
+            "https://evil.example/icon.svg",
+            "http://cdn.agentclientprotocol.com/registry/v1/latest/x.svg",
+            "https://cdn.agentclientprotocol.com.evil.example/registry/v1/x.svg",
+            "https://cdn.agentclientprotocol.com/registry/v1/../../x.svg",
+            "https://cdn.agentclientprotocol.com/registry/v1/latest/x.svg?redirect=1",
+        ] {
+            agent.icon = Some(foreign.into());
+            assert_eq!(
+                super::official_icon_url(&agent),
+                Some(format!("{}latest/{}.svg", super::ICON_ORIGIN, agent.id)),
+                "{foreign} must not be fetched"
+            );
+        }
+        agent.id = "../escape".into();
+        assert_eq!(super::official_icon_url(&agent), None);
+    }
+
+    #[test]
+    fn icon_body_must_be_bounded_svg() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>"#;
+        assert!(super::validate_icon(svg.as_bytes()).is_ok());
+        let declared = format!("<?xml version=\"1.0\"?>\n{svg}");
+        assert!(super::validate_icon(declared.as_bytes()).is_ok());
+        assert!(super::validate_icon(b"<html><body>not an icon</body></html>").is_err());
+        assert!(super::validate_icon(b"\xff\xfe\x00").is_err());
+        let huge = format!("<svg>{}</svg>", "a".repeat(super::MAX_ICON_BYTES));
+        assert!(super::validate_icon(huge.as_bytes()).is_err());
+        let url = super::icon_data_url(svg);
+        assert!(url.starts_with("data:image/svg+xml;base64,"));
+    }
+
+    #[test]
+    fn cached_icon_falls_back_to_an_earlier_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let svg = "<svg></svg>";
+        let path = super::icon_path(directory.path(), "gemini", "1.0.0").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, svg).unwrap();
+        assert_eq!(super::cached_icon(directory.path(), "gemini", "1.0.0"), Some(super::icon_data_url(svg)));
+        assert_eq!(super::cached_icon(directory.path(), "gemini", "2.0.0"), Some(super::icon_data_url(svg)));
+        assert_eq!(super::cached_icon(directory.path(), "amp-acp", "1.0.0"), None);
+        assert_eq!(super::icon_path(directory.path(), "../x", "1"), None);
+    }
+
     use super::*;
 
     const FIXTURE: &str = include_str!("../../../testing/fixtures/acp-registry-v1.json");

@@ -35,7 +35,7 @@ const features = [
   {
     id: "verify",
     name: "No agent grades its own homework",
-    text: "Tests run first. Then a reviewer from a different model family has to sign off, and a review from the family that wrote the code is thrown out. Claude's work gets checked by Codex, and the other way round.",
+    text: "Tests run first. A check can then require a reviewer from a different model family, and when it does, a review from the family that wrote the code does not count. Claude's work can be checked by Codex, and the other way round.",
     panel: <Verify />,
   },
   {

@@ -236,3 +236,24 @@ describe("the fan-out card and provider subagents", () => {
     expect(outside.length).toBeGreaterThan(0);
   });
 });
+
+describe("the fan-out card's worker rows", () => {
+  it("shows each worker's result status, with files and checks for the ones that reported", async () => {
+    const reported = runtime("a", {
+      lifecycleState: "completed", resultStatus: "reported",
+      lastResult: { status: "completed", summary: "Done.", filesChanged: ["x.ts"], tests: [{ command: "bun test", status: "failed" }, { command: "tsc", status: "passed" }] },
+    });
+    await mount({
+      events: [user("Split it."), spawn("a"), spawn("b"), result("a"), result("b", { status: "blocked" })],
+      workerSessions: [worker("a", { status: "completed" }), worker("b", { status: "completed" })],
+      workerRuntimes: [reported, runtime("b", { lifecycleState: "completed" })],
+    });
+    const facts = [...cards()[0]!.querySelectorAll("[data-worker-result-facts]")].map(node => node.textContent);
+    expect(facts).toEqual(["1 file · 1 of 2 checks failing", "blocked"]);
+  });
+
+  it("shows no result facts on a worker that has not finished", async () => {
+    await mount({ events: [user("Split it."), spawn("a"), spawn("b")] });
+    expect(cards()[0]!.querySelector("[data-worker-result-facts]")).toBeNull();
+  });
+});

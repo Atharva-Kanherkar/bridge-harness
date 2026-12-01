@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
@@ -25,7 +25,7 @@ describe("first-run choose and connect", () => {
   const button = (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;
   const click = async (label: string) => { await act(async () => { button(label).click(); await flush(); }); };
   const select = async (label: string) => { await act(async () => { [...host.querySelectorAll("label")].find(item => item.textContent?.includes(label))!.querySelector<HTMLInputElement>("input")!.click(); await flush(); }); };
-  const render = async () => { await act(async () => { root.render(<ModelSetupWizard adapters={adapters} onComplete={complete} onError={errors} />); await flush(); }); };
+  const render = async (notice?: ReactNode) => { await act(async () => { root.render(<ModelSetupWizard adapters={adapters} onComplete={complete} onError={errors} notice={notice} />); await flush(); }); };
 
   beforeEach(async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,6 +39,15 @@ describe("first-run choose and connect", () => {
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+
+  it("renders a notice above the header, and starts the column with the header without one", async () => {
+    await render();
+    const column = host.querySelector("main > div")!;
+    expect(column.firstElementChild?.tagName).toBe("HEADER");
+    await render(<p data-testid="notice">Heads up</p>);
+    expect(column.firstElementChild?.getAttribute("data-testid")).toBe("notice");
+    expect(column.firstElementChild?.nextElementSibling?.tagName).toBe("HEADER");
+  });
 
   it("explains ownership and requires a choice with no skip path", async () => {
     await render();

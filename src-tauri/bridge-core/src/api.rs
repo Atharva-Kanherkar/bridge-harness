@@ -2236,6 +2236,28 @@ pub fn archive_workspace(
     core.state_snapshot()
 }
 
+/// Put a project away with every chat in it. See [`crate::project_archive`].
+pub fn archive_project(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+) -> Result<wire::ArchiveProjectResult, BridgeError> {
+    crate::project_archive::archive_project(core, workspace_id)
+}
+
+pub fn unarchive_project(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+) -> Result<wire::UnarchiveProjectResult, BridgeError> {
+    crate::project_archive::unarchive_project(core, workspace_id)
+}
+
+pub fn list_archived_projects(
+    core: &Arc<BridgeCore>,
+) -> Result<wire::ArchivedProjectsResult, BridgeError> {
+    let db = core.try_db()?;
+    crate::project_archive::list_archived_projects(&db)
+}
+
 // --- sessions ----------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -4920,7 +4942,7 @@ fn apply_provider_login_account(
 /// launches the process — any browser handoff is started by the vendor
 /// command itself, and Bridge never reads, stores, or logs the credential it
 /// produces.
-fn provider_login_command(core: &Arc<BridgeCore>, provider: &str) -> Result<CommandBuilder, BridgeError> {
+fn provider_login_command(core: &Arc<BridgeCore>, provider: &str, method: Option<&str>) -> Result<CommandBuilder, BridgeError> {
     match provider {
         // Run the dedicated flow even when an existing credential has expired.
         "claude" => {
@@ -4982,7 +5004,20 @@ fn provider_login_command(core: &Arc<BridgeCore>, provider: &str) -> Result<Comm
             command.env("GH_PROMPT_DISABLED", "1");
             Ok(command)
         }
-        other => Err(BridgeError::Invalid(format!("Unknown provider {other:?}"))),
+        // An agent installed from the ACP Registry signs in with the command it
+        // declared itself, run exactly as given.
+        other => match crate::acp_agents::terminal_login(core, other, method) {
+            Some(login) => {
+                let login = login?;
+                let mut command = CommandBuilder::new(login.program);
+                command.args(login.args);
+                for (name, value) in login.env {
+                    command.env(name, value);
+                }
+                Ok(command)
+            }
+            None => Err(BridgeError::Invalid(format!("Unknown provider {other:?}"))),
+        },
     }
 }
 
@@ -4995,6 +5030,7 @@ pub fn start_provider_login(
     core: &Arc<BridgeCore>,
     provider: &str,
     account: Option<&str>,
+    method: Option<&str>,
 ) -> Result<ProviderLogin, BridgeError> {
     let terminal_id = provider_login_terminal_id(provider, account);
     let runtime_id = terminal_runtime_id(PROVIDER_LOGIN_WORKSPACE_ID, &terminal_id);
@@ -5008,7 +5044,7 @@ pub fn start_provider_login(
     // This both creates a new account folder and materializes a Codex shadow
     // home when required. It happens before the CLI starts, never in a shell.
     let account_launch = provider_login_account(core, provider, account)?;
-    let mut command = provider_login_command(core, provider)?;
+    let mut command = provider_login_command(core, provider, method)?;
     apply_provider_login_account(&mut command, account_launch.as_ref());
     crate::terminal_workspace::pty_environment(&mut command);
     if let Some(home) = std::env::var_os("HOME") {
@@ -5087,9 +5123,11 @@ pub fn start_provider_login(
         // serving the pre-login one until restart. Unconditional — a cancelled
         // login re-probes to the same answer — and non-blocking: the fresh
         // result arrives as its own adapters-changed hint when it lands.
+        // A registry agent's `initialize` cannot say whether a sign-in worked,
+        // so its outcome is proved with a session instead.
         if provider_reader == "github" {
             core_reader.github_surface.refresh_availability();
-        } else {
+        } else if !crate::acp_agents::verify_after_login(&core_reader, &provider_reader) {
             core_reader
                 .adapter_registry
                 .refresh_availability(&provider_reader);
@@ -6540,8 +6578,11 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
         let tx = db.transaction()?;
         let archived: Option<String> = tx.query_row("SELECT archived_at FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
         if archived.is_some() {
-            tx.execute("UPDATE sessions SET archived_at=NULL WHERE id=?1", params![session_id])?;
+            tx.execute("UPDATE sessions SET archived_at=NULL,archived_with_workspace=NULL WHERE id=?1", params![session_id])?;
             store::event(&tx, "user", "session.unarchived", session_id, "Chat returned to history; no checkout restored or model started")?;
+            // A chat back in history needs its project in view, or it would
+            // sit under a project nothing lists. Its siblings stay archived.
+            crate::project_archive::restore_project_of_chat_tx(&tx, session_id)?;
         }
         tx.commit()?;
     }
@@ -6552,6 +6593,20 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
 pub fn archive_chat(
     core: &Arc<BridgeCore>,
     session_id: &str,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    let result = archive_chat_quietly(core, session_id, None)?;
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(result)
+}
+
+/// [`archive_chat`] without the state-changed hint, so a project archive can
+/// put hundreds of chats away and announce once. `project` marks the chat as
+/// put away by that project's archive, which is what restoring the project
+/// brings back.
+pub(crate) fn archive_chat_quietly(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    project: Option<&str>,
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // Hold every hidden session's lifecycle claim through shutdown and reclaim.
     // Acquire all claims before changing anything, so a concurrent launch fails
@@ -6611,9 +6666,10 @@ pub fn archive_chat(
         let tx = db.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "UPDATE sessions SET archived_at=?2,ended_at=COALESCE(ended_at,?2),active_turn_id=NULL
+            "UPDATE sessions SET archived_at=?2,ended_at=COALESCE(ended_at,?2),active_turn_id=NULL,
+                    archived_with_workspace=?3
               WHERE id=?1 AND archived_at IS NULL",
-            params![session_id, now],
+            params![session_id, now, project],
         )?;
         // Settle delivery atomically with visibility. A sweep may have queued
         // a result during shutdown, or may not run until after an immediate
@@ -6656,7 +6712,6 @@ pub fn archive_chat(
             eprintln!("[memory] archive could not hurry extraction for {session_id}: {error}");
         }
     }
-    core.events.publish(CoreEvent::StateChanged);
     Ok(worktree_registry::ArchiveChatResult {
         archived: true,
         bytes_freed: reclaim
@@ -10060,6 +10115,44 @@ pub fn uninstall_managed_agent(
 > {
     let db = core.db.lock().unwrap();
     crate::managed_agents::uninstall_managed_agent(&db, agent_id)
+}
+
+// ---- agents: the ACP Registry -------------------------------------------
+
+/// The ACP Registry catalog with this host's installs. Reads the cache only.
+pub fn acp_registry(core: &Arc<BridgeCore>) -> bridge_protocol::messages::AcpRegistrySnapshot {
+    crate::acp_agents::snapshot(core)
+}
+
+/// Start a background refresh of the ACP Registry catalog and its logos, and
+/// return the cached catalog marked as refreshing.
+pub fn refresh_acp_registry(core: &Arc<BridgeCore>) -> bridge_protocol::messages::AcpRegistrySnapshot {
+    crate::acp_agents::refresh(core)
+}
+
+/// Install or update an agent from the ACP Registry and make it a harness.
+pub fn install_acp_agent(
+    core: &Arc<BridgeCore>,
+    agent_id: &str,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    crate::acp_agents::install(core, agent_id)
+}
+
+/// Remove an agent installed from the ACP Registry.
+pub fn uninstall_acp_agent(
+    core: &Arc<BridgeCore>,
+    agent_id: &str,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    crate::acp_agents::uninstall(core, agent_id)
+}
+
+/// Run one of a registry agent's own sign-in methods.
+pub fn authenticate_acp_agent(
+    core: &Arc<BridgeCore>,
+    agent_id: &str,
+    method_id: &str,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    crate::acp_agents::authenticate(core, agent_id, method_id)
 }
 
 // ---- agents: the session's backend binding -------------------------------

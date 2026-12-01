@@ -5416,6 +5416,7 @@
         "account": null,
         "title_ladder": null,
         "title_ladder_for": null,
+        "archived_with_workspace": null,
         "speed": null,
         "stop_reason": null
       },
@@ -5457,6 +5458,7 @@
         "account": null,
         "title_ladder": null,
         "title_ladder_for": null,
+        "archived_with_workspace": null,
         "speed": null,
         "stop_reason": null
       }
