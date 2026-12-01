@@ -834,10 +834,7 @@ fn icon_path(data_dir: &Path, id: &str, version: &str) -> Option<PathBuf> {
 /// while the new one downloads.
 pub fn cached_icon(data_dir: &Path, id: &str, version: &str) -> Option<String> {
     let exact = icon_path(data_dir, id, version)?;
-    let read = |path: &Path| -> Option<String> {
-        let bytes = fs::read(path).ok()?;
-        validate_icon(&bytes).ok().map(|svg| icon_data_url(&svg))
-    };
+    let read = |path: &Path| icon_data_url_at(path);
     if let Some(found) = read(&exact) {
         return Some(found);
     }
@@ -856,6 +853,38 @@ pub fn cached_icon(data_dir: &Path, id: &str, version: &str) -> Option<String> {
     others.iter().rev().find_map(|path| read(path))
 }
 
+/// Encoded logos by file, valid while the file's length and modification time
+/// are unchanged. A catalog read draws every logo, and re-reading and
+/// re-encoding dozens of files for each one is work with nothing to show.
+type IconMemo = std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>, String)>;
+static ICON_MEMO: std::sync::Mutex<Option<IconMemo>> = std::sync::Mutex::new(None);
+
+fn icon_data_url_at(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    let stamp = (metadata.len(), metadata.modified().ok());
+    if let Some((_, _, url)) = ICON_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|memo| memo.get(path))
+        .filter(|(len, modified, _)| (*len, *modified) == stamp)
+    {
+        return Some(url.clone());
+    }
+    let bytes = fs::read(path).ok()?;
+    let url = icon_data_url(&validate_icon(&bytes).ok()?);
+    ICON_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(path.to_path_buf(), (stamp.0, stamp.1, url.clone()));
+    Some(url)
+}
+
+/// Consecutive failed logo requests after which the rest are left for the
+/// next refresh: an unreachable CDN should cost seconds, not minutes.
+const ICON_FAILURES_BEFORE_GIVING_UP: usize = 4;
+
 /// Fetch and cache the icon of every agent that does not have one for its
 /// current version. Failures are per agent and silent: an icon is never
 /// load-bearing, and the client falls back to a generic mark.
@@ -870,6 +899,7 @@ pub fn fetch_missing_icons(data_dir: &Path, agents: &[RegistryAgent]) -> usize {
         return 0;
     };
     let mut fetched = 0;
+    let mut failures = 0;
     for agent in agents {
         let (Some(path), Some(url)) = (icon_path(data_dir, &agent.id, &agent.version), official_icon_url(agent)) else {
             continue;
@@ -879,7 +909,13 @@ pub fn fetch_missing_icons(data_dir: &Path, agents: &[RegistryAgent]) -> usize {
         }
         if fetch_icon_to(&client, &url, &path).is_ok() {
             fetched += 1;
+            failures = 0;
             prune_other_icon_versions(data_dir, &agent.id, &path);
+        } else {
+            failures += 1;
+            if failures >= ICON_FAILURES_BEFORE_GIVING_UP {
+                break;
+            }
         }
     }
     fetched

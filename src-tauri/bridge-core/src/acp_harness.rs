@@ -604,8 +604,9 @@ fn record_approval(approvals: &Approvals, event: &NormalizedEvent) {
 /// Turn an open session into a running harness: apply the requested model,
 /// start the event pump, and hand the supervisor its runtime and reader.
 ///
-/// The session is shut down here when the model cannot be applied, so a
-/// caller never has to remember to reap it on that path.
+/// Every step that can fail runs before the pump starts, and any failure
+/// shuts the session down here, so a caller never has to remember to reap the
+/// agent on an error path.
 pub fn run_session(
     identity: HarnessIdentity,
     session: AcpSession,
@@ -616,12 +617,16 @@ pub fn run_session(
     if let Some(on_progress) = on_progress {
         on_progress(StartupPhase::Handshake);
     }
-    if let Some(model) = model {
-        if let Err(error) = apply_model(&session, model, &identity.label) {
+    let prepared = model
+        .map_or(Ok(()), |model| apply_model(&session, model, &identity.label))
+        .and_then(|()| context_inventory(&identity.id, &identity.label, ContextLifecyclePhase::Start));
+    let inventory = match prepared {
+        Ok(inventory) => inventory,
+        Err(error) => {
             session.shutdown(ShutdownReason::Failed);
             return Err(error);
         }
-    }
+    };
     let session = Arc::new(session);
     if let Some(on_progress) = on_progress {
         on_progress(StartupPhase::SessionOpen);
@@ -630,17 +635,17 @@ pub fn run_session(
     let approvals: Approvals = Arc::new(Mutex::new(BTreeMap::new()));
     let pumping = Arc::new(AtomicBool::new(true));
     let runtime_sender = Arc::new(Mutex::new(Some(sender.clone())));
-    thread::Builder::new()
-        .name(identity.thread_name("events"))
-        .spawn({
-            let session = session.clone();
-            let runtime_sender = runtime_sender.clone();
-            let approvals = approvals.clone();
-            let pumping = pumping.clone();
-            move || pump_events(session, sender, runtime_sender, approvals, pumping)
-        })
-        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    let inventory = context_inventory(&identity.id, &identity.label, ContextLifecyclePhase::Start)?;
+    let spawned = thread::Builder::new().name(identity.thread_name("events")).spawn({
+        let session = session.clone();
+        let runtime_sender = runtime_sender.clone();
+        let approvals = approvals.clone();
+        let pumping = pumping.clone();
+        move || pump_events(session, sender, runtime_sender, approvals, pumping)
+    });
+    if let Err(error) = spawned {
+        session.shutdown(ShutdownReason::Failed);
+        return Err(BridgeError::Invalid(error.to_string()));
+    }
     let runtime = AcpHarnessRuntime {
         provider_session_id: session.provider_session_id().to_owned(),
         identity,

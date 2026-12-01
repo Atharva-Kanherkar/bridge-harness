@@ -100,6 +100,15 @@ pub struct AcpInstalledAgent {
     pub update_available: bool,
     /// Advertised by the agent at its last probe; empty until it has answered.
     pub sign_in_methods: Vec<AcpSignInMethod>,
+    /// A session has proved the agent is signed in.
+    #[serde(default)]
+    pub signed_in: bool,
+    /// Why the install cannot run, when the install itself is the problem (a
+    /// missing executable, an agent that does not answer the protocol, or one
+    /// that refuses to start). Absent while it is fine, starting, or only
+    /// waiting for sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// One agent in the ACP Registry, as this host sees it.
@@ -171,6 +180,10 @@ pub struct AcpRegistrySnapshot {
     /// The registry platform target of this host, e.g. `darwin-aarch64`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// A refresh is running in the background; a client re-reads the snapshot
+    /// on `adapters_changed` when it lands.
+    #[serde(default)]
+    pub refreshing: bool,
 }
 
 /// What backs the runtime Bridge would launch.
@@ -460,6 +473,8 @@ mod tests {
                         variables: vec![],
                         link: None,
                     }],
+                    signed_in: false,
+                    problem: Some("Gemini CLI did not answer the agent protocol".into()),
                 }),
                 delisted: false,
                 operation: Some(AcpAgentOperation { kind: "update".into(), running: true, error: None }),
@@ -468,6 +483,7 @@ mod tests {
             stale: false,
             error: None,
             platform: Some("darwin-aarch64".into()),
+            refreshing: true,
         });
     }
 

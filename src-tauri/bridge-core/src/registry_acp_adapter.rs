@@ -119,16 +119,78 @@ pub struct LoginCommand {
     pub env: BTreeMap<String, String>,
 }
 
-pub struct RegistryAcpAdapter {
-    receipt: AgentReceipt,
-    probe: Arc<RwLock<Option<Outcome>>>,
+/// What the adapter knows about its install, shared with the threads that
+/// probe it in the background.
+struct State {
+    probe: RwLock<Option<Outcome>>,
     /// The sign-in methods from the last `initialize` that answered. Kept
     /// apart from the probe outcome because a session check can fail for a
     /// reason that is not sign-in (an agent with no model provider yet), and
     /// the methods the agent offered are exactly what the person needs then.
-    methods: Arc<RwLock<Vec<AcpAuthMethod>>>,
-    probing: Arc<Mutex<()>>,
+    methods: RwLock<Vec<AcpAuthMethod>>,
+    probing: Mutex<()>,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl State {
+    fn methods(&self) -> Vec<AcpAuthMethod> {
+        self.methods.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn set_methods(&self, methods: Vec<AcpAuthMethod>) {
+        *self.methods.write().unwrap_or_else(std::sync::PoisonError::into_inner) = methods;
+    }
+
+    fn outcome(&self) -> Option<Outcome> {
+        self.probe.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn record(&self, outcome: Outcome) {
+        match &outcome {
+            Ok(profile) => self.set_methods(profile.auth_methods.clone()),
+            Err(RegistryUnavailable::NeedsSignIn { methods }) if !methods.is_empty() => self.set_methods(methods.clone()),
+            Err(_) => {}
+        }
+        *self.probe.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+        self.announce();
+    }
+
+    fn announce(&self) {
+        if let Some(notify) = &self.notify {
+            notify();
+        }
+    }
+
+    /// Record an `initialize`-only discovery without losing what only a session
+    /// can prove: a session that opened stays proven while the agent still
+    /// answers, and an agent that refused a session for want of sign-in stays
+    /// signed out. Discovery cannot tell either way, so it must not erase them.
+    fn record_discovery(&self, fresh: Outcome) {
+        if let Ok(profile) = &fresh {
+            self.set_methods(profile.auth_methods.clone());
+        }
+        let mut cached = self.probe.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cached = Some(match (fresh, cached.take()) {
+            (Ok(mut fresh), Some(Ok(previous))) if previous.session_opened => {
+                fresh.session_opened = true;
+                fresh.models = previous.models;
+                fresh.default_model = previous.default_model;
+                Ok(fresh)
+            }
+            (Ok(fresh), Some(Err(RegistryUnavailable::NeedsSignIn { methods }))) => {
+                let methods = if fresh.auth_methods.is_empty() { methods } else { fresh.auth_methods };
+                Err(RegistryUnavailable::NeedsSignIn { methods })
+            }
+            (fresh, _) => fresh,
+        });
+        drop(cached);
+        self.announce();
+    }
+}
+
+pub struct RegistryAcpAdapter {
+    receipt: AgentReceipt,
+    state: Arc<State>,
 }
 
 impl RegistryAcpAdapter {
@@ -143,10 +205,12 @@ impl RegistryAcpAdapter {
     fn idle(receipt: AgentReceipt, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         Self {
             receipt,
-            probe: Arc::new(RwLock::new(None)),
-            methods: Arc::new(RwLock::new(Vec::new())),
-            probing: Arc::new(Mutex::new(())),
-            notify,
+            state: Arc::new(State {
+                probe: RwLock::new(None),
+                methods: RwLock::new(Vec::new()),
+                probing: Mutex::new(()),
+                notify,
+            }),
         }
     }
 
@@ -156,38 +220,43 @@ impl RegistryAcpAdapter {
 
     /// The authentication methods the agent advertised at its last probe.
     pub fn auth_methods(&self) -> Vec<AcpAuthMethod> {
-        self.methods.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.state.methods()
+    }
+
+    /// Why the install cannot run, when the reason is the install itself
+    /// rather than a missing sign-in or a probe still in flight.
+    pub fn problem(&self) -> Option<String> {
+        match self.state.outcome() {
+            Some(Err(reason @ (RegistryUnavailable::Missing { .. }
+            | RegistryUnavailable::NotProtocol { .. }
+            | RegistryUnavailable::ProbeFailed { .. }))) => Some(reason.reason(&self.receipt.name)),
+            _ => None,
+        }
+    }
+
+    /// Whether a real session has proved the agent is signed in.
+    pub fn signed_in(&self) -> bool {
+        matches!(self.state.outcome(), Some(Ok(profile)) if profile.session_opened)
     }
 
     fn refresh_in_background(&self) {
         let receipt = self.receipt.clone();
-        let probe = self.probe.clone();
-        let methods = self.methods.clone();
-        let probing = self.probing.clone();
-        let notify = self.notify.clone();
+        let state = self.state.clone();
         let name: String = format!("{}-discover", receipt.agent_id).chars().take(30).collect();
         drop(thread::Builder::new().name(name).spawn(move || {
-            let _in_flight = probing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let fresh = discover(&receipt);
-            if let Ok(profile) = &fresh {
-                *methods.write().unwrap_or_else(std::sync::PoisonError::into_inner) = profile.auth_methods.clone();
-            }
-            let mut cached = probe.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Discovery is initialize-only and cannot re-learn session facts.
-            // Keep an earlier session proof when the agent still answers.
-            *cached = Some(match (fresh, cached.take()) {
-                (Ok(mut fresh), Some(Ok(previous))) if previous.session_opened => {
-                    fresh.session_opened = true;
-                    fresh.models = previous.models;
-                    fresh.default_model = previous.default_model;
-                    Ok(fresh)
-                }
-                (fresh, _) => fresh,
-            });
-            drop(cached);
-            if let Some(notify) = notify {
-                notify();
-            }
+            let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.record_discovery(discover(&receipt));
+        }));
+    }
+
+    /// Open a session off-thread to learn whether the agent is now signed in:
+    /// after a terminal sign-in ends, `initialize` alone cannot say.
+    pub fn verify_in_background(&self) {
+        let receipt = self.receipt.clone();
+        let state = self.state.clone();
+        let name: String = format!("{}-verify", receipt.agent_id).chars().take(30).collect();
+        drop(thread::Builder::new().name(name).spawn(move || {
+            drop(run_setup(&receipt, &state));
         }));
     }
 
@@ -200,74 +269,82 @@ impl RegistryAcpAdapter {
         )
     }
 
-    fn record(&self, outcome: Outcome) {
-        match &outcome {
-            Ok(profile) => *self.methods.write().unwrap_or_else(std::sync::PoisonError::into_inner) = profile.auth_methods.clone(),
-            Err(RegistryUnavailable::NeedsSignIn { methods }) if !methods.is_empty() => {
-                *self.methods.write().unwrap_or_else(std::sync::PoisonError::into_inner) = methods.clone();
+    /// The advertised method with this id, learning the methods once when no
+    /// probe has reported them yet.
+    fn method(&self, method_id: &str) -> Result<AcpAuthMethod, BridgeError> {
+        let mut methods = self.auth_methods();
+        if methods.is_empty() {
+            if let Ok(profile) = discover(&self.receipt) {
+                methods = profile.auth_methods;
+                self.state.set_methods(methods.clone());
             }
-            Err(_) => {}
         }
-        *self.probe.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
-        if let Some(notify) = &self.notify {
-            notify();
-        }
+        methods
+            .into_iter()
+            .find(|method| method.id == method_id)
+            .ok_or_else(|| {
+                BridgeError::Invalid(format!(
+                    "{} does not offer the sign-in method {method_id:?}",
+                    self.receipt.name
+                ))
+            })
     }
 
-    /// Ask the agent to run one of its sign-in methods, then confirm by opening
-    /// a session. Blocks until the person finishes or [`SIGN_IN_TIMEOUT`].
+    /// Ask the agent to run one of its own sign-in methods, then confirm by
+    /// opening a session. Blocks until the person finishes or
+    /// [`SIGN_IN_TIMEOUT`]; the handshake before it has the ordinary budget.
     pub fn authenticate(&self, method_id: &str) -> Result<(), BridgeError> {
-        let method = self
-            .auth_methods()
-            .into_iter()
-            .find(|method| method.id == method_id);
-        if let Some(AcpAuthMethod { kind: AcpAuthKind::EnvVar { variables, .. }, .. }) = &method {
-            return Err(BridgeError::Invalid(format!(
-                "{} reads its credential from {}; set it in your environment and restart Bridge",
-                self.receipt.name,
-                variables.join(" or ")
-            )));
+        let method = self.method(method_id)?;
+        match &method.kind {
+            AcpAuthKind::EnvVar { variables, .. } => {
+                return Err(BridgeError::Invalid(format!(
+                    "{} reads its credential from {}; set it in your environment and restart Bridge",
+                    self.receipt.name,
+                    variables.join(" or ")
+                )))
+            }
+            AcpAuthKind::Terminal { .. } => {
+                return Err(BridgeError::Invalid(format!(
+                    "{} signs in with {} in a terminal; use its terminal sign-in",
+                    self.receipt.name, method.name
+                )))
+            }
+            AcpAuthKind::Agent { .. } => {}
         }
         let directory = tempfile::tempdir()?;
-        let launch = launch_for(&self.receipt, directory.path(), SIGN_IN_TIMEOUT).ledger_kind("acp.setup");
-        AcpSession::authenticate(launch, method_id, SIGN_IN_TIMEOUT)
-            .map_err(|error| self.error(&error))?;
+        let launch = launch_for(&self.receipt, directory.path(), PROBE_TIMEOUT).ledger_kind("acp.setup");
+        AcpSession::authenticate(launch, method_id, SIGN_IN_TIMEOUT).map_err(|error| self.error(&error))?;
         crate::adapters::HarnessAdapter::prepare_setup(self)
     }
 
     /// The command that signs this agent in from a terminal: the agent's own
     /// executable for a `terminal` method, or the command it named in
-    /// `_meta["terminal-auth"]`. The first such method wins.
-    pub fn terminal_login(&self) -> Result<LoginCommand, BridgeError> {
+    /// `_meta["terminal-auth"]`. `method_id` picks one; without it the first
+    /// such method is used.
+    pub fn terminal_login(&self, method_id: Option<&str>) -> Result<LoginCommand, BridgeError> {
         let methods = self.auth_methods();
-        let mut env = self.receipt.env.clone();
-        env.insert("PATH".into(), launch_path(&self.receipt));
-        for method in &methods {
-            match &method.kind {
-                AcpAuthKind::Terminal { args, env: extra } => {
-                    env.extend(extra.clone());
-                    return Ok(LoginCommand {
-                        program: self.receipt.executable.clone(),
-                        args: args.clone(),
-                        env,
-                    });
-                }
+        let candidates = methods
+            .iter()
+            .filter(|method| method_id.is_none_or(|wanted| method.id == wanted));
+        for method in candidates {
+            let (program, args, extra) = match &method.kind {
+                AcpAuthKind::Terminal { args, env } => (self.receipt.executable.clone(), args.clone(), env.clone()),
                 AcpAuthKind::Agent { terminal: Some(command) } => {
-                    let program = resolve_on(&command.command, &self.receipt);
-                    env.extend(command.env.clone());
-                    return Ok(LoginCommand {
-                        program,
-                        args: command.args.clone(),
-                        env,
-                    });
+                    (resolve_on(&command.command, &self.receipt), command.args.clone(), command.env.clone())
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
+            let mut env = self.receipt.env.clone();
+            env.extend(extra);
+            // Bridge's PATH last: a method's environment cannot take away the
+            // runtime the agent was installed with.
+            env.insert("PATH".into(), launch_path(&self.receipt));
+            return Ok(LoginCommand { program, args, env });
         }
-        Err(BridgeError::Invalid(format!(
-            "{} does not offer a terminal sign-in",
-            self.receipt.name
-        )))
+        Err(BridgeError::Invalid(match method_id {
+            Some(wanted) => format!("{} has no terminal sign-in named {wanted:?}", self.receipt.name),
+            None => format!("{} does not offer a terminal sign-in", self.receipt.name),
+        }))
     }
 
     fn error(&self, error: &AcpError) -> BridgeError {
@@ -299,15 +376,15 @@ fn launch_path(receipt: &AgentReceipt) -> String {
         .unwrap_or_default()
 }
 
+/// A login command the agent named, found on the agent's own `PATH` the way
+/// the platform would (including `PATHEXT` on Windows). A path is used as is.
 fn resolve_on(command: &str, receipt: &AgentReceipt) -> PathBuf {
     let path = Path::new(command);
-    if path.is_absolute() || command.contains('/') {
+    if path.is_absolute() || path.components().count() > 1 {
         return path.to_path_buf();
     }
-    std::env::split_paths(&launch_path(receipt))
-        .map(|directory| directory.join(command))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| path.to_path_buf())
+    which::which_in(command, Some(launch_path(receipt)), std::env::temp_dir())
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn launch_for(receipt: &AgentReceipt, cwd: &Path, timeout: Duration) -> AcpLaunch {
@@ -394,30 +471,52 @@ fn discover(receipt: &AgentReceipt) -> Outcome {
 }
 
 /// Open and close a real session to learn whether the agent is signed in and
-/// which models it offers. Sends no prompt.
-/// Returns the outcome and, when `initialize` answered, the sign-in methods
-/// the agent offered, whatever happened to the session after it.
-fn setup(receipt: &AgentReceipt) -> (Outcome, Option<Vec<AcpAuthMethod>>) {
-    let profile = match discover(receipt) {
-        Ok(profile) => profile,
-        Err(reason) => return (Err(reason), None),
-    };
-    let methods = profile.auth_methods.clone();
-    (setup_session(receipt, profile), Some(methods))
+/// which models it offers, then record the answer. Sends no prompt.
+///
+/// One process: `session/new` follows the same handshake that reports the
+/// capabilities. Only when the session is refused and no probe has ever
+/// reported the agent's sign-in methods is a second, `initialize`-only process
+/// started to learn them, because a refusal does not carry them.
+fn run_setup(receipt: &AgentReceipt, state: &State) -> Result<(), RegistryUnavailable> {
+    let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (outcome, methods) = setup_once(receipt, state.methods());
+    // Keep what the agent offers even when the refusal was not about sign-in:
+    // it is what the person needs next.
+    if !methods.is_empty() {
+        state.set_methods(methods);
+    }
+    let result = outcome.as_ref().map(|_| ()).map_err(Clone::clone);
+    state.record(outcome);
+    result
 }
 
-fn setup_session(receipt: &AgentReceipt, profile: RegistryProfile) -> Outcome {
-    let secrets = environment_secrets(&profile.auth_methods);
+/// One session check, and the sign-in methods it learned.
+fn setup_once(receipt: &AgentReceipt, known: Vec<AcpAuthMethod>) -> (Outcome, Vec<AcpAuthMethod>) {
+    if !receipt.executable.is_file() {
+        return (Err(RegistryUnavailable::Missing { path: receipt.executable.clone() }), Vec::new());
+    }
+    let secrets = environment_secrets(&known);
     let redact = move |text: &str| acp_harness::redact_values(text, &secrets);
-    let directory = tempfile::tempdir().map_err(|error| RegistryUnavailable::ProbeFailed { reason: error.to_string() })?;
+    let directory = match tempfile::tempdir() {
+        Ok(directory) => directory,
+        Err(error) => return (Err(RegistryUnavailable::ProbeFailed { reason: error.to_string() }), Vec::new()),
+    };
     let launch = launch_for(receipt, directory.path(), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT).ledger_kind("acp.setup");
     match AcpSession::connect(launch) {
         Ok(session) => {
-            let established = after_session(profile, &session);
+            let established = after_session(profile_from(session.capabilities()), &session);
             session.shutdown(ShutdownReason::Completed);
-            Ok(established)
+            let methods = established.auth_methods.clone();
+            (Ok(established), methods)
         }
-        Err(error) => Err(classify(&error, profile.auth_methods, &redact)),
+        Err(error) => {
+            let methods = if known.is_empty() {
+                discover(receipt).map(|profile| profile.auth_methods).unwrap_or_default()
+            } else {
+                known
+            };
+            (Err(classify(&error, methods.clone(), &redact)), methods)
+        }
     }
 }
 
@@ -427,19 +526,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
     }
 
     fn prepare_setup(&self) -> Result<(), BridgeError> {
-        let (outcome, methods) = {
-            let _in_flight = self.probing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            setup(&self.receipt)
-        };
-        if let Some(methods) = methods {
-            *self.methods.write().unwrap_or_else(std::sync::PoisonError::into_inner) = methods;
-        }
-        let result = outcome
-            .as_ref()
-            .map(|_| ())
-            .map_err(|reason| BridgeError::Invalid(reason.reason(&self.receipt.name)));
-        self.record(outcome);
-        result
+        run_setup(&self.receipt, &self.state).map_err(|reason| BridgeError::Invalid(reason.reason(&self.receipt.name)))
     }
 
     fn refresh_availability(&self) {
@@ -447,7 +534,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
     }
 
     fn descriptor(&self) -> AdapterDescriptor {
-        let cached = self.probe.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let cached = self.state.outcome();
         let profile = cached.as_ref().and_then(|outcome| outcome.as_ref().ok());
         let unavailable = match &cached {
             Some(Err(reason)) => Some(reason.clone()),
@@ -513,17 +600,13 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         let session = AcpSession::connect(launch).map_err(|error| {
             let mapped = self.error(&error);
             if matches!(error, AcpError::AuthenticationRequired { .. }) {
-                self.record(Err(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }));
+                self.state.record(Err(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }));
             }
             mapped
         })?;
-        let base = match self.probe.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
-            Some(Ok(profile)) => profile.clone(),
-            _ => profile_from(session.capabilities()),
-        };
-        let established = after_session(base, &session);
+        let established = after_session(profile_from(session.capabilities()), &session);
         let started = acp_harness::run_session(self.identity(), session, request.model, request.instructions, request.on_progress)?;
-        self.record(Ok(established));
+        self.state.record(Ok(established));
         Ok(started)
     }
 
@@ -573,7 +656,12 @@ mod tests {
     fn fake_receipt(directory: &Path, env: &[(&str, &str)]) -> AgentReceipt {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/acp-fake-agent.sh");
         let executable = directory.join("fake-agent");
-        std::fs::write(&executable, format!("#!/bin/sh\nexec /bin/sh '{}' \"$@\"\n", script.display())).unwrap();
+        let spawns = directory.join("spawns.log");
+        std::fs::write(
+            &executable,
+            format!("#!/bin/sh\necho spawn >> '{}'\nexec /bin/sh '{}' \"$@\"\n", spawns.display(), script.display()),
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -602,7 +690,7 @@ mod tests {
 
     fn settled(adapter: &RegistryAcpAdapter) {
         for _ in 0..400 {
-            if adapter.probe.read().unwrap().is_some() {
+            if adapter.state.outcome().is_some() {
                 return;
             }
             thread::sleep(Duration::from_millis(25));
@@ -719,9 +807,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let methods = r#"[{"id":"tui","name":"Terminal","type":"terminal","args":["--login"],"env":{"MODE":"login"}}]"#;
         let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_AUTH_METHODS", methods)]), None);
-        assert!(adapter.terminal_login().is_err(), "no methods are known before a probe");
+        assert!(adapter.terminal_login(None).is_err(), "no methods are known before a probe");
         adapter.prepare_setup().unwrap();
-        let login = adapter.terminal_login().unwrap();
+        let login = adapter.terminal_login(None).unwrap();
         assert_eq!(login.program, adapter.receipt().executable);
         assert_eq!(login.args, vec!["--login".to_owned()]);
         assert_eq!(login.env.get("MODE").map(String::as_str), Some("login"));
@@ -731,6 +819,7 @@ mod tests {
     #[test]
     fn read_only_and_briefing_starts_are_refused() {
         let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
         let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[]), None);
         let error = adapter
             .start(request("/tmp", Some(WriteMode::ReadOnly)))
@@ -738,5 +827,92 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(error.contains("read-only"), "{error}");
+
+        let sandbox = crate::worker_sandbox::ReadOnlySandbox::offline(workspace.path()).unwrap();
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let mut sandboxed = request(&cwd, None);
+        sandboxed.read_only_sandbox = Some(&sandbox);
+        let error = adapter.start(sandboxed).err().unwrap().to_string();
+        assert!(error.contains("read-only"), "{error}");
+        sandbox.cleanup();
+
+        let limits = bridge_protocol::messages::WorkBriefLimits {
+            max_wall_seconds: 60,
+            max_turns: 1,
+            max_tool_calls: 1,
+            max_output_tokens: None,
+            cost_ceiling_microusd: None,
+        };
+        let policy = crate::briefing_policy::BriefingRuntimePolicy::compile_scoped(Vec::new(), limits).unwrap();
+        let mut briefing = request(&cwd, None);
+        briefing.briefing = Some(&policy);
+        let error = adapter.start(briefing).err().unwrap().to_string();
+        assert!(error.contains("cannot run a briefing"), "{error}");
+        assert!(!directory.path().join("spawns.log").exists(), "a refused start never spawns the agent");
+    }
+
+    #[test]
+    fn discovery_does_not_clear_a_signed_out_agent() {
+        let directory = tempfile::tempdir().unwrap();
+        let methods = r#"[{"id":"oauth","name":"Sign in"}]"#;
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_REQUIRE_AUTH", "1"), ("BRIDGE_ACP_FAKE_AUTH_METHODS", methods)]),
+            None,
+        );
+        assert!(adapter.prepare_setup().is_err());
+        assert!(matches!(adapter.descriptor().auth_state, AuthState::SignedOut));
+        // A cancelled terminal sign-in re-probes with `initialize`, which
+        // answers either way; it must not turn "signed out" into "unknown".
+        adapter.state.record_discovery(discover(adapter.receipt()));
+        assert!(matches!(adapter.descriptor().auth_state, AuthState::SignedOut));
+        assert!(!adapter.signed_in());
+    }
+
+    #[test]
+    fn a_session_check_after_sign_in_proves_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[]), None);
+        adapter.state.record(Err(RegistryUnavailable::NeedsSignIn { methods: Vec::new() }));
+        assert!(run_setup(adapter.receipt(), &adapter.state).is_ok());
+        assert!(matches!(adapter.descriptor().auth_state, AuthState::SignedIn));
+        assert!(adapter.signed_in());
+        assert_eq!(adapter.problem(), None);
+    }
+
+    #[test]
+    fn a_session_check_starts_the_agent_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[]), None);
+        adapter.prepare_setup().unwrap();
+        let spawns = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap();
+        assert_eq!(spawns.lines().count(), 1, "{spawns}");
+    }
+
+    #[test]
+    fn terminal_login_runs_the_chosen_method_and_keeps_bridges_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let methods = r#"[{"id":"first","name":"First","type":"terminal","args":["--first"]},{"id":"second","name":"Second","type":"terminal","args":["--second"],"env":{"PATH":"/nowhere","MODE":"two"}}]"#;
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_AUTH_METHODS", methods)]), None);
+        adapter.prepare_setup().unwrap();
+        assert_eq!(adapter.terminal_login(None).unwrap().args, vec!["--first".to_owned()]);
+        let second = adapter.terminal_login(Some("second")).unwrap();
+        assert_eq!(second.args, vec!["--second".to_owned()]);
+        assert_eq!(second.env.get("MODE").map(String::as_str), Some("two"));
+        assert_ne!(second.env.get("PATH").map(String::as_str), Some("/nowhere"));
+        assert!(adapter.terminal_login(Some("missing")).is_err());
+    }
+
+    #[test]
+    fn authenticate_refuses_terminal_and_unknown_methods_before_spawning() {
+        let directory = tempfile::tempdir().unwrap();
+        let methods = r#"[{"id":"tui","name":"Terminal","type":"terminal","args":["--login"]},{"id":"key","name":"API key","type":"env_var","vars":[{"name":"FAKE_KEY"}]}]"#;
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_AUTH_METHODS", methods)]), None);
+        adapter.prepare_setup().unwrap();
+        let before = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap().lines().count();
+        assert!(adapter.authenticate("tui").unwrap_err().to_string().contains("in a terminal"));
+        assert!(adapter.authenticate("key").unwrap_err().to_string().contains("FAKE_KEY"));
+        assert!(adapter.authenticate("made-up").unwrap_err().to_string().contains("does not offer"));
+        let after = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap().lines().count();
+        assert_eq!(before, after);
     }
 }

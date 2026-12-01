@@ -2791,11 +2791,12 @@ async fn start_chat(
 async fn start_provider_login(
     provider: String,
     account: Option<String>,
+    method: Option<String>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<api::ProviderLogin, BridgeError> {
     let core = state.inner().clone();
     blocking("Provider login", move || {
-        api::start_provider_login(&core, &provider, account.as_deref())
+        api::start_provider_login(&core, &provider, account.as_deref(), method.as_deref())
     })
     .await
 }

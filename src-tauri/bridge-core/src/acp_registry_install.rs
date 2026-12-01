@@ -39,6 +39,12 @@ use std::{
 /// hundred MiB; this bounds a broken or hostile URL, not a legitimate agent.
 pub const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// The most an archive may expand to on disk, and the most entries it may
+/// hold. The download cap bounds compressed bytes only; these bound what a
+/// small compressed bomb could unpack into.
+pub const MAX_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_ARCHIVE_ENTRIES: usize = 200_000;
+
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const MAX_RECEIPT_BYTES: u64 = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -141,9 +147,9 @@ fn choose_distribution_for(
 }
 
 /// Read one agent's receipt. `None` for a missing, oversized, corrupt, or
-/// foreign receipt, and for one whose executable is gone or lies outside the
-/// agent's own directory: a receipt that does not describe a runnable install
-/// is not an install.
+/// foreign receipt, and for one whose version directory or executable is gone
+/// or lies outside the agent's own directory: a receipt that does not describe
+/// a runnable install is not an install.
 pub fn read_receipt(data_dir: &Path, id: &str) -> Option<AgentReceipt> {
     let path = receipt_path(data_dir, id).ok()?;
     let mut raw = Vec::new();
@@ -157,11 +163,15 @@ pub fn read_receipt(data_dir: &Path, id: &str) -> Option<AgentReceipt> {
     }
     let receipt: AgentReceipt = serde_json::from_slice(&raw).ok()?;
     let root = agent_dir(data_dir, id).ok()?.canonicalize().ok()?;
+    let install_dir = receipt.install_dir.canonicalize().ok()?;
     let executable = receipt.executable.canonicalize().ok()?;
     (receipt.schema == RECEIPT_SCHEMA
         && receipt.agent_id == id
         && acp_registry::builtin_alias(id).is_none()
-        && executable.starts_with(&root)
+        && install_dir != root
+        && install_dir.starts_with(&root)
+        && install_dir.is_dir()
+        && executable.starts_with(&install_dir)
         && executable.is_file())
     .then_some(receipt)
 }
@@ -354,7 +364,16 @@ pub fn install_with(
     })?;
     fs::create_dir_all(&root)?;
     let previous = read_receipt(data_dir, &agent.id);
-    let version_dir = root.join(format!("{}-{}", path_safe(&agent.version), kind.as_str()));
+    // Every attempt gets a directory of its own. Nothing a running session
+    // uses is touched until the new receipt names the new directory, a failed
+    // attempt only ever removes its own directory, and a uv environment
+    // (whose scripts bake in their absolute path) never has to be moved.
+    let version_dir = root.join(format!(
+        "{}-{}-{}",
+        path_safe(&agent.version),
+        kind.as_str(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
     let mut receipt = AgentReceipt {
         schema: RECEIPT_SCHEMA,
         agent_id: agent.id.clone(),
@@ -374,21 +393,16 @@ pub fn install_with(
         installed_at: chrono::Utc::now().to_rfc3339(),
         registry_fetched_at: registry_fetched_at.map(str::to_owned),
     };
-    // A reinstall of the version that is currently live must not delete the
-    // files a running session is using until the new copy is in place, so it
-    // stages beside them and swaps.
     let result = match kind {
         DistributionKind::Binary => install_binary(agent, platform, &root, &version_dir, archives, &mut receipt),
-        DistributionKind::Npx => install_npm(agent, &root, &version_dir, toolchain, &mut receipt),
-        DistributionKind::Uvx => install_uv(agent, &root, &version_dir, toolchain, &mut receipt),
-    };
+        DistributionKind::Npx => install_npm(agent, &version_dir, toolchain, &mut receipt),
+        DistributionKind::Uvx => install_uv(agent, &version_dir, toolchain, &mut receipt),
+    }
+    .and_then(|()| write_receipt(data_dir, &receipt));
     if let Err(error) = result {
-        if previous.as_ref().is_none_or(|previous| previous.install_dir != version_dir) {
-            drop(fs::remove_dir_all(&version_dir));
-        }
+        drop(fs::remove_dir_all(&version_dir));
         return Err(error);
     }
-    write_receipt(data_dir, &receipt)?;
     prune_versions(&root, &receipt, previous.as_ref());
     Ok(receipt)
 }
@@ -423,14 +437,18 @@ fn path_safe(value: &str) -> String {
 }
 
 /// Keep the version just installed and the one it replaced (a running session
-/// may still be using it), and remove any older ones.
+/// may still be using it), and remove everything else under the agent's
+/// directory: older versions, and leftovers of an attempt that never finished.
 fn prune_versions(root: &Path, current: &AgentReceipt, previous: Option<&AgentReceipt>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
-        if !path.is_dir() {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() {
             continue;
         }
         let keep = path == current.install_dir
@@ -478,34 +496,22 @@ fn install_binary(
         receipt.sha256 = Some(actual);
     }
     download.as_file_mut().flush()?;
-    download.as_file_mut().rewind()?;
-    let staging = tempfile::Builder::new().prefix(".staging-").tempdir_in(root)?;
-    match ArchiveFormat::of(&build.archive) {
-        ArchiveFormat::TarGz => extract_tar(flate2::read::GzDecoder::new(download.as_file_mut()), staging.path())?,
-        ArchiveFormat::TarBz2 => extract_tar(bzip2::read::BzDecoder::new(download.as_file_mut()), staging.path())?,
-        ArchiveFormat::Zip => extract_zip(download.as_file_mut(), staging.path())?,
-        ArchiveFormat::Raw => {
-            let target = staging.path().join(&relative);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(download.path(), &target)?;
+    let format = ArchiveFormat::sniff(download.as_file_mut())?;
+    fs::create_dir(version_dir)?;
+    let file = download.as_file_mut();
+    match format {
+        ArchiveFormat::Gzip => extract_tar(flate2::read::GzDecoder::new(file), version_dir)?,
+        ArchiveFormat::Bzip2 => extract_tar(bzip2::read::BzDecoder::new(file), version_dir)?,
+        ArchiveFormat::Zip => extract_zip(file, version_dir)?,
+        ArchiveFormat::Executable => {
+            let mut tree = SafeTree::new(version_dir)?;
+            tree.file(&relative, file, Some(0o755))?;
+            tree.verify()?;
         }
     }
-    let staged_command = contained_command(staging.path(), &relative, &agent.name)?;
-    make_executable(&staged_command)?;
-    let staged = staging.keep();
-    if version_dir.exists() {
-        // Same version reinstalled (a repair): swap the old copy out first.
-        let retired = root.join(format!(".retired-{}", uuid::Uuid::new_v4()));
-        fs::rename(version_dir, &retired)?;
-        let renamed = fs::rename(&staged, version_dir);
-        drop(fs::remove_dir_all(&retired));
-        renamed?;
-    } else {
-        fs::rename(&staged, version_dir)?;
-    }
-    receipt.executable = version_dir.join(&relative);
+    let command = contained_command(version_dir, &relative, &agent.name)?;
+    make_executable(&command)?;
+    receipt.executable = command;
     receipt.args = build.args.clone();
     receipt.env = build.env.clone();
     receipt.archive = Some(build.archive.clone());
@@ -533,25 +539,50 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What a download actually is, read from its first bytes rather than its URL:
+/// a redirecting or extensionless URL, or a format Bridge cannot unpack, must
+/// not be installed as if it were the agent's executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveFormat {
-    TarGz,
-    TarBz2,
+    Gzip,
+    Bzip2,
     Zip,
-    Raw,
+    Executable,
 }
 
 impl ArchiveFormat {
-    fn of(url: &str) -> Self {
-        let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
-        if path.ends_with(".tar.gz") || path.ends_with(".tgz") {
-            Self::TarGz
-        } else if path.ends_with(".tar.bz2") || path.ends_with(".tbz2") {
-            Self::TarBz2
-        } else if path.ends_with(".zip") {
-            Self::Zip
-        } else {
-            Self::Raw
+    fn sniff(file: &mut fs::File) -> Result<Self, BridgeError> {
+        let mut head = [0_u8; 8];
+        file.rewind()?;
+        let read = file.read(&mut head)?;
+        file.rewind()?;
+        Self::of_head(&head[..read])
+    }
+
+    fn of_head(head: &[u8]) -> Result<Self, BridgeError> {
+        let unsupported = |name: &str| {
+            Err(BridgeError::Invalid(format!(
+                "the agent's build is a {name} archive, which Bridge cannot unpack yet"
+            )))
+        };
+        match head {
+            [0x1f, 0x8b, ..] => Ok(Self::Gzip),
+            [b'B', b'Z', b'h', ..] => Ok(Self::Bzip2),
+            [b'P', b'K', 0x03, 0x04, ..] | [b'P', b'K', 0x05, 0x06, ..] => Ok(Self::Zip),
+            [0xfd, b'7', b'z', b'X', b'Z', 0x00, ..] => unsupported("xz"),
+            [0x28, 0xb5, 0x2f, 0xfd, ..] => unsupported("zstd"),
+            [b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c, ..] => unsupported("7-Zip"),
+            // ELF, Mach-O (thin and universal, either byte order), a script,
+            // and a Windows PE: the formats an agent's own executable can be.
+            [0x7f, b'E', b'L', b'F', ..]
+            | [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..]
+            | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]
+            | [0xca, 0xfe, 0xba, 0xbe, ..]
+            | [b'#', b'!', ..]
+            | [b'M', b'Z', ..] => Ok(Self::Executable),
+            _ => Err(BridgeError::Invalid(
+                "the agent's build is neither an archive Bridge can unpack nor an executable".into(),
+            )),
         }
     }
 }
@@ -601,18 +632,28 @@ fn contained_command(root: &Path, relative: &Path, name: &str) -> Result<PathBuf
     Ok(candidate)
 }
 
+/// Add execute bits to the command, through the resolved file so a symlinked
+/// command is checked by `contained_command` first and never chmod-ed blindly.
 #[cfg(unix)]
 fn make_executable(path: &Path) -> Result<(), BridgeError> {
     use std::os::unix::fs::PermissionsExt;
-    let mut permissions = fs::metadata(path)?.permissions();
-    permissions.set_mode(permissions.mode() | 0o755);
-    fs::set_permissions(path, permissions)?;
+    let file = fs::File::open(path.canonicalize()?)?;
+    let mut permissions = file.metadata()?.permissions();
+    permissions.set_mode((permissions.mode() | 0o755) & 0o777);
+    file.set_permissions(permissions)?;
     Ok(())
 }
 
 #[cfg(not(unix))]
 fn make_executable(_path: &Path) -> Result<(), BridgeError> {
     Ok(())
+}
+
+fn escapes(raw: &Path) -> BridgeError {
+    BridgeError::Invalid(format!(
+        "refusing an archive entry that escapes the install directory: {}",
+        raw.display()
+    ))
 }
 
 /// A path inside an archive as a relative path, or an error naming it when it
@@ -623,19 +664,17 @@ fn archive_entry_path(raw: &Path) -> Result<PathBuf, BridgeError> {
         match component {
             Component::CurDir => {}
             Component::Normal(part) => relative.push(part),
-            _ => {
-                return Err(BridgeError::Invalid(format!(
-                    "refusing an archive entry that escapes the install directory: {}",
-                    raw.display()
-                )))
-            }
+            _ => return Err(escapes(raw)),
         }
     }
     Ok(relative)
 }
 
-/// A symlink target is allowed only when it is relative and stays inside the
-/// root when resolved from the link's own directory.
+/// A first, lexical check on a symlink target: relative, and not climbing
+/// above the root from the link's own directory. It is only sound because
+/// [`SafeTree`] guarantees the link's ancestors are real directories; the
+/// post-extraction walk in [`SafeTree::verify`] catches what a lexical check
+/// cannot (a target that climbs through another symlink).
 fn check_link_target(link: &Path, target: &Path) -> Result<(), BridgeError> {
     let refused = || {
         BridgeError::Invalid(format!(
@@ -662,10 +701,199 @@ fn check_link_target(link: &Path, target: &Path) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// Writes an untrusted archive into one directory and nowhere else.
+///
+/// Three rules, each closing a way out of the root:
+///
+/// - **Never write through a symlink.** Every ancestor of an entry must be a
+///   real directory (missing ones are created as real directories), and an
+///   existing file or link at the entry's own path is removed before a new
+///   file is created exclusively, without following links. A chain of links
+///   that would carry a later entry outside the root is therefore refused at
+///   the first entry that tries to pass through one.
+/// - **Check every link after the fact.** Once everything is written, each
+///   symlink that resolves must resolve inside the root.
+/// - **Bound the expansion.** Total bytes and entry count are capped, so a
+///   small compressed bomb cannot fill the disk, and only permission bits are
+///   kept (never setuid, setgid or sticky).
+struct SafeTree {
+    root: PathBuf,
+    canonical_root: PathBuf,
+    bytes: u64,
+    entries: usize,
+    max_bytes: u64,
+    max_entries: usize,
+}
+
+impl SafeTree {
+    fn new(root: &Path) -> Result<Self, BridgeError> {
+        Self::with_limits(root, MAX_EXTRACTED_BYTES, MAX_ARCHIVE_ENTRIES)
+    }
+
+    fn with_limits(root: &Path, max_bytes: u64, max_entries: usize) -> Result<Self, BridgeError> {
+        Ok(Self {
+            root: root.to_path_buf(),
+            canonical_root: root.canonicalize()?,
+            bytes: 0,
+            entries: 0,
+            max_bytes,
+            max_entries,
+        })
+    }
+
+    fn count(&mut self) -> Result<(), BridgeError> {
+        self.entries += 1;
+        if self.entries > self.max_entries {
+            return Err(BridgeError::Invalid(format!(
+                "the archive holds more than {} entries",
+                self.max_entries
+            )));
+        }
+        Ok(())
+    }
+
+    /// Ensure every directory between the root and `relative` is a real
+    /// directory, creating missing ones, and return the destination path.
+    fn destination(&self, relative: &Path) -> Result<PathBuf, BridgeError> {
+        let parts: Vec<_> = relative.components().collect();
+        let mut current = self.root.clone();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            current.push(part);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => return Err(escapes(relative)),
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(BridgeError::Invalid(format!(
+                        "the archive places {} beneath a file",
+                        relative.display()
+                    )))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&current)?,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(self.root.join(relative))
+    }
+
+    /// Remove whatever is at `destination` unless it is a directory, so a new
+    /// entry replaces a file or link rather than writing through it.
+    fn clear(destination: &Path, relative: &Path) -> Result<(), BridgeError> {
+        match fs::symlink_metadata(destination) {
+            Ok(metadata) if metadata.is_dir() => Err(BridgeError::Invalid(format!(
+                "the archive replaces the directory {} with a file",
+                relative.display()
+            ))),
+            Ok(_) => Ok(fs::remove_file(destination)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn dir(&mut self, relative: &Path) -> Result<(), BridgeError> {
+        self.count()?;
+        let destination = self.destination(relative)?;
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.file_type().is_symlink() => Err(escapes(relative)),
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(BridgeError::Invalid(format!(
+                "the archive replaces the file {} with a directory",
+                relative.display()
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(fs::create_dir(&destination)?),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn file(&mut self, relative: &Path, reader: &mut dyn Read, mode: Option<u32>) -> Result<(), BridgeError> {
+        self.count()?;
+        let destination = self.destination(relative)?;
+        Self::clear(&destination, relative)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut output = options.open(&destination)?;
+        let remaining = self.max_bytes.saturating_sub(self.bytes);
+        let copied = std::io::copy(&mut reader.take(remaining + 1), &mut output)?;
+        if copied > remaining {
+            return Err(BridgeError::Invalid(format!(
+                "the archive expands to more than {} bytes",
+                self.max_bytes
+            )));
+        }
+        self.bytes += copied;
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        Ok(())
+    }
+
+    fn symlink(&mut self, relative: &Path, target: &Path) -> Result<(), BridgeError> {
+        self.count()?;
+        check_link_target(relative, target)?;
+        let destination = self.destination(relative)?;
+        Self::clear(&destination, relative)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &destination)?;
+        #[cfg(not(unix))]
+        let _ = (destination, target);
+        Ok(())
+    }
+
+    /// A hard link is copied from its target, which must be a regular file
+    /// already written inside the root.
+    fn hard_link(&mut self, relative: &Path, target: &Path) -> Result<(), BridgeError> {
+        let source = self.root.join(archive_entry_path(target)?);
+        let metadata = fs::symlink_metadata(&source).map_err(|_| escapes(target))?;
+        if !metadata.is_file() || !source.canonicalize()?.starts_with(&self.canonical_root) {
+            return Err(escapes(target));
+        }
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            Some(metadata.permissions().mode())
+        };
+        #[cfg(not(unix))]
+        let mode = None;
+        let mut input = fs::File::open(&source)?;
+        self.file(relative, &mut input, mode)
+    }
+
+    /// Every symlink that resolves must resolve inside the root.
+    fn verify(&self) -> Result<(), BridgeError> {
+        let mut pending = vec![self.root.clone()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory)? {
+                let path = entry?.path();
+                let metadata = fs::symlink_metadata(&path)?;
+                if metadata.file_type().is_symlink() {
+                    if let Ok(resolved) = path.canonicalize() {
+                        if !resolved.starts_with(&self.canonical_root) {
+                            return Err(BridgeError::Invalid(format!(
+                                "refusing an archive symlink that resolves outside the install directory: {}",
+                                path.strip_prefix(&self.root).unwrap_or(&path).display()
+                            )));
+                        }
+                    }
+                } else if metadata.is_dir() {
+                    pending.push(path);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn extract_tar(reader: impl Read, root: &Path) -> Result<(), BridgeError> {
+    let mut tree = SafeTree::new(root)?;
     let mut archive = tar::Archive::new(reader);
-    archive.set_preserve_permissions(true);
-    archive.set_overwrite(true);
     for entry in archive.entries()? {
         let mut entry = entry?;
         let raw = entry.path()?.into_owned();
@@ -674,82 +902,61 @@ fn extract_tar(reader: impl Read, root: &Path) -> Result<(), BridgeError> {
             continue;
         }
         let kind = entry.header().entry_type();
-        if kind.is_symlink() || kind.is_hard_link() {
+        let mode = entry.header().mode().ok();
+        if kind.is_dir() {
+            tree.dir(&relative)?;
+        } else if kind.is_symlink() || kind.is_hard_link() {
             let target = entry
                 .link_name()?
                 .ok_or_else(|| BridgeError::Invalid(format!("archive link {} has no target", raw.display())))?
                 .into_owned();
-            if kind.is_hard_link() {
-                archive_entry_path(&target)?;
+            if kind.is_symlink() {
+                tree.symlink(&relative, &target)?;
             } else {
-                check_link_target(&relative, &target)?;
+                tree.hard_link(&relative, &target)?;
             }
+        } else if kind.is_file() || kind == tar::EntryType::Continuous {
+            tree.file(&relative, &mut entry, mode)?;
         }
-        // `unpack_in` also refuses to write through a symlinked directory that
-        // leaves `root`; the checks above make every refusal an error rather
-        // than a silently skipped entry.
-        if !entry.unpack_in(root)? {
-            return Err(BridgeError::Invalid(format!(
-                "refusing an archive entry that escapes the install directory: {}",
-                raw.display()
-            )));
-        }
+        // Devices, FIFOs and other special entries have no place in an agent
+        // build and are skipped.
     }
-    Ok(())
+    tree.verify()
 }
 
 fn extract_zip(file: &mut fs::File, root: &Path) -> Result<(), BridgeError> {
+    let mut tree = SafeTree::new(root)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|error| BridgeError::Invalid(format!("the archive is not a readable zip: {error}")))?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(BridgeError::Invalid(format!(
+            "the archive holds more than {MAX_ARCHIVE_ENTRIES} entries"
+        )));
+    }
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| BridgeError::Invalid(format!("the zip archive is damaged: {error}")))?;
-        let relative = entry.enclosed_name().ok_or_else(|| {
-            BridgeError::Invalid(format!(
-                "refusing an archive entry that escapes the install directory: {}",
-                entry.name()
-            ))
-        })?;
+        let name = entry.name().to_owned();
+        let relative = entry
+            .enclosed_name()
+            .ok_or_else(|| escapes(Path::new(&name)))?;
         let relative = archive_entry_path(&relative)?;
         if relative.as_os_str().is_empty() {
             continue;
         }
-        let destination = root.join(&relative);
         if entry.is_dir() {
-            fs::create_dir_all(&destination)?;
-            continue;
-        }
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-            if !parent.canonicalize()?.starts_with(root.canonicalize()?) {
-                return Err(BridgeError::Invalid(format!(
-                    "refusing an archive entry that escapes the install directory: {}",
-                    entry.name()
-                )));
-            }
-        }
-        if entry.is_symlink() {
+            tree.dir(&relative)?;
+        } else if entry.is_symlink() {
             let mut target = String::new();
-            entry.read_to_string(&mut target)?;
-            let target = PathBuf::from(target);
-            check_link_target(&relative, &target)?;
-            #[cfg(unix)]
-            {
-                drop(fs::remove_file(&destination));
-                std::os::unix::fs::symlink(&target, &destination)?;
-            }
-            continue;
-        }
-        let mut output = fs::File::create(&destination)?;
-        std::io::copy(&mut entry, &mut output)?;
-        #[cfg(unix)]
-        if let Some(mode) = entry.unix_mode() {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&destination, fs::Permissions::from_mode(mode & 0o7777))?;
+            (&mut entry).take(4096).read_to_string(&mut target)?;
+            tree.symlink(&relative, Path::new(&target))?;
+        } else {
+            let mode = entry.unix_mode();
+            tree.file(&relative, &mut entry, mode)?;
         }
     }
-    Ok(())
+    tree.verify()
 }
 
 /// `@scope/name@1.2.3` → (`@scope/name`, `1.2.3`).
@@ -757,6 +964,62 @@ fn split_npm_spec(spec: &str) -> Option<(&str, &str)> {
     let at = spec.rfind('@').filter(|index| *index > 0)?;
     let (name, version) = (&spec[..at], &spec[at + 1..]);
     (!name.is_empty() && !version.is_empty()).then_some((name, version))
+}
+
+/// One npm name segment: no path syntax, no flag syntax.
+fn npm_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 214
+        && segment != "."
+        && segment != ".."
+        && segment.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && segment
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_' | '~'))
+}
+
+/// An exact version: `1.2.3`, optionally `v`-prefixed, with an optional
+/// pre-release or build suffix. Ranges, tags and URLs are refused.
+fn exact_version(version: &str) -> bool {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let core_end = version.find(['-', '+']).unwrap_or(version.len());
+    let (core, suffix) = version.split_at(core_end);
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers.iter().all(|part| !part.is_empty() && part.chars().all(|character| character.is_ascii_digit()))
+        && suffix
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+'))
+}
+
+/// A registry npm spec Bridge will hand to `npm`: a plain or scoped package
+/// name at an exact version, so neither a flag, a URL, a path nor a `..` can
+/// reach the command line or the `node_modules` path built from it.
+fn valid_npm_spec(spec: &str) -> Option<(&str, &str)> {
+    let (name, version) = split_npm_spec(spec)?;
+    let name_ok = match name.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, package)| npm_segment(scope) && npm_segment(package)),
+        None => npm_segment(name),
+    };
+    (name_ok && exact_version(version)).then_some((name, version))
+}
+
+/// A registry Python spec Bridge will hand to `uv`: `name==version` or
+/// `name@version`, a PEP 508 name and a literal version.
+fn valid_python_spec(spec: &str) -> Option<&str> {
+    let (name, version) = spec.split_once("==").or_else(|| spec.split_once('@'))?;
+    let name_ok = name.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && name.ends_with(|last: char| last.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_'));
+    let version_ok = version.starts_with(|first: char| first.is_ascii_digit())
+        && version
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+' | '!' | '_'));
+    (name_ok && version_ok).then_some(name)
 }
 
 /// The command an installed npm package exposes for an agent, read from its
@@ -791,7 +1054,6 @@ fn missing_runner(agent: &RegistryAgent, runner: &str, remedy: &str) -> BridgeEr
 
 fn install_npm(
     agent: &RegistryAgent,
-    _root: &Path,
     version_dir: &Path,
     toolchain: &dyn Toolchain,
     receipt: &mut AgentReceipt,
@@ -801,25 +1063,27 @@ fn install_npm(
         .npx
         .as_ref()
         .ok_or_else(|| BridgeError::Invalid(format!("{} has no npm package", agent.name)))?;
+    let (name, _) = valid_npm_spec(&package.package).ok_or_else(|| {
+        BridgeError::Invalid(format!(
+            "{} names an npm package Bridge will not install: {:?} is not a package name at an exact version",
+            agent.name, package.package
+        ))
+    })?;
     let npm = toolchain
         .resolve("npm")
         .ok_or_else(|| missing_runner(agent, "npm", "Install Node.js 18 or later from nodejs.org, then add the agent again."))?;
-    let (name, _) = split_npm_spec(&package.package).ok_or_else(|| {
-        BridgeError::Invalid(format!("{} names an npm package without an exact version: {}", agent.name, package.package))
-    })?;
-    if version_dir.exists() {
-        fs::remove_dir_all(version_dir)?;
-    }
-    fs::create_dir_all(version_dir)?;
+    fs::create_dir(version_dir)?;
     let mut command = Command::new(&npm);
     command
         .args(["install", "--prefix"])
         .arg(version_dir)
-        .args(["--no-audit", "--no-fund", "--loglevel=error", "--omit=dev"])
+        .args(["--no-audit", "--no-fund", "--loglevel=error", "--omit=dev", "--"])
         .arg(&package.package)
         .env("npm_config_update_notifier", "false");
     toolchain.run(&mut command)?;
-    let manifest_path = version_dir.join("node_modules").join(name).join("package.json");
+    let mut manifest_path = version_dir.join("node_modules");
+    manifest_path.extend(name.split('/'));
+    manifest_path.push("package.json");
     let mut raw = Vec::new();
     fs::File::open(&manifest_path)
         .map_err(|_| BridgeError::Invalid(format!("npm did not install {name}")))?
@@ -830,10 +1094,12 @@ fn install_npm(
     let bin = npm_bin_name(&manifest, name, &agent.id).ok_or_else(|| {
         BridgeError::Invalid(format!("{name} does not say which of its commands starts the agent"))
     })?;
+    if !npm_segment(&bin) {
+        return Err(BridgeError::Invalid(format!("{name} names an unusable command {bin:?}")));
+    }
     let executable_name = if cfg!(windows) { format!("{bin}.cmd") } else { bin };
-    let executable = version_dir.join("node_modules").join(".bin").join(executable_name);
-    contained_command(version_dir, executable.strip_prefix(version_dir).unwrap_or(&executable), &agent.name)?;
-    receipt.executable = executable;
+    let relative = Path::new("node_modules").join(".bin").join(executable_name);
+    receipt.executable = contained_command(version_dir, &relative, &agent.name)?;
     receipt.args = package.args.clone();
     receipt.env = package.env.clone();
     receipt.package = Some(package.package.clone());
@@ -841,9 +1107,41 @@ fn install_npm(
     Ok(())
 }
 
+/// The console script a uv tool install exposes for an agent. Python tools
+/// differ in how they spell it, so the package name is tried as written, with
+/// `_` and `-` swapped, and as the agent id, before a lone script is accepted.
+fn uv_script(bin: &Path, package: &str, agent_id: &str) -> Result<PathBuf, BridgeError> {
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    let mut candidates = vec![
+        package.to_owned(),
+        package.replace('_', "-"),
+        package.replace('-', "_"),
+        package.to_ascii_lowercase(),
+        agent_id.to_owned(),
+    ];
+    candidates.dedup();
+    for candidate in candidates {
+        let path = bin.join(format!("{candidate}{suffix}"));
+        if fs::symlink_metadata(&path).is_ok() {
+            return Ok(path);
+        }
+    }
+    let scripts: Vec<PathBuf> = fs::read_dir(bin)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| !cfg!(windows) || path.extension().is_some_and(|extension| extension == "exe"))
+        .collect();
+    match scripts.as_slice() {
+        [only] => Ok(only.clone()),
+        _ => Err(BridgeError::Invalid(format!(
+            "{package} installed {} commands and none is named {package}",
+            scripts.len()
+        ))),
+    }
+}
+
 fn install_uv(
     agent: &RegistryAgent,
-    _root: &Path,
     version_dir: &Path,
     toolchain: &dyn Toolchain,
     receipt: &mut AgentReceipt,
@@ -853,54 +1151,29 @@ fn install_uv(
         .uvx
         .as_ref()
         .ok_or_else(|| BridgeError::Invalid(format!("{} has no Python package", agent.name)))?;
+    let name = valid_python_spec(&package.package).ok_or_else(|| {
+        BridgeError::Invalid(format!(
+            "{} names a Python package Bridge will not install: {:?} is not a package name at an exact version",
+            agent.name, package.package
+        ))
+    })?;
     let uv = toolchain.resolve("uv").ok_or_else(|| {
         missing_runner(agent, "uv", "Install uv from docs.astral.sh/uv, then add the agent again.")
     })?;
-    let name = package
-        .package
-        .split(['=', '@', '<', '>', '~', '!', '['])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if name.is_empty() {
-        return Err(BridgeError::Invalid(format!("{} names an empty Python package", agent.name)));
-    }
-    if version_dir.exists() {
-        fs::remove_dir_all(version_dir)?;
-    }
     let tools = version_dir.join("tools");
     let bin = version_dir.join("bin");
-    fs::create_dir_all(&tools)?;
-    fs::create_dir_all(&bin)?;
+    fs::create_dir(version_dir)?;
+    fs::create_dir(&tools)?;
+    fs::create_dir(&bin)?;
     let mut command = Command::new(&uv);
     command
-        .args(["tool", "install", "--force"])
+        .args(["tool", "install", "--force", "--"])
         .arg(&package.package)
         .env("UV_TOOL_DIR", &tools)
         .env("UV_TOOL_BIN_DIR", &bin);
     toolchain.run(&mut command)?;
-    let executable_name = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
-    let named = bin.join(&executable_name);
-    let executable = if named.exists() {
-        named
-    } else {
-        let installed: Vec<PathBuf> = fs::read_dir(&bin)?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect();
-        match installed.as_slice() {
-            [only] => only.clone(),
-            _ => {
-                return Err(BridgeError::Invalid(format!(
-                    "{} installed {} commands and none is named {name}",
-                    package.package,
-                    installed.len()
-                )))
-            }
-        }
-    };
-    contained_command(version_dir, executable.strip_prefix(version_dir).unwrap_or(&executable), &agent.name)?;
-    receipt.executable = executable;
+    let script = uv_script(&bin, name, &agent.id)?;
+    receipt.executable = contained_command(version_dir, script.strip_prefix(version_dir).unwrap_or(&script), &agent.name)?;
     receipt.args = package.args.clone();
     receipt.env = package.env.clone();
     receipt.package = Some(package.package.clone());
@@ -937,6 +1210,7 @@ mod tests {
     #[derive(Default)]
     struct FakeToolchain {
         missing: bool,
+        fail: bool,
         ran: RefCell<Vec<Vec<String>>>,
         npm_manifest: Option<serde_json::Value>,
     }
@@ -949,6 +1223,9 @@ mod tests {
         fn run(&self, command: &mut Command) -> Result<(), BridgeError> {
             let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
             self.ran.borrow_mut().push(args.clone());
+            if self.fail {
+                return Err(BridgeError::Invalid("npm ERR! network timeout".into()));
+            }
             if args.first().map(String::as_str) == Some("install") {
                 let prefix = PathBuf::from(&args[2]);
                 let spec = args.last().unwrap();
@@ -1182,9 +1459,13 @@ mod tests {
         install_fixed(data.path(), &agent, tar_gz(&[("agent", b"three")])).unwrap();
         assert!(!one.install_dir.exists());
         assert!(two.install_dir.exists());
-        // Reinstalling the live version swaps it in place.
+        // Reinstalling the live version goes to a new directory and leaves
+        // the copy a running session uses alone until the receipt moves.
+        let three = read_receipt(data.path(), "goose").unwrap();
         let again = install_fixed(data.path(), &agent, tar_gz(&[("agent", b"three-again")])).unwrap();
         assert_eq!(fs::read(&again.executable).unwrap(), b"three-again");
+        assert_ne!(again.install_dir, three.install_dir);
+        assert_eq!(fs::read(&three.executable).unwrap(), b"three");
     }
 
     #[test]
@@ -1262,6 +1543,198 @@ mod tests {
         assert!(receipt.executable.ends_with("bin/minion-code"));
         assert!(receipt.executable.starts_with(agents_root(data.path())));
         assert_eq!(toolchain.ran.borrow()[0][..3], ["tool", "install", "--force"]);
+    }
+
+    fn zip_with(build: impl FnOnce(&mut zip::ZipWriter<std::io::Cursor<Vec<u8>>>)) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        build(&mut writer);
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_chain_cannot_write_outside_the_root() {
+        // Each link passes the lexical check on its own; together they would
+        // turn `root/escape` into a link to `data/outside` and then write
+        // through it. The second link's parent is a symlink, so it is refused.
+        let data = tempfile::tempdir().unwrap();
+        let options = || zip::write::SimpleFileOptions::default();
+        let bytes = zip_with(|writer| {
+            writer.add_symlink("a/b/c/d", "../../..", options()).unwrap();
+            writer.add_symlink("a/b/c/d/escape", "../../../outside", options()).unwrap();
+            writer.start_file("escape", options()).unwrap();
+            writer.write_all(b"pwned").unwrap();
+            writer.add_directory("escape/newdir/", options()).unwrap();
+            writer.start_file("agent", options()).unwrap();
+            writer.write_all(b"#!/bin/sh\n").unwrap();
+        });
+        let agent = binary_agent("dirac", "https://example.com/d.zip", "./agent", None);
+        let error = install_fixed(data.path(), &agent, bytes).unwrap_err().to_string();
+        assert!(error.contains("escapes the install directory"), "{error}");
+        assert!(fs::symlink_metadata(data.path().join("outside")).is_err());
+        assert!(fs::symlink_metadata(data.path().join("acp-agents/outside")).is_err());
+        assert!(read_receipt(data.path(), "dirac").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_climbs_through_another_link_is_caught_after_extraction() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tree = SafeTree::new(root.path()).unwrap();
+        tree.dir(Path::new("a")).unwrap();
+        // `a/s` points at the root, so `a/s/..` is the root's parent, even
+        // though the second link looks contained when read lexically.
+        tree.symlink(Path::new("a/s"), Path::new("..")).unwrap();
+        tree.symlink(Path::new("x"), Path::new("a/s/..")).unwrap();
+        let error = tree.verify().unwrap_err().to_string();
+        assert!(error.contains("resolves outside"), "{error}");
+        // A file never replaces a link by writing through it.
+        tree.symlink(Path::new("y"), Path::new("a")).unwrap();
+        tree.file(Path::new("y"), &mut &b"data"[..], None).unwrap();
+        assert!(fs::symlink_metadata(root.path().join("y")).unwrap().is_file());
+        assert!(fs::read_dir(root.path().join("a")).unwrap().all(|entry| entry.unwrap().file_name() == "s"));
+    }
+
+    #[test]
+    fn extraction_is_bounded_in_bytes_and_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tree = SafeTree::with_limits(root.path(), 1024, 3).unwrap();
+        let error = tree.file(Path::new("bomb"), &mut std::io::repeat(0).take(4096), None).unwrap_err().to_string();
+        assert!(error.contains("more than 1024 bytes"), "{error}");
+        let mut tree = SafeTree::with_limits(root.path(), 1024, 3).unwrap();
+        for name in ["one", "two", "three"] {
+            tree.dir(Path::new(name)).unwrap();
+        }
+        let error = tree.dir(Path::new("four")).unwrap_err().to_string();
+        assert!(error.contains("more than 3 entries"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setuid_setgid_and_sticky_bits_are_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let bytes = zip_with(|writer| {
+            writer
+                .start_file("agent", zip::write::SimpleFileOptions::default().unix_permissions(0o7755))
+                .unwrap();
+            writer.write_all(b"#!/bin/sh\n").unwrap();
+        });
+        let agent = binary_agent("kimchi", "https://example.com/k.zip", "./agent", None);
+        let receipt = install_fixed(data.path(), &agent, bytes).unwrap();
+        let mode = fs::metadata(&receipt.executable).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7000, 0, "mode {mode:o}");
+        assert_eq!(mode & 0o755, 0o755);
+    }
+
+    #[test]
+    fn the_download_format_is_read_from_its_bytes() {
+        assert_eq!(ArchiveFormat::of_head(&[0x1f, 0x8b, 8, 0]).unwrap(), ArchiveFormat::Gzip);
+        assert_eq!(ArchiveFormat::of_head(b"BZh91AY").unwrap(), ArchiveFormat::Bzip2);
+        assert_eq!(ArchiveFormat::of_head(b"PK\x03\x04").unwrap(), ArchiveFormat::Zip);
+        assert_eq!(ArchiveFormat::of_head(b"\x7fELF\x02").unwrap(), ArchiveFormat::Executable);
+        assert_eq!(ArchiveFormat::of_head(&[0xcf, 0xfa, 0xed, 0xfe]).unwrap(), ArchiveFormat::Executable);
+        assert_eq!(ArchiveFormat::of_head(b"#!/bin/sh").unwrap(), ArchiveFormat::Executable);
+        let xz = ArchiveFormat::of_head(&[0xfd, b'7', b'z', b'X', b'Z', 0, 0]).unwrap_err().to_string();
+        assert!(xz.contains("xz"), "{xz}");
+        assert!(ArchiveFormat::of_head(&[0x28, 0xb5, 0x2f, 0xfd]).is_err());
+        assert!(ArchiveFormat::of_head(b"<html>").is_err());
+        // A URL that names one format and serves another is installed by
+        // what it served, and a non-executable is never installed as `cmd`.
+        let data = tempfile::tempdir().unwrap();
+        let agent = binary_agent("vtcode", "https://example.com/v", "./vtcode", None);
+        let error = install_fixed(data.path(), &agent, b"not an executable".to_vec()).unwrap_err().to_string();
+        assert!(error.contains("neither an archive"), "{error}");
+        let tarball = tar_gz(&[("vtcode", b"#!/bin/sh\n")]);
+        let agent = binary_agent("vtcode", "https://example.com/download?id=7", "./vtcode", None);
+        install_fixed(data.path(), &agent, tarball).unwrap();
+    }
+
+    #[test]
+    fn package_specs_must_be_a_name_at_an_exact_version() {
+        for good in ["@google/gemini-cli@0.71.1", "cline@3.0.76", "@agentclientprotocol/claude-agent-acp@0.113.0", "pi-acp@0.0.35", "x@1.2.3-rc.1"] {
+            assert!(valid_npm_spec(good).is_some(), "{good}");
+        }
+        for bad in [
+            "--registry=https://evil.example/@1.0.0",
+            "-g@1.0.0",
+            "git+https://github.com/x/y@1.0.0",
+            "file:../../../etc@1.0.0",
+            "@../../evil/pkg@1.0.0",
+            "@scope/../pkg@1.0.0",
+            "pkg@^1.0.0",
+            "pkg@latest",
+            "pkg@1.0",
+            "pkg",
+        ] {
+            assert!(valid_npm_spec(bad).is_none(), "{bad}");
+        }
+        assert_eq!(valid_python_spec("fast-agent-acp==0.10.66"), Some("fast-agent-acp"));
+        assert_eq!(valid_python_spec("minion-code@0.1.44"), Some("minion-code"));
+        for bad in ["--index-url=https://evil==1.0", "pkg==>=1.0", "pkg", "../pkg==1.0", "pkg==1.0 --pre"] {
+            assert!(valid_python_spec(bad).is_none(), "{bad}");
+        }
+        // Every package the live catalog publishes passes.
+        let index = acp_registry::parse_index(include_str!("../../../testing/fixtures/acp-registry-v1.json")).unwrap();
+        for agent in &index.agents {
+            if let Some(npx) = &agent.distribution.npx {
+                assert!(valid_npm_spec(&npx.package).is_some(), "{}", npx.package);
+            }
+            if let Some(uvx) = &agent.distribution.uvx {
+                assert!(valid_python_spec(&uvx.package).is_some(), "{}", uvx.package);
+            }
+        }
+        // A refused spec never reaches the package manager.
+        let data = tempfile::tempdir().unwrap();
+        let mut hostile = agent("hostile");
+        hostile.distribution.npx = Some(PackageDistribution { package: "--prefix=/@1.0.0".into(), args: vec![], env: BTreeMap::new() });
+        let toolchain = FakeToolchain::default();
+        let error = install_with(data.path(), &hostile, None, &NoNetwork, &toolchain, Some(PlatformTarget::DarwinAarch64)).unwrap_err().to_string();
+        assert!(error.contains("will not install"), "{error}");
+        assert!(toolchain.ran.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_reinstall_of_the_same_version_keeps_the_live_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let mut npm_agent = agent("qwen-code");
+        npm_agent.distribution.npx = Some(PackageDistribution { package: "@scope/fake@1.0.0".into(), args: vec![], env: BTreeMap::new() });
+        let manifest = serde_json::json!({"bin": {"fake-agent": "cli.js"}});
+        let working = FakeToolchain { npm_manifest: Some(manifest.clone()), ..FakeToolchain::default() };
+        let first = install_with(data.path(), &npm_agent, None, &NoNetwork, &working, Some(PlatformTarget::DarwinAarch64)).unwrap();
+        let broken = FakeToolchain { npm_manifest: Some(manifest), fail: true, ..FakeToolchain::default() };
+        let error = install_with(data.path(), &npm_agent, None, &NoNetwork, &broken, Some(PlatformTarget::DarwinAarch64)).unwrap_err().to_string();
+        assert!(error.contains("network timeout"), "{error}");
+        assert_eq!(read_receipt(data.path(), "qwen-code"), Some(first.clone()));
+        assert!(first.executable.exists());
+        let directories: Vec<_> = fs::read_dir(agents_root(data.path()).join("qwen-code"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .collect();
+        assert_eq!(directories.len(), 1, "the failed attempt left {directories:?}");
+    }
+
+    #[test]
+    fn uv_scripts_are_found_under_the_names_python_tools_use() {
+        let bin = tempfile::tempdir().unwrap();
+        fs::write(bin.path().join("fast-agent"), "").unwrap();
+        fs::write(bin.path().join("fast-agent-helper"), "").unwrap();
+        assert_eq!(uv_script(bin.path(), "fast_agent", "other").unwrap(), bin.path().join("fast-agent"));
+        fs::write(bin.path().join("minion"), "").unwrap();
+        assert_eq!(uv_script(bin.path(), "nothing", "minion").unwrap(), bin.path().join("minion"));
+        assert!(uv_script(bin.path(), "nothing", "else").is_err());
+    }
+
+    #[test]
+    fn a_receipt_whose_directory_is_outside_the_agent_is_not_an_install() {
+        let data = tempfile::tempdir().unwrap();
+        let agent = binary_agent("harn", "https://example.com/h.tar.gz", "./harn", None);
+        let mut receipt = install_fixed(data.path(), &agent, tar_gz(&[("harn", b"#!/bin/sh\n")])).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        receipt.install_dir = elsewhere.path().to_path_buf();
+        write_receipt(data.path(), &receipt).unwrap();
+        assert!(read_receipt(data.path(), "harn").is_none());
     }
 
     #[test]

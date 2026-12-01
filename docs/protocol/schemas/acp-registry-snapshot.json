@@ -36,12 +36,24 @@
         "installedAt": {
           "type": "string"
         },
+        "problem": {
+          "description": "Why the install cannot run, when the install itself is the problem (a missing executable, an agent that does not answer the protocol, or one that refuses to start). Absent while it is fine, starting, or only waiting for sign-in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "signInMethods": {
           "description": "Advertised by the agent at its last probe; empty until it has answered.",
           "items": {
             "$ref": "#/definitions/AcpSignInMethod"
           },
           "type": "array"
+        },
+        "signedIn": {
+          "default": false,
+          "description": "A session has proved the agent is signed in.",
+          "type": "boolean"
         },
         "updateAvailable": {
           "description": "The registry lists a different version than the one installed.",
@@ -263,6 +275,11 @@
         "string",
         "null"
       ]
+    },
+    "refreshing": {
+      "default": false,
+      "description": "A refresh is running in the background; a client re-reads the snapshot on `adapters_changed` when it lands.",
+      "type": "boolean"
     },
     "stale": {
       "description": "The catalog is a cached copy because the last refresh failed.",

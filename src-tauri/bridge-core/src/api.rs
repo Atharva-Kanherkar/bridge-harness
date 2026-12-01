@@ -4920,7 +4920,7 @@ fn apply_provider_login_account(
 /// launches the process — any browser handoff is started by the vendor
 /// command itself, and Bridge never reads, stores, or logs the credential it
 /// produces.
-fn provider_login_command(core: &Arc<BridgeCore>, provider: &str) -> Result<CommandBuilder, BridgeError> {
+fn provider_login_command(core: &Arc<BridgeCore>, provider: &str, method: Option<&str>) -> Result<CommandBuilder, BridgeError> {
     match provider {
         // Run the dedicated flow even when an existing credential has expired.
         "claude" => {
@@ -4984,7 +4984,7 @@ fn provider_login_command(core: &Arc<BridgeCore>, provider: &str) -> Result<Comm
         }
         // An agent installed from the ACP Registry signs in with the command it
         // declared itself, run exactly as given.
-        other => match crate::acp_agents::terminal_login(core, other) {
+        other => match crate::acp_agents::terminal_login(core, other, method) {
             Some(login) => {
                 let login = login?;
                 let mut command = CommandBuilder::new(login.program);
@@ -5008,6 +5008,7 @@ pub fn start_provider_login(
     core: &Arc<BridgeCore>,
     provider: &str,
     account: Option<&str>,
+    method: Option<&str>,
 ) -> Result<ProviderLogin, BridgeError> {
     let terminal_id = provider_login_terminal_id(provider, account);
     let runtime_id = terminal_runtime_id(PROVIDER_LOGIN_WORKSPACE_ID, &terminal_id);
@@ -5021,7 +5022,7 @@ pub fn start_provider_login(
     // This both creates a new account folder and materializes a Codex shadow
     // home when required. It happens before the CLI starts, never in a shell.
     let account_launch = provider_login_account(core, provider, account)?;
-    let mut command = provider_login_command(core, provider)?;
+    let mut command = provider_login_command(core, provider, method)?;
     apply_provider_login_account(&mut command, account_launch.as_ref());
     crate::terminal_workspace::pty_environment(&mut command);
     if let Some(home) = std::env::var_os("HOME") {
@@ -5100,9 +5101,11 @@ pub fn start_provider_login(
         // serving the pre-login one until restart. Unconditional — a cancelled
         // login re-probes to the same answer — and non-blocking: the fresh
         // result arrives as its own adapters-changed hint when it lands.
+        // A registry agent's `initialize` cannot say whether a sign-in worked,
+        // so its outcome is proved with a session instead.
         if provider_reader == "github" {
             core_reader.github_surface.refresh_availability();
-        } else {
+        } else if !crate::acp_agents::verify_after_login(&core_reader, &provider_reader) {
             core_reader
                 .adapter_registry
                 .refresh_availability(&provider_reader);
@@ -10064,12 +10067,26 @@ pub fn repair_managed_agent(
 
 /// Takes the core because removal must first prove nothing is running against
 /// the payload, which is a question only the session store can answer.
+pub fn uninstall_managed_agent(
+    core: &Arc<BridgeCore>,
+    agent_id: &str,
+) -> Result<
+    bridge_protocol::messages::ManagedAgentOperationResult,
+    crate::managed_agents::ManagedAgentError,
+> {
+    let db = core.db.lock().unwrap();
+    crate::managed_agents::uninstall_managed_agent(&db, agent_id)
+}
+
+// ---- agents: the ACP Registry -------------------------------------------
+
 /// The ACP Registry catalog with this host's installs. Reads the cache only.
 pub fn acp_registry(core: &Arc<BridgeCore>) -> bridge_protocol::messages::AcpRegistrySnapshot {
     crate::acp_agents::snapshot(core)
 }
 
-/// Refresh the ACP Registry catalog and its logos from the network.
+/// Start a background refresh of the ACP Registry catalog and its logos, and
+/// return the cached catalog marked as refreshing.
 pub fn refresh_acp_registry(core: &Arc<BridgeCore>) -> bridge_protocol::messages::AcpRegistrySnapshot {
     crate::acp_agents::refresh(core)
 }
@@ -10097,17 +10114,6 @@ pub fn authenticate_acp_agent(
     method_id: &str,
 ) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
     crate::acp_agents::authenticate(core, agent_id, method_id)
-}
-
-pub fn uninstall_managed_agent(
-    core: &Arc<BridgeCore>,
-    agent_id: &str,
-) -> Result<
-    bridge_protocol::messages::ManagedAgentOperationResult,
-    crate::managed_agents::ManagedAgentError,
-> {
-    let db = core.db.lock().unwrap();
-    crate::managed_agents::uninstall_managed_agent(&db, agent_id)
 }
 
 // ---- agents: the session's backend binding -------------------------------

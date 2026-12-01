@@ -8,9 +8,17 @@
 //! an install registers a harness, a removal unregisters it, and boot
 //! registers every receipt it finds.
 //!
-//! **Nothing here touches the network implicitly.** Reading the catalog reads
-//! the cache. Only an explicit refresh or an install goes to the registry, so
-//! starting Bridge, or opening a screen, never waits on a CDN.
+//! **Nothing here touches the network implicitly, and nothing slow runs on a
+//! request.** Reading the catalog reads the cache. A refresh, an install and a
+//! sign-in each return at once and finish on a thread of their own, announcing
+//! themselves with `adapters_changed`: the daemon answers a connection's
+//! requests one at a time, so a slow CDN or a person in a browser must never
+//! hold that connection.
+//!
+//! **One operation per agent.** Install, update, sign-in and removal all claim
+//! the agent in one table first and are refused while another holds it, so a
+//! removal cannot run underneath a sign-in, and a panicking operation releases
+//! its claim instead of wedging the agent until restart.
 
 use crate::{
     acp_registry::{self, RegistryAgent},
@@ -27,7 +35,8 @@ use bridge_protocol::messages::{
     AcpSignInMethod,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -91,6 +100,27 @@ fn begin(data_dir: &Path, agent_id: &str, kind: &str) -> Result<(), BridgeError>
     Ok(())
 }
 
+/// Run `work` with a panic turned into an error, so the operation it belongs
+/// to always ends and never holds its agent forever.
+fn contained<T>(work: impl FnOnce() -> Result<T, BridgeError>) -> Result<T, BridgeError> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(BridgeError::Invalid("the operation stopped unexpectedly".into())))
+}
+
+/// Record how an operation ended: cleared on success, kept with its error on
+/// failure so a client can show it.
+fn finish(data_dir: &Path, agent_id: &str, kind: &str, outcome: &Result<(), BridgeError>) {
+    set_operation(
+        data_dir,
+        agent_id,
+        outcome.as_ref().err().map(|error| AcpAgentOperation {
+            kind: kind.to_owned(),
+            running: false,
+            error: Some(error.to_string()),
+        }),
+    );
+}
+
 /// Run `work` off the request thread, record how it ended, and tell clients.
 fn in_background(
     core: &Arc<BridgeCore>,
@@ -104,16 +134,8 @@ fn in_background(
     let (id, worker_directory) = (agent_id.to_owned(), directory.clone());
     let name: String = format!("acp-{kind}-{id}").chars().take(30).collect();
     let spawned = std::thread::Builder::new().name(name).spawn(move || {
-        let outcome = work(&worker);
-        set_operation(
-            &worker_directory,
-            &id,
-            outcome.err().map(|error| AcpAgentOperation {
-                kind: kind.to_owned(),
-                running: false,
-                error: Some(error.to_string()),
-            }),
-        );
+        let outcome = contained(|| work(&worker));
+        finish(&worker_directory, &id, kind, &outcome);
         worker.events.publish(CoreEvent::AdaptersChanged);
     });
     if let Err(error) = spawned {
@@ -180,7 +202,21 @@ fn installed(registry: &AdapterRegistry, receipt: &AgentReceipt, listed: Option<
                 adapter.auth_methods().iter().map(sign_in_method).collect()
             })
             .unwrap_or_default(),
+        signed_in: registry
+            .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::signed_in)
+            .unwrap_or(false),
+        problem: registry
+            .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::problem)
+            .flatten(),
     }
+}
+
+/// Only an HTTPS link leaves the catalog: a registry entry must not be able to
+/// put a `javascript:`, `file:` or other scheme behind a "Source" link.
+fn https_only(url: Option<&String>) -> Option<String> {
+    url.map(|url| url.trim())
+        .filter(|url| url.starts_with("https://") && !url.chars().any(char::is_whitespace))
+        .map(str::to_owned)
 }
 
 fn distributions(agent: &RegistryAgent) -> Vec<String> {
@@ -219,8 +255,8 @@ pub fn snapshot_for(registry: &AdapterRegistry, data_dir: &Path) -> AcpRegistryS
                 description: agent.description.clone(),
                 authors: agent.authors.clone(),
                 license: agent.license.clone(),
-                website: agent.website.clone(),
-                repository: agent.repository.clone(),
+                website: https_only(agent.website.as_ref()),
+                repository: https_only(agent.repository.as_ref()),
                 icon: acp_registry::cached_icon(data_dir, &agent.id, &agent.version),
                 distributions: distributions(agent),
                 install_method: acp_registry_install::choose_distribution(agent)
@@ -259,6 +295,7 @@ pub fn snapshot_for(registry: &AdapterRegistry, data_dir: &Path) -> AcpRegistryS
         stale,
         error,
         platform: acp_registry::PlatformTarget::current().map(|target| target.as_key().to_owned()),
+        refreshing: is_refreshing(data_dir),
     }
 }
 
@@ -287,10 +324,44 @@ pub fn refresh_catalog(data_dir: &Path) -> Result<acp_registry::Catalog, BridgeE
     }
 }
 
-pub fn refresh(core: &BridgeCore) -> AcpRegistrySnapshot {
-    // A failed refresh is reported on the snapshot, not as an error: the
-    // cached catalog is still worth drawing.
-    drop(refresh_catalog(&data_dir(core)));
+/// Data directories with a catalog refresh in flight.
+static REFRESHING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn is_refreshing(data_dir: &Path) -> bool {
+    REFRESHING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(data_dir)
+}
+
+/// Start a catalog and logo refresh in the background, unless one is already
+/// running, and return the cached snapshot marked as refreshing. A failed
+/// refresh is reported on the next snapshot, not as an error: the cached
+/// catalog is still worth drawing.
+pub fn refresh(core: &Arc<BridgeCore>) -> AcpRegistrySnapshot {
+    let directory = data_dir(core);
+    let claimed = REFRESHING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(directory.clone());
+    if claimed {
+        let worker = Arc::clone(core);
+        let worker_directory = directory.clone();
+        let spawned = std::thread::Builder::new().name("acp-registry-refresh".into()).spawn(move || {
+            drop(contained(|| refresh_catalog(&worker_directory)));
+            REFRESHING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&worker_directory);
+            worker.events.publish(CoreEvent::AdaptersChanged);
+        });
+        if spawned.is_err() {
+            REFRESHING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&directory);
+        }
+    }
     snapshot(core)
 }
 
@@ -332,15 +403,29 @@ fn install_now(core: &Arc<BridgeCore>, agent_id: &str) -> Result<(), BridgeError
 }
 
 /// Remove an installed agent and its harness. Its chats keep their history.
-pub fn uninstall(core: &BridgeCore, agent_id: &str) -> Result<AcpRegistrySnapshot, BridgeError> {
+///
+/// The harness is unregistered before any file is touched, so a removal that
+/// fails part way never leaves a harness pointing at a half-deleted install;
+/// if the receipt survives the failure, the harness is put back.
+pub fn uninstall(core: &Arc<BridgeCore>, agent_id: &str) -> Result<AcpRegistrySnapshot, BridgeError> {
     let data_dir = data_dir(core);
-    if operation(&data_dir, agent_id).is_some_and(|operation| operation.running) {
-        return Err(BridgeError::Invalid(format!("{agent_id} is busy; wait for the current step to finish")));
-    }
-    acp_registry_install::uninstall(&data_dir, agent_id)?;
-    set_operation(&data_dir, agent_id, None);
-    core.adapter_registry.unregister_registry_agent(agent_id);
+    begin(&data_dir, agent_id, "remove")?;
+    let outcome = contained(|| {
+        core.adapter_registry.unregister_registry_agent(agent_id);
+        let removed = acp_registry_install::uninstall(&data_dir, agent_id);
+        if removed.is_err() {
+            if let Some(receipt) = acp_registry_install::read_receipt(&data_dir, agent_id) {
+                drop(core.adapter_registry.register_registry_agent(Arc::new(RegistryAcpAdapter::new(
+                    receipt,
+                    Some(adapters_changed(core)),
+                ))));
+            }
+        }
+        removed
+    });
+    finish(&data_dir, agent_id, "remove", &outcome);
     core.events.publish(CoreEvent::AdaptersChanged);
+    outcome?;
     Ok(snapshot(core))
 }
 
@@ -360,10 +445,22 @@ pub fn authenticate(core: &Arc<BridgeCore>, agent_id: &str, method_id: &str) -> 
 }
 
 /// The terminal sign-in command for an installed registry agent, or `None`
-/// when `agent_id` is not one.
-pub fn terminal_login(core: &BridgeCore, agent_id: &str) -> Option<Result<LoginCommand, BridgeError>> {
+/// when `agent_id` is not one. `method_id` picks one of its terminal methods.
+pub fn terminal_login(
+    core: &BridgeCore,
+    agent_id: &str,
+    method_id: Option<&str>,
+) -> Option<Result<LoginCommand, BridgeError>> {
     core.adapter_registry
-        .with_registry_agent(agent_id, RegistryAcpAdapter::terminal_login)
+        .with_registry_agent(agent_id, |adapter| adapter.terminal_login(method_id))
+}
+
+/// After a terminal sign-in ends, prove the outcome with a real session in
+/// the background. Returns false when `agent_id` is not a registry agent.
+pub fn verify_after_login(core: &BridgeCore, agent_id: &str) -> bool {
+    core.adapter_registry
+        .with_registry_agent(agent_id, RegistryAcpAdapter::verify_in_background)
+        .is_some()
 }
 
 #[cfg(test)]
@@ -442,6 +539,27 @@ mod tests {
         set_operation(data.path(), "gemini", Some(AcpAgentOperation { kind: "install".into(), running: false, error: Some("npm failed".into()) }));
         assert_eq!(operation(data.path(), "gemini").unwrap().error.as_deref(), Some("npm failed"));
         begin(data.path(), "gemini", "install").unwrap();
+    }
+
+    #[test]
+    fn a_panicking_operation_releases_its_agent() {
+        let data = tempfile::tempdir().unwrap();
+        begin(data.path(), "goose", "install").unwrap();
+        let outcome = contained(|| -> Result<(), BridgeError> { panic!("installer bug") });
+        finish(data.path(), "goose", "install", &outcome);
+        let recorded = operation(data.path(), "goose").unwrap();
+        assert!(!recorded.running);
+        assert!(recorded.error.unwrap().contains("stopped unexpectedly"));
+        begin(data.path(), "goose", "remove").unwrap();
+    }
+
+    #[test]
+    fn only_https_source_links_leave_the_catalog() {
+        assert_eq!(https_only(Some(&"https://github.com/block/goose".to_owned())).as_deref(), Some("https://github.com/block/goose"));
+        for hostile in ["javascript:alert(1)", "file:///etc/passwd", "http://example.com", "https://example.com/ javascript:x", " data:text/html,x"] {
+            assert_eq!(https_only(Some(&hostile.to_owned())), None, "{hostile}");
+        }
+        assert_eq!(https_only(None), None);
     }
 
     #[test]

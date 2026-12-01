@@ -1779,7 +1779,9 @@ export interface AcpAgentOperation {
 export interface AcpInstalledAgent {
   distribution: string;
   installedAt: string;
+  problem?: string | null;
   signInMethods: AcpSignInMethod[];
+  signedIn?: boolean;
   updateAvailable: boolean;
   version: string;
 }
@@ -6187,6 +6189,7 @@ export interface DeliverQueuedInputResult {
 
 export interface StartProviderLoginParams {
   account?: string | null;
+  method?: string | null;
   provider: string;
 }
 
@@ -7607,6 +7610,7 @@ export interface AcpRegistrySnapshot {
   error?: string | null;
   fetchedAt?: string | null;
   platform?: string | null;
+  refreshing?: boolean;
   stale: boolean;
 }
 
