@@ -95,23 +95,29 @@ export function agentModelLabel(agent: AgentDefinition): string {
 
 /**
  * Put an agent's tag at the front of the composer text without sending anything.
- * A configured leading tag is replaced; the rest of the draft stays as the objective.
+ * `agents` is the list sending resolves tags against. A leading tag it knows is
+ * replaced; a draft that is only a half-typed `#word` it does not know is dropped,
+ * since the pick finishes it; a leading `#` and digits is an issue reference and
+ * stays. The rest of the draft stays as the objective.
  */
 export function composerWithAgentTag(text: string, token: string, agents: AgentDefinition[]): string {
-  const existing = configuredAgentMention(text, agents);
-  const rest = existing ? existing.objective : text.trim();
-  return `#${token} ${rest}`;
+  const draft = text.trimStart();
+  const existing = configuredAgentMention(draft, agents);
+  if (existing) return `#${token} ${existing.objective}`;
+  if (agentMentionQuery(draft.trimEnd()) !== undefined) return `#${token} `;
+  return `#${token} ${draft.trim()}`;
 }
 
 /**
- * The agents "Start a worker" offers. It follows where `#agent` works: a chat with a
- * project that is not itself a worker (or an imported subagent). Otherwise nothing.
+ * The agents "Start a worker" offers. It follows where the host accepts a direct
+ * dispatch: a top-level chat (depth 0) with a project that is not itself a worker or
+ * a harness subagent. Otherwise nothing.
  */
 export function startWorkerCandidates(
-  chat: { workspaceId?: string | null; kind?: string | null } | undefined,
+  chat: { workspaceId?: string | null; kind?: string | null; depth?: number | null } | undefined,
   isWorker: boolean,
   agents: AgentDefinition[],
 ): AgentShortcutCandidate[] {
-  if (!chat?.workspaceId || isWorker || chat.kind === "harness_subagent") return [];
+  if (!chat?.workspaceId || isWorker || chat.kind === "harness_subagent" || (chat.depth ?? 0) !== 0) return [];
   return agentShortcutCandidates(agents, "");
 }

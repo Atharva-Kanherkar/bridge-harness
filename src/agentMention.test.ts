@@ -118,6 +118,27 @@ describe("composerWithAgentTag", () => {
     expect(composerWithAgentTag("#research old words", "researcher", agents)).toBe("#researcher old words");
     expect(composerWithAgentTag("#389 needs a look", "researcher", agents)).toBe("#researcher #389 needs a look");
   });
+  it("ignores leading whitespace when it looks for an existing tag", () => {
+    expect(composerWithAgentTag("  \n#research old words", "researcher", agents)).toBe("#researcher old words");
+    expect(composerWithAgentTag("   look at the logs", "researcher", agents)).toBe("#researcher look at the logs");
+  });
+  it("finishes a half-typed tag instead of keeping it", () => {
+    expect(composerWithAgentTag("#res", "researcher", agents)).toBe("#researcher ");
+    expect(composerWithAgentTag("  #res ", "researcher", agents)).toBe("#researcher ");
+    expect(composerWithAgentTag("#", "researcher", agents)).toBe("#researcher ");
+  });
+  it("keeps a leading issue reference, alone or with words", () => {
+    expect(composerWithAgentTag("#389", "researcher", agents)).toBe("#researcher #389");
+    expect(composerWithAgentTag("#389 fix the bug", "researcher", agents)).toBe("#researcher #389 fix the bug");
+  });
+  it("keeps a leading unknown hash followed by words as part of the draft", () => {
+    expect(composerWithAgentTag("#todo fix the bug", "researcher", agents)).toBe("#researcher #todo fix the bug");
+  });
+  it("recognises a tag from the list it is given, such as an agent on a disabled harness", () => {
+    const sendingList = [...agents, agent({ id: "qa-off", name: "Release QA", role: "verification", enabled: false })];
+    expect(composerWithAgentTag("#release-qa check it", "researcher", sendingList)).toBe("#researcher check it");
+    expect(composerWithAgentTag("#release-qa check it", "researcher", agents)).toBe("#researcher #release-qa check it");
+  });
 });
 
 describe("startWorkerCandidates", () => {
@@ -130,5 +151,11 @@ describe("startWorkerCandidates", () => {
     expect(startWorkerCandidates({ workspaceId: "w", kind: "harness_subagent" }, false, agents)).toEqual([]);
     expect(startWorkerCandidates({ workspaceId: null }, false, agents)).toEqual([]);
     expect(startWorkerCandidates(undefined, false, agents)).toEqual([]);
+  });
+  it("offers nothing in a nested chat, such as an imported subagent chat at depth 1", () => {
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "imported", depth: 1 }, false, agents)).toEqual([]);
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "orchestrator", depth: 2 }, false, agents)).toEqual([]);
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "orchestrator", depth: 0 }, false, agents)).toHaveLength(1);
+    expect(startWorkerCandidates({ workspaceId: "w", kind: "imported", depth: null }, false, agents)).toHaveLength(1);
   });
 });

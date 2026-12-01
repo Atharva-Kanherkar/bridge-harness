@@ -236,7 +236,7 @@ export function ComposerContextStrip({
           <ContextHelp text={agents.length === 0 ? "No agents are enabled. Create one in Settings." : "Start this chat with one of your agents instead of the orchestrator."} />
         </MenuPanel>
       </>}
-      {showStartWorker && <StartWorkerMenu candidates={workerCandidates} onPick={onStartWorker} className="ml-auto min-w-0 shrink" />}
+      {showStartWorker && <StartWorkerMenu candidates={workerCandidates} onPick={onStartWorker} className="ml-auto min-w-0 shrink overflow-hidden" />}
       {trailing && <div className={cn("hidden shrink-0 items-center pl-2 @xl/composer-context:flex", !onSelectAgent && !showStartWorker && "ml-auto")}>{trailing}</div>}
     </div>
   );

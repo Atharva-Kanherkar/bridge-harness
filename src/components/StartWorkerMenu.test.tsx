@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentDefinition, Workspace } from "../types";
 import { agentShortcutCandidates } from "../agentMention";
 import { ComposerContextStrip } from "./ComposerContextStrip";
-import { IMPLEMENTATION_SCOPE, READ_ONLY_SCOPE, StartWorkerMenu, workerScopeLine } from "./StartWorkerMenu";
+import { StartWorkerMenu, workerScopeLine } from "./StartWorkerMenu";
+import { MenuItem } from "./ui/menu-panel";
 
 const agent = (overrides: Partial<AgentDefinition>): AgentDefinition => ({
   id: "bridge-research", name: "Research agent", description: "", role: "research", harness: "bridge", model: null,
@@ -42,10 +43,8 @@ const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menu"] [ro
 describe("the scope line", () => {
   // The "unless this chat has full access" clause mirrors the policy engine (policy.rs,
   // policy_coordinator.rs): a full-access chat skips the write-scope card.
-  it("holds both sentences verbatim", () => {
-    expect(IMPLEMENTATION_SCOPE).toBe("Writes across the whole project, in its own worktree. Asks you first unless this chat has full access.");
-    expect(READ_ONLY_SCOPE).toBe("Read only");
-    expect(workerScopeLine("implementation")).toBe(IMPLEMENTATION_SCOPE);
+  it("states each role's scope in these exact words", () => {
+    expect(workerScopeLine("implementation")).toBe("Writes across the whole project, in its own worktree. Asks you first unless this chat has full access.");
     for (const role of ["research", "verification", "planning", "documentation"]) expect(workerScopeLine(role)).toBe("Read only");
   });
 });
@@ -60,7 +59,7 @@ describe("Start a worker", () => {
     expect(text.join("|")).not.toContain("Disabled");
     expect(text[0]).toContain("Implementation agent");
     expect(text[0]).toContain("implementation · codex / gpt-6.2-sol");
-    expect(text[0]).toContain(IMPLEMENTATION_SCOPE);
+    expect(text[0]).toContain("Writes across the whole project, in its own worktree. Asks you first unless this chat has full access.");
     expect(text[1]).toContain("Research agent");
     expect(text[1]).toContain("research · bridge / automatic model");
     expect(text[1]).toContain("Read only");
@@ -75,6 +74,30 @@ describe("Start a worker", () => {
     expect(onPick).toHaveBeenCalledTimes(1);
     expect(onPick.mock.calls[0]![0]).toMatchObject({ token: "researcher" });
     expect(rows()).toHaveLength(0);
+  });
+
+  it("names each row by the agent and describes it by role, model and scope", async () => {
+    act(() => root.render(<StartWorkerMenu candidates={agentShortcutCandidates(agents, "")} onPick={() => undefined} />));
+    await open();
+    const row = rows()[0]!;
+    const label = document.getElementById(row.getAttribute("aria-labelledby")!);
+    const description = document.getElementById(row.getAttribute("aria-describedby")!);
+    expect(label?.textContent).toBe("Implementation agent");
+    expect(description?.textContent).toContain("implementation · codex / gpt-6.2-sol");
+    expect(description?.textContent).toContain("Writes across the whole project");
+    expect(row.contains(label)).toBe(true);
+    expect(row.contains(description)).toBe(true);
+    expect(label?.className).toContain("break-words");
+    expect(label?.className).not.toContain("truncate");
+  });
+
+  it("leaves a plain menu row without the labelled-by and described-by wiring", () => {
+    act(() => root.render(<MenuItem label="Archive" onClick={() => undefined} />));
+    const row = container.querySelector<HTMLElement>('[role="menuitem"]')!;
+    expect(row.hasAttribute("aria-labelledby")).toBe(false);
+    expect(row.hasAttribute("aria-describedby")).toBe(false);
+    expect(row.className).toContain("h-7");
+    expect(row.querySelector("span")!.className).toBe("min-w-0 flex-1 truncate");
   });
 
   it("renders nothing without a candidate", () => {

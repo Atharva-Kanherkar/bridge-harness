@@ -1883,11 +1883,12 @@ function AppContent() {
     return agentShortcutCandidates(configuredAgents, agentShortcutQueryValue);
   }, [agentShortcutQueryValue, configuredAgents, session?.workspaceId]);
   const agentShortcutOpen = agentShortcutQueryValue != null && agentShortcutMatches.length > 0 && !agentShortcutDismissed;
-  // "Start a worker" is offered exactly where `#agent` is: a chat with a project that is
-  // not itself a worker, and only when an eligible agent is configured.
+  // "Start a worker" is offered where the host accepts a direct dispatch: a top-level
+  // chat with a project that is not itself a worker, and only when an eligible agent is
+  // configured.
   const startWorkerOptions = useMemo(
-    () => startWorkerCandidates({ workspaceId: session?.workspaceId, kind: session?.kind }, isWorkerView, configuredAgents),
-    [configuredAgents, isWorkerView, session?.workspaceId, session?.kind],
+    () => startWorkerCandidates({ workspaceId: session?.workspaceId, kind: session?.kind, depth: session?.depth }, isWorkerView, configuredAgents),
+    [configuredAgents, isWorkerView, session?.workspaceId, session?.kind, session?.depth],
   );
   const agentShortcutListRef = useRef<HTMLDivElement>(null);
   // $harness shortcut: a bare `$token` at the start of the composer with
@@ -3668,7 +3669,8 @@ function AppContent() {
   }
   /** Puts the tag in the composer and focuses it. It never sends. */
   function startWorkerFromMenu(candidate: AgentShortcutCandidate) {
-    setComposer(composerWithAgentTag(composer, candidate.token, configuredAgents));
+    // Tags are matched against the list sending uses, which keeps agents on disabled harnesses.
+    setComposer(current => composerWithAgentTag(current, candidate.token, agentShortcutTargets));
     setAgentShortcutDismissed(true);
     // The menu hands focus back to its trigger on the next frame; queue behind that.
     window.requestAnimationFrame(() => composerRef.current?.focus());
@@ -4983,7 +4985,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
         : greeting.headline}
     </h1>
-    <p className="mb-7 text-center text-ui text-muted-foreground">{PRODUCT_STORY}</p>
+    <p className="mb-7 text-balance text-center text-ui text-muted-foreground">{PRODUCT_STORY}</p>
     <div className="relative">
     {slashOpen && <ComposerSlashMenu id="welcome-slash-listbox" commands={slashMatches} index={Math.min(slashIndex, slashMatches.length - 1)} onIndex={setSlashIndex} onSelect={applySlash} />}
     <ComposerPill

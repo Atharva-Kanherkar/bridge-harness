@@ -39,7 +39,7 @@ export function StartWorkerMenu({ candidates, onPick, variant = "quiet", classNa
       className={className}
     >
       <Bot size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
-      <span>Start a worker</span>
+      <span className="min-w-0 truncate">Start a worker</span>
       <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
     </Button>
     <MenuPanel controller={menu} label="Start a worker">
