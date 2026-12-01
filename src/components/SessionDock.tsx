@@ -236,7 +236,7 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
                       <span className="rounded-full bg-accent px-1 font-mono text-caption leading-4 tabular-nums text-muted-foreground">{dockBadgeText(badge)}</span>
                     )}
                     {pane.alert && pane.available && (
-                      <span data-testid={`dock-alert-${pane.id}`} className="mission-live-accent pointer-events-none absolute right-0 top-0 h-[5px] w-[5px] rounded-full bg-warning" />
+                      <span data-testid={`dock-alert-${pane.id}`} className="mission-live-accent pointer-events-none absolute right-1.5 top-1.5 h-[5px] w-[5px] rounded-full bg-warning" />
                     )}
                   </Button>
                   </Tip>

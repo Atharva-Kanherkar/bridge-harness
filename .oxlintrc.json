@@ -47,7 +47,7 @@
           {
             "allow": ["layout"],
             "contracts": [
-              { "pattern": "^Skeleton$", "allow": ["layout", "shape"] },
+              { "pattern": "^Skeleton$", "allow": ["layout", "shape", "rounded-card", "rounded-panel", "rounded-tile"] },
               { "pattern": "^SkeletonRegion$", "allow": ["layout", "spacing"] }
             ]
           }

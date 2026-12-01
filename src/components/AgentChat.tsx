@@ -1,5 +1,6 @@
-import { useMemo } from "react";
-import { Check, X } from "lucide-react";
+import { useMemo, type ReactNode } from "react";
+import { Check, Minus, X } from "lucide-react";
+import { Tip } from "./ui/tooltip";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { bridgeApi } from "../api";
 import { usePolledSessionForest } from "../forest";
@@ -10,7 +11,7 @@ import { agentName } from "./agentIdentity";
 import { AgentConversation } from "./AgentConversation";
 import { Markdown } from "./Markdown";
 import { SteerComposer } from "./SteerComposer";
-import { WorkerDiagnostics, reportedResult, workerDiagnostics, type ReportedResult } from "./WorkerControls";
+import { WorkerDiagnostics, reportedResult, summarizeChecks, workerDiagnostics, type ReportedResult } from "./WorkerControls";
 import { workerStatus } from "./workerStatus";
 
 // One agent's chat as the Agents pane shows it: the conversation Bridge draws
@@ -56,13 +57,14 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
   const resultStatus = runtime?.resultStatus;
   // Stable across stream frames, so the conversation's memo is not defeated by
   // a card that has not changed.
-  const trailing = useMemo(() => {
-    const result = reportedResult(resultStatus, lastResult);
-    return result ? <ResultCard result={result} /> : null;
-  }, [lastResult, resultStatus]);
+  const result = useMemo(() => reportedResult(resultStatus, lastResult), [lastResult, resultStatus]);
+  const trailing = useMemo(() => result ? <ResultCard result={result} /> : null, [result]);
+  // A finished worker that reported and recorded no message would otherwise end
+  // on "No messages recorded", and the conversation draws `empty` instead of
+  // `trailing`. Its result is the thing to show.
   const empty = useMemo(
-    () => active ? <AgentStarting name={agentName(session.id)} /> : <AgentSilent />,
-    [active, session.id],
+    () => active ? <AgentStarting name={agentName(session.id)} /> : result ? <AgentResultOnly><ResultCard result={result} /></AgentResultOnly> : <AgentSilent />,
+    [active, result, session.id],
   );
   // A worker's approval card is resolvable right here: it is the one place the
   // person is looking while the worker waits on them.
@@ -103,6 +105,14 @@ function AgentStarting({ name }: { name: string }) {
   </SkeletonRegion>;
 }
 
+/// A finished worker's result when it recorded no message: the card, in the
+/// transcript's own column, scrolling if it is taller than the pane.
+function AgentResultOnly({ children }: { children: ReactNode }) {
+  return <div className="absolute inset-0 overflow-y-auto overscroll-y-none px-3 pb-6 pt-3">
+    <div className="mx-auto w-full min-w-0 max-w-conversation">{children}</div>
+  </div>;
+}
+
 /// A worker that ended without a single message.
 function AgentSilent() {
   return <div className="absolute inset-0 grid place-items-center px-6 text-center">
@@ -115,28 +125,77 @@ const RESULT_TONE: Record<string, { dot: string; text: string }> = {
   failed: { dot: "bg-destructive", text: "text-destructive" },
 };
 
+const NEXT_ACTION_WORDS: Record<string, string> = {
+  finish: "Finish",
+  retry: "Retry",
+  follow_up: "Follow up",
+  request_approval: "Ask for approval",
+};
+
+/// What the worker suggests doing next. "Finish" stands alone. Any other
+/// action is the host's default for the status, so it shows only beside the
+/// role or task the worker itself proposed.
+function suggestedNextStep(result: ReportedResult): { headline: string; task?: string } | undefined {
+  if (result.suggestedNextAction === "finish") return { headline: NEXT_ACTION_WORDS.finish };
+  if (!result.suggestedRole && !result.suggestedTask) return undefined;
+  const action = result.suggestedNextAction ? NEXT_ACTION_WORDS[result.suggestedNextAction] ?? result.suggestedNextAction.replaceAll("_", " ") : undefined;
+  const role = result.suggestedRole ? `${result.suggestedRole.replaceAll("_", " ")} worker` : undefined;
+  return { headline: [action, role].filter(Boolean).join(" · "), task: result.suggestedTask };
+}
+
+/// A list of short statements from the worker. No items, no heading. A long
+/// list folds like the files and checks lists do.
+const FOLD_AFTER = 5;
+const NOTE_LABEL = "block font-medium text-muted-foreground";
+function ResultList({ title, items }: { title: string; items: string[] }) {
+  if (items.length === 0) return null;
+  const list = <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-foreground/85 marker:text-muted-foreground">{items.map((item, index) => <li key={`${index}:${item}`} className="break-words">{item}</li>)}</ul>;
+  if (items.length > FOLD_AFTER) return <details>
+    <summary className="cursor-pointer font-medium text-muted-foreground">{title} ({items.length})</summary>
+    {list}
+  </details>;
+  return <div>
+    <b className={NOTE_LABEL}>{title}</b>
+    {list}
+  </div>;
+}
+
 /// The worker's typed result, as the last thing in its chat: status, summary,
 /// and the files and checks it reports. Lists stay folded so a long run does
 /// not bury the summary.
 function ResultCard({ result }: { result: ReportedResult }) {
   const tone = RESULT_TONE[result.status ?? ""] ?? { dot: "bg-warning", text: "text-warning" };
-  const failing = result.tests.filter(test => test.status === "failed").length;
-  return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card">
+  const checks = summarizeChecks(result.tests);
+  const nextStep = suggestedNextStep(result);
+  const hasNotes = result.risks.length > 0 || result.remainingWork.length > 0 || result.decisions.length > 0;
+  return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-panel border border-border bg-card">
     <header className="flex items-center gap-2 px-3.5 pb-2 pt-2.5">
       <span className={cn("size-[7px] flex-none rounded-full", tone.dot)} aria-hidden="true" />
       <b className="text-ui font-medium text-foreground">Result</b>
       {result.status && <span className={cn("text-caption font-semibold", tone.text)}>{result.status.replaceAll("_", " ")}</span>}
     </header>
     {result.summary && <div className="border-t border-border px-3.5 py-2.5 text-meta leading-relaxed text-foreground/85"><Markdown text={result.summary} /></div>}
+    {/* The worker's notes share one section: a rule under every short list
+        made the card read as a form. */}
+    {(hasNotes || nextStep) && <div className="space-y-2 border-t border-border px-3.5 py-2.5 text-caption leading-relaxed">
+      <ResultList title="Risks" items={result.risks} />
+      <ResultList title="Remaining work" items={result.remainingWork} />
+      <ResultList title="Decisions" items={result.decisions} />
+      {nextStep && <div>
+        <b className={NOTE_LABEL}>Suggested next step</b>
+        {nextStep.headline && <p className="mt-0.5 break-words text-foreground/85">{nextStep.headline}</p>}
+        {nextStep.task && <p className="mt-0.5 break-words text-foreground/85">{nextStep.task}</p>}
+      </div>}
+    </div>}
     {result.filesChanged.length > 0 && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
       <summary className="cursor-pointer">{result.filesChanged.length} file{result.filesChanged.length === 1 ? "" : "s"} changed</summary>
       <ul className="mt-1.5 space-y-0.5">{result.filesChanged.map(path => <li key={path} className="truncate font-mono text-foreground/80">{path}</li>)}</ul>
     </details>}
-    {result.tests.length > 0 && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
-      <summary className={cn("cursor-pointer", failing ? "text-destructive" : "text-success")}>{failing ? `${failing} of ${result.tests.length} checks failing` : `${result.tests.length} check${result.tests.length === 1 ? "" : "s"} passing`}</summary>
+    {checks && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
+      <summary className={cn("cursor-pointer", checks.tone === "failing" ? "text-destructive" : checks.tone === "passing" ? "text-success" : "text-muted-foreground")}>{checks.text}</summary>
       <ul className="mt-1.5 space-y-0.5">{result.tests.map((test, index) => <li key={`${index}:${test.command}`} className="flex items-center gap-1.5 font-mono text-foreground/80">
-        {test.status === "failed" ? <X size={11} className="shrink-0 text-destructive" aria-hidden="true" /> : <Check size={11} className="shrink-0 text-success" aria-hidden="true" />}
-        <span className="min-w-0 truncate">{test.command}</span>
+        {test.status === "failed" ? <X size={11} className="shrink-0 text-destructive" aria-hidden="true" /> : test.status === "passed" ? <Check size={11} className="shrink-0 text-success" aria-hidden="true" /> : <Minus size={11} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+        <Tip label={test.command}><span className="min-w-0 truncate">{test.command}</span></Tip>
       </li>)}</ul>
     </details>}
   </section>;

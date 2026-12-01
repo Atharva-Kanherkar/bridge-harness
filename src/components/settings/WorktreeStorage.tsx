@@ -61,7 +61,7 @@ function RepoBreakdown({ repositories, totalBytes, onSelect }: {
         />;
       })}
     </div>
-    {hover !== null && sorted[hover] && <div role="tooltip" className="u-glass-popover mt-2 inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-caption">
+    {hover !== null && sorted[hover] && <div role="tooltip" className="u-glass-popover mt-2 inline-flex items-center gap-2 rounded-float px-2.5 py-1.5 text-caption">
       <span className={cn("size-2 shrink-0 rounded-full", swatch(hover))} />
       <span className="font-medium text-foreground">{repoName(sorted[hover].repoRoot)}</span>
       <span className="tabular-nums text-muted-foreground">{sorted[hover].count} · {bytes(sorted[hover].sizeBytes)}{sorted[hover].overBudget ? " · Over limit" : ""}</span>
@@ -222,7 +222,7 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
     return [entry.path, entry.branch, entry.repoRoot, entry.retainedReason, entry.ownerSessionId].some(value => value?.toLowerCase().includes(query.trim().toLowerCase()));
   }).sort((a, b) => sort === "idle" ? b.idleSeconds - a.idleSeconds : sort === "name" ? (a.branch ?? a.path).localeCompare(b.branch ?? b.path) : (b.sizeBytes ?? -1) - (a.sizeBytes ?? -1));
 
-  return <section aria-label="Project copies" data-settings-row="worktree-storage" className="scroll-mt-6 space-y-3 rounded-xl outline-offset-4 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25">
+  return <section aria-label="Project copies" data-settings-row="worktree-storage" className="scroll-mt-6 space-y-3 rounded-panel outline-offset-4 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25">
     <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h3 className="text-ui font-medium text-foreground">Project copies</h3>
       {usage && <span className="text-caption tabular-nums text-muted-foreground">

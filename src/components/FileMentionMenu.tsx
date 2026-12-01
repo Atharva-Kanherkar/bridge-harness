@@ -54,7 +54,7 @@ export function FileMentionMenu({ id, optionIdPrefix, files, query, activeIndex,
   onPick: (path: string) => void;
 }) {
   const marks = new Set(files.map(file => changes?.get(file)).filter((mark): mark is ChatFileChange => !!mark));
-  return <div id={id} role="listbox" aria-label="Files" className={cn("u-glass-popover z-20 flex flex-col overflow-hidden rounded-2xl", className)}>
+  return <div id={id} role="listbox" aria-label="Files" className={cn("u-glass-popover z-20 flex flex-col overflow-hidden rounded-float", className)}>
     <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption font-medium text-muted-foreground/70">
       <span>Files</span>
       {query && <span className="min-w-0 truncate text-muted-foreground/50">matching “{query}”</span>}

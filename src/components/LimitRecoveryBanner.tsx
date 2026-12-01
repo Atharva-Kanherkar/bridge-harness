@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock3, TriangleAlert, X } from "lucide-react";
+import { ArrowRightLeft, Clock3, TriangleAlert, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { AdapterDescriptor } from "../types";
@@ -43,15 +43,16 @@ export function LimitRecoveryBanner({ sessionId, sessionStatus, adapters, onErro
     } catch (cause) { onError?.(friendlyError(cause, action === "resume" ? "Couldn't resume this chat." : "Couldn't cancel the automatic resume.")); }
     finally { setBusy(false); }
   };
-  const Icon = notice.tone === "problem" ? TriangleAlert : Clock3;
+  const Icon = notice.tone === "problem" ? TriangleAlert : notice.tone === "switched" ? ArrowRightLeft : Clock3;
+  const dismissible = notice.tone === "problem" || notice.tone === "switched";
   return <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6" data-limit-recovery={view.state}>
-    <div className="u-glass-soft inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl px-3.5 py-1.5 text-xs text-muted-foreground" role="status">
+    <div className="u-glass-soft inline-flex max-w-full items-center gap-2.5 rounded-card px-3.5 py-1.5 text-xs text-muted-foreground" role="status">
       <Icon size={12} aria-hidden="true" className="shrink-0" />
       <span className="min-w-0">{notice.text}</span>
-      {notice.actionable ? <span className="flex items-center gap-2">
+      {notice.actionable ? <span className="flex shrink-0 items-center gap-2">
         <Button variant="link" size="inline" disabled={busy} onClick={() => void act("resume")}>Resume now</Button>
         <Button variant="link" size="inline" disabled={busy} onClick={() => void act("cancel")}>Cancel</Button>
-      </span> : notice.tone === "problem" && <Button variant="quiet" size="icon-3xs" aria-label="Dismiss" onClick={() => setDismissed(`${view.state}:${view.updatedAt}`)}><X size={11} aria-hidden="true" /></Button>}
+      </span> : dismissible && <Button variant="quiet" size="icon-3xs" className="shrink-0" aria-label="Dismiss" onClick={() => setDismissed(`${view.state}:${view.updatedAt}`)}><X size={11} aria-hidden="true" /></Button>}
     </div>
   </div>;
 }

@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 
 export type ResolveQuestion = (eventId: number, action: QuestionAction, answers: Record<string, string[]>) => Promise<InteractionResolutionResult | void> | void;
 
-const PANEL = "min-w-0 overflow-hidden rounded-xl border border-border bg-card";
+const PANEL = "min-w-0 overflow-hidden rounded-panel border border-border bg-card";
 const WELL = "block max-h-72 overflow-auto rounded-md border border-border bg-code px-3 py-2.5 font-mono text-meta leading-relaxed whitespace-pre text-foreground";
 
 /** The typed "Other" answer, kept apart from the listed choices. */

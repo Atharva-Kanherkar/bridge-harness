@@ -143,7 +143,7 @@ function Menu({
   children: ReactNode;
 }) {
   return (
-    <div className="u-glass-popover absolute top-9 z-20 min-w-52 overflow-hidden rounded-xl py-1" role="menu" aria-label={title}>
+    <div className="u-glass-popover absolute top-9 z-20 min-w-52 overflow-hidden rounded-float py-1" role="menu" aria-label={title}>
       {children}
     </div>
   );
@@ -426,9 +426,9 @@ function AutomationsCanvas() {
       </p>
       <div className="mt-6 grid gap-3">
         {rows.map(row => (
-          <article key={row.name} className="rounded-2xl border border-border bg-card px-4 py-3.5">
+          <article key={row.name} className="rounded-card border border-border bg-card px-4 py-3.5">
             <div className="flex items-start gap-3">
-              <span className="mt-0.5 flex size-9 items-center justify-center rounded-xl border border-border bg-accent text-muted-foreground">
+              <span className="mt-0.5 flex size-9 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground">
                 <Bot size={15} aria-hidden="true" />
               </span>
               <div className="min-w-0 flex-1">

@@ -1,5 +1,5 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, MessageSquarePlus, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, SquareTerminal, X } from "lucide-react";
 import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
@@ -46,6 +46,7 @@ import { CHECK_LABEL } from "../transcript/checks";
 import { FanOutCard } from "./FanOutCard";
 import { fanOutWorkers, groupFanOuts, isQuietWorkerRow, summarizeFanOut, type FanOuts, type WorkerLookup } from "./workerFanOut";
 import type { WorkerRuntimeRecord } from "../types";
+import { reportedResult, summarizeChecks } from "./WorkerControls";
 
 import { PromptMutationApprovalCard } from "./PromptMutationApprovalCard";
 import { QuestionCard, type ResolveQuestion } from "./QuestionCard";
@@ -99,13 +100,13 @@ interface ErrorContext {
 /// needs.
 const BUBBLE = "ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-bubble border border-border bg-bubble px-4 py-2.5 text-message text-foreground";
 /// Transcript-level notice: a quiet card that reads as a margin note.
-const NOTICE = "mb-4 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground";
+const NOTICE = "mb-4 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground";
 /// A decision the user has to make — approvals, adoptions, stale bases.
-const PANEL = "min-w-0 overflow-hidden rounded-xl border border-border bg-card";
+const PANEL = "min-w-0 overflow-hidden rounded-panel border border-border bg-card";
 /// The same card when the news is a failure: a red outline and wash instead of
 /// the neutral border. Separate rather than layered on PANEL, because two
 /// border colours on one element leave the winner to stylesheet order.
-const PANEL_FAILED = "min-w-0 overflow-hidden rounded-xl border border-destructive/30 bg-destructive/5";
+const PANEL_FAILED = "min-w-0 overflow-hidden rounded-panel border border-destructive/30 bg-destructive/5";
 /// Verbatim text — paths, commands, diffstats — sits in an inset code well.
 const WELL = "block rounded-md border border-border bg-code px-2.5 py-2 font-mono text-meta leading-relaxed whitespace-pre-wrap break-words overflow-x-auto text-foreground";
 
@@ -692,7 +693,7 @@ function NowCard({ item, items }: { item: ConversationItem; items: ConversationI
   const started = item.createdAt ? Date.parse(item.createdAt) : NaN;
   const shown = plan.slice(0, SHOWN_PLAN_STEPS);
   return (
-    <div data-now-card className="my-1 min-w-0 rounded-xl border border-border bg-card px-3 py-2.5">
+    <div data-now-card className="my-1 min-w-0 rounded-panel border border-border bg-card px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2 text-ui">
         <SkeletonDot className="size-[13px]" />
         <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
@@ -936,13 +937,28 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.
   const fanOuts = useMemo(() => groupFanOuts(visibleItems), [visibleItems]);
+  // The newest result row of each worker: the only one the worker's latest
+  // reported result belongs to.
+  // Keyed by a string of the pairs, so a streamed token that changes no pair
+  // keeps the same map and the rows do not re-render.
+  const latestResultKey = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const row of visibleItems) {
+      if (row.type !== "delegation" || delegationFacet(row) !== "result") continue;
+      const child = delegationChildSessionId(row);
+      if (child) latest.set(child, row.key);
+    }
+    return JSON.stringify([...latest]);
+  }, [visibleItems]);
+  const latestResult = useMemo(() => new Map<string, string>(JSON.parse(latestResultKey) as [string, string][]), [latestResultKey]);
   const fanOutView = useMemo<FanOutView>(() => ({
     fanOuts,
+    latestResult,
     lookup: { sessions: workerSessions, runtimes: workerRuntimes },
     readOnly,
     onOpenAgents,
     onStopWorkers: readOnly || !onStopWorker ? undefined : ids => Promise.all(ids.map(id => onStopWorker(id))).then(() => undefined),
-  }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker]);
+  }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, latestResult]);
   // A thought the reader has hidden leaves no row at all once it settles:
   // drawing the empty wrapper would leave its 20px gap behind in the turn.
   // Streaming thoughts stay, because their pulsing row is the "still going"
@@ -1216,7 +1232,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
           {bubble.attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-xl"/>)}
+            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-panel"/>)}
           </div>}
         </div>
         </TranscriptRow>)}
@@ -1633,9 +1649,9 @@ function ChatHistorySkeleton({ density }: { density: "comfortable" | "compact" }
     <div className={cn("size-full", density === "compact" ? "px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6")}>
     <div className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5" aria-hidden="true">
       {SKELETON_ROWS.map((row, index) => row.kind === "user"
-        ? <span key={index} data-skeleton-row="user" className="flex justify-end"><span className={cn("max-w-[85%]", row.bars[0])}><Skeleton index={index} className="h-10 w-full rounded-2xl" /></span></span>
+        ? <span key={index} data-skeleton-row="user" className="flex justify-end"><span className={cn("max-w-[85%]", row.bars[0])}><Skeleton index={index} className="h-10 w-full rounded-card" /></span></span>
         : row.kind === "tool"
-          ? <span key={index} data-skeleton-row="tool" className="flex h-10 items-center gap-2.5 rounded-xl border border-border/70 px-3">
+          ? <span key={index} data-skeleton-row="tool" className="flex h-10 items-center gap-2.5 rounded-panel border border-border/70 px-3">
             <Skeleton index={index} className="size-3.5 shrink-0" />
             <span className={row.bars[0]}><Skeleton index={index} className="h-2.5 w-full" /></span>
           </span>
@@ -1721,7 +1737,7 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
         <UserText text={item.text} onRevealEntry={onRevealEntry}/>
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-xl"/>)}
+          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-panel"/>)}
         </div>}
       </div>
     </>;
@@ -1848,7 +1864,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isVisualItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
-    className={highlighted ? "rounded-xl bg-accent/60 ring-1 ring-ring/70" : undefined}
+    className={highlighted ? "rounded-panel bg-accent/60 ring-1 ring-ring/70" : undefined}
   >
     <ItemView {...itemProps} item={entry.item}/>
     {trailingEnd}
@@ -1892,7 +1908,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   // neither, and reads in the quiet card. A real error is the one place a
   // full wash is warranted.
   const offerRetry = !degraded && described.retry;
-  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 gap-2.5 rounded-xl border p-3 ${ERROR_TONE_CLASS[tone]}`}>
+  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
       initial={{ opacity: 0, scale: 0.6 }}
@@ -2019,12 +2035,13 @@ export function modelChangeDetail(data: Record<string, unknown>): string | null 
   parts.push(before === after ? `window ${compactWindow(after)}` : `window ${compactWindow(before)} → ${compactWindow(after)}`);
   if (data.freshProviderSession === true) {
     parts.push("fresh thread");
-    const carried = data.carriedContext as { summary?: unknown; decisions?: unknown; filesTouched?: unknown } | undefined;
+    const carried = data.carriedContext as { summary?: unknown; decisions?: unknown; filesTouched?: unknown; links?: unknown } | undefined;
     if (carried && typeof carried === "object") {
       const pieces = [
         carried.summary ? "summary" : null,
         typeof carried.decisions === "number" && carried.decisions > 0 ? `${carried.decisions} decision${carried.decisions === 1 ? "" : "s"}` : null,
         typeof carried.filesTouched === "number" && carried.filesTouched > 0 ? `${carried.filesTouched} file${carried.filesTouched === 1 ? "" : "s"}` : null,
+        typeof carried.links === "number" && carried.links > 0 ? `${carried.links} link${carried.links === 1 ? "" : "s"}` : null,
       ].filter(Boolean);
       if (pieces.length) parts.push(`carried ${pieces.join(" + ")}`);
     }
@@ -2033,6 +2050,9 @@ export function modelChangeDetail(data: Record<string, unknown>): string | null 
     // was just on, so "same thread" would be wrong.
     const added = typeof data.addedEntries === "number" ? data.addedEntries : 0;
     parts.push(added > 0 ? `earlier thread · ${added} message${added === 1 ? "" : "s"} added` : "earlier thread");
+  } else if (data.carriedThread === true) {
+    // The same thread, copied into the new account's folder.
+    parts.push("same thread · carried to this account");
   } else if (data.freshProviderSession === false) {
     parts.push("same thread");
   }
@@ -2092,7 +2112,7 @@ function ForestCard({ item, onRetryCompaction }: { item: ConversationItem; onRet
     catch (cause) { setRetryError(friendlyError(cause, "Couldn't retry the compaction.")); }
     finally { retryingRef.current = false; setRetrying(false); }
   };
-  return <div role={item.status === "failed" ? "alert" : undefined} className={`min-w-0 overflow-hidden rounded-xl border px-3 py-2.5 ${item.status === "failed" ? "border-destructive/30 bg-destructive/5" : "border-border"} ${item.type}`}>
+  return <div role={item.status === "failed" ? "alert" : undefined} className={`min-w-0 overflow-hidden rounded-panel border px-3 py-2.5 ${item.status === "failed" ? "border-destructive/30 bg-destructive/5" : "border-border"} ${item.type}`}>
     <header className="flex items-center gap-2 text-ui"><GitFork size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" /><b className="min-w-0 truncate font-medium text-foreground">{item.title || label}</b><small className="ml-auto shrink-0 text-caption text-muted-foreground">{!item.status || item.status === "durable" ? "Saved" : item.status}</small></header>
     {/* The former raw reason block only repeated the primary copy and exposed
         protocol diagnostics. Failure details now remain in the inspector data
@@ -2266,6 +2286,14 @@ function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve
   </div>;
 }
 
+const WRITE_MODE_WORDS: Record<string, string> = { readOnly: "read only", shared: "shared", isolated: "isolated", full: "full" };
+
+/// The write mode as a person reads it. A mode Bridge does not name is shown as
+/// it came rather than hidden.
+function approvalWriteMode(value: unknown): string {
+  return typeof value === "string" && value ? WRITE_MODE_WORDS[value] ?? value : "";
+}
+
 function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
@@ -2275,6 +2303,16 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
   const scope = Array.isArray(item.data.requestedOwnedPaths) ? item.data.requestedOwnedPaths.map(String) : [];
   // A worker that named no paths is unscoped, not scoped to nothing.
   const unscoped = item.data.approvalType === "delegation_path_scope" && scope.length === 0;
+  const writeMode = approvalWriteMode(item.data.writeMode);
+  const role = typeof item.data.role === "string" && item.data.role ? item.data.role.replaceAll("_", " ") : "";
+  // What accepting grants is a fact about the turn, so the sentence follows the
+  // card's state: offered while pending, reported once accepted, and silent on a
+  // declined or cancelled card, which grants nothing.
+  const grantState = pending ? "pending" : accepted ? "accepted" : "closed";
+  const grant = grantState === "closed" ? "" : grantState === "pending"
+    ? (unscoped ? "Lets workers delegated in this turn write with no path limit" : "Lets workers delegated in this turn write to these paths")
+    : (unscoped ? "Allowed workers delegated in this turn to write with no path limit" : "Allowed workers delegated in this turn to write to these paths");
+  const requestedBy = [role && `by ${/^[aeiou]/i.test(role) ? "an" : "a"} ${role} worker`, writeMode && (role ? writeMode : `with ${writeMode} write mode`)].filter(Boolean).join(", ");
   // The machine-readable routing reason and its remediation are persisted on the
   // approval entry. Showing them is what turns "allow this?" into a decision the
   // user can actually make.
@@ -2287,8 +2325,12 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
     {human.detail ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{human.detail}</p> : null}
     {item.data.objective ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{String(item.data.objective)}</p> : null}
     {(scope.length > 0 || unscoped) && <div className="mt-2 px-3.5 sm:px-4">
-      <small className="block text-muted-foreground text-caption font-medium">Write scope</small>
+      {/* The grant is the well's label, not a second headline under the card's
+          title: it says what the paths below are for. */}
+      <small className="block text-muted-foreground text-caption font-medium">{grant || "Write scope"}</small>
       <code className={`mt-1 ${WELL}`}>{unscoped ? "No path limit (the worker named none)" : scope.join("\n")}</code>
+      {grant && unscoped && <p className="mt-1.5 text-caption text-muted-foreground">Covers workers that name no paths. A worker that names paths gets its own request.</p>}
+      {(requestedBy || grant) && <p className={cn("text-caption text-muted-foreground", grant && unscoped ? "mt-0.5" : "mt-1.5")}>{requestedBy && `Requested ${requestedBy}.`}{requestedBy && grant ? " " : ""}{grant && "Applies to any worker in this turn, whatever its role or write mode."}</p>}
     </div>}
     {!remediation && item.text && <p className="mt-1.5 px-3.5 text-ui leading-relaxed text-muted-foreground sm:px-4">{item.text}</p>}
     {item.data.command ? <code className={`mt-2.5 mx-3.5 sm:mx-4 ${WELL}`}>{String(item.data.command)}</code> : null}
@@ -2383,6 +2425,8 @@ function StaleBaseCard({ item, onRefresh }: { item: ConversationItem; onRefresh?
 /// The fan-outs of one transcript and what their cards need from the host.
 type FanOutView = {
   fanOuts: FanOuts;
+  /** Worker session id to the key of its newest result row. */
+  latestResult: ReadonlyMap<string, string>;
   lookup: WorkerLookup;
   readOnly: boolean;
   onOpenAgents?: () => void;
@@ -2415,6 +2459,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
   // (a spawn becomes a result when the envelope lands), so the hook count must
   // not depend on which branch renders.
   const [open, setOpen] = useState(false);
+  const view = useContext(FanOutContext);
   const facet = delegationFacet(item);
   const childSessionId = delegationChildSessionId(item);
   if (facet === "steered") return <SteerChip item={item} onOpenSession={onOpenSession}/>;
@@ -2433,7 +2478,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
         <span className="min-w-0 truncate">{item.title || "Worker approval resolved"}</span>
       </div>;
     }
-    return <div className="my-3 min-w-0 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
+    return <div className="my-3 min-w-0 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
       <div className="flex items-center gap-1.5 font-medium text-warning"><AlertTriangle size={13} className="shrink-0" aria-hidden="true" /> <span className="min-w-0">{item.title || "A worker needs your approval"}</span></div>
       {item.data.objective ? <p className="mt-1">{String(item.data.objective)}</p> : null}
       {item.text && <p className="mt-1">{item.text}</p>}
@@ -2471,15 +2516,18 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       onRetryWorker={onRetryWorker}
     />;
   }
+  const runtime = isResult ? view?.lookup.runtimes?.find(candidate => candidate.sessionId === childSessionId) : undefined;
+  const facts = isResult ? resultRowFacts(item, runtime, view?.latestResult.get(childSessionId ?? "") === item.key) : undefined;
   // The worker itself lives in the dock's Agents pane, which opens on its own
   // when one starts. The transcript keeps one quiet line per worker and a way
   // back to that agent; its delegation's fan-out card is what counts them.
   return <div className={nested ? "min-w-0" : "my-3 min-w-0"}>
     <div className="flex min-w-0 items-center gap-1 -ml-2">
-      <RowButton tone="muted" className="flex-1" onClick={() => item.text && setOpen(value => !value)}>
+      <RowButton tone="muted" className="@container flex-1" onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
-        <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis">{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
-        {model && <em className="hidden flex-none font-mono text-caption text-muted-foreground not-italic border border-border rounded px-1.5 py-0.5 sm:inline">{model}{effort ? ` · ${effort}` : ""}</em>}
+        <span className={facts ? "min-w-0 shrink truncate" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
+        {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-[3ch] flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}
+        {model && <em className="hidden flex-none font-mono text-caption text-muted-foreground not-italic border border-border rounded px-1.5 py-0.5 sm:@sm:inline">{model}{effort ? ` · ${effort}` : ""}</em>}
         {item.text && <ChevronRight size={12} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />}
       </RowButton>
       {childSessionId && onOpenAgent && <Button
@@ -2491,6 +2539,34 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
     </div>
     {open && item.text && <div className="my-1 ml-[5px] min-w-0 pl-3.75 border-l border-border text-muted-foreground text-ui leading-relaxed"><Markdown text={item.text}/></div>}
   </div>;
+}
+
+/// The typed facts of a finished worker, on its transcript row: the status the
+/// result reported when it is not `completed`, how many files it changed and how its checks went. The
+/// status is on the row itself. The lists come from the worker's latest
+/// reported result, so they are attached only to the newest result row of that
+/// worker (`withLists`); an older row must not show another run's numbers.
+export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRecord | undefined, withLists: boolean): ReactNode {
+  const reported = withLists ? reportedResult(runtime?.resultStatus, runtime?.lastResult) : undefined;
+  const status = typeof item.data.status === "string" && item.data.status ? item.data.status : reported?.status;
+  const files = reported?.filesChanged.length ?? 0;
+  const tests = reported?.tests ?? [];
+  const checks = summarizeChecks(tests);
+  const parts: ReactNode[] = [];
+  // "Worker finished" already says completed; the word only took the room the
+  // files and checks need. Any other status is news and leads.
+  if (status && status !== "completed") parts.push(<span key="status" className={status === "failed" ? "text-destructive" : "text-warning"}>{status.replaceAll("_", " ")}</span>);
+  if (files > 0) parts.push(<span key="files">{files} file{files === 1 ? "" : "s"}</span>);
+  if (checks) parts.push(<span key="tests" className={checks.tone === "failing" ? "text-destructive" : undefined}>{checks.text}</span>);
+  if (parts.length === 0) return undefined;
+  return parts.flatMap((part, index) => index === 0 ? [part] : [" · ", part]);
+}
+
+/// The plain text of a node, for the tooltip that carries what truncation hides.
+function nodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? nodeText(node.props.children) : "";
 }
 
 /// Someone redirected a running worker. A quiet line, because the intervention
@@ -2620,10 +2696,12 @@ function WorkerFailureRow({ title, summary, cause, failureClass, childSessionId,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const transport = failureClass === "protocol_invalid";
-  return <div className="my-3 min-w-0 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
+  const providerLimit = failureClass === "provider_limit";
+  return <div className="my-3 min-w-0 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
     <div className="flex items-center gap-1.5 font-medium text-warning"><AlertTriangle size={13} className="shrink-0" aria-hidden="true" /> <span className="min-w-0">{title}</span></div>
     <p className="mt-1 text-foreground">{cause}</p>
     {transport && <p className="mt-1 text-muted-foreground">Bridge could not read this worker&apos;s result, so nothing below has been verified. Retrying would not change that on its own.</p>}
+    {providerLimit && <p className="mt-1 text-muted-foreground">This provider reached its usage or rate limit rather than failing the task. Bridge routes around exhausted harnesses when an eligible alternate is available.</p>}
     {summary && <p className="mt-1.5 whitespace-pre-wrap break-words">{summary}</p>}
     <div className="mt-2 flex flex-wrap items-center gap-2">
       {childSessionId && onRetryWorker && <Button

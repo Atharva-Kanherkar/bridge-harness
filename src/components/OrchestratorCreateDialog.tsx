@@ -54,7 +54,7 @@ export function OrchestratorCreateDialog({
       <p className="text-ui leading-5 text-muted-foreground">
         Bridge can create a new Git branch and worktree automatically. This orchestrator gets its own files and cannot overwrite another chat’s uncommitted work.
       </p>
-      {!canCreateWorktree && <p role="status" className="mt-3 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-ui leading-4 text-warning">Connect a Git repository to this workspace to enable isolated worktrees.</p>}
+      {!canCreateWorktree && <p role="status" className="mt-3 rounded-panel border border-warning/30 bg-warning/10 px-3 py-2.5 text-ui leading-4 text-warning">Connect a Git repository to this workspace to enable isolated worktrees.</p>}
 
       <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-border pt-4">
         <Button variant="quiet" size="sm" className="mr-auto" disabled={busy} onClick={onClose}>Cancel</Button>

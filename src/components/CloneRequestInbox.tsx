@@ -59,7 +59,7 @@ export function CloneConsentCard({ request, label, onOpen, onResolved, onError }
     finally { setBusy(false); }
   };
   const blank = settings?.defaultSignInPath === "sign_in_inside";
-  return <section aria-label={`Browser request for ${request.domain}`} className="u-glass-popover w-full rounded-xl border border-border p-4 text-left">
+  return <section aria-label={`Browser request for ${request.domain}`} className="u-glass-popover w-full rounded-float border border-border p-4 text-left">
     <div className="flex items-center gap-3">
       <div className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted/60"><Globe size={16} className="text-foreground" aria-hidden="true" /></div>
       <div className="min-w-0">

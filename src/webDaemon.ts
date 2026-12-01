@@ -15,7 +15,7 @@ export type WebDaemonStatus =
   | { state: "attached" }
   | { state: "reconnecting"; reason: string }
   /** The daemon said no (bad token, incompatible protocol). Retrying cannot help. */
-  | { state: "refused"; message: string };
+  | { state: "refused"; message: string; cause: "unauthorized" | "incompatible_protocol" };
 
 /** The slice of the DOM `WebSocket` this module uses, so tests can fake it. */
 export interface SocketLike {
@@ -230,6 +230,13 @@ export class DaemonSocket {
   }
 }
 
+function refusalCause(envelope: string): "unauthorized" | "incompatible_protocol" {
+  try {
+    const parsed = JSON.parse(envelope) as { code?: unknown };
+    return parsed.code === ERROR_CODES.incompatible_protocol ? "incompatible_protocol" : "unauthorized";
+  } catch { return "unauthorized"; }
+}
+
 function isRefusal(envelope: string): boolean {
   try {
     const parsed = JSON.parse(envelope) as { code?: unknown };
@@ -344,7 +351,7 @@ export class WebDaemonClient {
         if (!current()) return;
         if (error instanceof HandshakeRefused) {
           this.refusal = error.envelope;
-          this.setStatus({ state: "refused", message: messageOf(error.envelope) });
+          this.setStatus({ state: "refused", message: messageOf(error.envelope), cause: refusalCause(error.envelope) });
           this.rejectWaiters(error.envelope);
           return;
         }

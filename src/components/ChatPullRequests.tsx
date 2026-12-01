@@ -260,7 +260,7 @@ export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: 
       <Plus aria-hidden="true" /> Attach a pull request
     </Button>;
   }
-  return <form onSubmit={submit} className="animate-page-mount flex flex-col gap-1.5 rounded-xl border border-border bg-card p-2 shadow-sm">
+  return <form onSubmit={submit} className="animate-page-mount flex flex-col gap-1.5 rounded-panel border border-border bg-card p-2 shadow-sm">
     <label htmlFor={inputId} className="sr-only">Pull request URL or number</label>
     <div className="flex items-center gap-1.5 text-meta">
       <Link2 size={13} className="ml-1 shrink-0 text-muted-foreground" aria-hidden="true" />

@@ -141,7 +141,7 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
     {!snapshot ? <div className="min-h-0 flex-1 overflow-hidden p-4"><SkeletonRows label="Loading clone" rows={3} lead="icon" /></div>
       : status === "none" ? <div className="flex flex-1 items-center justify-center overflow-y-auto px-6 py-8">
           <div className="w-full max-w-sm">
-            <div className="grid size-10 place-items-center rounded-xl border border-border bg-muted/50"><Globe size={18} className="text-foreground" aria-hidden="true" /></div>
+            <div className="grid size-10 place-items-center rounded-tile border border-border bg-muted/50"><Globe size={18} className="text-foreground" aria-hidden="true" /></div>
             <h2 className="mt-4 font-display text-message font-medium text-foreground">Open a browser for this chat</h2>
             <p className="mt-1.5 text-meta leading-5 text-muted-foreground">A throwaway copy of your browser for one site. The agent can see it and use it, and you can step in any time. It is wiped when the work is done.</p>
             <form className="mt-4" onSubmit={event => { event.preventDefault(); start(); }}>
@@ -205,7 +205,7 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
       </>}
 
     {snapshot?.pendingApproval && <div className="absolute inset-0 z-20 grid place-items-center overflow-y-auto bg-background/80 p-5 backdrop-blur-sm">
-      <div role="region" aria-label="Sensitive clone action" className="u-glass-popover w-full max-w-sm rounded-xl p-5">
+      <div role="region" aria-label="Sensitive clone action" className="u-glass-popover w-full max-w-sm rounded-float p-5">
         <div className="flex items-center gap-2 text-sm font-semibold text-foreground"><AlertTriangle size={16} className="shrink-0 text-warning" />Sensitive action pending</div>
         <p className="mt-2 text-ui leading-relaxed text-muted-foreground">{snapshot.pendingApproval.effect}</p>
         <p className="mt-1 break-all font-mono text-caption text-muted-foreground">{snapshot.pendingApproval.domain}</p>
