@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../content/seo";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
 import { releases } from "../content/changelog";
 import { releaseNotesUrl, releasesUrl } from "../content/site";
 
-export const metadata: Metadata = {
-  title: "Changelog",
-  description: "New features, fixes, and release notes for Bridge.",
-};
+export const metadata: Metadata = pageMetadata("/changelog");
 
 export default function Changelog() {
   return (
@@ -16,7 +14,7 @@ export default function Changelog() {
       <main className="mx-auto max-w-3xl px-6 pb-24 pt-16">
         <h1 className="font-display text-5xl font-semibold tracking-[-0.03em] sm:text-6xl">Changelog</h1>
         <p className="mt-4 text-[15px] leading-7 text-muted-foreground">
-          What shipped in each Bridge release. Every build is Developer ID signed, notarized, and stapled.
+          What shipped in each Bridge release.
         </p>
 
         <div className="mt-16 flex flex-col gap-14">

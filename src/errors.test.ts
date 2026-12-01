@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authModeFromText, classifyErrorKind, describeError, errorMessage, providerFromText, upstreamFromText, usageResetHint } from "./errors";
+import { authModeFromText, classifyErrorKind, describeError, errorMessage, friendlyError, isDaemonLinkDown, isDaemonUnreachable, providerFromText, upstreamFromText, usageResetHint } from "./errors";
 import type { UsageSnapshot } from "./usage";
 
 const snapshot = (usedPercent: number, resetsInSeconds?: number, label = "Weekly"): UsageSnapshot => ({
@@ -262,5 +262,35 @@ describe("describeError on older rows", () => {
     expect(describeError("429 Too Many Requests").tone).toBe("wait");
     expect(describeError("ECONNREFUSED").tone).toBe("fault");
     expect(describeError("Something odd").retry).toBe(true);
+  });
+});
+
+describe("daemon unreachable", () => {
+  // The exact strings src-tauri/src/daemon_host.rs returns from DaemonProxy::call_within.
+  const notReachable = "The Bridge daemon is not reachable; still reconnecting";
+  const connectionLost = "The Bridge daemon connection was lost; reconnecting";
+
+  it("recognises both host strings and nothing unrelated", () => {
+    expect(isDaemonUnreachable(notReachable)).toBe(true);
+    expect(isDaemonUnreachable(connectionLost)).toBe(true);
+    expect(isDaemonUnreachable(new Error(notReachable))).toBe(true);
+    expect(isDaemonUnreachable("Could not save the note.")).toBe(false);
+    expect(isDaemonUnreachable(undefined)).toBe(false);
+  });
+
+  it("the banner's own test is narrower than friendlyError's", () => {
+    expect(isDaemonLinkDown(notReachable)).toBe(true);
+    expect(isDaemonLinkDown(connectionLost)).toBe(true);
+    expect(isDaemonLinkDown(`Error: ${notReachable.toUpperCase()} (retrying)`)).toBe(true);
+    for (const other of ["Broken pipe (os error 32)", "Structured adapter session is not running", "docker daemon is not running"]) {
+      expect(isDaemonLinkDown(other)).toBe(false);
+    }
+    expect(isDaemonUnreachable("Broken pipe (os error 32)")).toBe(true);
+  });
+
+  it("friendlyError gives the plain sentence for both, not the raw string", () => {
+    for (const raw of [notReachable, connectionLost]) {
+      expect(friendlyError(raw)).toBe("Bridge's background service isn't responding. Try again in a moment.");
+    }
   });
 });

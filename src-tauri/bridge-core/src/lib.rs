@@ -9,8 +9,11 @@
 pub mod account_secrets;
 pub(crate) mod account_usage;
 pub mod api_keys;
+pub mod acp_agents;
 pub mod acp_events;
+pub mod acp_harness;
 pub mod acp_registry;
+pub mod acp_registry_install;
 pub mod acp_session;
 pub mod adapters;
 pub mod disk_space;
@@ -26,6 +29,7 @@ pub mod attention_wait;
 pub mod api;
 pub mod apps;
 pub mod app_preferences;
+pub mod approvals;
 pub mod attribution_settings;
 pub mod delegation_notify;
 pub mod automations;
@@ -96,8 +100,9 @@ pub mod entry_tokens;
 pub mod credential_broker;
 pub mod credential_policy;
 pub mod cursor_adapter;
-pub mod grok_adapter;
 pub mod database_recovery;
+pub mod grok_adapter;
+pub mod registry_acp_adapter;
 pub mod delegation;
 pub mod diagnostics;
 pub mod early_compaction;
@@ -120,6 +125,11 @@ pub mod github_poll;
 pub mod github_policy;
 pub mod handoff;
 pub mod health;
+pub mod handoff_facts;
+#[cfg(test)]
+mod handoff_eval;
+#[cfg(test)]
+mod handoff_properties;
 pub mod history_tools;
 #[cfg(test)]
 mod history_tools_eval;
@@ -172,6 +182,7 @@ pub mod provider_failure;
 pub mod provider_limit;
 pub mod provider_threads;
 pub mod policy_replay;
+pub mod project_archive;
 pub mod project_onboarding;
 pub mod process_ledger;
 pub mod prompt_authority;
@@ -195,12 +206,14 @@ pub mod harness_subagents;
 pub mod session_context;
 pub mod session_forest;
 pub mod session_input;
+pub mod session_interruption;
 pub mod session_prs;
 pub mod session_recall;
 pub mod session_reference;
 pub mod session_titles;
 pub mod title_jobs;
 pub mod token_report;
+pub mod tool_facts;
 pub mod tool_limit;
 pub mod tool_selection;
 pub mod trails;
@@ -215,6 +228,7 @@ pub mod store;
 pub mod usage_import;
 pub mod suggestion_engine;
 pub mod terminal_workspace;
+pub mod thread_carry;
 pub mod transcript_export;
 pub mod switch_summary;
 pub mod verification_pipeline;
@@ -301,6 +315,35 @@ pub enum BridgeError {
     Pty(String),
     #[error("Credential policy: {0}")]
     CredentialPolicy(String),
+    /// A chat's worktree is gone and could not be restored from the branch it
+    /// was cut on. Nothing was created in its place.
+    #[error("{0}")]
+    WorktreeMissing(WorktreeMissing),
+}
+
+/// The detail of [`BridgeError::WorktreeMissing`]: the path the chat runs in
+/// and the branch Bridge recorded for it, when it recorded one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeMissing {
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+impl std::fmt::Display for WorktreeMissing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.branch {
+            Some(branch) => write!(
+                formatter,
+                "This chat's worktree is gone and could not be restored from its branch {branch}. Nothing was created at {}. Restore the branch, or start a new chat.",
+                self.path
+            ),
+            None => write!(
+                formatter,
+                "This chat's folder is gone and no branch was recorded to restore it from. Nothing was created at {}. Restore the folder, or start a new chat.",
+                self.path
+            ),
+        }
+    }
 }
 impl Serialize for BridgeError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -327,6 +370,7 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
             BridgeError::CredentialPolicy(_) => {
                 bridge_protocol::ErrorCode::CredentialPolicyViolation
             }
+            BridgeError::WorktreeMissing(_) => bridge_protocol::ErrorCode::WorktreeMissing,
         }
     }
 }
@@ -363,12 +407,31 @@ mod tests {
                 ErrorCode::CredentialPolicyViolation,
                 1006,
             ),
+            (
+                BridgeError::WorktreeMissing(WorktreeMissing {
+                    path: "/x".into(),
+                    branch: Some("bridge/x".into()),
+                }),
+                ErrorCode::WorktreeMissing,
+                1007,
+            ),
         ];
         for (error, expected, expected_code) in cases {
             let mapped = ErrorCode::from(&error);
             assert_eq!(mapped, expected, "{error}");
             assert_eq!(mapped.code(), expected_code, "{error}");
         }
+    }
+
+    #[test]
+    fn a_missing_worktree_names_its_branch() {
+        let error = BridgeError::WorktreeMissing(WorktreeMissing {
+            path: "/repos/demo-task".into(),
+            branch: Some("bridge/task".into()),
+        });
+        let text = error.to_string();
+        assert!(text.contains("bridge/task"), "{text}");
+        assert!(text.contains("/repos/demo-task"), "{text}");
     }
 }
 

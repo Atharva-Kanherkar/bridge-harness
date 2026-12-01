@@ -19,6 +19,9 @@ are already on `main`; this slice only adds write paths and their confirmation c
   `{ executed: false }` and spawns zero subprocesses. The frontend only ever calls
   `github/act` after the user confirms, but the backend refuses to mutate on a denial
   regardless.
+  - **Superseded in protocol 1.68** by `fix-388-github-act-approval-token.md`: the
+    `confirmed` boolean is gone. `github/github_prepare_act` issues a single-use,
+    server-held approval and `github/github_act` takes only its id.
 - **`gh` is authority.** Branch-protection / required-review / conflict refusals from
   `gh` surface verbatim; Bridge never re-interprets or retries a refused merge.
 - **No repo argument from callers.** Repository identity comes from the workspace's Git

@@ -339,7 +339,7 @@ function messageTime(value: string): string {
 function Block({ block }: { block: ConnectorCardBlock }) {
   switch (block.kind) {
     case "message":
-      return <div className="u-glass-soft rounded-xl p-2.5">
+      return <div className="u-glass-soft rounded-panel p-2.5">
         <div className="flex items-baseline gap-2">
           <b className="text-meta font-semibold text-foreground">{block.author}</b>
           {block.timestamp && <span className="text-micro text-muted-foreground">{messageTime(block.timestamp)}</span>}
@@ -395,7 +395,7 @@ function PendingCard({ item }: { item: ConnectorInboxItem }) {
       </h2>
       <p className="text-caption text-muted-foreground">{itemSubtitle(item)}</p>
     </header>
-    <div className="u-glass-soft rounded-xl p-2.5">
+    <div className="u-glass-soft rounded-panel p-2.5">
       <b className="text-meta font-semibold text-foreground">{item.author}</b>
       <p className="mt-1 whitespace-pre-wrap break-words text-meta leading-relaxed text-foreground">{item.text}</p>
     </div>

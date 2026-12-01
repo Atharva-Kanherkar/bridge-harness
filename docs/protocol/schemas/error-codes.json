@@ -62,6 +62,11 @@
       "summary": "The credential in use is not allowed by this deployment's credential policy"
     },
     {
+      "code": 1007,
+      "name": "worktree_missing",
+      "summary": "The chat's worktree is gone and could not be restored from its recorded branch; nothing was created in its place"
+    },
+    {
       "code": 2000,
       "name": "incompatible_protocol",
       "summary": "The client's protocol version is incompatible with this server"

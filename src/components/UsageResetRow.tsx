@@ -79,7 +79,7 @@ export function UsageResetRow({ snapshot, onUpdated, compact = false }: { snapsh
       setResult(friendlyError(error, "Couldn't use the reset."));
     } finally { setBusy(false); }
   };
-  return <div className={compact ? "mt-2 border-t border-border pt-2 text-caption" : "u-glass-soft rounded-xl p-3 text-caption"}>
+  return <div className={compact ? "mt-2 border-t border-border pt-2 text-caption" : "u-glass-soft rounded-panel p-3 text-caption"}>
     <div className="flex items-center justify-between gap-3">
       <span className="text-foreground">{compact ? summary : `${harnessLabel(snapshot.provider)} · ${summary}`}</span>
       <Button variant="outline" size="xs" className="shrink-0" tooltip={disabledReason ?? undefined} onClick={() => setConfirming(true)} disabled={disabled}>Use reset</Button>
@@ -87,7 +87,7 @@ export function UsageResetRow({ snapshot, onUpdated, compact = false }: { snapsh
     {disabledReason && <p className="mt-1 text-muted-foreground">{disabledReason}</p>}
     {result && <p role="status" className="mt-1 text-muted-foreground">{result}</p>}
     {confirming && createPortal(<div className="fixed inset-0 z-[100] grid place-items-center bg-background/70 p-4" onPointerDown={event => event.stopPropagation()}>
-      <div role="dialog" aria-modal="true" aria-label={`Use ${harnessLabel(snapshot.provider)} reset`} className="u-glass-popover w-full max-w-sm rounded-2xl border border-border p-5 shadow-xl">
+      <div role="dialog" aria-modal="true" aria-label={`Use ${harnessLabel(snapshot.provider)} reset`} className="u-glass-popover w-full max-w-sm rounded-float-card border border-border p-5 shadow-xl">
         <h2 className="font-display text-base font-semibold text-foreground">Use {harnessLabel(snapshot.provider)} reset?</h2>
         {confirmation(snapshot, credit).map(line => <p key={line} className="mt-2 text-ui leading-relaxed text-muted-foreground">{line}</p>)}
         <div className="mt-5 flex justify-end gap-2">

@@ -279,7 +279,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   } else {
     body = <>
       {heading}
-      <form className="mb-5 flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2" onSubmit={event => { event.preventDefault(); void draftFromText(); }}>
+      <form className="mb-5 flex items-center gap-2 rounded-panel border border-border bg-card px-3 py-2" onSubmit={event => { event.preventDefault(); void draftFromText(); }}>
         <Sparkles size={14} className="shrink-0 text-muted-foreground"/>
         <Input unstyled className="min-w-0 flex-1" aria-label="Describe a job" value={describe} onChange={event => setDescribe(event.target.value)} disabled={drafting}
           placeholder={'Describe a job: "every weekday at 9, summarise my Slack mentions and Linear issues"'}/>
@@ -299,12 +299,12 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
         : rows === null
         ? <SkeletonRows label="Loading workflows" rows={4} lead="icon" trailing className="mt-4" />
         : rows.length === 0
-          ? <div className="mt-6 flex flex-col items-center rounded-2xl border border-dashed border-border px-6 py-12 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-accent text-muted-foreground"><WorkflowIcon size={18}/></div>
+          ? <div className="mt-6 flex flex-col items-center rounded-card border border-dashed border-border px-6 py-12 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground"><WorkflowIcon size={18}/></div>
             <h2 className="mt-4 text-message font-semibold text-foreground">Automate a job you do every day</h2>
             <Button size="sm" className="mt-5" onClick={() => setEditing({ workflow: null })}><Plus size={13}/>New workflow</Button>
           </div>
-          : <div className="mt-4 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">{rows.map(row => {
+          : <div className="mt-4 divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{rows.map(row => {
             const status = summaryStatus(row);
             const next = relativeTime(row.nextRunAt, now);
             const last = row.lastRun;
@@ -313,7 +313,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
             const needsYou = !row.approved || last?.status === "waiting_approval" || last?.status === "failed" || Boolean(trouble);
             return <article key={row.id} className="flex items-start gap-3.5 px-4 py-3.5 hover:bg-accent">
               <RowButton size="bare" tone="plain" className="flex-1 items-start" onClick={() => open(row.id)}><span className="flex min-w-0 flex-1 items-start gap-3.5 text-foreground">
-                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-accent text-muted-foreground">
+                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground">
                   <WorkflowIcon size={15}/>{needsYou && <span aria-label="Needs you" className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-foreground ring-2 ring-card"/>}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -345,7 +345,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       onRefreshConnectors={() => void refreshConnectors()} refreshing={refreshing}/>
     <Dialog open={confirmDelete} onOpenChange={next => { if (!next && !busy) setConfirmDelete(false); }}>{confirmDelete && selected && <DialogContent showCloseButton={!busy}>
       <DialogHeader><DialogTitle>Delete this workflow?</DialogTitle><DialogDescription>Its runs and their record go too. Chats you continued from a run stay.</DialogDescription></DialogHeader>
-      <DialogPanel><p className="rounded-xl border border-border bg-muted p-3 text-caption text-foreground">{selected.definition.name}</p></DialogPanel>
+      <DialogPanel><p className="rounded-panel border border-border bg-muted p-3 text-caption text-foreground">{selected.definition.name}</p></DialogPanel>
       <DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => void act(async () => {
         await bridgeApi.deleteWorkflow(selected.id);
         setConfirmDelete(false);

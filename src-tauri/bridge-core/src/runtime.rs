@@ -461,6 +461,10 @@ pub struct BridgeCore {
     pub snapshot_dir: PathBuf,
     pub skill_store: PathBuf,
     pub skill_consents: Arc<Mutex<HashMap<String, skill_marketplace::SkillConsent>>>,
+    /// Prepared GitHub writes awaiting `github/github_act`; see `github_policy`.
+    pub github_approvals: Arc<crate::github_policy::GithubApprovals>,
+    /// Prepared pushes awaiting `workspaces/push_session_branch`; see `approvals`.
+    pub push_approvals: Arc<crate::approvals::ApprovalStore<crate::git::PushTarget>>,
     pub credential_broker: Arc<credential_broker::CredentialBroker>,
     /// Which sessions are owed the session-context frame — the capability
     /// contract and the memory packet — and which provider thread already
@@ -554,6 +558,9 @@ pub struct BridgeCore {
     /// core that outlives its host in one process (a test, a host restart)
     /// cannot race the directory's next owner over the same rows.
     pub retired: std::sync::atomic::AtomicBool,
+    /// Wake signal for the limit-recovery maintenance loop so immediate
+    /// failovers and backup switches act without waiting for the 20 s tick.
+    pub limit_recovery_wake: (Mutex<u64>, std::sync::Condvar),
     /// The artifacts the last preview of each discovery read. Commit re-derives
     /// exactly these, so a copy the person did not select cannot merge in and
     /// change the candidates they approved.
@@ -678,10 +685,32 @@ impl BridgeCore {
     /// Give up the data directory: see [`BridgeCore::retired`].
     pub fn retire(&self) {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake_limit_recovery();
     }
 
     pub fn is_retired(&self) -> bool {
         self.retired.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Wake the limit-recovery maintenance loop immediately.
+    pub fn wake_limit_recovery(&self) {
+        let (lock, condvar) = &self.limit_recovery_wake;
+        let mut generation = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *generation = generation.wrapping_add(1);
+        condvar.notify_all();
+    }
+
+    /// Wait up to `timeout` for a wake signal or retirement, tracking the last
+    /// observed wake generation so wakes fired during a pass are never lost.
+    pub fn wait_limit_recovery_tick(&self, last_seen: &mut u64, timeout: std::time::Duration) {
+        let (lock, condvar) = &self.limit_recovery_wake;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = condvar
+            .wait_timeout_while(guard, timeout, |current| {
+                *current == *last_seen && !self.is_retired()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        *last_seen = *guard;
     }
 
     /// The database, or an error instead of a panic when an earlier panic
@@ -789,6 +818,8 @@ impl BridgeCore {
             snapshot_dir: scratch.join("history-snapshots"),
             skill_store: scratch.join("skills"),
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
+            github_approvals: Arc::default(),
+            push_approvals: Arc::default(),
             credential_broker: Arc::new(credential_broker::CredentialBroker::new().unwrap()),
             browser_bridge: browser_bridge::BrowserBridgeSupervisor::dormant(
                 scratch.join("no-extension"),
@@ -819,6 +850,7 @@ impl BridgeCore {
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
+            limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
             suggestion_engine: SuggestionEngine::new(),
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
@@ -899,6 +931,16 @@ impl BridgeCore {
                 Some(config.data_dir.join("model-catalogs/opencode.json")),
             )?,
         );
+        // Agents installed from the ACP Registry are harnesses like any other.
+        // Each one proves itself off-thread, so this registers without waiting.
+        {
+            let events = events.clone();
+            crate::acp_agents::register_installed(
+                &adapter_registry,
+                &config.data_dir,
+                Some(Arc::new(move || events.publish(CoreEvent::AdaptersChanged))),
+            );
+        }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
         // Names and sites only; values stay in the Keychain until a call.
         credential_broker.load_saved(&connection)?;
@@ -982,6 +1024,8 @@ impl BridgeCore {
             snapshot_dir,
             skill_store: config.data_dir.join("skills"),
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
+            github_approvals: Arc::default(),
+            push_approvals: Arc::default(),
             credential_broker,
             browser_bridge,
             #[cfg(target_os = "macos")]
@@ -1009,6 +1053,7 @@ impl BridgeCore {
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
+            limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
             suggestion_engine: SuggestionEngine::new(),
             usage_overview: crate::usage_overview::UsageOverviewService::default(),

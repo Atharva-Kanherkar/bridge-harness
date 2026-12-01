@@ -23,6 +23,7 @@ import { LAUNCH_EVENT, LAUNCH_REQUEST_EVENT, parseLaunch, type LaunchRequest } f
 import { normalizeAgentToken } from "./agentMention";
 import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
+import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
@@ -49,7 +50,7 @@ import type { ListAppsResult } from "./protocol/generated/protocol";
 import { MOCK_OUTGOING_ID, mockCopyOutgoing, mockDiscardOutgoing, mockListOutgoing, mockReadOutgoingAttachment, mockSendOutgoing, mockUpdateOutgoing, onMockOutgoingChanged } from "./outgoingMock";
 import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, ReadOutgoingAttachmentResult, SendOutgoingResult, UpdateOutgoingResult } from "./protocol/generated/protocol";
 import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
-import type { TurnImage, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
+import type { TurnImage, ArchiveProjectResult, ArchivedProjectsResult, UnarchiveProjectResult, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
 import type { CloneSnapshot as WireCloneSnapshot, CloneBrowserKind, CloneInputEvent } from "./protocol/generated/protocol";
 import type { VoiceCapabilitiesResult, VoiceLocalStatusResult, VoiceStartResult, VoiceProviderId, VoiceTranscriptEvent } from "./protocol/generated/protocol";
 import type {
@@ -68,6 +69,8 @@ import type {
   PreviewExternalImportParams,
 } from "./protocol/generated/protocol";
 import type { ComposerAttachment } from "./pasteAttachments";
+import type { AcpRegistrySnapshot } from "./protocol/generated/protocol";
+import { mockAcpRegistry, rememberRegistryAgents } from "./acpRegistry";
 import { accountsOf, normalizeAccount, supportsAccounts } from "./providerAccounts";
 import { providerLoginTerminalId } from "./providerLoginPresentation";
 import type { GithubCiFinishedPayload } from "./githubSurface";
@@ -93,6 +96,10 @@ import type {
   WriteWorkspaceFileResult,
   GithubAction,
   GithubActResult,
+  GithubPrepareActResult,
+  CommitSessionChangesResult,
+  PreparePushSessionBranchResult,
+  PushSessionBranchResult,
   GithubReviewResult,
   GithubCheckoutResult,
   GithubConnectResult,
@@ -229,7 +236,52 @@ function call<M extends BridgeMethod>(
   const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
   const web = webDaemon();
   if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
-  return enqueue(() => invoke(COMMAND_BY_METHOD[method], params[0] as Record<string, unknown> | undefined));
+  // The one place the desktop learns whether the daemon is reachable: an
+  // "unreachable" failure raises the banner, the next answered call clears it.
+  return enqueue(async () => {
+    // A failure from a call that began before newer proof of a live link is stale.
+    const stamp = daemonCallStamp();
+    let result: unknown;
+    try {
+      result = await invoke(COMMAND_BY_METHOD[method], params[0] as Record<string, unknown> | undefined);
+    } catch (error) {
+      reportDaemonCallFailure(error, stamp);
+      throw error;
+    }
+    // Outside the try: reporting can never turn an answered call into a rejection.
+    reportDaemonCallSuccess();
+    return result;
+  }) as Promise<BridgeMethodResults[M]>;
+}
+
+/** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
+const RECONNECT_PROBE_MS = 5_000;
+
+/**
+ * Keeps the daemon connection state current for the banner; returns the stop function.
+ * Browser tab: follows the client's own status. Desktop: the host sends reconciliation
+ * events once it re-attaches (`daemon_host.rs` `emit_reconciliation`), and while the state
+ * is "reconnecting" a health read every few seconds clears it even when the person does
+ * nothing. Mock mode has no daemon and stays connected.
+ */
+export function watchDaemonConnection(): () => void {
+  const web = webDaemon();
+  if (web) return web.onStatus(reportWebDaemonStatus);
+  if (!isTauri()) return () => undefined;
+  const offs = (["state-changed", "adapters-changed", "stream-lagged"] as const)
+    .map(name => subscribe(name, reportDaemonReattached));
+  // During an outage a probe waits about ten seconds for the link before it fails
+  // (`CALL_LINK_WAIT`), longer than the interval, so never start one on top of another.
+  let probing = false;
+  const timer = window.setInterval(() => {
+    if (probing || getDaemonConnection() !== "reconnecting") return;
+    probing = true;
+    void call("health/health").catch(() => undefined).finally(() => { probing = false; });
+  }, RECONNECT_PROBE_MS);
+  return () => {
+    window.clearInterval(timer);
+    for (const off of offs) void off.then(unlisten => unlisten()).catch(() => undefined);
+  };
 }
 
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
@@ -567,6 +619,10 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     { id: "session-2", workspaceId: "demo-2", harness: "codex", label: "Orchestrator", status: "ready", startedAt: now, endedAt: null, contextPercent: 12, usagePercent: 8, metricSource: "reported", providerSessionId: "mock-thread-2", activeTurnId: null, model: "gpt-5.6-luna", requestedTier: "fast", effort: null, parentSessionId: null, depth: 0, restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" },
     { id: "session-2w", workspaceId: "demo-2", harness: "opencode", label: "Docs · fast", title: "Sidebar running section", status: "working", startedAt: now, endedAt: null, contextPercent: 7, usagePercent: 3, metricSource: "reported", providerSessionId: "mock-opencode-2w", activeTurnId: "mock-turn-2w", model: "opencode/space-bunny-free", requestedTier: "fast", effort: null, parentSessionId: "session-2", depth: 1, restorationMode: "native", continuationFidelity: "native", kind: "worker" },
     ...mockDeckWorkers(now),
+    // A chat Bridge closed mid-turn, so the cut-off marker and its Continue
+    // button are reachable in the browser mock. It sits in its own workspace,
+    // started an hour back, so it never becomes the chat the app opens on.
+    { id: "session-interrupted", workspaceId: "demo-3", harness: "claude", label: "Orchestrator", title: "Write the event ledger migration", status: "stopped", stopReason: "interrupted", startedAt: new Date(Date.parse(now) - 3_600_000).toISOString(), endedAt: now, contextPercent: 17, usagePercent: 9, metricSource: "reported", providerSessionId: "mock-claude-interrupted", activeTurnId: null, model: "fable", requestedTier: "strong", effort: "high", parentSessionId: null, depth: 0, restorationMode: "native", continuationFidelity: "native", kind: "orchestrator" },
   ],
   events: [
     { id: 2, source: "git", kind: "workspace.changed", entityId: "demo-1", body: "4 files changed · +284 −31", createdAt: now },
@@ -582,7 +638,7 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(7, "session-1w", "message.completed", { itemId: "assistant-1w", role: "assistant", status: "completed", text: "Refactor done. The typed result suggests a separate verification worker." }),
     agentEvent(8, "session-1", "delegation.spawned", { itemId: "spawn-1w2", role: "system", status: "working", title: "Delegated to Verification · strong", text: "Run the auth test suite and confirm the token store migration is correct.", data: { childSessionId: "session-1w2", harness: "codex", requestedTier: "strong", model: "gpt-5.6-sol", modelLabel: "GPT Sol", effort: "xhigh", depth: 1 } }),
     agentEvent(9, "session-1w2", "message.completed", { itemId: "assistant-1w2", role: "assistant", status: "completed", text: "All 42 auth tests pass. Token store migration verified." }),
-    agentEvent(10, "session-1", "delegation.result", { itemId: "result-1w2", role: "system", status: "completed", title: "Worker result", text: "[worker result] Verification · strong (STRONG TIER, runtime GPT Sol, effort xhigh) finished:\n\nAll 42 auth tests pass. Token store migration verified.", data: { childSessionId: "session-1w2", delivered: true } }),
+    agentEvent(10, "session-1", "delegation.result", { itemId: "result-1w2", role: "system", status: "completed", title: "Worker result", text: "[worker result] Verification · strong (STRONG TIER, runtime GPT Sol, effort xhigh) finished:\n\nAll 42 auth tests pass. Token store migration verified.", data: { childSessionId: "session-1w2", delivered: true, status: "completed" } }),
     agentEvent(11, "session-1", "delegation.result", { itemId: "result-1w", role: "system", status: "completed", title: "Worker result", text: "[worker result] Implementation · strong (STRONG TIER, runtime Fable, effort high) finished:\n\nAuth module refactored to the new token store.", data: { childSessionId: "session-1w", delivered: true } }),
     // A second turn, so the demo carries the things the transcript pane exists
     // to show: a turn boundary with its stamped ordinal, a thought, a tool
@@ -601,7 +657,11 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(21, "session-1w", "file_change.completed", { itemId: "tool-1w-client", status: "completed", title: "client.ts", data: { path: "src/auth/client.ts", additions: 4, deletions: 1, durationMs: 300 } }),
     agentEvent(22, "session-1w", "file_change.started", { itemId: "tool-1w-store", status: "inProgress", title: "store.rs", data: { path: "src/auth/store.rs", additions: 18, deletions: 6 } }),
     agentEvent(23, "session-2w", "tool.completed", { itemId: "tool-2w-read", status: "completed", title: "Read shell.md", data: { type: "readFile", path: "docs/deck/shell.md" } }),
-    agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } })
+    agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } }),
+    // The cut-off chat: a turn that started, edited one file and never finished.
+    agentEvent(25, "session-interrupted", "message.completed", { itemId: "user-cut-off", role: "user", status: "completed", text: "Write the migration that adds the event ledger table, then backfill it." }),
+    agentEvent(26, "session-interrupted", "message.completed", { itemId: "assistant-cut-off", role: "assistant", status: "completed", text: "Adding the table first, then the backfill in batches of 500." }),
+    agentEvent(27, "session-interrupted", "file_change.completed", { itemId: "tool-cut-off", status: "completed", title: "ledger.sql", data: { path: "migrations/ledger.sql", additions: 24, deletions: 0 } })
   ]
 };
 
@@ -947,7 +1007,7 @@ const mockForests: Record<string, SessionForestSnapshot> = {
     ],
     workerRuntimes: [
       { sessionId: "session-1w", parentSessionId: "session-1", lifecycleState: "working", taskFamily: "implementation", compatibilityKey: "demo", resultStatus: "pending", retryCount: 0, warmUntil: null, worktreePath: "/tmp/bridge/worker-1w", worktreeBranch: "bridge/worker-1w", lastResult: null, lastActivityAt: now, progressSummary: "editing src/auth/store.rs", updatedAt: now },
-      { sessionId: "session-1w2", parentSessionId: "session-1", lifecycleState: "completed", taskFamily: "verification", compatibilityKey: "demo", resultStatus: "reported", retryCount: 0, warmUntil: null, worktreePath: null, worktreeBranch: null, lastResult: { status: "completed", summary: "All 42 auth tests pass and the token store migration is verified. The old serializer is gone from every call site, the migration is idempotent on a second run, and the two fixtures that pinned the previous column order have been rewritten against the new one.", filesChanged: ["src/auth/store.rs", "src/auth/mod.rs", "testing/fixtures/tokens.json"], tests: [{ command: "cargo test auth", status: "passed" }, { command: "bun run test", status: "passed" }] }, lastActivityAt: now, updatedAt: now }
+      { sessionId: "session-1w2", parentSessionId: "session-1", lifecycleState: "completed", taskFamily: "verification", compatibilityKey: "demo", resultStatus: "reported", retryCount: 0, warmUntil: null, worktreePath: null, worktreeBranch: null, lastResult: { status: "completed", summary: "All 42 auth tests pass and the token store migration is verified. The old serializer is gone from every call site, the migration is idempotent on a second run, and the two fixtures that pinned the previous column order have been rewritten against the new one.", filesChanged: ["src/auth/store.rs", "src/auth/mod.rs", "testing/fixtures/tokens.json"], tests: [{ command: "cargo test auth", status: "passed" }, { command: "bun run test", status: "passed" }], decisions: ["Kept the old column order readable for one release so a rollback does not lose tokens."], risks: ["The migration rewrites every token row; a crash mid-run leaves the table half converted until it is run again."], remainingWork: ["Remove the legacy serializer shim after the next release."], suggestedNextAction: "follow_up", suggestedRole: "documentation", suggestedTask: "Document the token store migration for operators." }, lastActivityAt: now, updatedAt: now }
     ],
     workerQueue: [{ id: "queue-1", parentSessionId: "session-1", workspaceId: "demo-1", turnId: "mock-turn-1", request: { role: "implementation", objective: "Update the auth serializer", ownedPaths: ["src/auth/**"], writeMode: "isolated", reason: "owned_path_conflict" }, actualModel: "gpt-5.6-terra", queueStatus: "queued", sequence: 1, attemptCount: 0, dispatchedSessionId: null, expiresAt: now, createdAt: now, updatedAt: now }],
     usage: [
@@ -1300,6 +1360,11 @@ function mockChildRuntimes(sessionId: string): SessionForestSnapshot["workerRunt
     .filter(item => item.parentSessionId === sessionId && item.kind === "worker")
     .map(item => ({ sessionId: item.id, parentSessionId: sessionId, lifecycleState: item.status === "working" ? "working" : "completed", taskFamily: "documentation", compatibilityKey: "demo", resultStatus: "pending", retryCount: 0, warmUntil: null, worktreePath: `/tmp/bridge/${item.id}`, worktreeBranch: `bridge/${item.id}`, lastResult: null, lastActivityAt: now, progressSummary: "editing docs/deck/shell.md", updatedAt: now }));
 }
+/** An opened worker's own runtime row, as its parent's forest carries it, so the worker's pane can show the result it reported. */
+function mockOwnRuntime(session: BridgeState["sessions"][number] | undefined): SessionForestSnapshot["workerRuntimes"] {
+  const parent = session?.parentSessionId ? mockForests[session.parentSessionId] : undefined;
+  return parent?.workerRuntimes.filter(runtime => runtime.sessionId === session?.id) ?? [];
+}
 /** The mock backend's `limit`: the newest entries, with the window it
  * reports, exactly as the daemon pages them. */
 function mockForestPage(forest: SessionForestSnapshot, limit?: number): SessionForestSnapshot {
@@ -1313,7 +1378,7 @@ function mockForest(sessionId: string): SessionForestSnapshot {
   if (existing) return structuredClone(existing);
   const session = mockState.sessions.find(item => item.id === sessionId);
   const entry = forestEntry(`${sessionId}-root`, sessionId, 1, "branch.summary", { summary: "Session started" }, null);
-  const created: SessionForestSnapshot = { sessionId, entries: [entry], head: { sessionId, activeEntryId: entry.id, nativeProviderSessionId: session?.providerSessionId ?? null, restorationMode: session?.restorationMode ?? "fresh", resumeEligibility: session?.providerSessionId ? "native" : "fresh", latestCheckpointEntryId: null, updatedAt: now }, leaves: [entry], workerLeases: [], workerRuntimes: mockChildRuntimes(sessionId), workerQueue: [], usage: [], reasons: [], policyLimits: { maxWorkersPerTurn: 3, maxStrongWorkersPerTurn: 1,maxCapabilityUnitsPerTurn: 24 }, repositoryDivergence: { status:"unknown", selectedState:null, currentState:{status:"unavailable"} }, completion: null, entryWindow: { returned: 1, total: 1, trimmedPayloads: 0 } };
+  const created: SessionForestSnapshot = { sessionId, entries: [entry], head: { sessionId, activeEntryId: entry.id, nativeProviderSessionId: session?.providerSessionId ?? null, restorationMode: session?.restorationMode ?? "fresh", resumeEligibility: session?.providerSessionId ? "native" : "fresh", latestCheckpointEntryId: null, updatedAt: now }, leaves: [entry], workerLeases: [], workerRuntimes: [...mockChildRuntimes(sessionId), ...mockOwnRuntime(session)], workerQueue: [], usage: [], reasons: [], policyLimits: { maxWorkersPerTurn: 3, maxStrongWorkersPerTurn: 1,maxCapabilityUnitsPerTurn: 24 }, repositoryDivergence: { status:"unknown", selectedState:null, currentState:{status:"unavailable"} }, completion: null, entryWindow: { returned: 1, total: 1, trimmedPayloads: 0 } };
   mockForests[sessionId] = created;
   return structuredClone(created);
 }
@@ -1458,6 +1523,10 @@ function mockContextBreakdown(sessionId: string): ContextBreakdownResult {
   };
 }
 function snapshot() { return structuredClone(mockState); }
+
+/** Mock project archive: each archived project with the chats (and their
+ *  workers) its archive put away, kept so Restore can bring them back. */
+let mockArchivedProjects: { workspace: BridgeState["workspaces"][number]; archivedAt: string; chats: number; sessions: BridgeState["sessions"] }[] = [];
 function emitState() { stateListeners.forEach(listener => listener()); }
 function emitMemoryChanged(scopeKey: string) { memoryListeners.forEach(listener => listener({ scopeKey })); }
 function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent> = {}) {
@@ -2373,8 +2442,17 @@ export const bridgeApi = {
    *  account. Only for media the webview could not load on its own. */
   githubMedia: (workspaceId: string, url: string): Promise<GithubMediaResult> =>
     hasBackend() ? call("github/github_media", { workspaceId, url }) : mockGithubMedia(url),
-  githubAct: (workspaceId: string, action: GithubAction, confirmed: boolean): Promise<GithubActResult> =>
-    hasBackend() ? call("github/github_act", { workspaceId, action, confirmed }) : Promise.resolve(mockGithubAct(action, confirmed)),
+  /** Records the action server-side and issues a single-use approval. */
+  prepareGithubAct: (workspaceId: string, action: GithubAction): Promise<GithubPrepareActResult> =>
+    hasBackend() ? call("github/github_prepare_act", { workspaceId, action }) : Promise.resolve(mockPrepareGithubAct(workspaceId, action)),
+  /** Runs the stored action once; a missing, used or expired approval is declined. */
+  executeGithubAct: (workspaceId: string, approvalId: string): Promise<GithubActResult> =>
+    hasBackend() ? call("github/github_act", { workspaceId, approvalId }) : Promise.resolve(mockExecuteGithubAct(workspaceId, approvalId)),
+  /** Prepare then execute, so a component needs one call. */
+  githubAct: async (workspaceId: string, action: GithubAction): Promise<GithubActResult> => {
+    const { approvalId } = await bridgeApi.prepareGithubAct(workspaceId, action);
+    return bridgeApi.executeGithubAct(workspaceId, approvalId);
+  },
   githubReview: (workspaceId: string, number: number, harness: string, sessionId?: string): Promise<GithubReviewResult> =>
     hasBackend() ? call("github/github_review", { workspaceId, number, harness, sessionId }) : Promise.resolve(mockGithubReview(number, harness)),
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
@@ -2853,6 +2931,21 @@ export const bridgeApi = {
     hasBackend() ? call("agents/repair_managed_agent", { agentId }) : mockManagedOperation(agentId, "repair"),
   uninstallManagedAgent: (agentId: string): Promise<ManagedAgentOperationResult> =>
     hasBackend() ? call("agents/uninstall_managed_agent", { agentId }) : mockManagedOperation(agentId, "uninstall"),
+
+  // ── agents: the ACP Registry ───────────────────────────────────────────────
+  //
+  // Every snapshot also teaches the app the logos and names of installed
+  // registry agents, so a chat on one draws its mark everywhere.
+  acpRegistry: (): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
+  refreshAcpRegistry: (): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/refresh_acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
+  installAcpAgent: (agentId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/install_acp_agent", { agentId }) : mockRegistryInstall(agentId)),
+  uninstallAcpAgent: (agentId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/uninstall_acp_agent", { agentId }) : mockRegistryUninstall(agentId)),
+  authenticateAcpAgent: (agentId: string, methodId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/authenticate_acp_agent", { agentId, methodId }) : Promise.resolve(structuredClone(mockRegistry))),
 
   health: (): Promise<Health> => hasBackend() ? call("health/health") : Promise.resolve(structuredClone(mockHealth)),
   refreshModelCatalogs: (): Promise<Health> => hasBackend() ? call("health/refresh_model_catalogs") : Promise.resolve(structuredClone(mockHealth)),
@@ -4254,7 +4347,7 @@ export const bridgeApi = {
     if (session?.activeTurnId) throw new Error("Wait for the current response before switching models");
     if (session && ["direct", "orchestrator"].includes(session.kind ?? "")) {
       const nextAccount = account === undefined ? (session.harness === harness ? session.account ?? null : null) : normalizeAccount(harness, account);
-      session.harness = harness; session.model = model; session.account = nextAccount; if (effort) session.effort = effort; if (speed !== undefined) session.speed = speed; session.status = "idle"; session.providerSessionId = null; session.restorationMode = "fresh";
+      session.harness = harness; session.model = model; session.account = nextAccount; if (effort) session.effort = effort; if (speed !== undefined) session.speed = speed; session.status = "idle"; session.stopReason = null; session.providerSessionId = null; session.restorationMode = "fresh";
     }
     emitState(); return snapshot();
   },
@@ -4294,7 +4387,7 @@ export const bridgeApi = {
   startChat: async (sessionId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/start_chat", { sessionId });
     const session = mockState.sessions.find(item => item.id === sessionId);
-    if (session) { session.status = "working"; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.restorationMode = "fresh"; appendAgent(session.id, "session.started", { status: "working" }); }
+    if (session) { session.status = "working"; session.stopReason = null; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.restorationMode = "fresh"; appendAgent(session.id, "session.started", { status: "working" }); }
     emitState(); return snapshot();
   },
   startSession: async (workspaceId: string, harness?: Harness | null, model?: string | null): Promise<BridgeState> => {
@@ -4302,13 +4395,13 @@ export const bridgeApi = {
     const resolvedHarness = harness ?? "codex";
     let session = mockState.sessions.find(item => item.workspaceId === workspaceId && item.harness === resolvedHarness);
     if (!session) { session = { id: crypto.randomUUID(), workspaceId, harness: resolvedHarness, label: "Orchestrator", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", model: model ?? "gpt-5.6-luna", requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" }; mockState.sessions.push(session); }
-    session.restorationMode = session.providerSessionId ? "native" : "fresh"; session.status = "working"; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.model = model ?? session.model ?? "gpt-5.6-luna"; session.label = "Orchestrator";
+    session.restorationMode = session.providerSessionId ? "native" : "fresh"; session.status = "working"; session.stopReason = null; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.model = model ?? session.model ?? "gpt-5.6-luna"; session.label = "Orchestrator";
     const workspace = mockState.workspaces.find(item => item.id === workspaceId); if (workspace) workspace.status = "working";
     appendAgent(session.id, "session.started", { status: "working" }); emitState(); return snapshot();
   },
   stopSession: async (sessionId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/stop_session", { sessionId });
-    const session = mockState.sessions.find(item => item.id === sessionId); if (session) { session.status = "stopped"; session.endedAt = new Date().toISOString(); session.activeTurnId = null; }
+    const session = mockState.sessions.find(item => item.id === sessionId); if (session) { session.status = "stopped"; session.stopReason = null; session.endedAt = new Date().toISOString(); session.activeTurnId = null; }
     emitState(); return snapshot();
   },
   recordClientLatency: (sessionId: string, flow: "new_chat" | "send", steps: { name: string; atMs: number }[]): Promise<void> => hasBackend()
@@ -4320,7 +4413,8 @@ export const bridgeApi = {
   sendTurn: async (sessionId: string, text: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/send_turn", { sessionId, text }));
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
-    session.status = "working"; session.activeTurnId = `mock-turn-${nextEventId}`;
+    // A new turn ends the cut-off mark, as the store does.
+    session.status = "working"; session.stopReason = null; session.activeTurnId = `mock-turn-${nextEventId}`;
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
     const assistantItemId = `assistant-${nextEventId}`;
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });
@@ -4454,8 +4548,9 @@ export const bridgeApi = {
     emitState();
     return { disposition: "resolved", interactionKind: "question", status: action === "answer" ? "answered" : action, resolvedBy: "human", decision: action };
   },
-  startProviderLogin: (provider: string, account?: string): Promise<{ workspaceId: string; terminalId: string }> =>
-    hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
+  /** `method` picks one terminal sign-in of an agent from the ACP Registry. */
+  startProviderLogin: (provider: string, account?: string, method?: string): Promise<{ workspaceId: string; terminalId: string }> =>
+    hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}), ...(method ? { method } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
   cancelProviderLogin: (provider: string, account?: string): Promise<void> =>
     hasBackend() ? unit(call("auth/cancel_provider_login", { provider, ...(account ? { account } : {}) })) : Promise.resolve(),
   createTerminal: async (params: CreateTerminalParams): Promise<TerminalRecord> => hasBackend() ? call("terminal/create_terminal", { ...params, restart: params.restart ?? false }) : mockCreateTerminal(params),
@@ -4525,6 +4620,51 @@ export const bridgeApi = {
       void emit("bridge-layout-fullscreen", on);
     });
   },
+  /** Put a project away with every chat in it. Each chat goes through the
+   *  chat archive: history kept, its own worktree reclaimed only when clean.
+   *  The project's folder is never touched. Restore with `unarchiveProject`. */
+  archiveProject: async (workspaceId: string): Promise<ArchiveProjectResult> => {
+    if (hasBackend()) return call("workspaces/archive_project", { workspaceId });
+    const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+    if (!workspace) throw new Error("That project no longer exists");
+    const roots = mockState.sessions.filter(item => item.workspaceId === workspaceId && !item.parentSessionId).map(item => item.id);
+    const family = new Set(roots);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const item of mockState.sessions) {
+        if (item.parentSessionId && family.has(item.parentSessionId) && !family.has(item.id)) { family.add(item.id); grew = true; }
+      }
+    }
+    let bytesFreed = 0;
+    let worktreesKept = 0;
+    for (const id of roots) {
+      const owned = mockWorktrees.find(item => item.ownerSessionId === id);
+      if (!owned) continue;
+      if (owned.disposition === "reclaimable") { bytesFreed += owned.sizeBytes ?? 0; mockWorktrees = mockWorktrees.filter(item => item.id !== owned.id); }
+      else worktreesKept += 1;
+    }
+    mockArchivedProjects = [{ workspace, archivedAt: new Date().toISOString(), chats: roots.length, sessions: mockState.sessions.filter(item => family.has(item.id)) }, ...mockArchivedProjects];
+    mockState.sessions = mockState.sessions.filter(item => !family.has(item.id));
+    mockState.workspaces = mockState.workspaces.filter(item => item.id !== workspaceId);
+    emitState();
+    return { archivedChats: roots.length, bytesFreed, worktreesKept };
+  },
+  /** Bring an archived project back with the chats its archive put away. No
+   *  worktree is restored and no model starts. */
+  unarchiveProject: async (workspaceId: string): Promise<UnarchiveProjectResult> => {
+    if (hasBackend()) return call("workspaces/unarchive_project", { workspaceId });
+    const archived = mockArchivedProjects.find(item => item.workspace.id === workspaceId);
+    if (!archived) throw new Error("That project no longer exists");
+    mockArchivedProjects = mockArchivedProjects.filter(item => item !== archived);
+    mockState.workspaces = [...mockState.workspaces, archived.workspace];
+    mockState.sessions = [...mockState.sessions, ...archived.sessions];
+    emitState();
+    return { restoredChats: archived.chats };
+  },
+  listArchivedProjects: async (): Promise<ArchivedProjectsResult> => {
+    if (hasBackend()) return call("workspaces/list_archived_projects");
+    return { projects: mockArchivedProjects.map(item => ({ id: item.workspace.id, title: item.workspace.title, path: item.workspace.path ?? null, archivedAt: item.archivedAt, chats: item.chats })) };
+  },
   archiveWorkspace: async (workspaceId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("workspaces/archive_workspace", { workspaceId });
     mockState.sessions = mockState.sessions.filter(session => session.workspaceId !== workspaceId); mockState.workspaces = mockState.workspaces.filter(workspace => workspace.id !== workspaceId); emitState(); return snapshot();
@@ -4535,6 +4675,16 @@ export const bridgeApi = {
    *  counts come back, which is what the header badge polls for. */
   sessionChanges: (sessionId: string, includePatches = false): Promise<SessionChangesResult> =>
     hasBackend() ? call("workspaces/session_changes", { sessionId, includePatches }) : Promise.resolve(mockSessionChanges(sessionId, includePatches)),
+  /** Commit what is in the chat's checkout: everything, or exactly `paths`.
+   *  Person-initiated only; never offered to an agent. */
+  commitSessionChanges: (sessionId: string, message: string, paths?: string[]): Promise<CommitSessionChangesResult> =>
+    hasBackend() ? call("workspaces/commit_session_changes", { sessionId, message, paths }) : Promise.resolve(mockCommitSessionChanges(message, paths)),
+  /** Records the chat's branch, head and remote server-side and issues a single-use push approval. */
+  preparePushSessionBranch: (sessionId: string): Promise<PreparePushSessionBranchResult> =>
+    hasBackend() ? call("workspaces/prepare_push_session_branch", { sessionId }) : Promise.resolve(mockPreparePushSessionBranch(sessionId)),
+  /** Runs the prepared push once; a missing, used, expired or foreign approval is refused. */
+  pushSessionBranch: (sessionId: string, approvalId: string): Promise<PushSessionBranchResult> =>
+    hasBackend() ? call("workspaces/push_session_branch", { sessionId, approvalId }) : Promise.resolve(mockPushSessionBranch(sessionId, approvalId)),
   listWorkspaceTree: (workspaceId: string): Promise<string[]> =>
     hasBackend() ? call("workspaces/list_workspace_tree", { workspaceId }) : Promise.resolve(mockTreePaths()),
   // `async` rather than `Promise.resolve(mock…())`: the mocks throw on the
@@ -4879,8 +5029,56 @@ const mockReviewThreads = (prUrl: string): GithubPullRequestResult["reviewThread
     ...mockLineThreads.map((entry, index) => thread(`line-${index}`, 50 + index, entry.path, entry.line, "atharva", entry.body, "")),
   ];
 };
-const mockGithubAct = (action: GithubAction, confirmed: boolean): GithubActResult => {
-  if (!confirmed) return { executed: false, message: `Declined: ${action.kind}` };
+const mockGithubApprovals = new Map<string, { workspaceId: string; action: GithubAction; expiresAt: number }>();
+const mockPrepareGithubAct = (workspaceId: string, action: GithubAction): GithubPrepareActResult => {
+  const approvalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  mockGithubApprovals.set(approvalId, { workspaceId, action, expiresAt });
+  const target = "number" in action ? ` #${action.number}` : "";
+  return { approvalId, expiresAt: new Date(expiresAt).toISOString(), statement: `${action.kind}${target}` };
+};
+const mockExecuteGithubAct = (workspaceId: string, approvalId: string): GithubActResult => {
+  const approval = mockGithubApprovals.get(approvalId);
+  mockGithubApprovals.delete(approvalId);
+  if (!approval) return { executed: false, message: "Declined: the approval is missing or was already used" };
+  if (approval.expiresAt < Date.now()) return { executed: false, message: "Declined: the approval expired" };
+  if (approval.workspaceId !== workspaceId) return { executed: false, message: "Declined: the approval belongs to another workspace" };
+  return mockGithubAct(approval.action);
+};
+let mockChatHead = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
+const mockCommitSessionChanges = (message: string, paths?: string[]): CommitSessionChangesResult => {
+  if (!message.trim()) return { status: "refused", reason: "empty_message", message: "Write a commit message first." };
+  if (paths?.some(path => path.startsWith("/") || path.split("/").includes(".."))) {
+    return { status: "refused", reason: "path_outside_checkout", message: "That path is not inside this chat's checkout." };
+  }
+  mockChatHead = Array.from(crypto.getRandomValues(new Uint8Array(20)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const filesChanged = paths?.length ?? 2;
+  return { status: "committed", sha: mockChatHead, branch: "feat/mock-chat", filesChanged, insertions: 12, deletions: 3 };
+};
+const mockPushApprovals = new Map<string, { sessionId: string; expiresAt: number }>();
+const mockPreparePushSessionBranch = (sessionId: string): PreparePushSessionBranchResult => {
+  const approvalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  mockPushApprovals.set(approvalId, { sessionId, expiresAt });
+  return {
+    status: "prepared",
+    approvalId,
+    expiresAt: new Date(expiresAt).toISOString(),
+    statement: `Push 1 commit on \`feat/mock-chat\` (head ${mockChatHead.slice(0, 7)}) to \`origin\` at github.com/example/bridge.`,
+    remote: "origin",
+    branch: "feat/mock-chat",
+    headSha: mockChatHead,
+  };
+};
+const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessionBranchResult => {
+  const approval = mockPushApprovals.get(approvalId);
+  mockPushApprovals.delete(approvalId);
+  if (!approval) return { status: "refused", reason: "approval_unknown", message: "That push approval is unknown or was already used. Prepare the push again." };
+  if (approval.expiresAt <= Date.now()) return { status: "refused", reason: "approval_expired", message: "That push approval expired. Prepare the push again." };
+  if (approval.sessionId !== sessionId) return { status: "refused", reason: "approval_wrong_session", message: "That push approval belongs to another chat." };
+  return { status: "pushed", remote: "origin", branch: "feat/mock-chat", headSha: mockChatHead, upToDate: false, setUpstream: true };
+};
+const mockGithubAct = (action: GithubAction): GithubActResult => {
   if (action.kind === "comment" && action.target === "pullRequest") mockPostedComments.push(action.body);
   else if (action.kind === "resolveThread") mockThreadResolved.set(action.threadId, action.resolved);
   else if (action.kind === "reply") mockThreadReplies.set(action.commentId, [...(mockThreadReplies.get(action.commentId) ?? []), action.body]);
@@ -5094,6 +5292,37 @@ function mockWorkspaceChanges(): WorkspaceChangesResult {
 /// Treated as immutable. An operation returns a fresh status rather than mutating
 /// these, so a browser session does not accumulate state that a real daemon would
 /// never report.
+let mockRegistry: AcpRegistrySnapshot = structuredClone(mockAcpRegistry);
+
+function remembered(snapshot: Promise<AcpRegistrySnapshot>): Promise<AcpRegistrySnapshot> {
+  return snapshot.then(value => { rememberRegistryAgents(value); return value; });
+}
+
+function mockRegistryInstall(agentId: string): Promise<AcpRegistrySnapshot> {
+  const entry = mockRegistry.agents.find(agent => agent.id === agentId);
+  if (!entry || entry.builtIn || !entry.installMethod) return Promise.reject(new Error(`${agentId} cannot be installed here`));
+  entry.installed = {
+    version: entry.version,
+    distribution: entry.installMethod,
+    installedAt: new Date().toISOString(),
+    updateAvailable: false,
+    signInMethods: entry.installed?.signInMethods ?? [],
+  };
+  return Promise.resolve(structuredClone(mockRegistry));
+}
+
+function mockRegistryUninstall(agentId: string): Promise<AcpRegistrySnapshot> {
+  const entry = mockRegistry.agents.find(agent => agent.id === agentId);
+  if (!entry?.installed) return Promise.reject(new Error(`${agentId} is not installed`));
+  entry.installed = null;
+  return Promise.resolve(structuredClone(mockRegistry));
+}
+
+/** Restore the mock registry between tests. */
+export function resetMockAcpRegistry(): void {
+  mockRegistry = structuredClone(mockAcpRegistry);
+}
+
 const mockManagedAgents: ManagedAgentList = {
   agents: [
     {

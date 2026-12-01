@@ -18,7 +18,8 @@ import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
-import { backendMode, bridgeApi } from "./api";
+import { BUILT_IN_HARNESSES } from "./acpRegistry";
+import { backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { pickPath } from "./pathPicker";
@@ -35,8 +36,10 @@ import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { AgentConversation } from "./components/AgentConversation";
+import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
 import { HealthWarnings } from "./components/HealthWarnings";
+import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
 import { ComposerKeyHints } from "./components/ComposerKeyHints";
 import { ProjectsScreen } from "./components/ProjectsScreen";
@@ -159,6 +162,7 @@ import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook } from "./classicLook";
 import { useOverviewPreference } from "./components/DockOverview";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
+import { MissionControlSkeleton } from "./components/missionControl/MissionControlSkeleton";
 import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } from "./lastWorkspace";
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
 import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel";
@@ -186,6 +190,7 @@ import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { TRANSIENT_ALERT_TTL_MS, TransientAlert } from "./components/TransientAlert";
+import { archiveProjectNotice, archiveProjectPrompt, projectFamily, unarchiveProjectNote } from "./projectArchive";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
@@ -268,6 +273,9 @@ export function App() {
 }
 
 function AppContent() {
+  // One watcher for the whole app, started before any early return below so the
+  // startup screens see a lost or refused connection too.
+  useEffect(() => watchDaemonConnection(), []);
   const modal = useUiStore(state => state.modal);
   const openModal = useUiStore(state => state.openModal);
   const closeModal = useUiStore(state => state.closeModal);
@@ -661,7 +669,7 @@ function AppContent() {
   // configured model stays in cooldown.
   const [fallbackNotice, setFallbackNotice] = useState<string>();
   const [agentDispatchNotice, setAgentDispatchNotice] = useState<string>();
-  const [archiveNotice, setArchiveNotice] = useState<{ message: string; retained: boolean }>();
+  const [archiveNotice, setArchiveNotice] = useState<{ title?: string; message: string; retained: boolean }>();
   const archivingChatIds = useRef(new Set<string>());
   const fallbackNoticeShownRef = useRef(false);
   const [usageByProvider, setUsageByProvider] = useState<Partial<Record<UsageProvider, UsageSnapshot>>>({});
@@ -1062,6 +1070,17 @@ function AppContent() {
   }, [selectedSessionId]);
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
+  // Logos and names of agents installed from the ACP Registry, for every place
+  // that draws a harness. Read again only when the set of such harnesses
+  // changes (an install or a removal), not on every availability event.
+  const registryHarnessIds = useMemo(
+    () => adapters.map(adapter => adapter.id).filter(id => !BUILT_IN_HARNESSES.has(id)).sort().join(" "),
+    [adapters],
+  );
+  useEffect(() => {
+    if (!registryHarnessIds) return;
+    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+  }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
   // Resolve across every session, not just top-level ones: a worker can be
@@ -1217,6 +1236,12 @@ function AppContent() {
   // edit or send. Nothing a view asks for is ever sent on its own.
   const followUpToComposer = useCallback((text: string) => {
     setComposer(current => current.trim() ? `${current.trimEnd()}\n${text}` : text);
+    composerRef.current?.focus();
+  }, [setComposer]);
+  // Continue a chat Bridge closed mid-turn: a note lands in the composer and
+  // waits for Send. A draft already there is kept; the note joins it below.
+  const continueToComposer = useCallback(() => {
+    setComposer(current => appendContinuation(current));
     composerRef.current?.focus();
   }, [setComposer]);
   // Reply on an earlier agent message: the composer answers that message
@@ -2247,6 +2272,42 @@ function AppContent() {
     }
   }, [reload]);
 
+  // A whole project: every chat in it goes through the chat archive, then the
+  // project leaves the rail. Nothing is deleted and its folder is not touched.
+  const archivingProjectIds = useRef(new Set<string>());
+  const archiveProject = useCallback(async (workspaceId: string) => {
+    if (archivingProjectIds.current.has(workspaceId)) return;
+    const project = state.workspaces.find(item => item.id === workspaceId);
+    if (!project) return;
+    const chatCount = topSessions.filter(chat => chat.workspaceId === workspaceId).length;
+    if (!window.confirm(archiveProjectPrompt(project.title, chatCount))) return;
+    archivingProjectIds.current.add(workspaceId);
+    setArchiveNotice(undefined);
+    setBusy(true);
+    try {
+      const result = await bridgeApi.archiveProject(workspaceId);
+      // Worked out here, not inside the state updater: React may run that
+      // after the selection updater below has already read it.
+      const gone = projectFamily(state.sessions, workspaceId);
+      setState(current => ({
+        ...current,
+        workspaces: current.workspaces.filter(item => item.id !== workspaceId),
+        sessions: current.sessions.filter(item => item.workspaceId !== workspaceId && !gone.has(item.id)),
+      }));
+      setSelectedSessionId(current => (current && gone.has(current) ? undefined : current));
+      setWelcomeWorkspaceId(current => (current === workspaceId ? null : current));
+      setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(project.title, result) });
+      await reload();
+    } catch (value) {
+      setError(errorMessage(value));
+      // Chats archived before a failure are archived: show what is left.
+      await reload();
+    } finally {
+      archivingProjectIds.current.delete(workspaceId);
+      setBusy(false);
+    }
+  }, [reload, state.workspaces, state.sessions, topSessions]);
+
   const openWorkBoard = useCallback(() => {
     setView("work");
     setParadigm("single");
@@ -3047,6 +3108,20 @@ function AppContent() {
       if (existing) {
         writeLastWorkspaceId(existing.id);
         setWelcomeWorkspaceId(existing.id);
+        setSelectedSessionId(undefined);
+        setView("workspace");
+        setParadigm("single");
+        return;
+      }
+      // The folder of an archived project: adding it again brings that
+      // project back rather than making a second one on the same folder.
+      const archived = workspaceForFolder((await bridgeApi.listArchivedProjects()).projects, value);
+      if (archived) {
+        const restored = await bridgeApi.unarchiveProject(archived.id);
+        setState(await bridgeApi.state());
+        setArchiveNotice({ title: "Project restored", message: unarchiveProjectNote(archived.title, restored), retained: false });
+        writeLastWorkspaceId(archived.id);
+        setWelcomeWorkspaceId(archived.id);
         setSelectedSessionId(undefined);
         setView("workspace");
         setParadigm("single");
@@ -3883,15 +3958,22 @@ function AppContent() {
     <CodexUpdateDialog open={codexUpdatePrompt} phase={codexUpdatePhase}
       onOpenChange={setCodexUpdatePrompt} onConfirm={() => void confirmCodexUpdate()} />
   </>;
+  // The loading and startup-error screens have no column to put it in, so it floats at the top,
+  // out of the layout. The outer wrapper takes no clicks; the inner box takes them and is opaque,
+  // so nothing behind it shows through. The setup screen's root is z-50 as well and its header row
+  // sits where a floating banner would land, so that screen passes the banner to the wizard as a
+  // notice and it flows above the header instead.
+  const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><div className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-panel bg-background"><DaemonConnectionBanner /></div></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
-    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground"><div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
-    : <AppShellSkeleton />;
+    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
+    : <>{startupBanner}<AppShellSkeleton /></>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
     onHealthChange={invalidateHealth}
     onComplete={finishAgentOnboarding}
     onError={setError}
+    notice={<DaemonConnectionBanner className="mb-4" />}
   />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
   // A session view mounts SessionToolbar as its one chrome row instead of
@@ -3989,6 +4071,7 @@ function AppContent() {
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
+      onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onOpenProjects={() => setView("projects")}
       onOpenApps={() => setLauncherOpen(true)}
       appsBadge={appsBadge(appBadges)}
@@ -4036,6 +4119,7 @@ function AppContent() {
     />}
     <main className="relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
+      <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
       {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}
       {view === "work" ? <Suspense fallback={<PanelLoading label="Loading work"/>}><WorkView
         board={workBoard}
@@ -4058,6 +4142,7 @@ function AppContent() {
         onNewWorkspace={() => setNewProjectOpen(true)}
         onNewWorkspaceSession={requestWorkspaceSession}
         onConnectFolder={workspaceId => void connectFolder(workspaceId)}
+        onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       /> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
         trailId={trailId}
         knownTrails={trailSummaries}
@@ -4104,7 +4189,7 @@ function AppContent() {
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         onOpenProjects={() => setView("projects")}
         onError={setError}
-      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<PanelLoading label="Loading Mission Control"/>}><MissionControl
+      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
         sessions={visibleSessions}
         workspaces={state.workspaces}
         projects={state.projects}
@@ -4291,6 +4376,7 @@ function AppContent() {
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
@@ -4323,7 +4409,7 @@ function AppContent() {
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
                 {continuation && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
-                  <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-2xl px-3.5 py-2 text-xs text-muted-foreground" role="status">
+                  <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span><span className="font-medium text-foreground">{continuation.headline}</span><span className="block">{continuation.detail}</span></span>
                   </div>
@@ -4347,10 +4433,10 @@ function AppContent() {
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
                   {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
-                  <div className="u-glass-soft flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
+                  <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
                 </div> : <div className="relative mx-auto max-w-conversation-frame">
-                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-2xl overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
                     <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                       <span>Dispatch a specialist</span>
                       <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
@@ -4371,7 +4457,7 @@ function AppContent() {
                     </div>
                   </div>}
                   {mentionOpen && <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />}
-                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-2xl overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
                     <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                       <span>Commands & skills</span>
                       <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
@@ -4384,7 +4470,7 @@ function AppContent() {
                       </RowButton>)}
                     </div>
                   </div>}
-                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-2xl overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
                     <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                       <span>Talk to a harness directly</span>
                       <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
@@ -4633,7 +4719,7 @@ function AppContent() {
       />;
     })()}
     {archiveNotice && <TransientAlert
-      title="Chat archived"
+      title={archiveNotice.title ?? "Chat archived"}
       message={archiveNotice.message}
       variant={archiveNotice.retained ? "warning" : "success"}
       onDismiss={() => setArchiveNotice(undefined)}
@@ -4791,7 +4877,7 @@ function AppShellSkeleton() {
     </div>
     <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
       <Skeleton className="h-5 w-48" />
-      <Skeleton className="h-28 w-full max-w-2xl rounded-2xl" />
+      <Skeleton className="h-28 w-full max-w-2xl rounded-card" />
     </div>
   </SkeletonRegion>;
 }

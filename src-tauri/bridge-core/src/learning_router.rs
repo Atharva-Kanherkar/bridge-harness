@@ -1520,12 +1520,14 @@ fn harness_capacity(
     // A quota cooldown outlives the session that earned it — the worker that
     // hit the rate limit is usually the one about to end — so it is checked
     // as its own durable source, independent of who else is live right now.
+    // Global cooldowns (`workspace_id = ''`) come from standalone chats on the
+    // same provider account.
     let now = Utc::now().to_rfc3339();
     let mut cooldowns = db.prepare(
         "SELECT harness FROM harness_quota_cooldowns
-         WHERE workspace_id=?1 AND cooldown_until > ?2",
+         WHERE (workspace_id=?1 OR workspace_id=?2) AND cooldown_until > ?3",
     )?;
-    let cooled_down = cooldowns.query_map(params![workspace_id, now], |row| {
+    let cooled_down = cooldowns.query_map(params![workspace_id, GLOBAL_COOLDOWN_SCOPE, now], |row| {
         row.get::<_, String>(0)
     })?;
     for harness in cooled_down {
@@ -1535,6 +1537,11 @@ fn harness_capacity(
     }
     Ok(result)
 }
+
+/// Sentinel workspace scope for quota cooldowns recorded by standalone chats
+/// (chats with `workspace_id IS NULL`), so their exhaustion is visible to
+/// compaction suppression, failover selection, and workspace routing.
+pub const GLOBAL_COOLDOWN_SCOPE: &str = "";
 
 /// How long a detected quota/rate-limit signal keeps its harness out of
 /// routing consideration when the provider gives no reset hint.
@@ -1619,19 +1626,45 @@ pub fn session_harness_cooldown(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .ok()?;
-    let workspace_id = workspace_id?;
-    let until: String = db
+    let scope = workspace_id.as_deref().unwrap_or(GLOBAL_COOLDOWN_SCOPE);
+    let until: Option<String> = db
         .query_row(
-            "SELECT cooldown_until FROM harness_quota_cooldowns
-             WHERE workspace_id=?1 AND harness=?2 AND cooldown_until > ?3",
-            params![workspace_id, harness, Utc::now().to_rfc3339()],
+            "SELECT MAX(cooldown_until) FROM harness_quota_cooldowns
+             WHERE (workspace_id=?1 OR workspace_id=?2) AND harness=?3 AND cooldown_until > ?4",
+            params![scope, GLOBAL_COOLDOWN_SCOPE, harness, Utc::now().to_rfc3339()],
             |row| row.get(0),
         )
         .ok()?;
+    let until = until?;
     let until = chrono::DateTime::parse_from_rfc3339(&until)
         .ok()?
         .with_timezone(&Utc);
     Some((harness, until))
+}
+
+/// Active quota cooldowns across every harness as of `now`. A provider account
+/// limit affects every chat on that harness, so failover checks all unexpired
+/// cooldown rows across workspaces and standalone chats.
+pub fn active_harness_cooldowns(
+    db: &Connection,
+    now: chrono::DateTime<Utc>,
+) -> Result<BTreeMap<String, chrono::DateTime<Utc>>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT harness, MAX(cooldown_until) FROM harness_quota_cooldowns
+         WHERE cooldown_until > ?1
+         GROUP BY harness",
+    )?;
+    let rows = statement.query_map(params![now.to_rfc3339()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut active = BTreeMap::new();
+    for row in rows {
+        let (harness, until) = row?;
+        if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&until) {
+            active.insert(harness.to_ascii_lowercase(), parsed.with_timezone(&Utc));
+        }
+    }
+    Ok(active)
 }
 
 pub fn load_preferences(

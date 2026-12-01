@@ -51,7 +51,7 @@ export const rowVariants = cva(
       shape: {
         rounded: "rounded-md",
         card: "rounded-lg",
-        panel: "rounded-2xl",
+        panel: "rounded-card",
         flush: "rounded-none",
       },
     },

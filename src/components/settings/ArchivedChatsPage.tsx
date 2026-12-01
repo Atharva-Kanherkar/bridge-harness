@@ -3,7 +3,9 @@ import { Skeleton, SkeletonRegion, SkeletonRows, SkeletonText } from "@/componen
 import { Archive, ArrowLeft, ArchiveRestore } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
-import type { ArchivedChat } from "../../protocol/generated/protocol";
+import type { ArchivedChat, ArchivedProject } from "../../protocol/generated/protocol";
+import { unarchiveProjectNote } from "../../projectArchive";
+import { shortPath } from "../ProjectsScreen";
 import type { AgentEvent } from "../../types";
 import { Field, GhostButton, SettingsGroup, SettingsPage, TextButton } from "./kit";
 import { PAGES } from "./sections";
@@ -31,6 +33,16 @@ export function ArchivedChatsPage() {
   const [sequence, setSequence] = useState(0);
   const [moreContent, setMoreContent] = useState(false);
   const viewing = conversation ?? selected;
+  const [projects, setProjects] = useState<ArchivedProject[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void bridgeApi.listArchivedProjects().then(result => { if (active) setProjects(result.projects); })
+      .catch(cause => { if (active) setError(friendlyError(cause, "Couldn't load your archived projects.")); });
+    return () => { active = false; };
+  }, [revision]);
+  const needle = query.trim().toLowerCase();
+  const shownProjects = needle ? projects.filter(project => project.title.toLowerCase().includes(needle)) : projects;
 
   useResetOnChange([query, offset, viewing, revision, sequence], () => { setLoading(true); setError(undefined); });
   useEffect(() => {
@@ -79,7 +91,17 @@ export function ArchivedChatsPage() {
     finally { setBusy(false); }
   };
 
-  return <SettingsPage title={PAGES.archives.label} description="Your conversations, kept for reference. Unarchive returns a chat to history without restoring its worktree or starting a model.">
+  const restoreProject = async (project: ArchivedProject) => {
+    setBusy(true); setError(undefined);
+    try {
+      const result = await bridgeApi.unarchiveProject(project.id);
+      setNote(unarchiveProjectNote(project.title, result));
+      setOffset(0); setRevision(value => value + 1);
+    } catch (cause) { setError(friendlyError(cause, `Couldn't restore "${project.title}".`)); }
+    finally { setBusy(false); }
+  };
+
+  return <SettingsPage title={PAGES.archives.label} description="Your projects and conversations, kept for reference. Unarchive returns a chat to history without restoring its worktree or starting a model.">
     {error && <p role="alert" className="flex flex-wrap items-center gap-2 text-ui text-destructive">{error} <TextButton onClick={() => setRevision(value => value + 1)}>Retry</TextButton></p>}
     {note && <p role="status" className="text-ui text-muted-foreground">{note}</p>}
     {selected ? <>
@@ -101,7 +123,7 @@ export function ArchivedChatsPage() {
       <SettingsGroup label={viewing?.title} note="Read-only transcript. Reasoning, tools and interactions use the same conversation view; historical actions are disabled.">
         <div className="relative h-[60dvh] min-h-64">
           {loading && events.length === 0
-            ? <SkeletonRegion label="Loading conversation"><div className="flex flex-col gap-5 p-4"><Skeleton className="ml-auto h-10 w-2/5 rounded-2xl" /><SkeletonText index={1} /><SkeletonText index={2} lines={2} /></div></SkeletonRegion>
+            ? <SkeletonRegion label="Loading conversation"><div className="flex flex-col gap-5 p-4"><Skeleton className="ml-auto h-10 w-2/5 rounded-card" /><SkeletonText index={1} /><SkeletonText index={2} lines={2} /></div></SkeletonRegion>
             : <AgentConversation key={viewing?.id} readOnly events={events} onResolve={() => undefined} />}
         </div>
       </SettingsGroup>
@@ -111,6 +133,17 @@ export function ArchivedChatsPage() {
       </div>
     </> : <>
       <Field type="search" label="Search archived chats" placeholder="Search by chat or project name" width="w-full" value={query} onChange={next => { setQuery(next); setOffset(0); }} />
+      {shownProjects.length > 0 && <SettingsGroup label="Projects" note="Restoring a project brings back the chats archived with it. Worktrees are not restored and no model starts.">
+        <ul className="divide-y divide-border">
+          {shownProjects.map(project => <li key={project.id} className="flex flex-wrap items-center gap-3 p-4">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-ui font-medium text-foreground">{project.title}</span>
+              <span className="mt-1 block truncate text-meta text-muted-foreground">{project.chats} {project.chats === 1 ? "chat" : "chats"} · {project.path ? shortPath(project.path) : "No folder"} · {new Date(project.archivedAt).toLocaleDateString()}</span>
+            </span>
+            <GhostButton disabled={busy} ariaLabel={`Restore project ${project.title}`} onClick={() => void restoreProject(project)}><ArchiveRestore size={14} />Restore</GhostButton>
+          </li>)}
+        </ul>
+      </SettingsGroup>}
       {loading ? <SkeletonRows label="Loading archived chats" rows={4} trailing /> : <SettingsGroup label="Conversations">
         {chats.length === 0 ? <div className="p-8 text-center text-muted-foreground"><Archive size={24} className="mx-auto mb-3" /><p className="text-ui">{query ? "No archived chats match your search." : "No archived chats yet."}</p></div> : <ul className="divide-y divide-border">
           {chats.map(chat => <li key={chat.id} className="flex flex-wrap items-center gap-3 p-4">

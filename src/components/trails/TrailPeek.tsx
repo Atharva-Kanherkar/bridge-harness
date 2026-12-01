@@ -171,7 +171,7 @@ export function TrailPeek({ trail, trigger, onOpen, side = "right", align = "sta
         <PreviewCard.Positioner side={side} align={align} sideOffset={8} collisionPadding={8} className="z-50">
           <PreviewCard.Popup
             aria-label={`Trail ${trail.title}`}
-            className="w-80 max-w-[calc(100vw-1rem)] origin-(--transform-origin) overflow-hidden rounded-xl u-glass-popover text-popover-foreground outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0"
+            className="w-80 max-w-[calc(100vw-1rem)] origin-(--transform-origin) overflow-hidden rounded-float u-glass-popover text-popover-foreground outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0"
           >
             <TrailPeekCard
               trail={trail}

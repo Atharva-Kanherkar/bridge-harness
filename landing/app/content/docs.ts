@@ -96,6 +96,12 @@ export const docGroups: DocGroup[] = [
         title: "Account memory ledger",
         summary: "What Bridge remembers across sessions, and how a memory is recorded.",
       },
+      {
+        slug: "web-client",
+        file: "web-client.md",
+        title: "Bridge in a browser tab",
+        summary: "Running the app in a browser against your own daemon, including from a phone through a private tunnel.",
+      },
     ],
   },
   {

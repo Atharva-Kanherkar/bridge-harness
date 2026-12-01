@@ -269,9 +269,15 @@ async fn github_media(workspace_id: String, url: String, state: State<'_, Arc<Br
 }
 
 #[tauri::command]
-async fn github_act(workspace_id: String, action: wire::GithubAction, confirmed: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GithubActResult, BridgeError> {
+async fn github_prepare_act(workspace_id: String, action: wire::GithubAction, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GithubPrepareActResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("GitHub action", move || api::github_act(&core, &workspace_id, action, confirmed)).await
+    blocking("GitHub action approval", move || api::github_prepare_act(&core, &workspace_id, action)).await
+}
+
+#[tauri::command]
+async fn github_act(workspace_id: String, approval_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GithubActResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("GitHub action", move || api::github_act(&core, &workspace_id, &approval_id)).await
 }
 
 #[tauri::command]
@@ -1258,6 +1264,50 @@ async fn uninstall_managed_agent(
 ) -> Result<bridge_protocol::messages::ManagedAgentOperationResult, managed_agents::ManagedAgentError>
 {
     api::uninstall_managed_agent(state.inner(), &agent_id)
+}
+
+#[tauri::command]
+async fn acp_registry(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP Registry", move || Ok(api::acp_registry(&core))).await
+}
+
+#[tauri::command]
+async fn refresh_acp_registry(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP Registry refresh", move || Ok(api::refresh_acp_registry(&core))).await
+}
+
+#[tauri::command]
+async fn install_acp_agent(
+    agent_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP agent install", move || api::install_acp_agent(&core, &agent_id)).await
+}
+
+#[tauri::command]
+async fn uninstall_acp_agent(
+    agent_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP agent removal", move || api::uninstall_acp_agent(&core, &agent_id)).await
+}
+
+#[tauri::command]
+async fn authenticate_acp_agent(
+    agent_id: String,
+    method_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP agent sign-in", move || api::authenticate_acp_agent(&core, &agent_id, &method_id)).await
 }
 
 #[tauri::command]
@@ -2742,11 +2792,12 @@ async fn start_chat(
 async fn start_provider_login(
     provider: String,
     account: Option<String>,
+    method: Option<String>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<api::ProviderLogin, BridgeError> {
     let core = state.inner().clone();
     blocking("Provider login", move || {
-        api::start_provider_login(&core, &provider, account.as_deref())
+        api::start_provider_login(&core, &provider, account.as_deref(), method.as_deref())
     })
     .await
 }
@@ -3679,6 +3730,30 @@ async fn archive_workspace(
 }
 
 #[tauri::command]
+async fn archive_project(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ArchiveProjectResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Archive project", move || api::archive_project(&core, &workspace_id)).await
+}
+
+#[tauri::command]
+async fn unarchive_project(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UnarchiveProjectResult, BridgeError> {
+    api::unarchive_project(state.inner(), &workspace_id)
+}
+
+#[tauri::command]
+async fn list_archived_projects(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ArchivedProjectsResult, BridgeError> {
+    api::list_archived_projects(state.inner())
+}
+
+#[tauri::command]
 async fn workspace_changes(
     workspace_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -3706,6 +3781,39 @@ async fn session_changes(
         api::session_changes(&core, &session_id, include_patches.unwrap_or(false))
     })
     .await
+}
+
+#[tauri::command]
+async fn commit_session_changes(
+    session_id: String,
+    message: String,
+    paths: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::CommitSessionChangesResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Commit chat changes", move || {
+        api::commit_session_changes(&core, &session_id, &message, paths.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn prepare_push_session_branch(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::PreparePushSessionBranchResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Prepare chat branch push", move || api::prepare_push_session_branch(&core, &session_id)).await
+}
+
+#[tauri::command]
+async fn push_session_branch(
+    session_id: String,
+    approval_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::PushSessionBranchResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Push chat branch", move || api::push_session_branch(&core, &session_id, &approval_id)).await
 }
 
 /// Which runtime host this app process runs behind, decided once in setup.
@@ -4245,6 +4353,7 @@ pub fn run() -> i32 {
             github_repository,
             github_merge_config,
             github_media,
+            github_prepare_act,
             github_act,
             github_review,
             github_checkout,
@@ -4312,6 +4421,11 @@ pub fn run() -> i32 {
             install_managed_agent,
             repair_managed_agent,
             uninstall_managed_agent,
+            acp_registry,
+            refresh_acp_registry,
+            install_acp_agent,
+            uninstall_acp_agent,
+            authenticate_acp_agent,
             marketplace_action,
             get_work_board,
             task_action,
@@ -4617,8 +4731,14 @@ pub fn run() -> i32 {
             list_workspace_branches,
             checkout_workspace_branch,
             archive_workspace,
+            archive_project,
+            unarchive_project,
+            list_archived_projects,
             workspace_changes,
-            session_changes
+            session_changes,
+            commit_session_changes,
+            prepare_push_session_branch,
+            push_session_branch
         ]);
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {

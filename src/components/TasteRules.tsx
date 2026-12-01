@@ -149,7 +149,7 @@ function TasteFiles({ scopeKey, onChanged, onError }: { scopeKey: string; onChan
   if (!preview) return <SkeletonRows label="Reading the files" rows={2} framed={false} density="menu" />;
   const checkout = preview.checkouts.find(item => item.workspaceId === preview.workspaceId);
   const changed = preview.files.filter(file => file.changed);
-  return <div aria-label={`Files for ${repositoryLabel(scopeKey)}`} role="group" className="grid gap-3 rounded-xl border border-border-card bg-card px-4 py-3">
+  return <div aria-label={`Files for ${repositoryLabel(scopeKey)}`} role="group" className="grid gap-3 rounded-panel border border-border-card bg-card px-4 py-3">
     <p className="text-caption text-muted-foreground">
       In <span className="font-mono text-foreground">{checkout?.path}</span>. Bridge writes only between its markers and never commits.
     </p>
@@ -201,7 +201,7 @@ function Suggestions({ items, busy, onDismiss, onRule }: {
   if (items.length === 0) return null;
   return <section>
     <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">From your approvals</h2>
-    <ul aria-label="Suggestions from your approvals" className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+    <ul aria-label="Suggestions from your approvals" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
       {items.map(item => {
         const what = item.pattern ? `${item.tool} \`${item.pattern}\`` : item.tool;
         const where = repositoryLabel(item.scopeKey);
@@ -287,7 +287,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
     </p>
     {waiting.length > 0 && <section>
       <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">Waiting for you <span className="tabular-nums text-faint">{waiting.length}</span></h2>
-      <ul aria-label="Taste rules waiting for you" className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+      <ul aria-label="Taste rules waiting for you" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
         {waiting.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} showRepository
           onApprove={() => void review(rule, true)} onReject={() => void review(rule, false)} />)}
       </ul>
@@ -297,7 +297,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
         <h2 className="flex-1 text-ui font-medium text-foreground">Active rules</h2>
         {!writing && <Button variant="outline" size="xs" onClick={() => setWriting(true)}><Plus className="size-3" aria-hidden="true" /> New rule</Button>}
       </div>
-      {writing && <div aria-label="New taste rule" role="group" className="mb-3 grid gap-2 rounded-xl border border-border-card bg-card px-4 py-3">
+      {writing && <div aria-label="New taste rule" role="group" className="mb-3 grid gap-2 rounded-panel border border-border-card bg-card px-4 py-3">
         <SegmentedGroup label="Kind of rule" className="max-w-full">
           {(Object.keys(KIND_LABEL) as Kind[]).map(kind => <SegmentedItem key={kind} active={draft.kind === kind} onClick={() => setDraft(current => ({ ...current, kind }))}>{KIND_LABEL[kind]}</SegmentedItem>)}
         </SegmentedGroup>
@@ -315,7 +315,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
         </div>
       </div>}
       {active.length === 0
-        ? <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-caption text-muted-foreground">
+        ? <p className="rounded-panel border border-dashed border-border px-4 py-6 text-center text-caption text-muted-foreground">
             No rules yet. As you keep and drop review findings, Bridge proposes rules here; you can also write one.
           </p>
         : <div className="space-y-4">
@@ -328,7 +328,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
                 </Button>}
               </div>
               {files === scope && <div className="mb-2"><TasteFiles scopeKey={scope} onError={onError} onChanged={() => void load()} /></div>}
-              <ul aria-label={`Taste rules for ${repositoryLabel(scope)}`} className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+              <ul aria-label={`Taste rules for ${repositoryLabel(scope)}`} className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
                 {rules.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} neverUsed={neverUsed.has(rule.id)}
                   onDelete={() => void act(() => bridgeApi.deleteMemoryRecord(rule.id), "Couldn't delete that rule.")}
                   onPause={() => void act(() => bridgeApi.setTasteRuleState(rule.id, { state: "paused" }), "Couldn't pause that rule.")}
@@ -350,7 +350,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       }, "Couldn't write that rule.")} />
     {paused.length > 0 && <section>
       <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">Paused <span className="tabular-nums text-faint">{paused.length}</span></h2>
-      <ul aria-label="Paused taste rules" className="divide-y divide-border overflow-hidden rounded-xl border border-border-card bg-card">
+      <ul aria-label="Paused taste rules" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
         {paused.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} showRepository
           onResume={() => void act(() => bridgeApi.setTasteRuleState(rule.id, { state: "active" }), "Couldn't resume that rule.")}
           onDelete={() => void act(() => bridgeApi.deleteMemoryRecord(rule.id), "Couldn't delete that rule.")} />)}
