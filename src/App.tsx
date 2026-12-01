@@ -178,7 +178,7 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError } from "./errors";
+import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError, isOlderCodexVersion, latestCodexVersion, withCodexRefreshDeadline } from "./codexUpdate";
 import { CodexUpdateDialog, type CodexUpdatePhase } from "./components/CodexUpdateDialog";
 import { mergeForestSnapshot } from "./forest";
@@ -224,12 +224,6 @@ type HarnessShortcutOpenResult =
   | { kind: "opened" }
   | { kind: "unknownHarness"; requested: string; availableHarnessIds: string[]; suggestion?: string }
   | { kind: "unavailableHarness"; message: string };
-
-/** "<Harness> isn't available", with the adapter's reason when it reads as a sentence. */
-function unavailableHarnessText(adapter: { label: string; unavailableReason?: string | null }): string {
-  const reason = friendlyError(adapter.unavailableReason, "");
-  return reason ? `${adapter.label} isn't available: ${reason}` : `${adapter.label} isn't available.`;
-}
 
 function harnessShortcutError(result: Exclude<HarnessShortcutOpenResult, { kind: "notShortcut" | "opened" }>): string {
   if (result.kind === "unavailableHarness") return result.message;
@@ -3904,6 +3898,7 @@ function AppContent() {
     onComplete={finishAgentOnboarding}
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
+    onUpdateCodex={startCodexUpdate}
   />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
   // A session view mounts SessionToolbar as its one chrome row instead of

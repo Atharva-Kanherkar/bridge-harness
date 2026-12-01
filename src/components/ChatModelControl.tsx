@@ -3,6 +3,7 @@ import { Skeleton, SkeletonRows } from "@/components/ui/skeleton";
 import { Check, ChevronDown, RefreshCw, Search, Star } from "lucide-react";
 import type { AdapterDescriptor, Harness, ModelOption } from "../types";
 import { harnessLabel } from "../utils";
+import { friendlyError } from "../errors";
 import { accountLabel, normalizeAccount, type AccountChoice } from "../providerAccounts";
 import { HarnessMark } from "./harnessMarks";
 import { isModelFavorite, useModelFavorites, type ModelFavorite } from "../modelFavorites";
@@ -24,6 +25,11 @@ import { useResetOnChange } from "../useResetOnChange";
 // as a name — the pill, the picker rows, and modelDisplayName alike. Repeated
 // so a label carrying both, in either order, comes out clean.
 const LABEL_NOISE_SUFFIX = /(?:\s*(?:\(unlimited\)|\[\s*\]))+\s*$/i;
+
+/** Why a harness cannot be picked, in its adapter's words when it gave some. */
+function unavailableNote(adapter: AdapterDescriptor): string {
+  return adapter.unavailableReason ? friendlyError(adapter.unavailableReason, "unavailable") : "unavailable";
+}
 
 /** Display-only cleanup of a catalog label. Ids and what `onChange` emits are
  *  never touched — only the text Bridge renders. */
@@ -400,7 +406,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     ...chatAdapters.map(adapter => ({
       section: adapter.id,
       label: adapter.label,
-      title: adapter.available ? adapter.label : `${adapter.label} · unavailable`,
+      title: adapter.available ? adapter.label : `${adapter.label} · ${unavailableNote(adapter)}`,
       // A search that finds nothing for a harness dims its mark.
       dim: !!q && !groups.some(group => group.adapter.id === adapter.id),
       icon: <HarnessMark harness={adapter.id} size={16} className={adapter.available ? undefined : "opacity-40"} />,
@@ -690,6 +696,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
                           {adapter.capabilities.includes("reasoning") && <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 font-mono text-caption font-medium text-muted-foreground">thinking</span>}
                           {!adapter.available && <span className="shrink-0 text-caption text-muted-foreground">unavailable</span>}
                         </div>
+                        {!adapter.available && adapter.unavailableReason && <p className="break-words px-2 pb-1 text-caption text-muted-foreground" data-testid={`model-picker-reason-${adapter.id}`}>{unavailableNote(adapter)}</p>}
                         {models.map(option => renderRow(adapter, groupAccount, option))}
                       </div>
                     ))}

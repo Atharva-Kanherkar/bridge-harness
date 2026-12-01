@@ -1646,9 +1646,44 @@ impl OpenCodeAdapter {
         *self.catalog_error.write().unwrap() = None;
     }
 }
+pub(crate) const OPENCODE_NO_MODELS: &str = "OpenCode has no connected provider models selected";
+pub(crate) const OPENCODE_STARTING: &str = "OpenCode has not finished starting";
+
+/// OpenCode's reason not to start, or `None` when it can. The runtime comes
+/// first (not installed, a configured path that is gone, a version that cannot
+/// be read or is too old), then the catalog.
+///
+/// Every unavailable state names a reason: install status must be
+/// distinguishable from auth status, and "unavailable" with no reason reads as
+/// a signed-out problem to the usage widget.
+pub(crate) fn opencode_availability(
+    runtime: &crate::agent_availability::AgentAvailability,
+    models_ready: bool,
+    catalog_present: bool,
+    catalog_error: Option<&str>,
+) -> Option<String> {
+    if let Some(reason) = &runtime.unavailable_reason {
+        return Some(reason.clone());
+    }
+    if models_ready {
+        None
+    } else if catalog_present {
+        Some(OPENCODE_NO_MODELS.into())
+    } else if let Some(error) = catalog_error {
+        Some(error.to_owned())
+    } else {
+        Some(OPENCODE_STARTING.into())
+    }
+}
+
 impl HarnessAdapter for OpenCodeAdapter {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    /// "Check again" lands here: the descriptor reads the executable's version
+    /// through the memo, so a probe that failed before is run again.
+    fn refresh_availability(&self) {
+        crate::binary::forget_failed_versions();
     }
     fn descriptor(&self) -> AdapterDescriptor {
         let catalog = self.catalog.read().unwrap().clone();
@@ -1659,32 +1694,19 @@ impl HarnessAdapter for OpenCodeAdapter {
             .find(|model| model.tier == CapabilityTier::Standard && model.default_for_tier)
             .or_else(|| models.iter().find(|model| model.default_for_tier))
             .map(|model| model.id.clone());
-        let runtime_available = crate::managed_runtime::managed_entrypoint("opencode").is_some()
-            || crate::binary::resolve("opencode").is_some();
-        let available = runtime_available
-            && models
-                .iter()
-                .any(|model| model.available && model.compatible);
-        // Every unavailable state names a reason: install status must be
-        // distinguishable from auth status, and "unavailable" with no reason
-        // reads as a signed-out problem to the usage widget.
-        let unavailable_reason = if available {
-            None
-        } else if catalog.is_some() {
-            Some("OpenCode has no connected provider models selected".into())
-        } else if let Some(error) = self.catalog_error.read().unwrap().clone() {
-            Some(error)
-        } else if crate::binary::resolve("opencode").is_none() {
-            Some("OpenCode binary is not installed".into())
-        } else {
-            Some("OpenCode has not finished starting".into())
-        };
+        // The executable a start would run, checked before the models: a
+        // cached model list must not make an OpenCode that cannot start read
+        // as available.
+        let runtime = opencode_adapter::runtime_availability(&self.settings());
+        let models_ready = models.iter().any(|model| model.available && model.compatible);
+        let catalog_error = self.catalog_error.read().unwrap().clone();
+        let unavailable_reason = opencode_availability(&runtime, models_ready, catalog.is_some(), catalog_error.as_deref());
         AdapterDescriptor {
             id: "opencode".into(),
             label: "OpenCode".into(),
-            available,
+            available: unavailable_reason.is_none(),
             auth_state: opencode_adapter::auth_state_with_catalog(catalog.as_ref()),
-            version: catalog.as_ref().map(|catalog| catalog.version.clone()),
+            version: catalog.as_ref().map(|catalog| catalog.version.clone()).or(runtime.version),
             capabilities: [
                 "messages",
                 "streaming",
@@ -1988,7 +2010,7 @@ impl HarnessAdapter for CodexAdapter {
         self
     }
     fn descriptor(&self) -> AdapterDescriptor {
-        let version = codex_adapter::binary_version();
+        let availability = codex_adapter::availability();
         // One owned snapshot releases the read lock before building the
         // descriptor. Re-entering it can deadlock behind a pending refresh
         // writer while an earlier field's temporary guard is still alive.
@@ -1997,9 +2019,9 @@ impl HarnessAdapter for CodexAdapter {
         AdapterDescriptor {
             id: "codex".into(),
             label: "Codex".into(),
-            available: version.is_some(),
+            available: availability.available(),
             auth_state: codex_adapter::auth_state(),
-            version,
+            version: availability.version,
             capabilities: [
                 "messages",
                 "streaming",
@@ -2019,15 +2041,16 @@ impl HarnessAdapter for CodexAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
-            unavailable_reason: codex_adapter::resolve_runtime()
-                .is_none()
-                .then(|| "Codex binary is not installed".into()),
+            unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
             model_catalog: catalog.diagnostics,
         }
     }
     fn refresh_availability(&self) {
+        // "Check again" lands here: a `--version` that failed before is read
+        // again rather than served from the memo.
+        crate::binary::forget_failed_versions();
         if self.refreshing.swap(true, Ordering::AcqRel) { return; }
         let refreshing = self.refreshing.clone();
         let models = self.models.clone();
@@ -2151,7 +2174,7 @@ impl HarnessAdapter for ClaudeAdapter {
         self
     }
     fn descriptor(&self) -> AdapterDescriptor {
-        let version = claude_adapter::binary_version();
+        let availability = claude_adapter::availability();
         // Keep the model list, default, and diagnostics from the same read,
         // without recursively locking against a concurrent discovery writer.
         let catalog = self.models.read().unwrap().clone();
@@ -2159,9 +2182,9 @@ impl HarnessAdapter for ClaudeAdapter {
         AdapterDescriptor {
             id: "claude".into(),
             label: "Claude Code".into(),
-            available: version.is_some(),
+            available: availability.available(),
             auth_state: claude_adapter::auth_state(),
-            version,
+            version: availability.version,
             capabilities: [
                 "messages",
                 "streaming",
@@ -2185,13 +2208,16 @@ impl HarnessAdapter for ClaudeAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
-            unavailable_reason: claude_adapter::unavailable_reason(),
+            unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
             model_catalog: catalog.diagnostics,
         }
     }
     fn refresh_availability(&self) {
+        // "Check again" lands here: read `node --version` afresh, since a
+        // version-manager shim changes version without its file changing.
+        claude_adapter::forget_node_version();
         if self.refreshing.swap(true, Ordering::AcqRel) { return; }
         let refreshing = self.refreshing.clone();
         let models = self.models.clone();
@@ -2670,6 +2696,88 @@ mod tests {
         let refusal = error(registry.start_chat("claude", plain_start(Some(WriteMode::Full)), Some(&tools))).unwrap();
         assert!(refusal.contains("cannot enforce"), "{refusal}");
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    /// Codex whose installed copy is too old: every start is refused with the
+    /// adapter's own sentence, word for word, and the adapter never runs.
+    struct OldCodexAdapter {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl HarnessAdapter for OldCodexAdapter {
+        fn as_any(&self) -> &dyn Any { self }
+        fn descriptor(&self) -> AdapterDescriptor {
+            AdapterDescriptor {
+                sandbox_modes: vec![crate::model::SandboxMode::WorkspaceWrite],
+                id: "codex".into(),
+                label: "Codex".into(),
+                available: false,
+                auth_state: crate::model::AuthState::SignedIn,
+                version: Some("codex-cli 0.150.0".into()),
+                capabilities: vec!["messages".into()],
+                unavailable_reason: Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")),
+                models: vec![],
+                default_model: None,
+                model_catalog: ModelCatalogDiagnostics::curated(),
+            }
+        }
+        fn start(&self, _request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            self.calls.lock().unwrap().push("start".into());
+            Err(BridgeError::Invalid("started anyway".into()))
+        }
+        fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            self.calls.lock().unwrap().push("resume".into());
+            Err(BridgeError::Invalid("resumed anyway".into()))
+        }
+        fn supports_native_resume(&self) -> bool { true }
+        fn normalize(&self, _value: &Value) -> Vec<agent::NormalizedEvent> { vec![] }
+    }
+
+    /// "Check again" reaches every adapter through `refresh_model_catalogs`,
+    /// and for OpenCode that reads a failed `--version` again.
+    #[cfg(unix)]
+    #[test]
+    fn check_again_reads_a_failed_opencode_version_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let executable = dir.path().join("opencode");
+        // The executable's file never changes; what it prints does.
+        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        let settings = opencode_adapter::OpenCodeSettings {
+            executable_path: Some(executable.to_string_lossy().into_owned()),
+            visible_models: vec![],
+        };
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(OpenCodeAdapter::new(settings, None, None))).unwrap();
+        let reason = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap().unavailable_reason;
+
+        let unreadable = opencode_adapter::unreadable_version_message(&executable);
+        assert_eq!(reason(&registry).as_deref(), Some(unreadable.as_str()));
+        std::fs::write(&answer, "1.0.0\n").unwrap();
+        registry.refresh_model_catalogs();
+        assert_eq!(
+            reason(&registry).as_deref(),
+            Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()),
+        );
+    }
+
+    #[test]
+    fn a_refused_start_carries_the_adapter_sentence_unchanged() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(OldCodexAdapter { calls: calls.clone() })).unwrap();
+        let error = |result: Result<StartedAdapter, BridgeError>| result.err().map(|error| error.to_string());
+        let sentence = Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0"));
+        assert_eq!(sentence.as_deref(), Some("Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."));
+        assert_eq!(error(registry.start("codex", plain_start(None))), sentence);
+        assert_eq!(error(registry.start_chat("codex", plain_start(None), None)), sentence);
+        assert_eq!(error(registry.start_reviewer("codex", plain_start(None))), sentence);
+        assert_eq!(error(registry.start_completion("codex", plain_start(None))), sentence);
+        assert!(calls.lock().unwrap().is_empty(), "an unavailable agent was started");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +26,7 @@ describe("first-run choose and connect", () => {
   const button = (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;
   const click = async (label: string) => { await act(async () => { button(label).click(); await flush(); }); };
   const select = async (label: string) => { await act(async () => { [...host.querySelectorAll("label")].find(item => item.textContent?.includes(label))!.querySelector<HTMLInputElement>("input")!.click(); await flush(); }); };
-  const render = async (notice?: ReactNode) => { await act(async () => { root.render(<ModelSetupWizard adapters={adapters} onComplete={complete} onError={errors} notice={notice} />); await flush(); }); };
+  const render = async ({ notice, onUpdateCodex }: { notice?: ReactNode; onUpdateCodex?: () => void } = {}) => { await act(async () => { root.render(<ModelSetupWizard adapters={adapters} onComplete={complete} onError={errors} notice={notice} onUpdateCodex={onUpdateCodex} />); await flush(); }); };
 
   beforeEach(async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,7 +45,7 @@ describe("first-run choose and connect", () => {
     await render();
     const column = host.querySelector("main > div")!;
     expect(column.firstElementChild?.tagName).toBe("HEADER");
-    await render(<p data-testid="notice">Heads up</p>);
+    await render({ notice: <p data-testid="notice">Heads up</p> });
     expect(column.firstElementChild?.getAttribute("data-testid")).toBe("notice");
     expect(column.firstElementChild?.nextElementSibling?.tagName).toBe("HEADER");
   });
@@ -234,5 +235,67 @@ describe("first-run choose and connect", () => {
     await render(); await select("Codex"); await click("Use detected agents"); await click("Continue");
     expect(button("Start using Bridge").disabled).toBe(true);
     expect(complete).not.toHaveBeenCalled();
+  });
+
+  // An agent that is installed and signed in but cannot start: the card says
+  // why, in the adapter's words, and never offers a sign-in that cannot help.
+  const fixture = JSON.parse(readFileSync("testing/fixtures/agent-availability/reasons.json", "utf8")) as { reasons: Record<string, { agent: string; text: string; example: { path?: string; version?: string } }> };
+  const blockers = Object.entries(fixture.reasons)
+    .filter(([, reason]) => reason.agent === "codex" || reason.agent === "claude")
+    .map(([key, reason]) => ({ key, agent: reason.agent, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? "") }));
+  const claudeAgent: ManagedAgentStatus = { ...installed, agentId: "claude", label: "Claude Code", backing: "managed", state: "ready", removable: true };
+  it.each(blockers)("shows $key whole, with no sign-in, and keeps Check again", async ({ agent, text }) => {
+    const label = agent === "codex" ? "Codex" : "Claude Code";
+    agents = [installed, claudeAgent];
+    adapters = [{ ...codex, id: agent, label, available: false, authState: "signed_in", version: "0.3.209", unavailableReason: text }];
+    const update = vi.fn();
+    await render({ onUpdateCodex: update }); await select(label); await click("Continue");
+    const card = host.querySelector(`[data-testid="onboarding-agent-${agent}"]`)!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
+    expect(card.textContent).toContain("cannot start");
+    expect(card.textContent).not.toContain("Sign-in found");
+    expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent === "Check again")).toBe(true);
+    expect(button("Start using Bridge").disabled).toBe(true);
+    const offersUpdate = [...card.querySelectorAll("button")].find(item => item.textContent === "Update Codex");
+    expect(Boolean(offersUpdate)).toBe(text.includes("is incompatible with Bridge"));
+    if (offersUpdate) { await act(async () => { offersUpdate.click(); await flush(); }); expect(update).toHaveBeenCalledOnce(); }
+  });
+  // OpenCode reports "no models" and "not finished starting" while signed out
+  // too, so those leave the sign-in in place; a runtime it cannot start does not.
+  const openCodeAgent: ManagedAgentStatus = { ...installed, agentId: "opencode", label: "OpenCode" };
+  const openCodeRows = Object.entries(fixture.reasons)
+    .filter(([, reason]) => reason.agent === "opencode" && reason.text !== "OpenCode binary is not installed")
+    .map(([key, reason]) => ({ key, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? ""),
+      signIn: key === "opencode_no_models" || key === "opencode_starting" }));
+  it.each(openCodeRows)("a signed-out OpenCode with $key offers sign-in only when signing in can help", async ({ text, signIn }) => {
+    agents = [installed, openCodeAgent];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_out", unavailableReason: text }];
+    await render(); await select("OpenCode"); await click("Continue");
+    const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent === "Sign in to OpenCode")).toBe(signIn);
+    expect(card.textContent?.includes("cannot start yet")).toBe(!signIn);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent === "Check again")).toBe(true);
+  });
+  it("Check again turns a fixed agent ready", async () => {
+    agents = [installed];
+    adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];
+    await render(); await select("Codex"); await click("Continue");
+    expect(button("Start using Bridge").disabled).toBe(true);
+    // Without a handler there is no Update Codex button to press.
+    expect(host.textContent).not.toContain("Update Codex");
+    adapters = [codex];
+    await act(async () => { [...host.querySelectorAll(`[data-testid="onboarding-agent-codex"] button`)].find(item => item.textContent === "Check again")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); });
+    expect(host.textContent).toContain("Sign-in found");
+    expect(button("Start using Bridge").disabled).toBe(false);
+  });
+  it("shows why a missing agent cannot run beside its install offer", async () => {
+    agents = [installed, missing];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "unknown", version: null, unavailableReason: "OpenCode binary is not installed" }];
+    await render(); await select("OpenCode"); await click("Continue");
+    const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe("OpenCode binary is not installed");
+    expect(card.textContent).toContain("Install with Bridge");
   });
 });
