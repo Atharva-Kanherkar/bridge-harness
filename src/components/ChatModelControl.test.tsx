@@ -1001,3 +1001,23 @@ describe("ChatModelControl speed", () => {
     expect(container.querySelector('[data-testid="speed-control"]')).toBeNull();
   });
 });
+
+describe("ChatModelControl with an agent that cannot start", () => {
+  const old = "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
+  const reasonLine = (id: string) => container.querySelector(`[data-testid="model-picker-reason-${id}"]`);
+
+  const rows: [string, AdapterDescriptor, string | null][] = [
+    ["with models and a reason", { ...adapters[0], available: false, unavailableReason: old }, old],
+    ["with no models", { ...adapters[0], available: false, unavailableReason: old, models: [], defaultModel: undefined }, old],
+    ["with no reason", { ...adapters[0], available: false, unavailableReason: null }, null],
+  ];
+  it.each(rows)("renders the Codex tab %s", async (_case, codex, expected) => {
+    await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, codex]} harness="claude" model="sonnet" onChange={vi.fn()} />));
+    await act(async () => trigger().click());
+    await act(async () => panel().querySelector<HTMLButtonElement>('[data-rail="codex"]')!.click());
+    expect(panel()).toBeTruthy();
+    expect(reasonLine("codex")?.textContent ?? null).toBe(expected);
+    expect(reasonLine("claude")).toBeNull();
+    expect(panel().querySelector('[data-rail="codex"]')!.getAttribute("title")).toBeNull();
+  });
+});
