@@ -780,6 +780,25 @@ pub struct CompletionSummary {
     pub checks: Vec<CheckRun>,
     pub markdown_committed: bool,
     pub waiver_reason: Option<String>,
+    /// See [`reviewed`]. Derived when the summary is read, never stored.
+    #[serde(default)]
+    pub reviewed: bool,
+}
+
+/// Whether anyone other than a script read the change: at least one check that
+/// is not a `bridge.shell` or `bridge.system` check passed with a recorded
+/// verifier family. A `verified` verdict without this means the checks passed
+/// and no review ran, and the UI must say so instead of "Verified".
+pub fn reviewed(checks: &[CheckRun]) -> bool {
+    checks.iter().any(|check| {
+        check.status == CheckStatus::Passed
+            && check.executor != SHELL_EXECUTOR
+            && check.executor != SYSTEM_EXECUTOR
+            && check
+                .verifier_family
+                .as_deref()
+                .is_some_and(|family| !family.trim().is_empty())
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -999,6 +1018,7 @@ pub fn latest_summary(
         repository: RepositoryStamp { head, dirty_digest },
         passed_required,
         total_required,
+        reviewed: reviewed(&checks),
         checks,
         markdown_committed,
         waiver_reason,
@@ -1571,6 +1591,205 @@ fn create_from_orchestrator_edits(
         harness.as_deref(),
     )?;
     Ok(())
+}
+
+/// The criteria a person-started gate records. The build and test checks prove
+/// the first two; the third needs a reviewer from another model family.
+pub const VERIFY_BUILD_CRITERION: &str = "The changes build.";
+pub const VERIFY_TESTS_CRITERION: &str = "The tests for the changed code pass.";
+pub const VERIFY_REVIEW_CRITERION: &str = "A reviewer from a different model family than the one that made the changes reads the diff and finds nothing that blocks it.";
+/// The planned check the review settles. A verifier's request names it so
+/// `settle_verification_result` resolves this check and no other.
+pub const VERIFY_REVIEW_CHECK: &str = "scrutiny-review";
+
+/// Why a person's "verify these changes" opened nothing. Mirrors
+/// `bridge_protocol::messages::VerifySessionChangesRefusal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyRefusal {
+    NoProject,
+    NothingChanged,
+    TurnRunning,
+    NotTopLevel,
+    NoEligibleVerifier,
+}
+
+impl VerifyRefusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoProject => "This chat has no project with a Git checkout, so there is nothing to verify.",
+            Self::NothingChanged => "Nothing has changed against the base branch: no new commits and a clean working tree.",
+            Self::TurnRunning => "A turn is still running on this checkout. Verify once it finishes, so the checks see the finished changes.",
+            Self::NotTopLevel => "Only a top-level chat can ask to verify its changes; a worker cannot.",
+            Self::NoEligibleVerifier => "Review needs an agent from another model family, and none is available. The build and test checks can run alone.",
+        }
+    }
+}
+
+/// The result of `completion/verify_session_changes`. Mirrors
+/// `bridge_protocol::messages::VerifySessionChangesResult`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VerifySessionChangesResult {
+    Opened { completion: CompletionSummary },
+    Refused { reason: VerifyRefusal, message: String },
+}
+
+impl VerifySessionChangesResult {
+    pub fn refused(reason: VerifyRefusal) -> Self {
+        Self::Refused { reason, message: reason.message().into() }
+    }
+}
+
+/// What [`open_session_gate`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionGate {
+    /// `created` is false when a gate was already open for this exact tree.
+    Opened { summary: CompletionSummary, created: bool, base_commit: Option<String> },
+    Refused(VerifyRefusal),
+}
+
+/// Open a gate over a top-level chat's own changes, measured from Git: the
+/// commits its branch has that the base lacks (from their merge base) plus the
+/// working tree. The base ref is the one the Work pane's ahead/behind count
+/// uses ([`crate::git::base_branch_divergence`]); no base commit is recorded.
+///
+/// Every refusal returns before anything is written. `verifier_available`
+/// answers, under the database lock, whether a reviewer from another family
+/// than the implementer would be routed; it is asked only for a full gate.
+pub fn open_session_gate(
+    db: &crate::runtime::DbLock,
+    session_id: &str,
+    checks_only: bool,
+    verifier_available: impl FnOnce(&Connection, &str) -> Result<bool, BridgeError>,
+) -> Result<SessionGate, BridgeError> {
+    let (workspace_id, path, implementer) = {
+        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let session: Option<(Option<String>, String, i64)> = db
+            .query_row(
+                "SELECT workspace_id,harness,COALESCE(depth,0) FROM sessions WHERE id=?1",
+                params![session_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((workspace_id, harness, depth)) = session else {
+            return Err(BridgeError::Invalid("Chat session does not exist".into()));
+        };
+        if depth != 0 || store::worker_runtime(&db, session_id)?.is_some() {
+            return Ok(SessionGate::Refused(VerifyRefusal::NotTopLevel));
+        }
+        let Some(workspace_id) = workspace_id.filter(|id| !id.trim().is_empty()) else {
+            return Ok(SessionGate::Refused(VerifyRefusal::NoProject));
+        };
+        let Some(path) = store::repository_path_for_session(&db, session_id)? else {
+            return Ok(SessionGate::Refused(VerifyRefusal::NoProject));
+        };
+        // This chat, or any running session whose checkout is the same
+        // directory: checks run against a tree still being written would
+        // stamp a moment, not the finished change.
+        let running: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id
+              WHERE (s.id=?1 OR COALESCE(s.cwd,w.path)=?2)
+                AND s.status IN ('starting','working','resuming','checkpointing'))",
+            params![session_id, path.to_string_lossy()],
+            |row| row.get(0),
+        )?;
+        if running {
+            return Ok(SessionGate::Refused(VerifyRefusal::TurnRunning));
+        }
+        // Who made the change: the latest implementation worker, else the
+        // chat itself. The same source `create_completion_plan` uses.
+        let worker: Option<String> = db.query_row(
+            "SELECT s.harness FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id JOIN sessions s ON s.id=r.session_id WHERE r.parent_session_id=?1 AND l.role='implementation' ORDER BY r.updated_at DESC LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        ).optional()?;
+        (workspace_id, path, worker.unwrap_or(harness))
+    };
+    if crate::git::head_commit(&path).is_none() {
+        return Ok(SessionGate::Refused(VerifyRefusal::NoProject));
+    }
+    // No fetch: a person's click must not wait on the network, and the Work
+    // pane's count without a fetch reads the same last fetched ref.
+    let divergence = crate::git::base_branch_divergence(&path, false);
+    let base_commit = match divergence.base_ref.as_deref() {
+        Some(base_ref) if divergence.ahead > 0 => {
+            Some(crate::git::merge_base(&path, base_ref, "HEAD")?)
+        }
+        _ => None,
+    };
+    let evidence = crate::git::derive_repository_evidence(&path, base_commit.as_deref())?;
+    if evidence.is_empty() {
+        return Ok(SessionGate::Refused(VerifyRefusal::NothingChanged));
+    }
+    let stamp = repository_stamp(&path)?;
+    if stamp.head != evidence.head {
+        return Err(stale_repository());
+    }
+    let path_text = path.to_string_lossy().into_owned();
+    let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+    if store::repository_path_for_session(&db, session_id)?.as_deref() != Some(path.as_path()) {
+        return Err(BridgeError::Invalid("the chat's checkout changed while measuring it".into()));
+    }
+    if let Some(target) = verification_target(&db, session_id)? {
+        let open = latest_summary(&db, session_id)?;
+        if let Some(summary) = open.filter(|summary| target.path == path_text && summary.repository == stamp) {
+            return Ok(SessionGate::Opened { summary, created: false, base_commit });
+        }
+    }
+    if !checks_only && !verifier_available(&db, &implementer)? {
+        return Ok(SessionGate::Refused(VerifyRefusal::NoEligibleVerifier));
+    }
+    let mut acceptance_criteria = vec![VERIFY_BUILD_CRITERION.to_owned(), VERIFY_TESTS_CRITERION.to_owned()];
+    if !checks_only {
+        acceptance_criteria.push(VERIFY_REVIEW_CRITERION.to_owned());
+    }
+    let contract = CompletionContract {
+        id: Uuid::new_v4().to_string(),
+        workspace_id,
+        session_id: session_id.to_owned(),
+        schema_version: COMPLETION_SCHEMA_VERSION,
+        acceptance_criteria: acceptance_criteria.clone(),
+        markdown_projection: None,
+        markdown_committed: false,
+    };
+    let plan = session_gate_plan(&contract, &path, evidence.changed_paths(), checks_only);
+    create_flow(&db, &contract, &plan, session_id, &path_text, &stamp, Some(&implementer))?;
+    let summary = latest_summary(&db, session_id)?
+        .ok_or_else(|| BridgeError::Invalid("completion gate was not persisted".into()))?;
+    Ok(SessionGate::Opened { summary, created: true, base_commit })
+}
+
+/// The deterministic build and test checks the changed paths call for, plus,
+/// for a full gate, exactly one review that must come from another family.
+fn session_gate_plan(
+    contract: &CompletionContract,
+    path: &Path,
+    changed_paths: Vec<String>,
+    checks_only: bool,
+) -> EvalPlan {
+    let mut result = plan(PlanInput {
+        contract_id: contract.id.clone(),
+        acceptance_criteria: contract.acceptance_criteria.clone(),
+        changed_paths,
+        repository_commands: Vec::new(),
+        repository_root: Some(path.to_path_buf()),
+    });
+    result.checks.retain(|check| check.kind == EvalKind::Deterministic && check.executor == SHELL_EXECUTOR);
+    if !checks_only {
+        result.checks.push(EvalCheck {
+            id: VERIFY_REVIEW_CHECK.into(),
+            label: "Review by an agent from another model family".into(),
+            kind: EvalKind::Scrutiny,
+            required: true,
+            executor: WORKER_EXECUTOR.into(),
+            command: None,
+            required_capabilities: vec!["code_review".into()],
+            different_model_family: true,
+            reason: "a person asked for the changes to be reviewed by another model family".into(),
+        });
+    }
+    result
 }
 
 fn settle_verification_result(
@@ -3966,6 +4185,261 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM eval_attempts", [], |row| row.get(0))
             .unwrap();
         assert_eq!(attempts, 1, "one revision per unchanged tree state");
+    }
+
+    /// A person's "Verify these changes" over chat `s` in workspace `w`.
+    mod session_gate {
+        use super::*;
+
+        fn run(repo: &Path, args: &[&str]) -> String {
+            let output = crate::git::git_command(repo).args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+
+        /// A one-commit repository on `main`, wired as the chat's checkout.
+        fn checkout() -> (tempfile::TempDir, std::path::PathBuf, crate::runtime::DbLock) {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("task");
+            std::fs::create_dir(&repo).unwrap();
+            run(&repo, &["init", "-q", "-b", "main"]);
+            run(&repo, &["config", "user.email", "bridge-test@example.invalid"]);
+            run(&repo, &["config", "user.name", "Bridge Test"]);
+            run(&repo, &["config", "commit.gpgsign", "false"]);
+            std::fs::write(repo.join("README.md"), "base\n").unwrap();
+            run(&repo, &["add", "."]);
+            run(&repo, &["commit", "-q", "-m", "base"]);
+            let db = fixture();
+            wire_workspace_to(&db, &repo.to_string_lossy());
+            (dir, repo, crate::runtime::DbLock::new(db))
+        }
+
+        fn open(db: &crate::runtime::DbLock, checks_only: bool, reviewer: bool) -> SessionGate {
+            open_session_gate(db, "s", checks_only, |_, implementer| {
+                assert_eq!(implementer, "codex", "a chat with no worker is its own implementer");
+                Ok(reviewer)
+            })
+            .unwrap()
+        }
+
+        fn opened(gate: SessionGate) -> (CompletionSummary, bool, Option<String>) {
+            match gate {
+                SessionGate::Opened { summary, created, base_commit } => (summary, created, base_commit),
+                SessionGate::Refused(reason) => panic!("refused: {reason:?}"),
+            }
+        }
+
+        /// Contracts, plans, attempts and the chat's status: what a refusal
+        /// must leave exactly as it was.
+        fn footprint(db: &crate::runtime::DbLock) -> (i64, i64, i64, String) {
+            let db = db.lock().unwrap();
+            let count = |table: &str| -> i64 {
+                db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap()
+            };
+            let status: String = db.query_row("SELECT status FROM sessions WHERE id='s'", [], |row| row.get(0)).unwrap();
+            (count("completion_contracts"), count("eval_plans"), count("eval_attempts"), status)
+        }
+
+        fn refuses(db: &crate::runtime::DbLock, checks_only: bool, reviewer: bool, reason: VerifyRefusal) {
+            let before = footprint(db);
+            assert_eq!(open(db, checks_only, reviewer), SessionGate::Refused(reason));
+            assert_eq!(footprint(db), before, "a {reason:?} refusal wrote something");
+        }
+
+        fn criteria(db: &crate::runtime::DbLock) -> Vec<String> {
+            let stored: String = db
+                .lock()
+                .unwrap()
+                .query_row("SELECT acceptance_criteria FROM completion_contracts ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0))
+                .unwrap();
+            serde_json::from_str(&stored).unwrap()
+        }
+
+        #[test]
+        fn uncommitted_edits_open_a_full_gate() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            let (summary, created, base) = opened(open(&db, false, true));
+            assert!(created);
+            assert_eq!(base, None, "on its base branch only the working tree counts");
+            assert_eq!(summary.verdict, CompletionVerdict::Verifying);
+            assert!(!summary.reviewed);
+            assert_eq!(
+                criteria(&db),
+                [VERIFY_BUILD_CRITERION, VERIFY_TESTS_CRITERION, VERIFY_REVIEW_CRITERION]
+            );
+            let review = summary.checks.iter().filter(|check| check.check_id == VERIFY_REVIEW_CHECK).count();
+            assert_eq!(review, 1, "exactly one review: {:?}", summary.checks);
+            assert!(summary.checks.iter().any(|check| check.kind == EvalKind::Deterministic && check.executor == SHELL_EXECUTOR));
+            assert!(summary.checks.iter().all(|check| check.kind != EvalKind::UserTesting));
+            let (implementer, path): (Option<String>, String) = db
+                .lock()
+                .unwrap()
+                .query_row("SELECT implementer_family,repository_path FROM eval_attempts", [], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap();
+            assert_eq!(implementer.as_deref(), Some("codex"));
+            assert_eq!(path, repo.to_string_lossy());
+        }
+
+        #[test]
+        fn commits_on_a_clean_tree_open_a_gate_against_the_merge_base() {
+            let (_fixture, repo, db) = checkout();
+            let base = run(&repo, &["rev-parse", "HEAD"]);
+            run(&repo, &["checkout", "-q", "-b", "feature"]);
+            std::fs::write(repo.join("feature.txt"), "new\n").unwrap();
+            run(&repo, &["add", "."]);
+            run(&repo, &["commit", "-q", "-m", "feature"]);
+            // `main` moves on after the branch point; only the branch's own
+            // commit is the change.
+            run(&repo, &["checkout", "-q", "main"]);
+            std::fs::write(repo.join("later.txt"), "later\n").unwrap();
+            run(&repo, &["add", "."]);
+            run(&repo, &["commit", "-q", "-m", "later on main"]);
+            run(&repo, &["checkout", "-q", "feature"]);
+            run(&repo, &["branch", "-q", "--set-upstream-to", "main"]);
+            assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+            let (summary, created, merge_base) = opened(open(&db, false, true));
+            assert!(created);
+            assert_eq!(merge_base.as_deref(), Some(base.as_str()));
+            assert_eq!(summary.repository.head, run(&repo, &["rev-parse", "HEAD"]));
+        }
+
+        #[test]
+        fn a_clean_merged_checkout_refuses_nothing_changed() {
+            let (_fixture, repo, db) = checkout();
+            refuses(&db, false, true, VerifyRefusal::NothingChanged);
+            run(&repo, &["checkout", "-q", "-b", "feature"]);
+            std::fs::write(repo.join("feature.txt"), "new\n").unwrap();
+            run(&repo, &["add", "."]);
+            run(&repo, &["commit", "-q", "-m", "feature"]);
+            run(&repo, &["checkout", "-q", "main"]);
+            run(&repo, &["merge", "-q", "--ff-only", "feature"]);
+            refuses(&db, false, true, VerifyRefusal::NothingChanged);
+            refuses(&db, true, true, VerifyRefusal::NothingChanged);
+        }
+
+        #[test]
+        fn a_second_request_returns_the_open_gate() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            let (first, created, _) = opened(open(&db, false, true));
+            assert!(created);
+            let (second, created, _) = opened(open(&db, false, true));
+            assert!(!created, "the same tree reuses its gate");
+            assert_eq!(second.attempt_id, first.attempt_id);
+            // Even a checks-only request returns the gate already open here.
+            let (third, created, _) = opened(open(&db, true, false));
+            assert!(!created);
+            assert_eq!(third.attempt_id, first.attempt_id);
+            assert_eq!(footprint(&db).2, 1);
+            // A new edit is a new tree: the old gate is superseded.
+            std::fs::write(repo.join("README.md"), "edited again\n").unwrap();
+            let (fourth, created, _) = opened(open(&db, false, true));
+            assert!(created);
+            assert_ne!(fourth.attempt_id, first.attempt_id);
+        }
+
+        #[test]
+        fn with_one_family_only_a_checks_only_request_opens() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            refuses(&db, false, false, VerifyRefusal::NoEligibleVerifier);
+            let (summary, created, _) = opened(open(&db, true, false));
+            assert!(created);
+            assert_eq!(criteria(&db), [VERIFY_BUILD_CRITERION, VERIFY_TESTS_CRITERION]);
+            assert!(summary.checks.iter().all(|check| check.executor == SHELL_EXECUTOR), "{:?}", summary.checks);
+        }
+
+        #[test]
+        fn a_passing_checks_only_gate_never_reports_a_review() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            let (summary, _, _) = opened(open(&db, true, false));
+            let stamp = repository_stamp(&repo).unwrap();
+            let conn = db.lock().unwrap();
+            for check in &summary.checks {
+                record_check(&conn, &summary.attempt_id, &CheckRun {
+                    status: CheckStatus::Passed,
+                    output_digest: Some("sha256:ok".into()),
+                    detail: Some("ok".into()),
+                    ..check.clone()
+                })
+                .unwrap();
+            }
+            finalize(&conn, &summary.attempt_id, &stamp).unwrap();
+            let done = latest_summary(&conn, "s").unwrap().unwrap();
+            assert_eq!(done.verdict, CompletionVerdict::Verified);
+            assert!(!done.reviewed, "checks passing is not a review");
+            assert_eq!(serde_json::to_value(&done).unwrap()["reviewed"], serde_json::json!(false));
+        }
+
+        #[test]
+        fn a_review_from_another_family_marks_the_gate_reviewed() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            let (summary, _, _) = opened(open(&db, false, true));
+            let stamp = repository_stamp(&repo).unwrap();
+            let conn = db.lock().unwrap();
+            for check in &summary.checks {
+                let review = check.check_id == VERIFY_REVIEW_CHECK;
+                record_check(&conn, &summary.attempt_id, &CheckRun {
+                    status: CheckStatus::Passed,
+                    executor: if review { WORKER_RESULT_EXECUTOR.into() } else { SHELL_EXECUTOR.into() },
+                    verifier_family: review.then(|| "claude".into()),
+                    output_digest: Some("sha256:ok".into()),
+                    ..check.clone()
+                })
+                .unwrap();
+            }
+            finalize(&conn, &summary.attempt_id, &stamp).unwrap();
+            let done = latest_summary(&conn, "s").unwrap().unwrap();
+            assert_eq!(done.verdict, CompletionVerdict::Verified);
+            assert!(done.reviewed);
+        }
+
+        #[test]
+        fn a_running_turn_on_the_checkout_refuses() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            db.lock().unwrap().execute("UPDATE sessions SET status='working' WHERE id='s'", []).unwrap();
+            refuses(&db, false, true, VerifyRefusal::TurnRunning);
+            db.lock().unwrap().execute("UPDATE sessions SET status='idle' WHERE id='s'", []).unwrap();
+            // Another chat working in the same directory.
+            db.lock().unwrap().execute(
+                "INSERT INTO sessions(id,harness,label,status,metric_source,kind,cwd) VALUES('other','claude','Other','resuming','reported','direct',?1)",
+                params![repo.to_string_lossy()],
+            ).unwrap();
+            refuses(&db, true, true, VerifyRefusal::TurnRunning);
+            db.lock().unwrap().execute("UPDATE sessions SET status='idle' WHERE id='other'", []).unwrap();
+            assert!(matches!(open(&db, true, true), SessionGate::Opened { .. }));
+        }
+
+        #[test]
+        fn a_worker_cannot_ask() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            db.lock().unwrap().execute("UPDATE sessions SET depth=1 WHERE id='s'", []).unwrap();
+            refuses(&db, true, true, VerifyRefusal::NotTopLevel);
+            db.lock().unwrap().execute("UPDATE sessions SET depth=0 WHERE id='s'", []).unwrap();
+            db.lock().unwrap().execute_batch(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES('lead','w','claude','Lead','idle','reported','orchestrator');
+                 INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at)
+                    VALUES('s','lead','stopped','implementation','key','reported','now');",
+            ).unwrap();
+            refuses(&db, false, true, VerifyRefusal::NotTopLevel);
+        }
+
+        #[test]
+        fn a_chat_without_a_project_refuses() {
+            let (_fixture, repo, db) = checkout();
+            std::fs::write(repo.join("README.md"), "edited\n").unwrap();
+            db.lock().unwrap().execute("UPDATE sessions SET workspace_id=NULL WHERE id='s'", []).unwrap();
+            refuses(&db, true, true, VerifyRefusal::NoProject);
+            db.lock().unwrap().execute("UPDATE sessions SET workspace_id='w' WHERE id='s'", []).unwrap();
+            let scratch = tempfile::tempdir().unwrap();
+            wire_workspace_to(&db.lock().unwrap(), &scratch.path().to_string_lossy());
+            refuses(&db, true, true, VerifyRefusal::NoProject);
+        }
     }
 
     /// An already-open gate wins over any new recording, whatever the directive

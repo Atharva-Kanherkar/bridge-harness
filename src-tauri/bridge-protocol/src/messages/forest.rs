@@ -203,6 +203,12 @@ pub struct CompletionSummary {
     pub checks: Vec<CheckRun>,
     pub markdown_committed: bool,
     pub waiver_reason: Option<String>,
+    /// True when a check that is not a shell or system check passed with a
+    /// recorded verifier family: someone other than a script read the change.
+    /// A `verified` verdict without it means the checks passed and no review
+    /// ran. Derived when the summary is read. Absent from hosts before 1.68.
+    #[serde(default)]
+    pub reviewed: Option<bool>,
 }
 
 /// Mirrors `bridge_core::model::SessionForestSnapshot`.
@@ -413,6 +419,7 @@ mod tests {
                 }],
                 markdown_committed: true,
                 waiver_reason: None,
+                reviewed: Some(false),
             }),
             entry_window: SessionEntryWindowSummary {
                 returned: safe_i64(2),

@@ -1336,6 +1336,7 @@ fn the_session_forest_snapshot_mirrors_core() {
             }],
             markdown_committed: true,
             waiver_reason: Some("flake".into()),
+            reviewed: false,
         }),
         entry_window: model::SessionEntryWindowSummary {
             returned: 1,
@@ -1346,6 +1347,35 @@ fn the_session_forest_snapshot_mirrors_core() {
         entries: vec![entry.clone()],
         has_more: true,
         trimmed_payloads: 0,
+    });
+}
+
+#[test]
+fn verify_session_changes_results_mirror_core() {
+    for reason in [
+        completion::VerifyRefusal::NoProject,
+        completion::VerifyRefusal::NothingChanged,
+        completion::VerifyRefusal::TurnRunning,
+        completion::VerifyRefusal::NotTopLevel,
+        completion::VerifyRefusal::NoEligibleVerifier,
+    ] {
+        assert_mirrors::<wire::VerifySessionChangesResult>(
+            &completion::VerifySessionChangesResult::refused(reason),
+        );
+    }
+    assert_mirrors::<wire::VerifySessionChangesResult>(&completion::VerifySessionChangesResult::Opened {
+        completion: completion::CompletionSummary {
+            attempt_id: "a-1".into(),
+            contract_id: "c-1".into(),
+            verdict: completion::CompletionVerdict::Verified,
+            repository: completion::RepositoryStamp { head: "abc".into(), dirty_digest: "sha256:d".into() },
+            passed_required: 1,
+            total_required: 1,
+            checks: vec![],
+            markdown_committed: false,
+            waiver_reason: None,
+            reviewed: true,
+        },
     });
 }
 

@@ -1123,6 +1123,72 @@ pub fn route_with_repository_state(
     descriptors: &[AdapterDescriptor],
     repository_state: &serde_json::Value,
 ) -> Result<RoutedDelegation, BridgeError> {
+    route_in_mode(
+        db,
+        parent_session_id,
+        turn_id,
+        request,
+        descriptors,
+        repository_state,
+        RouteMode::Live,
+    )
+}
+
+/// Whether this router would start a verifier for `request` when the change
+/// was made by `implementer_family`: the same decision [`route`] makes for a
+/// verification delegation, with that family excluded as
+/// [`CandidateExclusion::SameAsImplementer`]. Nothing is written, so a person
+/// can be told "no other family is available" before any gate is opened, and
+/// it agrees with `record_check`, which refuses a same-family pass.
+pub fn different_family_verifier_available(
+    db: &Connection,
+    parent_session_id: &str,
+    turn_id: &str,
+    request: &DelegationRequest,
+    descriptors: &[AdapterDescriptor],
+    implementer_family: &str,
+) -> Result<bool, BridgeError> {
+    if implementer_family.trim().is_empty() || request.role != WorkerRole::Verification {
+        return Ok(false);
+    }
+    match route_in_mode(
+        db,
+        parent_session_id,
+        turn_id,
+        request,
+        descriptors,
+        &serde_json::json!({"status": "unavailable"}),
+        RouteMode::Probe { implementer_family },
+    ) {
+        Ok(_) => Ok(true),
+        // The router's refusals are `Invalid`; a database failure is not an
+        // answer about eligibility and stays an error.
+        Err(BridgeError::Invalid(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// `Live` routes and records the decision. `Probe` answers the same question
+/// for a given implementer family and writes nothing.
+#[derive(Clone, Copy)]
+enum RouteMode<'a> {
+    Live,
+    Probe { implementer_family: &'a str },
+}
+
+fn route_in_mode(
+    db: &Connection,
+    parent_session_id: &str,
+    turn_id: &str,
+    request: &DelegationRequest,
+    descriptors: &[AdapterDescriptor],
+    repository_state: &serde_json::Value,
+    mode: RouteMode<'_>,
+) -> Result<RoutedDelegation, BridgeError> {
+    let live = matches!(mode, RouteMode::Live);
+    let persist_decision = |db: &Connection, decision: &RouterDecision| {
+        if live { persist_decision(db, decision) } else { Ok(()) }
+    };
     let descriptors = &enabled_descriptors(db, descriptors)[..];
     let (workspace_id, trace_id): (Option<String>, Option<String>) = db.query_row(
         "SELECT workspace_id,trace_id FROM sessions WHERE id=?1",
@@ -1184,7 +1250,9 @@ pub fn route_with_repository_state(
             .and_then(|profile| profile.latency_preference.clone()),
         prior_weight: workspace_tunables.prior_weight,
     });
-    let implementer_family: Option<String> = if request.role == WorkerRole::Verification {
+    let implementer_family: Option<String> = if let RouteMode::Probe { implementer_family } = mode {
+        Some(implementer_family.to_owned())
+    } else if request.role == WorkerRole::Verification {
         db.query_row(
             "SELECT implementer_family FROM eval_attempts WHERE session_id=?1 AND status IN ('verifying','changes_requested') ORDER BY started_at DESC LIMIT 1",
             params![parent_session_id],
@@ -1421,18 +1489,20 @@ pub fn route_with_repository_state(
                 .or_else(|| decision.candidates.iter().find(|candidate| candidate.eligible()))
                 .cloned();
             if let Some(alternative) = alternative {
-                let _ = crate::store::event(
-                    db,
-                    "router",
-                    "router.harness_substituted",
-                    parent_session_id,
-                    &format!(
-                        "{} was not usable ({:?}); substituted {} for this delegation",
-                        selected.candidate.key(),
-                        selected.exclusions,
-                        alternative.candidate.key(),
-                    ),
-                );
+                if live {
+                    let _ = crate::store::event(
+                        db,
+                        "router",
+                        "router.harness_substituted",
+                        parent_session_id,
+                        &format!(
+                            "{} was not usable ({:?}); substituted {} for this delegation",
+                            selected.candidate.key(),
+                            selected.exclusions,
+                            alternative.candidate.key(),
+                        ),
+                    );
+                }
                 decision.executed_candidate = Some(alternative.candidate.key());
                 decision.explanation.push_str(&format!(
                     "; {} was not usable ({:?}), substituted {}",
@@ -2720,6 +2790,40 @@ mod tests {
             routed.decision.executed_candidate.as_deref(),
             Some("claude:claude-standard")
         );
+    }
+
+    /// The probe a person's "Verify" asks before opening a gate gives the
+    /// router's own answer for the implementer it is handed, and writes nothing.
+    #[test]
+    fn verifier_probe_uses_the_routers_family_rule_and_writes_nothing() {
+        let db = routing_db();
+        let mut verification = request();
+        verification.role = WorkerRole::Verification;
+        assert!(
+            different_family_verifier_available(&db, "parent", "turn", &verification, &descriptors(), "codex").unwrap(),
+            "claude is installed and is another family"
+        );
+        let only_codex = descriptors()
+            .into_iter()
+            .filter(|descriptor| descriptor.id == "codex")
+            .collect::<Vec<_>>();
+        assert!(!only_codex.is_empty());
+        assert!(
+            !different_family_verifier_available(&db, "parent", "turn", &verification, &only_codex, "codex").unwrap(),
+            "codex cannot review codex"
+        );
+        assert!(
+            !different_family_verifier_available(&db, "parent", "turn", &verification, &only_codex, "CODEX").unwrap(),
+            "the family comparison ignores case, as the router's does"
+        );
+        assert!(
+            different_family_verifier_available(&db, "parent", "turn", &verification, &only_codex, "claude").unwrap(),
+            "a claude change can be reviewed by codex"
+        );
+        let decisions: i64 = db
+            .query_row("SELECT COUNT(*) FROM router_decisions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(decisions, 0, "a probe records no routing decision");
     }
 
     #[test]

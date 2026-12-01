@@ -396,6 +396,7 @@ typed_methods![
     (CreateCompletionPlan, CreateCompletionPlanParams, CompletionSummary),
     (RecordCompletionCheck, RecordCompletionCheckParams, CompletionSummary),
     (WaiveCompletion, WaiveCompletionParams, CompletionSummary),
+    (VerifySessionChanges, VerifySessionChangesParams, VerifySessionChangesResult),
     (RegisterVerifierManifest, RegisterVerifierManifestParams, UnitResult),
     (VerifierCandidates, VerifierCandidatesParams, VerifierCandidatesResult),
     // base-branch divergence

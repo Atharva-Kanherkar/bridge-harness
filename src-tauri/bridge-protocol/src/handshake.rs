@@ -352,9 +352,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `companion/save_companion_settings` and `companion/send_companion_test`.
 /// None carries a token or a push token. Additive: a 1.75 client still pairs
 /// and never calls them; a 1.75 daemon refuses a 1.76 client, which needs them.
+///
+/// **1.77 adds `completion/verify_session_changes`**: a person asks Bridge to
+/// check a chat's own changes, and gets back the gate that opened (or was
+/// already open for this tree) or a typed refusal. `CompletionSummary` gains an
+/// optional `reviewed` flag so a verdict of `verified` with no review is never
+/// read as reviewed, and an optional `implementerFamily`. The refusal reasons
+/// include `mixed_authors` and `no_checks_available`. `BaseBranchDivergence`
+/// gains an optional `defaultBaseAhead`, the count that request measures.
+/// Additive: a 1.76 client still pairs with a 1.77 daemon; a 1.76 daemon
+/// refuses a 1.77 client, which needs the new method.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 76,
+    minor: 77,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -799,6 +809,26 @@ mod tests {
     }
 
     #[test]
+    fn verify_session_changes_is_additive_over_1_76() {
+        let before = ProtocolVersion { major: 1, minor: 76 };
+        let verify = ProtocolVersion { major: 1, minor: 77 };
+        assert_eq!(PROTOCOL_VERSION, verify);
+        assert!(
+            verify.accepts(before),
+            "a 1.76 client never calls completion/verify_session_changes and ignores reviewed"
+        );
+        assert!(
+            !before.accepts(verify),
+            "a 1.77 client needs completion/verify_session_changes"
+        );
+        assert!(verify.accepts(verify));
+        assert!(
+            !verify.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.77 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
     fn on_demand_session_reads_are_additive_over_1_66() {
         let before = ProtocolVersion { major: 1, minor: 66 };
         let on_demand = ProtocolVersion { major: 1, minor: 67 };
@@ -821,7 +851,7 @@ mod tests {
     fn companion_methods_are_additive_over_1_75() {
         let before = ProtocolVersion { major: 1, minor: 75 };
         let companion = ProtocolVersion { major: 1, minor: 76 };
-        assert_eq!(PROTOCOL_VERSION, companion);
+        assert!(PROTOCOL_VERSION.minor >= companion.minor);
         assert!(companion.accepts(before), "a 1.75 client never calls the companion methods");
         assert!(!before.accepts(companion), "a 1.76 client needs companion/list_companions");
         for method in [
@@ -900,6 +930,7 @@ mod tests {
     fn chat_commit_and_push_methods_are_additive_for_1_68_clients() {
         let before = ProtocolVersion { major: 1, minor: 68 };
         let push = ProtocolVersion { major: 1, minor: SESSION_PUSH_MINOR };
+        assert!(PROTOCOL_VERSION.minor >= SESSION_PUSH_MINOR);
         assert!(push.accepts(before), "a 1.68 client never calls the commit or push methods");
         assert!(!before.accepts(push), "a 1.69 client needs workspaces/push_session_branch");
         assert!(

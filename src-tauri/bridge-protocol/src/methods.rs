@@ -260,6 +260,7 @@ methods![
     (CreateCompletionPlan, "completion", "create_completion_plan"),
     (RecordCompletionCheck, "completion", "record_completion_check"),
     (WaiveCompletion, "completion", "waive_completion"),
+    (VerifySessionChanges, "completion", "verify_session_changes"),
     (RegisterVerifierManifest, "completion", "register_verifier_manifest"),
     (VerifierCandidates, "completion", "verifier_candidates"),
     // base-branch divergence
