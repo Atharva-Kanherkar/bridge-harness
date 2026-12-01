@@ -24,7 +24,9 @@ no Rust, no change to stored chat defaults, access or approvals.
 - A folder or project name inside a guide sentence is set apart in the stronger
   text colour, as the headline sets the project name.
 - One polite `sr-only` live region announces a step when it ticks, for example
-  "Step 1 done. Added bridge-harness.".
+  "Step 1 done. Added bridge-harness.". When the guide moves back a step, the
+  region drops the old tick: it speaks the plain-folder notice when that is
+  why, and is empty otherwise.
 - Focus goes to the composer after Dismiss, after Close, after "Use an example",
   and after the guide's "Add project" or "Choose another folder" has finished
   and its button is gone.
@@ -140,7 +142,8 @@ no Rust, no change to stored chat defaults, access or approvals.
     "Choose another folder" ticks step 1, the notice goes, focus on the
     composer, and the live region says "Step 1 done. Added another-project.";
   - selecting the plain folder again while the repository exists puts the guide
-    back on step 1 with the notice;
+    back on step 1 with the notice, and the live region speaks the notice
+    instead of the old "Step 1 done";
   - isolation comes back on a new draft after leaving for Settings and back;
   - switched off, it stays off across a project switch and a new draft, and the
     chat is created with `createWorktree: false`;

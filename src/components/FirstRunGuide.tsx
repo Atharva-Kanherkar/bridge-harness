@@ -49,15 +49,19 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
   const { step, project, chatInWorktree } = progress;
   const headingId = useId();
 
-  // One polite line per tick. Only a move forward is spoken; the first render
+  // One polite line per tick. A move forward speaks the tick; a move back
+  // clears it, or speaks the plain-folder notice that sent the guide back, so
+  // the region never holds a tick that is no longer true. The first render
   // says nothing, since the card itself is what is new then.
   const [spoken, setSpoken] = useState("");
   const previous = useRef(step);
   useEffect(() => {
     const from = previous.current;
     previous.current = step;
-    if (STEP_ORDER.indexOf(step) > STEP_ORDER.indexOf(from)) setSpoken(announcement(from, step, progress));
-  }, [step, progress]);
+    const move = STEP_ORDER.indexOf(step) - STEP_ORDER.indexOf(from);
+    if (move > 0) setSpoken(announcement(from, step, progress));
+    else if (move < 0) setSpoken(plainFolder ? `The folder ${plainFolder} is not a Git repository. An isolated worktree needs a Git repository.` : "");
+  }, [step, progress, plainFolder]);
   const live = <p aria-live="polite" className="sr-only">{spoken}</p>;
 
   if (step === "done") {

@@ -202,6 +202,10 @@ describe("the guide's first step", () => {
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository.");
     expect(guide()?.textContent).not.toContain("Added another-project.");
+    // The live region follows the guide back: no stale "Step 1 done".
+    const live = container!.querySelector('[aria-live="polite"]')?.textContent;
+    expect(live).not.toContain("Step 1 done");
+    expect(live).toBe("The folder project is not a Git repository. An isolated worktree needs a Git repository.");
   });
 });
 
