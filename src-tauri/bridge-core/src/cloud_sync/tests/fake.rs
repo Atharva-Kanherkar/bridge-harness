@@ -48,6 +48,10 @@ pub struct State {
     /// Apply pushes, then answer 500 as if the process died before the ack.
     pub lose_push_acks: bool,
     pub delay: Duration,
+    /// A request whose "METHOD url" line contains this text is carried out at
+    /// once but answered only this long after, while other requests are
+    /// served: the cloud has acted, the client does not know yet.
+    pub hold: Option<(String, Duration)>,
     /// Record ids every push of which is refused.
     pub refuse_ids: HashSet<String>,
     /// Refuse any change whose payload contains this text.
@@ -106,20 +110,38 @@ impl FakeCloud {
                     device: header("x-bridge-device"),
                     body: serde_json::from_str(&body).unwrap_or(Value::Null),
                 };
-                let delay = {
+                let (delay, held) = {
                     let mut state = shared.lock().unwrap();
-                    state.arrived.push(format!("{} {}", call.method, call.url));
-                    state.delay
+                    let line = format!("{} {}", call.method, call.url);
+                    let held = match &state.hold {
+                        Some((needle, wait)) if line.contains(needle.as_str()) => Some(*wait),
+                        _ => None,
+                    };
+                    state.arrived.push(line);
+                    (state.delay, held)
                 };
                 std::thread::sleep(delay);
                 let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
-                request
-                    .respond(
-                        tiny_http::Response::from_string(answer.to_string())
-                            .with_status_code(status)
-                            .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
-                    )
-                    .ok();
+                let respond = move || {
+                    request
+                        .respond(
+                            tiny_http::Response::from_string(answer.to_string())
+                                .with_status_code(status)
+                                .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
+                        )
+                        .ok();
+                };
+                match held {
+                    // Done in the cloud, the answer still on its way: other
+                    // requests are served meanwhile.
+                    Some(wait) => {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(wait);
+                            respond();
+                        });
+                    }
+                    None => respond(),
+                }
             }
         });
         Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
@@ -195,6 +217,18 @@ impl FakeCloud {
             .get(owner)
             .map(|records| records.iter().map(|((_, id), rec)| (id.clone(), rec.clone())).collect())
             .unwrap_or_default()
+    }
+
+    /// Every live record under every owner, as "owner/id".
+    pub fn all_records(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let mut out: Vec<String> = state
+            .records
+            .iter()
+            .flat_map(|(owner, records)| records.iter().filter(|(_, rec)| !rec.deleted).map(move |((_, id), _)| format!("{owner}/{id}")))
+            .collect();
+        out.sort();
+        out
     }
 
     pub fn request_count(&self) -> usize {

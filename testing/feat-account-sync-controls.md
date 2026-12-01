@@ -51,9 +51,22 @@ change: the endpoints merged with C1. No organizations or teams on this page
   turned off, the outbox is emptied, and the pull cursors and local-change
   watermarks are reset. Then `sync/changed` is announced and the returned
   `SyncStatus` shows every collection off.
-- Nothing else local changes: settings, taste rules, their evidence and the
-  `sync_device` row are byte-for-byte what they were.
-- On failure nothing local changes and the collections stay as they were.
+- Nothing else local changes: settings, taste rules and their evidence are
+  byte-for-byte what they were. The one exception is the person's
+  `sync_device` row: opening the call creates it when this Mac has none yet,
+  and asking `GET /v1/me` replaces its id when the cloud had revoked this
+  device. That happens before the delete is sent, so it happens on success
+  and on failure alike. A row that already exists and is not revoked is left
+  as it was.
+- On failure nothing else local changes: the collections, the outbox, the
+  cursors and the watermarks stay as they were.
+- No sync pass runs from the start of a delete to the end of its local
+  cleanup, and a pass that waited reads the switches as the delete left them.
+- If someone else signs in while a delete runs, the first person's cleanup
+  still runs and the call returns the "someone else signed in" error, not the
+  new person's status.
+- Revoking compares the device id against the one of the session that sends
+  the request.
 - After a delete, turning a collection on again works: the person gets a
   personal owner, the first gather pushes every local record, and nothing is
   pulled from a stale cursor.
@@ -73,9 +86,11 @@ change: the endpoints merged with C1. No organizations or teams on this page
     behind them stay on this Mac."
 - **Devices**: name, platform, last seen, "This Mac" on the current one and
   Remove on the others.
-- **Delete my cloud data**: a destructive action behind a dialog. The confirm
-  button is disabled until the person types `delete`. On success the page
-  says the Mac was not changed.
+- **Cloud data**: "Erases what Bridge Cloud holds and turns sync off. This
+  Mac is unchanged." A destructive action behind a dialog, whose body says
+  the person's other Macs should turn sync off first or they will upload
+  their copies again. The confirm button is disabled until the person types
+  `delete`. On success the page says the Mac was not changed.
 - The page refetches on `sync/changed` and `account/changed`. The latest read
   wins.
 - First load is a skeleton. A busy control keeps its label. No string ends in
@@ -99,6 +114,10 @@ change: the endpoints merged with C1. No organizations or teams on this page
 - `sync_turned_on_again_after_a_delete_pushes_every_local_record`
 - `the_three_methods_make_no_request_when_sync_is_unavailable`
 - `an_expired_token_is_refreshed_once_for_a_device_call`
+- `a_delete_racing_a_worker_pass_leaves_nothing_in_the_cloud`
+- `a_pull_in_flight_during_a_delete_applies_nothing_afterwards`
+- `a_person_change_mid_delete_returns_the_error_and_cleans_up_only_the_first_person`
+- `revoking_after_a_person_change_checks_the_sessions_device`
 
 `bridge-protocol`: `revoke_sync_device_params_deny_unknown_fields`; the
 uniqueness and handshake version tests cover the new names and 1.68.
@@ -122,6 +141,10 @@ succeeds under a personal owner.
 - a failed delete leaves the toggles as they were
 - `sync/changed` and `account/changed` each refetch, and a late answer to an
   older read is dropped
+- drops a late toggle reply that a newer status read has outrun
+- keeps an in-flight devices read when a toggle reply lands
+- keeps an in-flight status read when a revoke reply lands
+- closes the delete dialog and refetches when another person signs in
 - settings search finds "sync", "devices" and "delete cloud data"
 
 ## Integration / Functional Tests

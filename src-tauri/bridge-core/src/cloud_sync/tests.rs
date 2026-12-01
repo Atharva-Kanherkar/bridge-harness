@@ -1175,6 +1175,144 @@ fn an_expired_token_is_refreshed_once_for_a_device_call() {
     assert_eq!(refused.auth.refreshes.load(Ordering::SeqCst), 1, "once, then it gives up");
 }
 
+const SOMEONE_ELSE: &str = "Someone else signed in to Bridge, so nothing was changed.";
+
+/// A cloud data delete on another thread.
+fn delete_in_background(
+    mac: &Arc<Install>,
+    cloud: &FakeCloud,
+) -> std::thread::JoinHandle<Result<bridge_protocol::messages::SyncStatus, crate::BridgeError>> {
+    let mac = mac.clone();
+    let config = cloud.config.clone();
+    std::thread::spawn(move || devices::delete_cloud_data_with(&mac.core, Some(&config), true, &mac.auth))
+}
+
+/// A worker pass on another thread, as the worker runs it.
+fn worker_pass_in_background(mac: &Arc<Install>, cloud: &FakeCloud) -> std::thread::JoinHandle<Result<Outcome, PassError>> {
+    let mac = mac.clone();
+    let config = cloud.config.clone();
+    std::thread::spawn(move || worker::run_once(&mac.core, Some(&config), &mac.auth))
+}
+
+impl Install {
+    fn rows_for_owner(&self, table: &str, owner: &str) -> i64 {
+        self.core.db.lock().unwrap().query_row(&format!("SELECT COUNT(*) FROM {table} WHERE owner_id = ?1"), [owner], |row| row.get(0)).unwrap()
+    }
+
+    fn bookkeeping(&self) -> Vec<i64> {
+        ["sync_state", "sync_outbox", "sync_record_revs", "sync_local_refusals"].iter().map(|table| self.count(table)).collect()
+    }
+}
+
+#[test]
+fn a_delete_racing_a_worker_pass_leaves_nothing_in_the_cloud() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac = Arc::new(Install::new(Some("ana"), "tok_mac1"));
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    mac.put("theme", json!({ "value": "dark" }));
+    synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
+
+    // The cloud has deleted the owner; its answer is still on the way.
+    cloud.with(|state| state.hold = Some(("DELETE /v1/owners/".into(), std::time::Duration::from_millis(800))));
+    let delete = delete_in_background(&mac, &cloud);
+    wait_until("the delete reaches the cloud", || cloud.arrived_matching("DELETE /v1/owners/") == 1);
+    mac.put("font", json!({ "size": 13 }));
+    let asked = cloud.arrived_matching("GET /v1/me");
+    let pass = worker_pass_in_background(&mac, &cloud);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(cloud.arrived_matching("GET /v1/me"), asked, "the pass waits for the delete instead of finding the fresh owner");
+
+    delete.join().unwrap().unwrap();
+    assert_eq!(pass.join().unwrap(), Ok(Outcome::Idle(Idle::NothingOn)), "the pass reads the switches the delete left");
+    assert_eq!(cloud.all_records(), Vec::<String>::new(), "no record under any owner");
+    assert_eq!(mac.items().keys().map(String::as_str).collect::<Vec<_>>(), ["font", "theme"], "the local records stay");
+    assert!(store::switches(&mac.core.db.lock().unwrap(), "ana").unwrap().iter().all(|switch| !switch.enabled));
+    assert_eq!(mac.bookkeeping(), [0, 0, 0, 0]);
+}
+
+#[test]
+fn a_pull_in_flight_during_a_delete_applies_nothing_afterwards() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac = Arc::new(Install::new(Some("ana"), "tok_mac1"));
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    mac.put("theme", json!({ "value": "dark" }));
+    synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
+    cloud.seed(&owner_of("ana"), ITEMS, "remote", json!({ "from": "another Mac" }));
+
+    // The page is read in the cloud; it reaches the pass only later.
+    cloud.with(|state| state.hold = Some(("/records?".into(), std::time::Duration::from_millis(800))));
+    let pulls = cloud.arrived_matching("/records?");
+    let pass = worker_pass_in_background(&mac, &cloud);
+    wait_until("the pull reaches the cloud", || cloud.arrived_matching("/records?") > pulls);
+    let delete = delete_in_background(&mac, &cloud);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(cloud.arrived_matching("DELETE /v1/owners/"), 0, "the delete waits for the pass");
+
+    synced(pass.join().unwrap());
+    delete.join().unwrap().unwrap();
+    assert_eq!(mac.bookkeeping(), [0, 0, 0, 0], "nothing the pull brought is recorded after the cleanup");
+    assert_eq!(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(mac.bookkeeping(), [0, 0, 0, 0]);
+    assert_eq!(cloud.all_records(), Vec::<String>::new());
+}
+
+#[test]
+fn a_person_change_mid_delete_returns_the_error_and_cleans_up_only_the_first_person() {
+    let cloud = cloud_with(&[("ana", "tok_mac1"), ("ben", "tok_ben")]);
+    let mac = Arc::new(Install::new(Some("ana"), "tok_mac1"));
+    register_collection(&mac.core, mac.items.clone()).unwrap();
+    mac.put("theme", json!({ "value": "dark" }));
+    synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
+    // Ben has synced on this Mac too.
+    mac.sign_in("ben");
+    mac.turn_on("ben");
+    *mac.auth.token.lock().unwrap() = Some("tok_ben".into());
+    synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
+    let bens = mac.rows_for_owner("sync_state", &owner_of("ben"));
+    assert!(bens > 0);
+    mac.sign_in("ana");
+    *mac.auth.token.lock().unwrap() = Some("tok_mac1".into());
+
+    cloud.with(|state| state.hold = Some(("DELETE /v1/owners/".into(), std::time::Duration::from_millis(600))));
+    let delete = delete_in_background(&mac, &cloud);
+    wait_until("the delete reaches the cloud", || cloud.arrived_matching("DELETE /v1/owners/") == 1);
+    mac.sign_in("ben");
+
+    let error = delete.join().unwrap().unwrap_err();
+    assert_eq!(error.to_string(), crate::BridgeError::Invalid(SOMEONE_ELSE.into()).to_string(), "not Ben's status");
+    let db = mac.core.db.lock().unwrap();
+    assert!(store::switches(&db, "ana").unwrap().iter().all(|switch| !switch.enabled), "Ana's cleanup still ran");
+    assert!(store::switches(&db, "ben").unwrap().iter().any(|switch| switch.collection == ITEMS && switch.enabled), "Ben's switch is untouched");
+    drop(db);
+    assert_eq!(mac.rows_for_owner("sync_state", &owner_of("ana")), 0);
+    assert_eq!(mac.rows_for_owner("sync_state", &owner_of("ben")), bens);
+    assert!(cloud.records(&owner_of("ana")).is_empty());
+    assert!(!cloud.records(&owner_of("ben")).is_empty(), "Ben's cloud data stays");
+}
+
+#[test]
+fn revoking_after_a_person_change_checks_the_sessions_device() {
+    let cloud = cloud_with(&[("ana", "tok_mac1"), ("ben", "tok_ben")]);
+    let mac = Install::new(Some("ana"), "tok_mac1");
+    synced(mac.sync(&cloud));
+    let anas = mac.device_id("ana");
+    mac.sign_in("ben");
+    mac.turn_on("ben");
+    *mac.auth.token.lock().unwrap() = Some("tok_ben".into());
+    synced(mac.sync(&cloud));
+    let bens = mac.device_id("ben");
+    assert_ne!(anas, bens);
+
+    let requests = cloud.request_count();
+    let refused = mac.revoke(&cloud, &bens).unwrap_err();
+    assert!(refused.to_string().contains("This is the Mac you are using"), "{refused}");
+    assert_eq!(cloud.request_count(), requests, "refused without a request");
+    let not_bens = mac.revoke(&cloud, &anas).unwrap_err();
+    assert!(not_bens.to_string().contains("not one of yours"), "{not_bens}");
+    assert_eq!(cloud.devices_of("ana"), vec![(anas, false)], "Ana's device is untouched");
+    assert_eq!(cloud.devices_of("ben"), vec![(bens, false)]);
+}
+
 // ---------------------------------------------------------------- review fixes
 
 /// Run one pass on another thread, so a test can act while a request is in flight.

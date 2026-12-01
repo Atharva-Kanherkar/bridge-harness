@@ -64,15 +64,13 @@ pub(crate) fn revoke_device_with(
     device_id: &str,
 ) -> Result<SyncDevices, BridgeError> {
     let config = available(core, config, account_available)?;
-    let current = {
-        let db = core.try_db()?;
-        let person = crate::bridge_account::stored_user(&db)?.ok_or_else(|| BridgeError::Invalid(SOMEONE_ELSE.into()))?;
-        store::device(&db, &person.id)?
-    };
-    if current.id == device_id {
+    // The device checked is the one of the session that sends the request,
+    // so a sign-in in between cannot make it check one person's device and
+    // revoke another's. Opening it asks the cloud nothing.
+    let mut session = Session::open(core, config, auth).map_err(failed)?;
+    if session.device_id() == device_id {
         return Err(BridgeError::Invalid(THIS_MAC.into()));
     }
-    let mut session = Session::open(core, config, auth).map_err(failed)?;
     match session.call(|client, token, device| client.revoke_device(token, device, device_id)) {
         Ok(()) => {}
         // Not the person's, or not an id at all: nothing was sent for the latter.
@@ -89,6 +87,11 @@ pub(crate) fn revoke_device_with(
 /// watermarks. Settings, taste rules and this device are left as they are.
 pub(crate) fn delete_cloud_data_with(core: &BridgeCore, config: Option<&Config>, account_available: bool, auth: &dyn Auth) -> Result<SyncStatus, BridgeError> {
     let config = available(core, config, account_available)?;
+    // No pass runs from here to the end of the cleanup: one could otherwise
+    // ask `/v1/me` after the cloud deleted the owner, get a fresh one and push
+    // everything to it, or apply a page pulled before the delete afterwards.
+    // A pass that waited reads the switches as this leaves them.
+    let _exclusive = core.sync.exclusive();
     let mut session = Session::open(core, config, auth).map_err(failed)?;
     // The cloud deletes an owner only for a registered device.
     let me = session.me().map_err(failed)?;
@@ -106,6 +109,12 @@ pub(crate) fn delete_cloud_data_with(core: &BridgeCore, config: Option<&Config>,
         tx.commit()?;
     }
     super::announce(core);
+    // Someone else signed in while it ran: their status is not the answer
+    // to this person's delete.
+    let now_signed_in = crate::bridge_account::stored_user(&*core.try_db()?)?.map(|person| person.id);
+    if now_signed_in.as_deref() != Some(session.person_id()) {
+        return Err(BridgeError::Invalid(SOMEONE_ELSE.into()));
+    }
     status_with(core, Some(config), account_available)
 }
 
