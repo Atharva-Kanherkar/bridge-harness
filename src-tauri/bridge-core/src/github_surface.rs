@@ -622,6 +622,55 @@ fn unknown_mergeability() -> Mergeability {
     Mergeability::Unknown
 }
 
+const OPEN_HEAD_FIELDS: &str = "number,title,url,isDraft,headRefName,headRefOid,isCrossRepository";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOpenPullRequest {
+    number: u64,
+    #[serde(default)]
+    title: String,
+    url: String,
+    #[serde(default)]
+    is_draft: bool,
+    head_ref_name: String,
+    #[serde(default)]
+    head_ref_oid: String,
+    #[serde(default)]
+    is_cross_repository: bool,
+}
+
+/// An open pull request found for a head branch of the repository itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub is_draft: bool,
+    pub head_branch: String,
+    pub head_sha: String,
+}
+
+/// What [`GithubSurface::create_pull_request`] opens.
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequestCreate<'a> {
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+}
+
+/// Why `gh pr create` did not open a pull request. The text is `gh`'s own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestCreateFailure {
+    /// It ran out of time and was stopped; whether GitHub opened one is unknown.
+    TimedOut,
+    NoCommits(String),
+    AlreadyExists(String),
+    Refused(String),
+}
+
 #[derive(Debug, Clone)]
 struct CacheEntry {
     stored_at: Instant,
@@ -1900,6 +1949,88 @@ impl GithubSurface {
         self.resolve_repository_fresh(workspace)
     }
 
+    /// The open pull request whose head is `branch` in `repository` itself, if
+    /// any. A pull request from a fork with the same branch name is not it.
+    pub fn open_pull_request_for_head(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        branch: &str,
+    ) -> Result<Option<BranchPullRequest>, GithubSurfaceError> {
+        let bytes = self.run_gh(
+            workspace,
+            "pr list by head",
+            &[
+                "pr".into(),
+                "list".into(),
+                "--repo".into(),
+                repository.selector(),
+                format!("--head={branch}"),
+                "--state".into(),
+                "open".into(),
+                "--json".into(),
+                OPEN_HEAD_FIELDS.into(),
+                "--limit".into(),
+                "20".into(),
+            ],
+            false,
+        )?;
+        let found: Vec<RawOpenPullRequest> = parse_json("open pull requests", &bytes)?;
+        Ok(found
+            .into_iter()
+            .filter(|pull| !pull.is_cross_repository && pull.head_ref_name == branch)
+            .min_by_key(|pull| pull.number)
+            .map(|pull| BranchPullRequest {
+                number: pull.number,
+                title: pull.title,
+                url: pull.url,
+                is_draft: pull.is_draft,
+                head_branch: pull.head_ref_name,
+                head_sha: pull.head_ref_oid,
+            }))
+    }
+
+    /// `gh pr create` for a head branch of `repository` itself. The title is one
+    /// argument and the body goes on stdin; no shell is involved. Answers what
+    /// `gh` printed on success.
+    pub fn create_pull_request(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        request: &PullRequestCreate<'_>,
+    ) -> Result<Result<String, PullRequestCreateFailure>, GithubSurfaceError> {
+        let mut command = Command::new(self.require_binary()?);
+        command
+            .current_dir(workspace)
+            .env("GH_PROMPT_DISABLED", "1")
+            .args(["pr", "create", "--repo"])
+            .arg(repository.selector())
+            .arg(format!("--head={}", request.head))
+            .arg(format!("--base={}", request.base))
+            .arg(format!("--title={}", request.title))
+            .args(["--body-file", "-"]);
+        if request.draft {
+            command.arg("--draft");
+        }
+        let Some(output) =
+            run_with_timeout_and_input(command, Some(request.body.as_bytes().to_vec()), self.command_timeout)?
+        else {
+            return Ok(Err(PullRequestCreateFailure::TimedOut));
+        };
+        if output.status.success() {
+            return Ok(Ok(String::from_utf8_lossy(&output.stdout).into_owned()));
+        }
+        let said = stderr_or_status(&output);
+        let lower = said.to_ascii_lowercase();
+        Ok(Err(if lower.contains("no commits between") {
+            PullRequestCreateFailure::NoCommits(said)
+        } else if lower.contains("already exists") {
+            PullRequestCreateFailure::AlreadyExists(said)
+        } else {
+            PullRequestCreateFailure::Refused(said)
+        }))
+    }
+
     /// [`Self::act`] for an approved action: the workspace must still resolve
     /// to the repository the approval named, or nothing runs.
     pub fn act_approved(
@@ -2528,6 +2659,12 @@ impl GithubSurface {
     pub(crate) fn discover_on_path(path: &Path) -> Self {
         let binary = which::which_in("gh", Some(std::ffi::OsString::from(path)), ".").ok();
         Self::from_binary(binary, DEFAULT_CACHE_TTL)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = timeout;
+        self
     }
 }
 
@@ -3586,15 +3723,31 @@ fn pr_list_args(repository: &GithubRepository, fields: &str, limit: &str) -> Vec
 /// Run a command to completion within `timeout`, capturing output. `Ok(None)`
 /// means the deadline expired and the child was killed. Readers drain the
 /// pipes on their own threads so a chatty child cannot deadlock the wait.
-fn run_with_timeout(mut command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
-    use std::io::Read;
+fn run_with_timeout(command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
+    run_with_timeout_and_input(command, None, timeout)
+}
+
+/// [`run_with_timeout`] with `input` written to the child's stdin from its own
+/// thread, then closed. Without input, stdin is null.
+fn run_with_timeout_and_input(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+    use std::io::{Read, Write};
     use std::process::Stdio;
     crate::runtime::assert_not_holding_db_for_process("gh");
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A child that never reads must not block the deadline below.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
     let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
     let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
     let stdout_reader = std::thread::spawn(move || {

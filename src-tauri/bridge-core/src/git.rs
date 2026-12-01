@@ -2992,30 +2992,14 @@ pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, Bridg
         return Ok(Err(PushRefusal::DetachedHead));
     };
     let head_sha = run(worktree, ["rev-parse", "--verify", "HEAD"])?.trim().to_owned();
-    let remotes: Vec<String> = run(worktree, ["remote"])?
-        .lines()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if remotes.is_empty() {
-        return Ok(Err(PushRefusal::NoRemote));
-    }
     let upstream_remote = config_value(worktree, &format!("branch.{branch}.remote"));
-    // Where a plain `git push` of this branch goes, in Git's own order. In a
-    // fork workflow the upstream remote is the repository pulled from, not the
-    // one the person pushes to.
-    let push_remote = config_value(worktree, &format!("branch.{branch}.pushRemote"))
-        .or_else(|| config_value(worktree, "remote.pushDefault"))
-        .or_else(|| upstream_remote.clone());
-    let configured = push_remote.filter(|remote| remotes.contains(remote));
-    let keep_upstream = matches!((&configured, &upstream_remote), (Some(push), Some(pull)) if push != pull);
-    let remote = match configured {
-        Some(remote) => remote,
-        None if remotes.iter().any(|remote| remote == "origin") => "origin".to_owned(),
-        None if remotes.len() == 1 => remotes[0].clone(),
-        None => return Ok(Err(PushRefusal::AmbiguousRemote(remotes))),
+    let (remote, configured) = match choose_remote(worktree, &branch)? {
+        Ok(chosen) => chosen,
+        Err(refusal) => return Ok(Err(refusal)),
     };
+    // A push remote configured apart from the upstream (a fork workflow)
+    // leaves the upstream where it is.
+    let keep_upstream = configured && upstream_remote.as_ref().is_some_and(|pull| *pull != remote);
     let urls = remote_push_urls(worktree, &remote);
     let remote_url = match urls.as_slice() {
         [] => return Err(BridgeError::Git(format!("remote `{remote}` has no URL"))),
@@ -3079,6 +3063,156 @@ pub fn describe_push(plan: &PushPlan) -> String {
         statement.push_str(&format!(" Its upstream changes from `{previous}` to `{remote}/{branch}`."));
     }
     statement
+}
+
+/// The remote a push of `branch` goes to, in Git's own order: the branch's
+/// `pushRemote`, else `remote.pushDefault`, else its upstream remote, when
+/// that remote still exists; else `origin`, else the only remote. Never
+/// guesses between several. The flag says the remote came from configuration.
+fn choose_remote(worktree: &Path, branch: &str) -> Result<Result<(String, bool), PushRefusal>, BridgeError> {
+    let remotes: Vec<String> = run(worktree, ["remote"])?
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if remotes.is_empty() {
+        return Ok(Err(PushRefusal::NoRemote));
+    }
+    // In a fork workflow the upstream remote is the repository pulled from,
+    // not the one the person pushes to.
+    let push_remote = config_value(worktree, &format!("branch.{branch}.pushRemote"))
+        .or_else(|| config_value(worktree, "remote.pushDefault"))
+        .or_else(|| config_value(worktree, &format!("branch.{branch}.remote")));
+    Ok(match push_remote.filter(|remote| remotes.contains(remote)) {
+        Some(remote) => Ok((remote, true)),
+        None if remotes.iter().any(|remote| remote == "origin") => Ok(("origin".to_owned(), false)),
+        None if remotes.len() == 1 => Ok((remotes[0].clone(), false)),
+        None => Err(PushRefusal::AmbiguousRemote(remotes)),
+    })
+}
+
+/// The chat's own branch and its head commit. `None`: detached HEAD.
+pub fn branch_and_head(worktree: &Path) -> Result<Option<(String, String)>, BridgeError> {
+    let Some(branch) = symbolic_branch(worktree) else {
+        return Ok(None);
+    };
+    let head = run(worktree, ["rev-parse", "--verify", "HEAD"])?.trim().to_owned();
+    Ok(Some((branch, head)))
+}
+
+/// Whether `name` is a branch name Git accepts and no command line could read
+/// as an option.
+pub fn valid_branch_name(worktree: &Path, name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && run(worktree, ["check-ref-format", &format!("refs/heads/{name}")]).is_ok()
+}
+
+/// What a pull request's head remote is, and the addresses it pushes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestRemote {
+    pub name: String,
+    /// The remote's fetch and push URLs as configured. Compared, never shown.
+    pub urls: Vec<String>,
+}
+
+/// The remote a pull request for `branch` is opened from: the same choice a
+/// push makes.
+pub fn pull_request_remote(worktree: &Path, branch: &str) -> Result<Result<PullRequestRemote, PushRefusal>, BridgeError> {
+    let name = match choose_remote(worktree, branch)? {
+        Ok((name, _)) => name,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let mut urls = remote_push_urls(worktree, &name);
+    if let Ok(fetch) = run(worktree, ["remote", "get-url", &name]) {
+        let fetch = fetch.trim().to_owned();
+        if !fetch.is_empty() && !urls.contains(&fetch) {
+            urls.push(fetch);
+        }
+    }
+    Ok(Ok(PullRequestRemote { name, urls }))
+}
+
+/// What one `git ls-remote` said about a remote: the branch its HEAD names and
+/// the commit of each branch asked for that it has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteBranches {
+    pub default_branch: Option<String>,
+    /// The commit the remote's HEAD is at.
+    pub default_sha: Option<String>,
+    pub heads: std::collections::BTreeMap<String, String>,
+}
+
+impl RemoteBranches {
+    /// The commit of `branch` on the remote, if it has that branch.
+    pub fn branch_sha(&self, branch: &str) -> Option<&str> {
+        self.heads.get(branch).map(String::as_str).or_else(|| {
+            (self.default_branch.as_deref() == Some(branch)).then_some(self.default_sha.as_deref()).flatten()
+        })
+    }
+}
+
+/// Read the remote's default branch and the named branches in one
+/// `git ls-remote --symref`, without a prompt and within 15 seconds. Nothing
+/// is fetched or recorded.
+pub fn read_remote_branches(
+    worktree: &Path,
+    remote: &str,
+    branches: &[&str],
+) -> Result<Result<RemoteBranches, PushRefusal>, BridgeError> {
+    let mut command = no_prompt_git(worktree);
+    command.args(["ls-remote", "--symref", remote, "HEAD"]);
+    for branch in branches {
+        command.arg(format!("refs/heads/{branch}"));
+    }
+    let Some(output) = command_output_with_input(
+        &mut command,
+        None,
+        git_deadline_or(worktree, REMOTE_HEAD_DEADLINE),
+        MAX_GIT_OUTPUT_BYTES,
+    )?
+    else {
+        return Ok(Err(PushRefusal::RemoteQueryTimedOut));
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(Err(classify_push_failure("", &stderr)
+            .unwrap_or_else(|| PushRefusal::RemoteUnreachable(strip_credentials(&tail_text(stderr.as_bytes(), HOOK_OUTPUT_LIMIT))))));
+    }
+    let mut read = RemoteBranches::default();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(symref) = line.strip_prefix("ref: ") {
+            if let Some((target, "HEAD")) = symref.split_once('\t').map(|(target, name)| (target, name.trim())) {
+                read.default_branch = target.trim().strip_prefix("refs/heads/").map(str::to_owned);
+            }
+            continue;
+        }
+        let Some((sha, name)) = line.split_once('\t') else { continue };
+        if name.trim() == "HEAD" {
+            read.default_sha = Some(sha.trim().to_owned());
+            continue;
+        }
+        // A pattern matches a ref's tail, so keep exact names only.
+        if let Some(branch) = name.trim().strip_prefix("refs/heads/") {
+            if branches.contains(&branch) {
+                read.heads.insert(branch.to_owned(), sha.trim().to_owned());
+            }
+        }
+    }
+    Ok(Ok(read))
+}
+
+/// A tool's own words fit to show: the last `limit` bytes, without credentials.
+pub(crate) fn bounded_detail(text: &str, limit: usize) -> String {
+    strip_credentials(&tail_text(text.as_bytes(), limit))
+}
+
+/// How many commits `head` has that `base` lacks, when `base` is a commit
+/// this repository has. `None`: the base was never fetched here.
+pub fn commits_not_in(worktree: &Path, base_sha: &str, head_sha: &str) -> Option<i64> {
+    run(worktree, ["cat-file", "-e", &format!("{base_sha}^{{commit}}")]).ok()?;
+    run(worktree, ["rev-list", "--count", &format!("{base_sha}..{head_sha}")]).ok()?.trim().parse().ok()
 }
 
 /// The remote's reason from a porcelain `[remote rejected] (reason)` summary,

@@ -24,6 +24,8 @@ use crate::{BridgeCore, BridgeError};
 
 pub const ATTRIBUTION_TOOL_COMPLETION: &str = "toolCompletion";
 pub const ATTRIBUTION_MANUAL: &str = "manual";
+/// Bridge opened the pull request at a person's request (`github/github_open_pull_request`).
+pub const ATTRIBUTION_BRIDGE_OPENED: &str = "bridgeOpened";
 
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
@@ -312,6 +314,47 @@ pub fn attach(
             && row.repo_owner == brief.repository.owner && row.repo_name == brief.repository.name)
         .ok_or_else(|| BridgeError::Invalid("The attached pull request could not be read.".into()))?;
     Ok(read_view(core, &path, &row, &brief))
+}
+
+/// Link a pull request for the chat's own branch that Bridge just opened
+/// (`created`) or found already open. The caller has verified the repository
+/// and the head, so no `gh` read is needed: the view is built from `brief`. A
+/// created pull request is `bridgeOpened`; a found one keeps the attribution of
+/// a row the chat already had, else `manual`.
+pub fn link_opened(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    workspace_id: &str,
+    path: &std::path::Path,
+    brief: &PullRequestBrief,
+    created: bool,
+) -> Result<SessionPrView, BridgeError> {
+    let (host, owner, name) = brief_repository(brief);
+    let same = |row: &SessionPullRequestRow| {
+        row.number == brief.number && row.repo_host == host && row.repo_owner == owner && row.repo_name == name
+    };
+    let row = {
+        let db = core.db.lock().unwrap();
+        let attribution = if created {
+            ATTRIBUTION_BRIDGE_OPENED.to_owned()
+        } else {
+            list(&db, session_id)?
+                .into_iter()
+                .find(&same)
+                .map_or_else(|| ATTRIBUTION_MANUAL.to_owned(), |row| row.attribution)
+        };
+        upsert(&db, session_id, workspace_id, brief, &attribution)?;
+        let row = list(&db, session_id)?
+            .into_iter()
+            .find(&same)
+            .ok_or_else(|| BridgeError::Invalid("The linked pull request could not be read back.".into()))?;
+        let view = build_view(brief, Vec::new(), &row.attribution, &row.created_at);
+        record_snapshot(&db, session_id, &row, &view)?;
+        row
+    };
+    core.events.publish(CoreEvent::GithubSessionPrsChanged { session_id: session_id.to_owned() });
+    core.github_poller.watch_attached(workspace_id, path.to_path_buf(), brief.number, &brief.head_branch, &brief.title);
+    Ok(build_view(brief, Vec::new(), &row.attribution, &row.created_at))
 }
 
 fn build_view(
@@ -734,6 +777,43 @@ esac
         assert_eq!(view.checks.passed, 1);
         assert_eq!(list(&core.db.lock().unwrap(), "s").unwrap().len(), 1);
         assert!(attach(&core, "s", &AttachReference::Url(PullRequestUrl { host: "github.com".into(), owner: "other".into(), name: "r".into(), number: 12 }), ATTRIBUTION_TOOL_COMPLETION).is_err());
+    }
+
+    fn opened_brief(number: u64) -> PullRequestBrief {
+        PullRequestBrief {
+            number,
+            title: "Opened".into(),
+            state: PullRequestState::Open,
+            is_draft: true,
+            head_branch: "feat/pr".into(),
+            head_sha: "abc".into(),
+            url: format!("https://github.com/o/r/pull/{number}"),
+            mergeability: Mergeability::Unknown,
+            repository: crate::github_surface::GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() },
+        }
+    }
+
+    #[test]
+    fn linking_an_opened_pull_request_writes_bridge_opened_and_keeps_an_existing_rows_attribution() {
+        let (_scratch, core, repo) = fixture();
+        let created = link_opened(&core, "s", "w", &repo, &opened_brief(40), true).unwrap();
+        assert_eq!(created.attribution, ATTRIBUTION_BRIDGE_OPENED);
+        assert!(created.is_draft);
+        assert!(!created.stale);
+        // Found open again later (a retry): the row keeps what it was.
+        let again = link_opened(&core, "s", "w", &repo, &opened_brief(40), false).unwrap();
+        assert_eq!(again.attribution, ATTRIBUTION_BRIDGE_OPENED);
+        // A pull request the chat already had from a tool call stays the agent's.
+        attach(&core, "s", &AttachReference::Number(12), ATTRIBUTION_TOOL_COMPLETION).unwrap();
+        let found = link_opened(&core, "s", "w", &repo, &opened_brief(12), false).unwrap();
+        assert_eq!(found.attribution, ATTRIBUTION_TOOL_COMPLETION);
+        // One the chat never had is `manual`: Bridge did not open it.
+        let unseen = link_opened(&core, "s", "w", &repo, &opened_brief(41), false).unwrap();
+        assert_eq!(unseen.attribution, ATTRIBUTION_MANUAL);
+        let rows = list(&core.db.lock().unwrap(), "s").unwrap();
+        assert_eq!(rows.len(), 3, "linking twice never adds a second row");
+        let stored = rows.iter().find(|row| row.number == 40).unwrap();
+        assert!(stored.snapshot.is_some(), "the card has a snapshot before the first poll");
     }
 
     #[test]

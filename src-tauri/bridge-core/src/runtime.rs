@@ -465,6 +465,8 @@ pub struct BridgeCore {
     pub github_approvals: Arc<crate::github_policy::GithubApprovals>,
     /// Prepared pushes awaiting `workspaces/push_session_branch`; see `approvals`.
     pub push_approvals: Arc<crate::approvals::ApprovalStore<crate::git::PushTarget>>,
+    /// Prepared pull requests awaiting `github/github_open_pull_request`; see `approvals`.
+    pub pull_request_approvals: Arc<crate::approvals::ApprovalStore<crate::github_policy::OpenPullRequestTarget>>,
     pub credential_broker: Arc<credential_broker::CredentialBroker>,
     /// Which sessions are owed the session-context frame — the capability
     /// contract and the memory packet — and which provider thread already
@@ -820,6 +822,7 @@ impl BridgeCore {
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
             github_approvals: Arc::default(),
             push_approvals: Arc::default(),
+            pull_request_approvals: Arc::default(),
             credential_broker: Arc::new(credential_broker::CredentialBroker::new().unwrap()),
             browser_bridge: browser_bridge::BrowserBridgeSupervisor::dormant(
                 scratch.join("no-extension"),
@@ -1018,6 +1021,7 @@ impl BridgeCore {
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
             github_approvals: Arc::default(),
             push_approvals: Arc::default(),
+            pull_request_approvals: Arc::default(),
             credential_broker,
             browser_bridge,
             #[cfg(target_os = "macos")]
