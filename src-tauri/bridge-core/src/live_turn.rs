@@ -1592,7 +1592,7 @@ pub fn start_session(
     let db = state.db.lock().unwrap();
     if existing.is_some() {
         db.execute(
-            "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN NULL ELSE context_percent END,harness=?2,status=?9,started_at=?3,ended_at=NULL,provider_session_id=?4,active_turn_id=NULL,metric_source='reported',model=?5,requested_tier=?6,effort=?7,label=?8,depth=0,parent_session_id=NULL,trace_id=COALESCE(trace_id,lower(hex(randomblob(16)))) WHERE id=?1",
+            "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN NULL ELSE context_percent END,harness=?2,status=?9,started_at=?3,ended_at=NULL,stop_reason=NULL,provider_session_id=?4,active_turn_id=NULL,metric_source='reported',model=?5,requested_tier=?6,effort=?7,label=?8,depth=0,parent_session_id=NULL,trace_id=COALESCE(trace_id,lower(hex(randomblob(16)))) WHERE id=?1",
             params![
                 session_id,
                 adapter_id,
@@ -1803,6 +1803,40 @@ impl LaunchTiming {
 /// The refusal of a generic chat launcher for a Bridge worker.
 const WORKER_START_REFUSAL: &str = "This is a worker; it resumes through its orchestrator, not from here.";
 
+/// What a start reports when the chat's folder is a worktree Bridge recorded,
+/// it is gone, and it was not restored. `None` for any other folder, which may
+/// be created as before: the chat's own scratch folder, or a folder Bridge never
+/// recorded as a worktree. A workspace row alone is not proof a worktree ever
+/// existed there. The branch comes from the worktree record, then from the
+/// chat's workspace.
+fn missing_project_folder(
+    core: &BridgeCore,
+    session_id: &str,
+    cwd: &str,
+    workspace_id: Option<&str>,
+) -> Option<crate::WorktreeMissing> {
+    if Path::new(cwd) == core.chat_scratch_dir(session_id) {
+        return None;
+    }
+    let db = core.db.lock().unwrap();
+    let recorded = worktree_registry::record_at(&db, Path::new(cwd))?;
+    let branch = recorded
+        .branch
+        .or_else(|| {
+            workspace_id.and_then(|workspace| {
+                db.query_row(
+                    "SELECT branch FROM workspaces WHERE id=?1",
+                    params![workspace],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .ok()
+                .flatten()
+            })
+        })
+        .filter(|branch| !branch.is_empty());
+    Some(crate::WorktreeMissing { path: cwd.to_owned(), branch })
+}
+
 /// The caller owns the session lifecycle across a cancellation and continuation.
 fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), BridgeError> {
     let state = core;
@@ -1882,6 +1916,14 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // directory is created, or `create_dir_all` would hand the provider an empty
     // non-repository where its project used to be.
     worktree_registry::restore_if_reclaimed(&state.db, Path::new(&cwd));
+    // Still gone: only a chat with no project gets its folder created. Any
+    // other chat is refused with the branch it was on, and nothing is created
+    // or changed on disk or in its worktree row.
+    if !Path::new(&cwd).is_dir() {
+        if let Some(missing) = missing_project_folder(state, &session_id, &cwd, workspace_id.as_deref()) {
+            return Err(BridgeError::WorktreeMissing(missing));
+        }
+    }
     std::fs::create_dir_all(&cwd)?;
     let adapter_id: &str = harness.as_str();
     if !agent_config::is_harness_enabled(&state.db.lock().unwrap(), adapter_id) {
@@ -2449,12 +2491,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         // session has no turn.
         if is_orchestrator {
             transaction.execute(
-                "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 OR harness IS NOT ?6 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 OR harness IS NOT ?6 THEN NULL ELSE context_percent END,status=?9,started_at=?2,ended_at=NULL,provider_session_id=?3,active_turn_id=NULL,metric_source='reported',model=?4,cwd=?5,harness=?6,requested_tier=?7,label=?8,depth=0 WHERE id=?1",
+                "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 OR harness IS NOT ?6 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 OR harness IS NOT ?6 THEN NULL ELSE context_percent END,status=?9,started_at=?2,ended_at=NULL,stop_reason=NULL,provider_session_id=?3,active_turn_id=NULL,metric_source='reported',model=?4,cwd=?5,harness=?6,requested_tier=?7,label=?8,depth=0 WHERE id=?1",
                 params![session_id, started_at, thread_id, chosen_model, cwd, adapter_id, tier.as_str(), orchestrator::SESSION_LABEL, STARTED_IDLE_STATUS],
             )?;
         } else {
             transaction.execute(
-                "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 THEN NULL ELSE context_percent END,status=?6,started_at=?2,ended_at=NULL,provider_session_id=?3,active_turn_id=NULL,metric_source='reported',model=?4,cwd=?5 WHERE id=?1",
+                "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 THEN NULL ELSE context_percent END,status=?6,started_at=?2,ended_at=NULL,stop_reason=NULL,provider_session_id=?3,active_turn_id=NULL,metric_source='reported',model=?4,cwd=?5 WHERE id=?1",
                 params![session_id, started_at, thread_id, chosen_model, cwd, STARTED_IDLE_STATUS],
             )?;
         }
@@ -6939,7 +6981,7 @@ pub fn launch_worker_outcome(
     {
         let db = state.db.lock().unwrap();
         let _ = db.execute(
-            "UPDATE sessions SET status='working',started_at=?2,ended_at=NULL,provider_session_id=?3,label=?4,model=?5,effort=?6 WHERE id=?1",
+            "UPDATE sessions SET status='working',started_at=?2,ended_at=NULL,stop_reason=NULL,provider_session_id=?3,label=?4,model=?5,effort=?6 WHERE id=?1",
             params![
                 session_id,
                 started_at,

@@ -27,6 +27,7 @@ pub enum ErrorCode {
     Adapter,
     Pty,
     CredentialPolicyViolation,
+    WorktreeMissing,
     // Protocol lifecycle errors.
     IncompatibleProtocol,
     Unauthorized,
@@ -45,7 +46,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 25] = [
+    pub const ALL: [ErrorCode; 26] = [
         ErrorCode::ParseError,
         ErrorCode::InvalidRequest,
         ErrorCode::MethodNotFound,
@@ -58,6 +59,7 @@ impl ErrorCode {
         ErrorCode::Adapter,
         ErrorCode::Pty,
         ErrorCode::CredentialPolicyViolation,
+        ErrorCode::WorktreeMissing,
         ErrorCode::IncompatibleProtocol,
         ErrorCode::Unauthorized,
         ErrorCode::Cancelled,
@@ -87,6 +89,7 @@ impl ErrorCode {
             ErrorCode::Adapter => 1004,
             ErrorCode::Pty => 1005,
             ErrorCode::CredentialPolicyViolation => 1006,
+            ErrorCode::WorktreeMissing => 1007,
             ErrorCode::IncompatibleProtocol => 2000,
             ErrorCode::Unauthorized => 2001,
             ErrorCode::Cancelled => 2002,
@@ -135,6 +138,7 @@ impl ErrorCode {
             ErrorCode::UninstallNotPermitted => "uninstall_not_permitted",
             ErrorCode::UnknownAgent => "unknown_agent",
             ErrorCode::CredentialPolicyViolation => "credential_policy_violation",
+            ErrorCode::WorktreeMissing => "worktree_missing",
         }
     }
 
@@ -168,6 +172,7 @@ impl ErrorCode {
             ErrorCode::UninstallNotPermitted => "This installation cannot be removed in its current state",
             ErrorCode::UnknownAgent => "No built-in integration has that agent id",
             ErrorCode::CredentialPolicyViolation => "The credential in use is not allowed by this deployment's credential policy",
+            ErrorCode::WorktreeMissing => "The chat's worktree is gone and could not be restored from its recorded branch; nothing was created in its place",
         }
     }
 }
@@ -208,7 +213,8 @@ mod tests {
                 ErrorCode::Io,
                 ErrorCode::Adapter,
                 ErrorCode::Pty,
-                ErrorCode::CredentialPolicyViolation
+                ErrorCode::CredentialPolicyViolation,
+                ErrorCode::WorktreeMissing
             ]
         );
     }

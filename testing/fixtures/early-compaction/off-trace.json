@@ -5416,7 +5416,8 @@
         "account": null,
         "title_ladder": null,
         "title_ladder_for": null,
-        "speed": null
+        "speed": null,
+        "stop_reason": null
       },
       {
         "id": "codex-chat",
@@ -5456,7 +5457,8 @@
         "account": null,
         "title_ladder": null,
         "title_ladder_for": null,
-        "speed": null
+        "speed": null,
+        "stop_reason": null
       }
     ],
     "usage_ledger": [

@@ -909,6 +909,13 @@ pub fn usage(
     Ok(total)
 }
 
+/// The inventory row for the checkout at `path`, if Bridge has one. A start
+/// whose folder is gone reads its branch from here to name it in the refusal.
+pub fn record_at(db: &Connection, path: &Path) -> Option<WorktreeRecord> {
+    let key = canonical_key(path);
+    records(db).ok()?.into_iter().find(|row| row.path == key)
+}
+
 /// Recreate a checkout the sweep reclaimed, from the branch the inventory
 /// recorded. Returns whether a worktree was restored.
 ///

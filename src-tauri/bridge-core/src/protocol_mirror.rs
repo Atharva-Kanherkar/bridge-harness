@@ -386,6 +386,25 @@ fn effort_levels_share_their_wire_values() {
     }
 }
 
+fn mirror_stop_reason(
+    reason: crate::session_interruption::StopReason,
+) -> wire::SessionStopReason {
+    use crate::session_interruption::StopReason;
+    match reason {
+        StopReason::Interrupted => wire::SessionStopReason::Interrupted,
+        StopReason::SupervisorRestartOrphan => wire::SessionStopReason::SupervisorRestartOrphan,
+    }
+}
+
+#[test]
+fn stop_reasons_share_their_wire_values() {
+    use crate::session_interruption::StopReason;
+    for reason in [StopReason::Interrupted, StopReason::SupervisorRestartOrphan] {
+        assert_same_wire_value(&reason, &mirror_stop_reason(reason));
+        assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+    }
+}
+
 #[test]
 fn completion_verdicts_share_their_wire_values() {
     for kind in [
@@ -1122,6 +1141,7 @@ fn populated_session() -> model::Session {
         fork_parent_entry_id: Some("e-9".into()),
         account: Some("personal".into()),
         title_ladder: vec!["Tests".into(), "Fix tests".into(), "Fix the flaky auth tests".into()],
+        stop_reason: Some(crate::session_interruption::StopReason::Interrupted),
         speed: Some("fast".into()),
     }
 }
@@ -1681,6 +1701,7 @@ fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
         fork_parent_entry_id: None,
         account: None,
         title_ladder: vec![],
+        stop_reason: None,
         speed: None,
     };
     assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup {

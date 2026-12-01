@@ -292,9 +292,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// client read them from app state); `state/get_state` stays unchanged.
 /// Additive: a 1.66 client still pairs with a 1.67 daemon; a 1.66 daemon
 /// refuses a 1.67 client, which needs the new session read methods.
+///
+/// **1.68 marks interrupted chats**: `Session.stopReason` (optional, present
+/// only while `status` is `stopped`) says a chat stopped because Bridge closed
+/// while it was working, and error code 1007 `worktree_missing` refuses a turn
+/// whose worktree is gone and could not be restored from its branch. Additive:
+/// a 1.67 client still pairs and shows the chat as stopped.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 67,
+    minor: 68,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -720,7 +726,6 @@ mod tests {
     fn on_demand_session_reads_are_additive_over_1_66() {
         let before = ProtocolVersion { major: 1, minor: 66 };
         let on_demand = ProtocolVersion { major: 1, minor: 67 };
-        assert_eq!(PROTOCOL_VERSION, on_demand);
         assert!(
             on_demand.accepts(before),
             "a 1.66 client never calls sessions/get_session or sessions/list_sessions"
@@ -733,6 +738,22 @@ mod tests {
         assert!(
             !on_demand.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.67 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
+    fn interrupted_chat_marks_are_additive_over_1_67() {
+        let before = ProtocolVersion { major: 1, minor: 67 };
+        let marked = ProtocolVersion { major: 1, minor: 68 };
+        assert_eq!(PROTOCOL_VERSION, marked);
+        assert!(
+            marked.accepts(before),
+            "a 1.67 client ignores Session.stopReason and shows the chat as stopped"
+        );
+        assert!(marked.accepts(marked));
+        assert!(
+            !marked.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.68 preserves the 1.65 multi-step workflow boundary"
         );
     }
 
