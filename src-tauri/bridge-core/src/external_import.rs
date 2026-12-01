@@ -1517,6 +1517,9 @@ fn write_conversation(
             fork_parent,
         ],
     )?;
+    if let (Some(workspace), None, None) = (workspace_id.as_deref(), archived_at.as_ref(), parent.as_ref()) {
+        crate::project_archive::restore_for_import(transaction, workspace)?;
+    }
     let mut created = vec![normalized.deterministic_bridge_id.clone()];
     let mut parent_entry: Option<String> = None;
     for (index, message) in messages.iter().enumerate() {

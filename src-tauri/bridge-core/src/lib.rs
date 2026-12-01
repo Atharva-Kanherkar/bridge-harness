@@ -177,6 +177,7 @@ pub mod provider_failure;
 pub mod provider_limit;
 pub mod provider_threads;
 pub mod policy_replay;
+pub mod project_archive;
 pub mod project_onboarding;
 pub mod process_ledger;
 pub mod prompt_authority;

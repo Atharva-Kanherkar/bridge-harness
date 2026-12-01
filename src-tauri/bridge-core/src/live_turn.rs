@@ -1254,6 +1254,7 @@ pub fn start_session(
     state.workspace_path(&workspace_id)?;
     let workspace_operation = state.workspace_operation(&workspace_id);
     let _workspace_operation = crate::runtime::lock_operation(&workspace_operation);
+    crate::project_archive::refuse_if_archived(&state.db.lock().unwrap(), &workspace_id)?;
     // An explicit chat choice wins. Without one, the persisted Standard
     // orchestrator profile remains the default.
     let selection = if let Some(harness) = harness {

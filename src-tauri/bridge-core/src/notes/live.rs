@@ -62,7 +62,7 @@ impl ModelBackend for LiveBackend {
     fn projects(&self) -> Vec<ProjectChoice> {
         let db = self.core.db.lock().unwrap();
         let Ok(mut statement) = db.prepare(
-            "SELECT w.id, p.name, w.title FROM workspaces w JOIN projects p ON p.id=w.project_id ORDER BY w.created_at DESC LIMIT 30",
+            "SELECT w.id, p.name, w.title FROM workspaces w JOIN projects p ON p.id=w.project_id WHERE w.archived_at IS NULL ORDER BY w.created_at DESC LIMIT 30",
         ) else {
             return Vec::new();
         };

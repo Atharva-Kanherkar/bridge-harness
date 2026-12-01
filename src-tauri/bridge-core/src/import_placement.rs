@@ -299,10 +299,23 @@ pub fn place(db: &crate::runtime::DbLock, rules: &Rules) -> Result<Placement, Br
             }
         };
         for cwd in cwds {
-            out.placed += transaction.execute(
+            let placed = transaction.execute(
                 "UPDATE sessions SET workspace_id=?1 WHERE kind='imported' AND workspace_id IS NULL AND cwd=?2",
                 params![workspace, cwd],
             )?;
+            out.placed += placed;
+            // A chat filed under an archived project would be listed nowhere.
+            // Chats that came with the project's archive are archived, so an
+            // unarchived one here is one this pass placed.
+            let visible: bool = placed > 0 && transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_id=?1 AND kind='imported' AND cwd=?2
+                     AND archived_at IS NULL AND parent_session_id IS NULL)",
+                params![workspace, cwd],
+                |row| row.get(0),
+            )?;
+            if visible {
+                crate::project_archive::restore_for_import(&transaction, &workspace)?;
+            }
         }
     }
     transaction.commit()?;

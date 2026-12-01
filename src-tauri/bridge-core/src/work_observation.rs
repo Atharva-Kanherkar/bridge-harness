@@ -112,7 +112,8 @@ fn due_workspaces(
                 (SELECT c.observed_at FROM work_fact_cache c
                   WHERE c.kind=?1 AND c.cache_key=w.id)
            FROM workspaces w
-          WHERE EXISTS(SELECT 1 FROM sessions s WHERE s.workspace_id=w.id)
+          WHERE w.archived_at IS NULL
+            AND EXISTS(SELECT 1 FROM sessions s WHERE s.workspace_id=w.id)
           ORDER BY w.id",
     )?;
     let rows = statement.query_map([work::FACT_CACHE_BASE_DIVERGENCE], |row| {
@@ -629,6 +630,18 @@ mod tests {
         assert!(
             due_workspaces(&db, at("2026-08-19T09:00:00+00:00")).unwrap().is_empty(),
             "there would be nowhere to send a human, so there is nothing to measure"
+        );
+    }
+
+    #[test]
+    fn an_archived_project_is_never_observed() {
+        let db = memory_db();
+        seed(&db, "/tmp/w");
+        db.execute("UPDATE workspaces SET archived_at='2026-08-19T08:00:00+00:00' WHERE id='w'", [])
+            .unwrap();
+        assert!(
+            due_workspaces(&db, at("2026-08-19T09:00:00+00:00")).unwrap().is_empty(),
+            "a project put away is not fetched or measured"
         );
     }
 

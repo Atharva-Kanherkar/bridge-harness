@@ -641,6 +641,7 @@ impl BridgeCore {
     ) -> Result<WorkspaceSessionPlan, BridgeError> {
         let (selection, workspace_title, workspace_path, project_id) = {
             let db = self.db.lock().unwrap();
+            crate::project_archive::refuse_if_archived(&db, workspace_id)?;
             let selection = match kind {
                 WorkspaceSessionKind::Orchestrator => resolve_orchestrator_selection(&db, &self.adapter_registry)?,
                 WorkspaceSessionKind::Direct => resolve_direct_selection(&self.adapter_registry, direct_harness, direct_model)?,

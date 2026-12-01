@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 116;
+const LATEST_SCHEMA_VERSION: i64 = 117;
 const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -956,6 +956,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // keep for settings and taste rules, and the evidence count
             // another device reported. See `cloud_sync::store`.
             116 => crate::cloud_sync::store::install_change_log(&transaction)?,
+            // A project can be archived with its chats and restored: the
+            // project's own mark, and which chats its archive put away.
+            117 => migration_117_archived_projects(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -993,6 +996,16 @@ fn migration_115_sessions_visibility_indexes(
              WHERE archived_at IS NULL
                AND coalesce(kind, 'direct') NOT IN ({MIGRATION_115_HIDDEN_KINDS_SQL});"
     ))?;
+    Ok(())
+}
+
+fn migration_117_archived_projects(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    add_column_if_missing(transaction, "workspaces", "archived_at", "TEXT")?;
+    add_column_if_missing(transaction, "sessions", "archived_with_workspace", "TEXT")?;
+    transaction.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_archived_with_workspace
+             ON sessions(archived_with_workspace) WHERE archived_with_workspace IS NOT NULL;",
+    )?;
     Ok(())
 }
 
@@ -3636,7 +3649,9 @@ fn state_including(db: &Connection, background_runs: bool) -> Result<BridgeState
     )?;
     let workspaces = query(
         db,
-        &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces ORDER BY created_at"),
+        // An archived project is put away with its chats; restoring it is
+        // `workspaces/unarchive_project`.
+        &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE archived_at IS NULL ORDER BY created_at"),
         workspace_from_row,
     )?;
     let sessions = query(db, &state_sessions_sql(background_runs), session_from_row)?;
@@ -8029,6 +8044,30 @@ mod tests {
         assert!(crate::bridge_account::stored_user(&db).unwrap().is_none(), "an upgraded install starts signed out");
         let sessions: i64 = db.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap();
         assert_eq!(sessions, 1, "the fixture's own rows are untouched");
+    }
+
+    #[test]
+    fn migration_117_lets_an_existing_database_archive_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        create_legacy_fixture(&path);
+        let db = open(&path).unwrap();
+        let has = |table: &str, column: &str| -> bool {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                params![table, column],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(has("workspaces", "archived_at"));
+        assert!(has("sessions", "archived_with_workspace"));
+        let archived: i64 = db
+            .query_row("SELECT COUNT(*) FROM workspaces WHERE archived_at IS NOT NULL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(archived, 0, "an upgraded install has every project in view");
+        let workspaces: i64 = db.query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0)).unwrap();
+        assert_eq!(state(&db).unwrap().workspaces.len() as i64, workspaces);
     }
 
     /// The inventory has to arrive already knowing what the machine holds,
