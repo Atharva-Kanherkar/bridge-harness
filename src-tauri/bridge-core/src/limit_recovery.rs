@@ -243,6 +243,7 @@ fn mode_name(mode: LimitRecoveryMode) -> &'static str {
         LimitRecoveryMode::Off => "off",
         LimitRecoveryMode::Resume => "resume",
         LimitRecoveryMode::Backup => "backup",
+        LimitRecoveryMode::Failover => "failover",
     }
 }
 
@@ -250,6 +251,7 @@ fn mode_from_name(name: &str) -> LimitRecoveryMode {
     match name {
         "resume" => LimitRecoveryMode::Resume,
         "backup" => LimitRecoveryMode::Backup,
+        "failover" => LimitRecoveryMode::Failover,
         _ => LimitRecoveryMode::Off,
     }
 }
@@ -263,6 +265,7 @@ fn state_name(state: LimitRecoveryState) -> &'static str {
         LimitRecoveryState::GaveUp => "gave_up",
         LimitRecoveryState::Expired => "expired",
         LimitRecoveryState::Failed => "failed",
+        LimitRecoveryState::Paused => "paused",
     }
 }
 
@@ -274,6 +277,7 @@ fn state_from_name(name: &str) -> LimitRecoveryState {
         "cancelled" => LimitRecoveryState::Cancelled,
         "gave_up" => LimitRecoveryState::GaveUp,
         "expired" => LimitRecoveryState::Expired,
+        "paused" => LimitRecoveryState::Paused,
         _ => LimitRecoveryState::Failed,
     }
 }
@@ -388,6 +392,7 @@ pub fn view(row: &Recovery) -> LimitRecoveryView {
         signal: row.signal.clone(),
         reset_at: row.reset_at.map(|time| time.to_rfc3339()),
         due_at: row.due_at.to_rfc3339(),
+        from: Some(row.from.to_target()),
         target: row.target.to_target(),
         switches_model: row.switches_model,
         attempts: row.attempts,

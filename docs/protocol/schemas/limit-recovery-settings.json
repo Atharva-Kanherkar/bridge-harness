@@ -36,6 +36,13 @@
             "backup"
           ],
           "type": "string"
+        },
+        {
+          "description": "Automatically select an eligible alternate harness according to routing and user configuration and continue immediately. Pauses cleanly with an explanation when no eligible fallback exists.",
+          "enum": [
+            "failover"
+          ],
+          "type": "string"
         }
       ]
     },
