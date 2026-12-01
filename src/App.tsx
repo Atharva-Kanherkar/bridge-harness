@@ -187,6 +187,7 @@ import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { TRANSIENT_ALERT_TTL_MS, TransientAlert } from "./components/TransientAlert";
+import { archiveProjectNotice, archiveProjectPrompt, projectFamily, unarchiveProjectNote } from "./projectArchive";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
@@ -662,7 +663,7 @@ function AppContent() {
   // configured model stays in cooldown.
   const [fallbackNotice, setFallbackNotice] = useState<string>();
   const [agentDispatchNotice, setAgentDispatchNotice] = useState<string>();
-  const [archiveNotice, setArchiveNotice] = useState<{ message: string; retained: boolean }>();
+  const [archiveNotice, setArchiveNotice] = useState<{ title?: string; message: string; retained: boolean }>();
   const archivingChatIds = useRef(new Set<string>());
   const fallbackNoticeShownRef = useRef(false);
   const [usageByProvider, setUsageByProvider] = useState<Partial<Record<UsageProvider, UsageSnapshot>>>({});
@@ -2248,6 +2249,42 @@ function AppContent() {
     }
   }, [reload]);
 
+  // A whole project: every chat in it goes through the chat archive, then the
+  // project leaves the rail. Nothing is deleted and its folder is not touched.
+  const archivingProjectIds = useRef(new Set<string>());
+  const archiveProject = useCallback(async (workspaceId: string) => {
+    if (archivingProjectIds.current.has(workspaceId)) return;
+    const project = state.workspaces.find(item => item.id === workspaceId);
+    if (!project) return;
+    const chatCount = topSessions.filter(chat => chat.workspaceId === workspaceId).length;
+    if (!window.confirm(archiveProjectPrompt(project.title, chatCount))) return;
+    archivingProjectIds.current.add(workspaceId);
+    setArchiveNotice(undefined);
+    setBusy(true);
+    try {
+      const result = await bridgeApi.archiveProject(workspaceId);
+      // Worked out here, not inside the state updater: React may run that
+      // after the selection updater below has already read it.
+      const gone = projectFamily(state.sessions, workspaceId);
+      setState(current => ({
+        ...current,
+        workspaces: current.workspaces.filter(item => item.id !== workspaceId),
+        sessions: current.sessions.filter(item => item.workspaceId !== workspaceId && !gone.has(item.id)),
+      }));
+      setSelectedSessionId(current => (current && gone.has(current) ? undefined : current));
+      setWelcomeWorkspaceId(current => (current === workspaceId ? null : current));
+      setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(project.title, result) });
+      await reload();
+    } catch (value) {
+      setError(errorMessage(value));
+      // Chats archived before a failure are archived: show what is left.
+      await reload();
+    } finally {
+      archivingProjectIds.current.delete(workspaceId);
+      setBusy(false);
+    }
+  }, [reload, state.workspaces, state.sessions, topSessions]);
+
   const openWorkBoard = useCallback(() => {
     setView("work");
     setParadigm("single");
@@ -3048,6 +3085,20 @@ function AppContent() {
       if (existing) {
         writeLastWorkspaceId(existing.id);
         setWelcomeWorkspaceId(existing.id);
+        setSelectedSessionId(undefined);
+        setView("workspace");
+        setParadigm("single");
+        return;
+      }
+      // The folder of an archived project: adding it again brings that
+      // project back rather than making a second one on the same folder.
+      const archived = workspaceForFolder((await bridgeApi.listArchivedProjects()).projects, value);
+      if (archived) {
+        const restored = await bridgeApi.unarchiveProject(archived.id);
+        setState(await bridgeApi.state());
+        setArchiveNotice({ title: "Project restored", message: unarchiveProjectNote(archived.title, restored), retained: false });
+        writeLastWorkspaceId(archived.id);
+        setWelcomeWorkspaceId(archived.id);
         setSelectedSessionId(undefined);
         setView("workspace");
         setParadigm("single");
@@ -3990,6 +4041,7 @@ function AppContent() {
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
+      onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onOpenProjects={() => setView("projects")}
       onOpenApps={() => setLauncherOpen(true)}
       appsBadge={appsBadge(appBadges)}
@@ -4059,6 +4111,7 @@ function AppContent() {
         onNewWorkspace={() => setNewProjectOpen(true)}
         onNewWorkspaceSession={requestWorkspaceSession}
         onConnectFolder={workspaceId => void connectFolder(workspaceId)}
+        onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       /> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
         trailId={trailId}
         knownTrails={trailSummaries}
@@ -4634,7 +4687,7 @@ function AppContent() {
       />;
     })()}
     {archiveNotice && <TransientAlert
-      title="Chat archived"
+      title={archiveNotice.title ?? "Chat archived"}
       message={archiveNotice.message}
       variant={archiveNotice.retained ? "warning" : "success"}
       onDismiss={() => setArchiveNotice(undefined)}

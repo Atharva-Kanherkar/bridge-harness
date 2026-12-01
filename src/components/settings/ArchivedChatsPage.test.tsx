@@ -137,3 +137,53 @@ it("explains a metadata-only history page instead of rendering a blank body", as
   await openRoot();
   expect(host.textContent).toContain("No displayable transcript content");
 });
+
+const archivedProject = { id: "ws-1", title: "harness", path: "/Users/me/Documents/code/harness", archivedAt: "2026-11-30T00:00:00Z", chats: 3 };
+it("lists archived projects and restores one with its chats", async () => {
+  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [archived], hasMore: false });
+  const list = vi.spyOn(bridgeApi, "listArchivedProjects")
+    .mockResolvedValueOnce({ projects: [archivedProject] })
+    .mockResolvedValue({ projects: [] });
+  const restore = vi.spyOn(bridgeApi, "unarchiveProject").mockResolvedValue({ restoredChats: 3 });
+  const start = vi.spyOn(bridgeApi, "startChat");
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  expect(host.textContent).toContain("Projects");
+  expect(host.textContent).toContain("harness");
+  expect(host.textContent).toContain("3 chats");
+  expect(host.textContent).toContain("…/Documents/code/harness");
+
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Restore project harness"]')!.click(); });
+
+  expect(restore).toHaveBeenCalledWith("ws-1");
+  expect(start).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="status"]')?.textContent).toBe("harness is back with 3 chats. Worktrees were not restored.");
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('[aria-label="Restore project harness"]')).toBeNull();
+});
+it("hides the projects group when nothing is archived, and filters it by the search", async () => {
+  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [], hasMore: false });
+  vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [] });
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  expect(host.querySelector('[aria-label^="Restore project"]')).toBeNull();
+
+  vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [archivedProject, { ...archivedProject, id: "ws-2", title: "landing" }] });
+  act(() => root.unmount());
+  root = createRoot(host);
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "land");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(host.querySelector('[aria-label="Restore project landing"]')).toBeTruthy();
+  expect(host.querySelector('[aria-label="Restore project harness"]')).toBeNull();
+});
+it("keeps a project listed and reports the error when its restore fails", async () => {
+  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [], hasMore: false });
+  vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [archivedProject] });
+  vi.spyOn(bridgeApi, "unarchiveProject").mockRejectedValue(new Error("Database unavailable"));
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Restore project harness"]')!.click(); });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Database unavailable");
+  expect(host.querySelector('[aria-label="Restore project harness"]')).toBeTruthy();
+});

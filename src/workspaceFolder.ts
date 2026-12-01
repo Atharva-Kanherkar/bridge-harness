@@ -8,7 +8,7 @@ export function workspaceTitleFromFolder(path: string): string {
   return path.split("/").filter(Boolean).at(-1) ?? "Folder";
 }
 
-export function workspaceForFolder(workspaces: Workspace[], path: string): Workspace | undefined {
+export function workspaceForFolder<T extends Pick<Workspace, "path"> = Workspace>(workspaces: readonly T[], path: string): T | undefined {
   return workspaces.find(workspace => workspace.path === path);
 }
 
