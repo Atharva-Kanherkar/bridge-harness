@@ -13,6 +13,7 @@ pub mod acp_events;
 pub mod acp_registry;
 pub mod acp_session;
 pub mod adapters;
+pub mod agent_availability;
 pub mod disk_space;
 pub mod storage_agent;
 pub mod agent;

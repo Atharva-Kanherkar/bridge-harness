@@ -23,7 +23,7 @@ pub(super) fn read_as(
     account: Option<&crate::provider_accounts::AccountLaunch>,
 ) -> Result<AccountUsage, String> {
     let node =
-        crate::binary::resolve("node").ok_or_else(|| format!("{UNAVAILABLE} Install Node.js."))?;
+        crate::claude_adapter::node_executable().ok_or_else(|| format!("{UNAVAILABLE} Install Node.js."))?;
     let sidecar = crate::claude_adapter::sidecar_entry().map_err(|_| UNAVAILABLE.to_string())?;
     let binary = crate::binary::resolve("claude");
     let base = core
