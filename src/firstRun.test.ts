@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  FIRST_RUN_EXAMPLE_TASK, FIRST_RUN_KEY, armFirstRun, chatRunsInWorktree, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun,
+  FIRST_RUN_EXAMPLE_TASK, FIRST_RUN_KEY, armFirstRun, chatRunsInWorktree, firstRunChangesMeasured, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun,
 } from "./firstRun";
 import type { Session, SessionChangesResult, Workspace } from "./types";
 
@@ -73,6 +73,11 @@ describe("first-run steps", () => {
     expect(progress.project?.id).toBe("b");
   });
 
+  it("stays on the project step while the draft is on a plain folder, even with a repository connected", () => {
+    const progress = firstRunProgress({ workspaces: [workspace("plain", null), workspace("repo", "p1")], sessions: [], selectedWorkspaceId: "plain", changesReady: false });
+    expect(progress).toMatchObject({ step: "project", project: null });
+  });
+
   it("moves to the review once a chat exists in a project, and says where it runs", () => {
     const repo = workspace("repo", "p1", "/repo");
     const isolated = firstRunProgress({ workspaces: [repo], sessions: [session("s1", "repo", { cwd: "/worktrees/s1" })], changesReady: false });
@@ -130,6 +135,11 @@ describe("first-run changes", () => {
     expect(firstRunChangesReady(changes(2, { available: false, unavailableReason: "no_turns" }), idle)).toBe(false);
     expect(firstRunChangesReady(changes(2, { turns: 0 }), idle)).toBe(false);
     expect(firstRunChangesReady(changes(2), null)).toBe(false);
+  });
+  it("leaves nothing to poll for once the measure shows changed files", () => {
+    expect(firstRunChangesMeasured(changes(1))).toBe(true);
+    expect(firstRunChangesMeasured(changes(0))).toBe(false);
+    expect(firstRunChangesMeasured(changes(2, { available: false, unavailableReason: "no_turns" }))).toBe(false);
   });
 });
 

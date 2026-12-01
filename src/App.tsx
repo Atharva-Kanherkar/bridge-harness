@@ -149,7 +149,7 @@ import { composerSlashMatches, composerSlashToken, insertComposerSlash } from ".
 import { reduceConversation, undeliveredPending, userTurnWatermark, type ConversationItem } from "./conversation";
 import { projectSessionConversationCached } from "./transcript/projectionCache";
 import { readAgentOnboardingComplete, shouldShowAgentOnboarding, writeAgentOnboardingComplete } from "./onboarding";
-import { FIRST_RUN_EXAMPLE_TASK, armFirstRun, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun, type FirstRunMark, type FirstRunProgress } from "./firstRun";
+import { FIRST_RUN_EXAMPLE_TASK, armFirstRun, firstRunChangesMeasured, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun, type FirstRunMark, type FirstRunProgress } from "./firstRun";
 import { FirstRunGuide } from "./components/FirstRunGuide";
 import { resolveAsideModel } from "./asideModel";
 import { parseSideChatCommand } from "./sideChat";
@@ -1774,30 +1774,33 @@ function AppContent() {
   const firstRunArmed = firstRunMark === "armed";
   const firstRunChatSession = useMemo(() => firstRunArmed ? firstRunChat(state.workspaces, visibleSessions) : null, [firstRunArmed, state.workspaces, visibleSessions]);
   const firstRunChatOpen = !!session && session.id === firstRunChatSession?.id;
+  const firstRunOnNewChat = firstRunArmed && !session && view === "workspace" && paradigm === "single";
   // The open chat is already measured for its header badge; the new-chat
-  // screen measures the guide's chat itself.
-  const firstRunProbe = useChatChanges(firstRunChatSession?.id, firstRunArmed && !session);
+  // screen measures the guide's chat itself, and only while that can still
+  // tick the last step: once changes are measured it stops, keeping the result.
+  const firstRunProbe = useChatChanges(firstRunChatSession?.id, firstRunOnNewChat && !!firstRunChatSession, 5000, firstRunChangesMeasured);
   const firstRunReady = firstRunChangesReady(firstRunChatOpen ? chatChanges.result : firstRunProbe.result, firstRunChatSession);
   const firstRun: FirstRunProgress | null = useMemo(() => firstRunArmed
     ? firstRunProgress({ workspaces: state.workspaces, sessions: visibleSessions, selectedWorkspaceId: resolvedWelcomeWorkspaceId, changesReady: firstRunReady })
     : null, [firstRunArmed, state.workspaces, visibleSessions, resolvedWelcomeWorkspaceId, firstRunReady]);
-  // The first chat in a repository starts with an isolated worktree selected,
-  // once per window: switched off, it stays off. Later chats keep the stored
-  // default, and the core still decides.
-  const firstRunIsolationSet = useRef(false);
+  // While the guide is open and there is no first chat yet, every new draft on
+  // a repository starts with an isolated worktree selected, unless the person
+  // switched it off on a draft in this window. A draft that already carries a
+  // choice keeps it. Later chats keep the stored default, and the core still
+  // decides.
+  const firstRunIsolationOff = useRef(false);
   const firstRunDraftRepository = !!state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId)?.projectId;
   const firstRunDraftChoice = newChatDraft?.overrides?.createWorktree;
-  const firstRunNeedsIsolation = !!firstRun && !firstRun.chat && !session && view === "workspace" && paradigm === "single" && firstRunDraftRepository;
+  const firstRunNeedsIsolation = firstRunOnNewChat && !!firstRun && !firstRun.chat && firstRunDraftRepository;
   useEffect(() => {
-    if (!firstRunNeedsIsolation || firstRunIsolationSet.current || !resolvedWelcomeWorkspaceId) return;
-    firstRunIsolationSet.current = true;
-    if (firstRunDraftChoice !== undefined) return;
+    if (!firstRunNeedsIsolation || firstRunIsolationOff.current || firstRunDraftChoice !== undefined || !resolvedWelcomeWorkspaceId) return;
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), overrides: { ...current?.overrides, createWorktree: true } }));
   }, [firstRunNeedsIsolation, firstRunDraftChoice, resolvedWelcomeWorkspaceId]);
   const closeFirstRun = useCallback((mark: "dismissed" | "done") => {
     writeFirstRun(mark);
     setFirstRunMark(mark);
   }, []);
+  const finishFirstRunAtReview = useCallback(() => closeFirstRun("done"), [closeFirstRun]);
 
   // A review-comment jump from Pulls: the file lives in a worktree, so the
   // jump waits until a chat in that workspace is the one on screen, through a
@@ -4360,7 +4363,7 @@ function AppContent() {
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
                    onEditTurn={session.kind === "harness_subagent" ? undefined : editFailedTurn}
                    onReviewChanges={session.kind !== "harness_subagent" && hasRepo && workspace ? reviewTurnChanges : undefined}
-                   markFirstReview={firstRunArmed && firstRunChatOpen}
+                   onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}
                   onOpenFile={hasRepo && workspace ? conversationOpenFile : undefined}
@@ -4674,7 +4677,12 @@ function AppContent() {
         }}
         defaultsNotice={draftSettings.error ?? undefined}
         defaultsLoading={draftSettings.loading}
-        onToggleWorktree={() => patchDraft({createWorktree:!(draftSettings.settings?.createWorktree ?? false)})}
+        onToggleWorktree={() => {
+          const createWorktree = !(draftSettings.settings?.createWorktree ?? false);
+          // The guide's isolated default follows the person's own last choice.
+          if (firstRunArmed) firstRunIsolationOff.current = !createWorktree;
+          patchDraft({createWorktree});
+        }}
         onStartChat={(text, initialAttachments) => startChatOrShortcut(text, initialAttachments)}
         harnessShortcutFailure={harnessShortcutFailure}
         onDraftChange={() => setHarnessShortcutFailure(undefined)}
@@ -4956,6 +4964,20 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
     setDraftValue(text);
   }, []);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // With no folder yet, the screen's one "Add project" is the guide's first step.
+  const guideAddProject = workspaces.length === 0;
+  const guidePlainFolder = firstRun?.plainFolder ?? null;
+  // When a guide button that started a folder pick is gone, its work is done
+  // and focus would fall to the page: it goes to the composer instead.
+  const guideAction = useRef<"add" | "another" | null>(null);
+  const focusComposer = () => requestAnimationFrame(() => inputRef.current?.focus());
+  useEffect(() => {
+    const pending = guideAction.current;
+    if ((pending === "add" && !guideAddProject) || (pending === "another" && !guidePlainFolder)) {
+      guideAction.current = null;
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [guideAddProject, guidePlainFolder]);
   const voice = useVoiceDictation({
     ownerKey: NEW_CHAT_VOICE_OWNER,
     provider: "local",
@@ -5044,13 +5066,16 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
     {firstRun && <FirstRunGuide
       {...firstRun}
       // With no folder yet, the screen's one "Add project" is the guide's first step.
-      showAddProject={workspaces.length === 0}
+      showAddProject={guideAddProject}
       canUseExample={!draft.trim() && attachments.length === 0}
-      onAddProject={onNewWorkspace}
+      onAddProject={() => { guideAction.current = "add"; onNewWorkspace(); }}
+      onChooseAnotherFolder={() => { guideAction.current = "another"; firstRun.onChooseAnotherFolder(); }}
       onUseExample={() => {
         setDraft(FIRST_RUN_EXAMPLE_TASK);
-        requestAnimationFrame(() => inputRef.current?.focus());
+        focusComposer();
       }}
+      onDismiss={() => { firstRun.onDismiss(); focusComposer(); }}
+      onClose={() => { firstRun.onClose(); focusComposer(); }}
     />}
     <div className="relative">
     {slashOpen && <ComposerSlashMenu id="welcome-slash-listbox" commands={slashMatches} index={Math.min(slashIndex, slashMatches.length - 1)} onIndex={setSlashIndex} onSelect={applySlash} />}
