@@ -18,13 +18,19 @@ files.
    topic, a status and, when the worker waits, the reason. Order: waiting, then
    attention or broken, then working, then the rest. At most 3 entries show;
    "+N more" opens the rest in a block that scrolls and "Show fewer" folds it back.
-   **Layout.** The visible entries share the strip's width: each may grow, up to
-   one bound (`max-w-xl`) used by both strips. Inside an entry the parts are in
-   the order name, role or topic, status, reason, then (board-level strip only)
-   "in <chat>". They give up width in this order: the role first (it may collapse
-   to nothing), then the chat, then the reason. The name and the status never
-   truncate. Classes: role `shrink-[1000]`, chat `shrink-[100]`, reason `shrink`,
-   name and status `shrink-0`.
+   **Layout.** Entries pack to the left after the label, each at its natural
+   width, and shrink only when the row is full, up to one bound (`max-w-xl`) used
+   by both strips. They do not grow, so nothing spreads or centres. The entry
+   button's classes after merging are `min-w-0 max-w-xl shrink justify-start`
+   (the button primitive's own `shrink-0` and `justify-center` are replaced).
+   Inside an entry the parts are in the order name, role or topic, status,
+   reason, then (board-level strip only) "in <chat>". They give up width in this
+   order: the role first (it may collapse to nothing), then the chat, then the
+   reason. The name and the status never truncate. Classes: role `shrink-[1000]`,
+   chat `shrink-[100]`, reason `shrink`, name and status `shrink-0`; the label and
+   "+N more" are `shrink-0`. When even name plus status of every shown entry do
+   not fit, the row clips at its edge; the tooltip and accessible name of each
+   entry carry the full text, and "+N more" opens the rest.
 2. **One status rule.** The live session status decides whether an entry is
    working or waiting; the cached runtime only adds the waiting reason, and only
    when it says waiting too. Runtime warm, completed or checkpointing with a

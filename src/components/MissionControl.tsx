@@ -76,7 +76,7 @@ const STRIP_VISIBLE = 3;
 const NO_ENTRIES: WorkerEntry[] = [];
 const FULL_STRIP = "max-h-24 flex-wrap overflow-y-auto";
 // one bound for every strip: wide enough for a reason, short of stretching one entry across a huge tile.
-const ENTRY = "min-w-0 max-w-xl grow";
+const ENTRY = "min-w-0 max-w-xl shrink justify-start";
 const SHRINK_ROLE = "shrink-[1000]";
 const SHRINK_CHAT = "shrink-[100]";
 const SHRINK_REASON = "shrink";

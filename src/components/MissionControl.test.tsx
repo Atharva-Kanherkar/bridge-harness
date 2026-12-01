@@ -919,8 +919,14 @@ describe("worker strip and the Worker chats control", () => {
       expect(part("[data-worker-from]")).toContain("shrink-[100]");
       expect(part("[data-worker-reason]")).toMatch(/\bshrink\b/);
       expect(part("[data-worker-reason]")).not.toContain("shrink-[");
-      expect(entry("w")!.className).toContain("max-w-xl");
-      expect(entry("w")!.className).not.toContain("max-w-64");
+      // the primitive starts with shrink-0, which would keep every truncating span from engaging; the merge must drop it.
+      const classes = entry("w")!.className.split(/\s+/);
+      expect(classes).toEqual(expect.arrayContaining(["min-w-0", "max-w-xl", "shrink", "justify-start"]));
+      expect(classes).not.toContain("shrink-0");
+      expect(classes).not.toContain("grow");
+      expect(classes).not.toContain("justify-center");
+      expect(classes).not.toContain("max-w-64");
+      expect(host.querySelector("[data-worker-strip-label]")!.className).toContain("shrink-0");
       const fixed = [...entry("w")!.children].filter(child => child.textContent === agentName("w") || child.textContent === "Needs you");
       expect(fixed.map(child => child.className.includes("shrink-0"))).toEqual([true, true]);
     });
