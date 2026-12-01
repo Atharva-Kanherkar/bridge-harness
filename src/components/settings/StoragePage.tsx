@@ -43,7 +43,7 @@ const POLL_MS = 1500;
 const SERIES = ["bg-ctx-1", "bg-ctx-2", "bg-ctx-3", "bg-ctx-4", "bg-ctx-5", "bg-ctx-6"];
 const OTHER = "bg-foreground/15";
 
-const TILE = "rounded-xl border border-border-card bg-card";
+const TILE = "rounded-panel border border-border-card bg-card";
 const PLACEHOLDER = "inline-block h-[0.75em] w-[3.5em] rounded-full bg-foreground/10 align-middle motion-safe:animate-pulse";
 
 const ROOTS = [
@@ -457,12 +457,12 @@ function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove
   return <Dialog open={confirming !== null} onOpenChange={open => { if (!open && !busy) onCancel(); }}>
     <DialogContent aria-label="Confirm deletion" className="max-w-md" showCloseButton={false}>
       <DialogHeader>
-        <span className={cn("grid size-9 place-items-center rounded-xl", emptying || permanent ? "bg-destructive/10 text-destructive" : "bg-muted text-foreground")}><Trash2 size={16} aria-hidden="true" /></span>
+        <span className={cn("grid size-9 place-items-center rounded-tile", emptying || permanent ? "bg-destructive/10 text-destructive" : "bg-muted text-foreground")}><Trash2 size={16} aria-hidden="true" /></span>
         <DialogTitle className="mt-1">{title}</DialogTitle>
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {entries.length > 0 && <DialogPanel scrollFade={false}>
-        <ul className="divide-y divide-border/60 overflow-hidden rounded-xl bg-muted/50 text-caption">
+        <ul className="divide-y divide-border/60 overflow-hidden rounded-panel bg-muted/50 text-caption">
           {entries.slice(0, 6).map(entry => <li key={entry.path} className="flex items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1">
               <span className="block truncate text-foreground">{entry.name}</span>
@@ -498,7 +498,7 @@ function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove
 
 function OutcomeToast({ outcome, busy, onEmptyTrash, onDismiss }: { outcome: Outcome; busy: boolean; onEmptyTrash: () => void; onDismiss: () => void }) {
   const failed = outcome.failures.length > 0;
-  return <div role={failed ? "alert" : "status"} aria-label="Result" className="pointer-events-auto w-full max-w-xl rounded-2xl bg-popover py-3 pl-4 pr-2 text-caption shadow-lg ring-1 ring-border/60">
+  return <div role={failed ? "alert" : "status"} aria-label="Result" className="pointer-events-auto w-full max-w-xl rounded-card bg-popover py-3 pl-4 pr-2 text-caption shadow-lg ring-1 ring-border/60">
     <div className="flex items-start gap-2.5">
       {failed
         ? <CircleAlert size={16} aria-hidden="true" className="mt-px shrink-0 text-destructive" />
@@ -711,7 +711,7 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
           {measuring && overview && <SkeletonRegion label="Updating sizes" className="pb-1"><Skeleton className="h-2.5 w-20" /></SkeletonRegion>}
         </header>
         {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
-        {!overview && !error && <SkeletonRegion label="Looking at your disk"><Skeleton className="h-40 rounded-xl" /></SkeletonRegion>}
+        {!overview && !error && <SkeletonRegion label="Looking at your disk"><Skeleton className="h-40 rounded-panel" /></SkeletonRegion>}
         <DiskSummary overview={overview} home={home} onOpen={reveal} onEmptyTrash={() => setConfirming("empty-trash")} busy={busy} />
 
         {overview && <Suggestions overview={overview} onOpen={reveal} onDelete={entry => setConfirming({ entries: [entry], permanent: false })} onAsk={copilot ? item => askAbout(item.label, item.path, item.sizeBytes) : undefined} busy={busy} />}

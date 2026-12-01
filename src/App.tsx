@@ -159,6 +159,7 @@ import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook } from "./classicLook";
 import { useOverviewPreference } from "./components/DockOverview";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
+import { MissionControlSkeleton } from "./components/missionControl/MissionControlSkeleton";
 import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } from "./lastWorkspace";
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
 import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel";
@@ -4104,7 +4105,7 @@ function AppContent() {
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         onOpenProjects={() => setView("projects")}
         onError={setError}
-      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<PanelLoading label="Loading Mission Control"/>}><MissionControl
+      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
         sessions={visibleSessions}
         workspaces={state.workspaces}
         projects={state.projects}
@@ -4323,7 +4324,7 @@ function AppContent() {
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
                 {continuation && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
-                  <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-2xl px-3.5 py-2 text-xs text-muted-foreground" role="status">
+                  <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span><span className="font-medium text-foreground">{continuation.headline}</span><span className="block">{continuation.detail}</span></span>
                   </div>
@@ -4347,10 +4348,10 @@ function AppContent() {
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
                   {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
-                  <div className="u-glass-soft flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
+                  <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
                 </div> : <div className="relative mx-auto max-w-conversation-frame">
-                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-2xl overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
                     <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                       <span>Dispatch a specialist</span>
                       <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
@@ -4371,7 +4372,7 @@ function AppContent() {
                     </div>
                   </div>}
                   {mentionOpen && <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />}
-                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-2xl overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
                     <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                       <span>Commands & skills</span>
                       <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
@@ -4384,7 +4385,7 @@ function AppContent() {
                       </RowButton>)}
                     </div>
                   </div>}
-                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-2xl overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
                     <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                       <span>Talk to a harness directly</span>
                       <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
@@ -4791,7 +4792,7 @@ function AppShellSkeleton() {
     </div>
     <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
       <Skeleton className="h-5 w-48" />
-      <Skeleton className="h-28 w-full max-w-2xl rounded-2xl" />
+      <Skeleton className="h-28 w-full max-w-2xl rounded-card" />
     </div>
   </SkeletonRegion>;
 }

@@ -182,7 +182,9 @@
 
    The role steps name what wears them. Controls (buttons, fields, toggles),
    chips (compact buttons, tabs) and badges are pills; the composer and code
-   blocks have their own step. */
+   blocks have their own step. Cards and panels sit on the lg step and small
+   icon tiles on md: before this scale they were written rounded-2xl,
+   rounded-xl and rounded-xl, which now mean the bubble and composer steps. */
 @theme {
     --radius-sm: 6px;
     --radius-md: 10px;
@@ -197,6 +199,14 @@
     --radius-composer: 24px;
     --radius-bubble: 18px;
     --radius-code-block: 14px;
+    --radius-card: 14px;
+    --radius-panel: 14px;
+    --radius-tile: 10px;
+    /* Floating layers (popovers, menus, sheets, toasts) take the xl step, like
+       dialogs. Two names only because they were written rounded-xl and
+       rounded-2xl before, and the classic scope restores each. */
+    --radius-float: 18px;
+    --radius-float-card: 18px;
 }
 
 /* ── Light · paper ────────────────────────────────────────────────────────── */
@@ -520,6 +530,11 @@ html[data-skin="omarchy"],
     --radius-composer: calc(var(--radius) * 1.4);
     --radius-bubble: calc(var(--radius) * 1.8);
     --radius-code-block: calc(var(--radius) * 0.8);
+    --radius-card: calc(var(--radius) * 1.8);
+    --radius-panel: calc(var(--radius) * 1.4);
+    --radius-tile: calc(var(--radius) * 1.4);
+    --radius-float: calc(var(--radius) * 1.4);
+    --radius-float-card: calc(var(--radius) * 1.8);
 }
 
 /* Omarchy paints the palette inline on <html>; only the tokens it does not

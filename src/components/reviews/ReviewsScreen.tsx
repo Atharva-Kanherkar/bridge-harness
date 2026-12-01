@@ -39,7 +39,7 @@ const PERIODS: { value: Period; label: string }[] = [{ value: 7, label: "7 days"
 const JOB_FILTERS: { value: JobFilter; label: string }[] = [
   { value: "all", label: "All" }, { value: "waiting", label: "Needs you" }, { value: "running", label: "Running" }, { value: "posted", label: "Posted" }, { value: "failed", label: "Failed" },
 ];
-const CARD = "u-surface rounded-2xl";
+const CARD = "u-surface rounded-card";
 const EYEBROW = "text-caption font-medium text-muted-foreground";
 /** Coalesce bursts of job updates (a review emits one per step) into one read. */
 const REFETCH_DELAY_MS = 400;
@@ -422,7 +422,7 @@ export function ReviewsScreen({ onOpenChat }: { onOpenChat?: (sessionId: string)
         </section>
       </>}
       {mode === "overview" && !stats && loading && <SkeletonRegion label="Loading reviews" className="space-y-4">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">{Array.from({ length: 6 }, (_, tile) => <Skeleton key={tile} index={tile} className="h-20 rounded-xl" />)}</div>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">{Array.from({ length: 6 }, (_, tile) => <Skeleton key={tile} index={tile} className="h-20 rounded-panel" />)}</div>
         <div className="grid gap-3 lg:grid-cols-2"><SkeletonRows rows={3} /><SkeletonRows rows={3} /></div>
         <SkeletonRows rows={5} />
       </SkeletonRegion>}

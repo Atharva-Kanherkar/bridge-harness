@@ -80,7 +80,7 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
   };
   return <form className={className} onSubmit={requested => { requested.preventDefault(); send(); }}>
     <div className="flex items-end gap-2">
-      <div className="flex min-w-0 flex-1 items-end gap-1.5 rounded-xl border border-border bg-card py-1 pl-3 pr-1 text-meta leading-5 transition-colors focus-within:border-ring">
+      <div className="flex min-w-0 flex-1 items-end gap-1.5 rounded-panel border border-border bg-card py-1 pl-3 pr-1 text-meta leading-5 transition-colors focus-within:border-ring">
         <Textarea unstyled size="bare"
           ref={field}
           value={draft}

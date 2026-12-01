@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Doto, Geist_Mono, Inter, JetBrains_Mono } from "next/font/google";
+import { cardImages, siteDescription, siteName, siteTitle, siteUrl } from "./content/seo";
 import { prepaintScript } from "./lib/omarchySkin";
 import "./globals.css";
 
@@ -27,13 +28,17 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(siteUrl),
   title: {
-    default: "Bridge · Delegate the coding. Keep the judgment.",
+    default: siteTitle,
     template: "%s · Bridge",
   },
-  description:
-    "Bridge is a native desktop control room for supervised coding-agent work. It runs Codex, Claude Code, and OpenCode as one team, with a policy engine on every gate and a Git worktree for every worker.",
-  applicationName: "Bridge",
+  description: siteDescription,
+  applicationName: siteName,
+  // Defaults for any route without page-level metadata (the not-found page);
+  // a page's own openGraph and twitter replace these.
+  openGraph: { type: "website", siteName, images: cardImages },
+  twitter: { card: "summary_large_image", images: cardImages },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

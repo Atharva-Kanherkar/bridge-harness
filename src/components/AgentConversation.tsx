@@ -99,13 +99,13 @@ interface ErrorContext {
 /// needs.
 const BUBBLE = "ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-bubble border border-border bg-bubble px-4 py-2.5 text-message text-foreground";
 /// Transcript-level notice: a quiet card that reads as a margin note.
-const NOTICE = "mb-4 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground";
+const NOTICE = "mb-4 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground";
 /// A decision the user has to make — approvals, adoptions, stale bases.
-const PANEL = "min-w-0 overflow-hidden rounded-xl border border-border bg-card";
+const PANEL = "min-w-0 overflow-hidden rounded-panel border border-border bg-card";
 /// The same card when the news is a failure: a red outline and wash instead of
 /// the neutral border. Separate rather than layered on PANEL, because two
 /// border colours on one element leave the winner to stylesheet order.
-const PANEL_FAILED = "min-w-0 overflow-hidden rounded-xl border border-destructive/30 bg-destructive/5";
+const PANEL_FAILED = "min-w-0 overflow-hidden rounded-panel border border-destructive/30 bg-destructive/5";
 /// Verbatim text — paths, commands, diffstats — sits in an inset code well.
 const WELL = "block rounded-md border border-border bg-code px-2.5 py-2 font-mono text-meta leading-relaxed whitespace-pre-wrap break-words overflow-x-auto text-foreground";
 
@@ -692,7 +692,7 @@ function NowCard({ item, items }: { item: ConversationItem; items: ConversationI
   const started = item.createdAt ? Date.parse(item.createdAt) : NaN;
   const shown = plan.slice(0, SHOWN_PLAN_STEPS);
   return (
-    <div data-now-card className="my-1 min-w-0 rounded-xl border border-border bg-card px-3 py-2.5">
+    <div data-now-card className="my-1 min-w-0 rounded-panel border border-border bg-card px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2 text-ui">
         <SkeletonDot className="size-[13px]" />
         <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
@@ -1216,7 +1216,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
           {bubble.attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-xl"/>)}
+            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-panel"/>)}
           </div>}
         </div>
         </TranscriptRow>)}
@@ -1633,9 +1633,9 @@ function ChatHistorySkeleton({ density }: { density: "comfortable" | "compact" }
     <div className={cn("size-full", density === "compact" ? "px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6")}>
     <div className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5" aria-hidden="true">
       {SKELETON_ROWS.map((row, index) => row.kind === "user"
-        ? <span key={index} data-skeleton-row="user" className="flex justify-end"><span className={cn("max-w-[85%]", row.bars[0])}><Skeleton index={index} className="h-10 w-full rounded-2xl" /></span></span>
+        ? <span key={index} data-skeleton-row="user" className="flex justify-end"><span className={cn("max-w-[85%]", row.bars[0])}><Skeleton index={index} className="h-10 w-full rounded-card" /></span></span>
         : row.kind === "tool"
-          ? <span key={index} data-skeleton-row="tool" className="flex h-10 items-center gap-2.5 rounded-xl border border-border/70 px-3">
+          ? <span key={index} data-skeleton-row="tool" className="flex h-10 items-center gap-2.5 rounded-panel border border-border/70 px-3">
             <Skeleton index={index} className="size-3.5 shrink-0" />
             <span className={row.bars[0]}><Skeleton index={index} className="h-2.5 w-full" /></span>
           </span>
@@ -1721,7 +1721,7 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
         <UserText text={item.text} onRevealEntry={onRevealEntry}/>
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-xl"/>)}
+          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-panel"/>)}
         </div>}
       </div>
     </>;
@@ -1848,7 +1848,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isVisualItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
-    className={highlighted ? "rounded-xl bg-accent/60 ring-1 ring-ring/70" : undefined}
+    className={highlighted ? "rounded-panel bg-accent/60 ring-1 ring-ring/70" : undefined}
   >
     <ItemView {...itemProps} item={entry.item}/>
     {trailingEnd}
@@ -1892,7 +1892,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   // neither, and reads in the quiet card. A real error is the one place a
   // full wash is warranted.
   const offerRetry = !degraded && described.retry;
-  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 gap-2.5 rounded-xl border p-3 ${ERROR_TONE_CLASS[tone]}`}>
+  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
       initial={{ opacity: 0, scale: 0.6 }}
@@ -2019,12 +2019,13 @@ export function modelChangeDetail(data: Record<string, unknown>): string | null 
   parts.push(before === after ? `window ${compactWindow(after)}` : `window ${compactWindow(before)} → ${compactWindow(after)}`);
   if (data.freshProviderSession === true) {
     parts.push("fresh thread");
-    const carried = data.carriedContext as { summary?: unknown; decisions?: unknown; filesTouched?: unknown } | undefined;
+    const carried = data.carriedContext as { summary?: unknown; decisions?: unknown; filesTouched?: unknown; links?: unknown } | undefined;
     if (carried && typeof carried === "object") {
       const pieces = [
         carried.summary ? "summary" : null,
         typeof carried.decisions === "number" && carried.decisions > 0 ? `${carried.decisions} decision${carried.decisions === 1 ? "" : "s"}` : null,
         typeof carried.filesTouched === "number" && carried.filesTouched > 0 ? `${carried.filesTouched} file${carried.filesTouched === 1 ? "" : "s"}` : null,
+        typeof carried.links === "number" && carried.links > 0 ? `${carried.links} link${carried.links === 1 ? "" : "s"}` : null,
       ].filter(Boolean);
       if (pieces.length) parts.push(`carried ${pieces.join(" + ")}`);
     }
@@ -2033,6 +2034,9 @@ export function modelChangeDetail(data: Record<string, unknown>): string | null 
     // was just on, so "same thread" would be wrong.
     const added = typeof data.addedEntries === "number" ? data.addedEntries : 0;
     parts.push(added > 0 ? `earlier thread · ${added} message${added === 1 ? "" : "s"} added` : "earlier thread");
+  } else if (data.carriedThread === true) {
+    // The same thread, copied into the new account's folder.
+    parts.push("same thread · carried to this account");
   } else if (data.freshProviderSession === false) {
     parts.push("same thread");
   }
@@ -2092,7 +2096,7 @@ function ForestCard({ item, onRetryCompaction }: { item: ConversationItem; onRet
     catch (cause) { setRetryError(friendlyError(cause, "Couldn't retry the compaction.")); }
     finally { retryingRef.current = false; setRetrying(false); }
   };
-  return <div role={item.status === "failed" ? "alert" : undefined} className={`min-w-0 overflow-hidden rounded-xl border px-3 py-2.5 ${item.status === "failed" ? "border-destructive/30 bg-destructive/5" : "border-border"} ${item.type}`}>
+  return <div role={item.status === "failed" ? "alert" : undefined} className={`min-w-0 overflow-hidden rounded-panel border px-3 py-2.5 ${item.status === "failed" ? "border-destructive/30 bg-destructive/5" : "border-border"} ${item.type}`}>
     <header className="flex items-center gap-2 text-ui"><GitFork size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" /><b className="min-w-0 truncate font-medium text-foreground">{item.title || label}</b><small className="ml-auto shrink-0 text-caption text-muted-foreground">{!item.status || item.status === "durable" ? "Saved" : item.status}</small></header>
     {/* The former raw reason block only repeated the primary copy and exposed
         protocol diagnostics. Failure details now remain in the inspector data
@@ -2433,7 +2437,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
         <span className="min-w-0 truncate">{item.title || "Worker approval resolved"}</span>
       </div>;
     }
-    return <div className="my-3 min-w-0 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
+    return <div className="my-3 min-w-0 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
       <div className="flex items-center gap-1.5 font-medium text-warning"><AlertTriangle size={13} className="shrink-0" aria-hidden="true" /> <span className="min-w-0">{item.title || "A worker needs your approval"}</span></div>
       {item.data.objective ? <p className="mt-1">{String(item.data.objective)}</p> : null}
       {item.text && <p className="mt-1">{item.text}</p>}
@@ -2620,7 +2624,7 @@ function WorkerFailureRow({ title, summary, cause, failureClass, childSessionId,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const transport = failureClass === "protocol_invalid";
-  return <div className="my-3 min-w-0 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
+  return <div className="my-3 min-w-0 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground" role="alert">
     <div className="flex items-center gap-1.5 font-medium text-warning"><AlertTriangle size={13} className="shrink-0" aria-hidden="true" /> <span className="min-w-0">{title}</span></div>
     <p className="mt-1 text-foreground">{cause}</p>
     {transport && <p className="mt-1 text-muted-foreground">Bridge could not read this worker&apos;s result, so nothing below has been verified. Retrying would not change that on its own.</p>}

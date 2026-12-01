@@ -149,7 +149,7 @@ export const SlashMenu = forwardRef<SlashMenuHandle, { state: SlashState }>(func
     role="listbox"
     aria-label="Blocks"
     style={{ left: Math.min(rect.left, window.innerWidth - 300), top: below ? rect.bottom + 6 : undefined, bottom: below ? undefined : window.innerHeight - rect.top + 6 }}
-    className="fixed z-50 max-h-80 w-72 overflow-y-auto rounded-xl bg-popover p-1 shadow-lg ring-1 ring-border"
+    className="fixed z-50 max-h-80 w-72 overflow-y-auto rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border"
     onMouseDown={event => event.preventDefault()}
   >
     {choices.length

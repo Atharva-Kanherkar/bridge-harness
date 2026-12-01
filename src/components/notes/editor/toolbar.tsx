@@ -65,7 +65,7 @@ export function SelectionToolbar({ editor, onMath }: { editor: Editor; onMath: (
       if (selection.empty || selection instanceof NodeSelection || !current.isEditable) return false;
       return !current.isActive("codeBlock") && state.doc.textBetween(selection.from, selection.to).trim().length > 0;
     }}
-    className="z-40 flex items-center gap-0.5 rounded-xl bg-popover p-1 shadow-lg ring-1 ring-border"
+    className="z-40 flex items-center gap-0.5 rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border"
   >
     {linking !== null
       ? <form onSubmit={event => { event.preventDefault(); applyLink(linking); }} className="flex h-7 items-center gap-1 text-ui">
@@ -87,7 +87,7 @@ export function SelectionToolbar({ editor, onMath }: { editor: Editor; onMath: (
           <Button variant="quiet" size="xs" aria-label="Turn into" aria-expanded={turning} onMouseDown={event => event.preventDefault()} onClick={() => setTurning(open => !open)}>
             {current}<ChevronDown size={12} aria-hidden="true" className="text-faint" />
           </Button>
-          {turning && <div role="menu" aria-label="Turn into" className="absolute left-0 top-full z-50 mt-1 w-44 rounded-xl bg-popover p-1 shadow-lg ring-1 ring-border">
+          {turning && <div role="menu" aria-label="Turn into" className="absolute left-0 top-full z-50 mt-1 w-44 rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border">
             {TURN_INTO.map(choice => <RowButton key={choice.id} size="sm" tone="muted" role="menuitem" active={choice.label === current} onMouseDown={event => event.preventDefault()} onClick={() => { choice.run(editor); setTurning(false); }}>{choice.label}</RowButton>)}
           </div>}
         </div>

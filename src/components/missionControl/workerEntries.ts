@@ -1,17 +1,12 @@
 import type { Session, WorkerRuntimeRecord } from "../../types";
 import { descendantIds, isActiveTone } from "../agentRows";
+import { isActiveSession } from "./layout";
 import { chatName } from "../sidebarChats";
 import { agentName, agentRole, agentTopic } from "../agentIdentity";
 import { workerStatus, type WorkerStatus, type WorkerTone } from "../workerStatus";
 
-const ACTIVE_STATUSES = new Set<Session["status"]>(["working", "waiting", "starting", "resuming", "checkpointing"]);
 const RUNNING_STATUSES = new Set<Session["status"]>(["working", "starting", "resuming"]);
 const MAX_DEPTH = 64;
-
-export function isActiveSession(session: Session): boolean {
-  // Session updates are live; forest runtime snapshots can outlive a worker's turn.
-  return ACTIVE_STATUSES.has(session.status) || session.activeTurnId != null;
-}
 
 // a worker tile can render before any forest has carried its runtime; the live
 // session status is a better answer than "status unavailable" meanwhile.
