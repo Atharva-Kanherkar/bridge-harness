@@ -183,17 +183,19 @@ pub struct Daemon {
 pub enum StartupError {
     Ownership(bridge_core::ownership::OwnershipError),
     Boot(bridge_core::BridgeError),
-    /// `bridge.db` is not a database or is malformed. The daemon never
+    /// `bridge.db` is not a database or is malformed, or an earlier recovery
+    /// stopped before it finished (its marker is still there). The daemon never
     /// recovers on its own: it exits with
     /// [`bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`] and
     /// names the one-shot recovery flag.
     DatabaseDamaged { data_dir: PathBuf, error: bridge_core::BridgeError },
     /// A recovery asked for with `--recover-database` failed. A failure at
-    /// any step after the first rename rolls back: the partial restored copy
-    /// is removed, whatever the attempt left under the store's names is kept
-    /// as `<name>.failed-recovery-<timestamp>`, and every moved file goes back
-    /// under its original name, so the next start reports the damage again.
-    /// The message names anything that could not be put back.
+    /// any step after its marker is written rolls back: the partial restored
+    /// copy is removed, whatever the attempt left under the store's names is
+    /// kept as `<name>.failed-recovery-<timestamp>`, and every moved file goes
+    /// back under its original name, so the next start reports the damage
+    /// again. If something cannot be put back, the marker stays and the next
+    /// start reports damage too. The message names anything not put back.
     Recovery(bridge_core::BridgeError),
     Token(std::io::Error),
     /// The token file exists but cannot be trusted (wrong type, permissions,
@@ -219,11 +221,17 @@ impl std::fmt::Display for StartupError {
             StartupError::Boot(error) => write!(formatter, "runtime boot failed: {error}"),
             StartupError::DatabaseDamaged { data_dir, error } => write!(
                 formatter,
-                "the database in {} is damaged ({error}). Nothing was moved aside. To recover, start \
+                "the database in {} is damaged ({error}). {state} To recover, start \
                  bridged once with {flag} restore-snapshot (put back the newest history snapshot \
                  that verifies) or {flag} start-fresh (begin with an empty database). Either way \
                  the damaged files are kept beside it under a .damaged- name",
                 data_dir.display(),
+                state = if bridge_core::database_recovery::interrupted_recovery(data_dir) {
+                    "An earlier recovery stopped before it finished; its files are as it left them, \
+                     and the next recovery puts the damaged files back first."
+                } else {
+                    "Nothing was moved aside."
+                },
                 flag = bridge_core::database_recovery::RECOVERY_FLAG,
             ),
             StartupError::Recovery(error) => write!(formatter, "database recovery failed: {error}"),
