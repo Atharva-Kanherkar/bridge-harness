@@ -68,10 +68,24 @@ while IFS= read -r line; do
                 printf '{"jsonrpc":"2.0","id":"%s","error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
             elif [ -n "${BRIDGE_ACP_FAKE_SESSION_ERROR:-}" ]; then
                 printf '{"jsonrpc":"2.0","id":"%s","error":{"code":-32603,"message":"%s"}}\n' "$id" "$BRIDGE_ACP_FAKE_SESSION_ERROR"
+            elif [ -n "${BRIDGE_ACP_FAKE_CONFIG_DIR:-}" ]; then
+                printf '{"jsonrpc":"2.0","id":"%s","result":{"sessionId":"%s","configOptions":%s}}\n' \
+                    "$id" "${BRIDGE_ACP_FAKE_SESSION_ID:-fake-session}" "$(cat "$BRIDGE_ACP_FAKE_CONFIG_DIR/session.json")"
             else
                 printf '{"jsonrpc":"2.0","id":"%s","result":{"sessionId":"%s"}}\n' \
                     "$id" "${BRIDGE_ACP_FAKE_SESSION_ID:-fake-session}"
             fi
+            ;;
+        *'"method":"session/set_config_option"'*)
+            # BRIDGE_ACP_FAKE_CONFIG_DIR holds the options an agent answers
+            # with: <configId>-<value>.json when that choice reshapes them,
+            # session.json otherwise. Every request is logged as configId=value.
+            config=$(printf '%s' "$line" | sed -n 's/.*"configId":"\([^"]*\)".*/\1/p')
+            value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+            printf '%s=%s\n' "$config" "$value" >> "$BRIDGE_ACP_FAKE_CONFIG_DIR/set.log"
+            reply="$BRIDGE_ACP_FAKE_CONFIG_DIR/$config-$value.json"
+            [ -f "$reply" ] || reply="$BRIDGE_ACP_FAKE_CONFIG_DIR/session.json"
+            printf '{"jsonrpc":"2.0","id":"%s","result":{"configOptions":%s}}\n' "$id" "$(cat "$reply")"
             ;;
         *'"method":"session/prompt"'*)
             if [ "${BRIDGE_ACP_FAKE_DIE_ON_PROMPT:-}" = "1" ]; then

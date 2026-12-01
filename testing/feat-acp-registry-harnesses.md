@@ -70,6 +70,15 @@ automatic background updates, `linux-*-musl` targets.
    - The harness launches the receipt's executable with its args and env over ACP.
    - It streams turns, maps approvals to the agent's offered options, applies a model
      from the agent's model selector, and supports cancel.
+   - Thinking levels come from the agent's `thought_level` selector. They can differ
+     per model, so a session check selects each model in turn (no prompt) and records
+     its levels. A chat applies the model first, then the level if that model offers
+     it; a level it does not offer is left to the agent rather than failing the start.
+   - The models a session proved are kept beside the install, so after a restart the
+     picker shows them before any session opens. That is not proof of sign-in.
+   - While a session check runs the snapshot marks the agent `checking`. The settings
+     row says what it waits on (finishing sign-in, then loading models) and, once
+     signed in, keeps the sign-in methods behind Change sign-in.
    - It does not offer native resume.
    - Read-only workers and briefings are refused, as for Grok.
 9. **Sign-in.**
@@ -146,6 +155,11 @@ automatic background updates, `linux-*-musl` targets.
 - `terminal_login_runs_the_chosen_method_and_keeps_bridges_path`
 - `authenticate_refuses_terminal_and_unknown_methods_before_spawning`
 - `an_agent_that_refuses_a_session_is_quoted_not_called_broken`
+- `a_session_check_learns_each_models_thinking_levels`
+- `an_agent_without_a_thinking_selector_is_not_probed`
+- `start_applies_the_model_then_a_thinking_level_that_model_offers`
+- `a_chat_session_keeps_the_thinking_levels_a_check_learned`
+- `a_restart_shows_the_models_the_last_session_proved_without_claiming_sign_in`
 
 `acp_agents`:
 - `a_panicking_operation_releases_its_agent`

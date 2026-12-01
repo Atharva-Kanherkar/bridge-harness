@@ -1342,6 +1342,7 @@ fn apply_model(session: &AcpSession, model: &str) -> Result<(), BridgeError> {
                 advertised.id.clone(),
             ),
         )
+        .map(drop)
         .map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
