@@ -376,8 +376,11 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     {canVerify && (changes.files.length > 0 || aheadOfBase > 0) && <div data-changes-actions className="mb-3">
       {/* A gate already verifying holds the button: a second click would
           only return the same gate. */}
-      <VerifyButton pending={verify.pending} disabled={gateVerifying} onClick={() => void verify.run(false)} />
-      <p className="mt-1 text-caption text-muted-foreground">Checks every change on this branch against the base branch.</p>
+      {/* Below the button: above, the tip covers the heading and the branch
+          line that say what is being verified. The request covers the whole
+          branch in either scope, so the line says so in both. */}
+      <VerifyButton pending={verify.pending} disabled={gateVerifying} tooltipSide="bottom" onClick={() => void verify.run(false)} />
+      <p className="mt-1 text-caption text-muted-foreground">Checks every commit on this branch and every uncommitted edit against the base branch, whichever view is shown.</p>
       {verifyStatus && <VerifyStatusNote className="mt-1" status={verifyStatus} />}
     </div>}
     {canVerify && verify.refusal && <VerifyRefusalNote className="mb-3" refusal={verify.refusal} pending={verify.pending} onChecksOnly={() => void verify.run(true)} />}

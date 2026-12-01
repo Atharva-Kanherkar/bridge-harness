@@ -54,7 +54,12 @@ export type ChatOverviewInput = {
   completion?: CompletionSummary | null;
   items: readonly ConversationItem[];
   turnActive: boolean;
+  /** A worker's chat: the chat that started it verifies the branch, so this one never offers Verify. */
+  worker?: boolean;
 };
+
+/** Why a worker's own chat has no Verify: its changes are checked from the chat that started it. */
+export const WORKER_CHECKS_DETAIL = "Verified from the chat that started this worker";
 
 export type ChatOverviewModel = {
   headline?: string;
@@ -225,7 +230,7 @@ export function chatOverview(input: ChatOverviewInput): ChatOverviewModel {
   const changed = (input.changes?.files ?? 0) > 0
     || (!!input.divergence && !input.divergence.unavailableReason && (input.divergence.defaultBaseAhead ?? input.divergence.ahead) > 0);
   let checks = checksRow(input.completion, input.items);
-  if (!checks && changed) checks = { kind: "checks", tone: "pending", label: "Not verified", detail: "No checks have run on these changes" };
+  if (!checks && changed) checks = { kind: "checks", tone: "pending", label: "Not verified", detail: input.worker ? WORKER_CHECKS_DETAIL : "No checks have run on these changes" };
   // A gate already running, or a turn still writing, has nothing new to verify.
   if (checks && changed && !input.turnActive && input.completion?.verdict !== "verifying") checks = { ...checks, verifiable: true };
   if (checks) rows.push(checks);

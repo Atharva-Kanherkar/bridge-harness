@@ -11,7 +11,7 @@ import { Kbd } from "./ui/kbd";
 import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
-import { useVerifyChanges, VerifyButton, VerifyRefusalNote, VerifyStatusNote, type VerifyChanges, type VerifyRefusal, type VerifyStatus } from "./VerifyChanges";
+import { canVerifySession, useVerifyChanges, VerifyButton, VerifyRefusalNote, VerifyStatusNote, type VerifyChanges, type VerifyRefusal, type VerifyStatus } from "./VerifyChanges";
 
 // The head of the dock's Work pane: where this chat runs, which branch, what
 // it has not committed, how its last checks went, and what each turn did. It
@@ -234,6 +234,7 @@ export function ChatOverview({ session, workspace, projectName, entries, activeL
   lastItems.current = items;
   /* oxlint-enable react/refs */
 
+  const worker = !canVerifySession(session);
   const model = useMemo(() => chatOverview({
     path: session.cwd || workspace?.path,
     projectName,
@@ -243,7 +244,8 @@ export function ChatOverview({ session, workspace, projectName, entries, activeL
     completion,
     items,
     turnActive,
-  }), [session.cwd, workspace, projectName, hasRepo, divergence, completion, items, turnActive]);
+    worker,
+  }), [session.cwd, worker, workspace, projectName, hasRepo, divergence, completion, items, turnActive]);
 
   const verify = useVerifyChanges(onVerify, sessionId, completion?.attemptId);
 
