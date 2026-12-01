@@ -56,7 +56,7 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
 
       <div className="flex flex-col gap-3 px-5 pb-6 sm:px-8">
         {board && !configured && (
-          <div className="u-glass-soft rounded-xl border border-border p-4">
+          <div className="u-glass-soft rounded-panel border border-border p-4">
             <h3 className="text-sm font-medium">Connect your work</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">Choose a briefing model and your connected tools in Settings → Work to see recent Slack, GitHub, and other integration activity.</p>
             {onOpenSettings && <Button variant="outline" size="sm" onClick={onOpenSettings} className="mt-3">Set up integrations</Button>}
@@ -77,7 +77,7 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
         )}
 
         {!board && error ? (
-          <div role="alert" className="rounded-xl border border-border p-5">
+          <div role="alert" className="rounded-panel border border-border p-5">
             <h3 className="text-sm font-medium">Activity could not be loaded</h3>
             <p className="mt-1 text-xs text-muted-foreground">{error}</p>
             <Button variant="outline" size="sm" onClick={onRefresh} className="mt-3">Try again</Button>
@@ -85,7 +85,7 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
         ) : !board || (running && items.length === 0) ? (
           <SkeletonRows label="Loading activity" rows={3} lead="dot" />
         ) : items.length === 0 ? (
-          <div className="rounded-xl border border-border p-6 text-center">
+          <div className="rounded-panel border border-border p-6 text-center">
             <h3 className="text-sm font-medium">No recent activity to show</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {configured ? "Refresh to check your connected tools for updates from the past 24 hours." : "Recent activity will appear after you set up and refresh your integrations."}
@@ -96,7 +96,7 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
             {items.map(item => {
               const Logo = logoForSourceKind(item.sourceKind);
               return (
-                <li key={item.id} className="u-glass-soft flex gap-3 rounded-xl border border-border p-4">
+                <li key={item.id} className="u-glass-soft flex gap-3 rounded-panel border border-border p-4">
                   {Logo && <span className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true"><Logo size={16} /></span>}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">

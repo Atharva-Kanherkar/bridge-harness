@@ -231,7 +231,7 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
             {trail && (
               <ol aria-label="Timeline">
                 {events.length === 0 && (
-                  <li className="rounded-xl bg-card px-4 py-6 text-ui text-muted-foreground">
+                  <li className="rounded-panel bg-card px-4 py-6 text-ui text-muted-foreground">
                     Nothing on this trail yet. Add the issue or note it starts from, a chat, a pull request or a draft with Add, or start a chat with Continue this trail.
                   </li>
                 )}
@@ -314,7 +314,7 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
 /** The first read failed and nothing is on screen: say why, offer to read again. */
 function FirstReadError({ error, onRetry }: { error: string; onRetry?: () => void }) {
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl bg-card px-4 py-3 text-ui">
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-panel bg-card px-4 py-3 text-ui">
       <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
       <span className="min-w-0 flex-1 text-foreground">{error}</span>
       {onRetry && <Button size="sm" variant="ghost" onClick={onRetry}><RefreshCw aria-hidden="true" />Retry</Button>}

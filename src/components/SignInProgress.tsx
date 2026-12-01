@@ -58,8 +58,8 @@ export function SignInProgress({ harness, label, stage, account = false, slow = 
   return <div role="status" aria-live="polite" aria-label={`${label} sign-in progress`} data-stage={stage} className="grid gap-3">
     <div className="flex items-center gap-3">
       <span className="relative grid size-9 shrink-0 place-items-center">
-        {stage !== "done" && <span aria-hidden="true" className="signin-halo absolute inset-0 rounded-xl border border-ring/60" />}
-        <span className="relative grid size-9 place-items-center rounded-xl border border-border-card bg-background">
+        {stage !== "done" && <span aria-hidden="true" className="signin-halo absolute inset-0 rounded-panel border border-ring/60" />}
+        <span className="relative grid size-9 place-items-center rounded-tile border border-border-card bg-background">
           <HarnessMark harness={harness} size={17} live={stage !== "done"} />
         </span>
       </span>

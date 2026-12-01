@@ -51,8 +51,8 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     finally { setBusy(false); }
   };
   if (!draft) return error
-    ? <div ref={ref} role="alert" className="rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
-    : <div ref={ref}><SkeletonRegion label="Loading app preview"><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion></div>;
+    ? <div ref={ref} role="alert" className="rounded-card border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
+    : <div ref={ref}><SkeletonRegion label="Loading app preview"><Skeleton className="h-40 rounded-card" /></SkeletonRegion></div>;
   const run = async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     if (readOnly) throw new Error("Live tools are unavailable in history");
     // A write is a dry-run stub that echoes the view's own arguments. A read
@@ -67,7 +67,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   // change reads differently even when the agent and server stay the same.
   // An older daemon sends no connections and keeps its one sentence.
   const targetChanges = wider?.before && wider.after ? connectionChanges(wider.before, wider.after) : [];
-  return <div ref={ref} data-personal-app-state={draft.locked ? "locked" : "preview"} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card text-foreground">
+  return <div ref={ref} data-personal-app-state={draft.locked ? "locked" : "preview"} className="min-w-0 overflow-hidden rounded-card border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{draft.name}</div><div className="truncate text-xs text-muted-foreground">{[draft.server, `via ${connectionLabel(draft.harness)}`, ...connectionExtras(draft)].join(" · ")}</div></div>
@@ -88,7 +88,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
       onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
     <div className="space-y-3 border-t border-border px-4 py-3">
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      {wider && <div role="group" aria-label="Confirm wider access" className="space-y-2 rounded-xl border border-border bg-muted/40 p-3 text-xs">
+      {wider && <div role="group" aria-label="Confirm wider access" className="space-y-2 rounded-panel border border-border bg-muted/40 p-3 text-xs">
         <p className="font-medium">This version adds access</p>
         {wider.targetChanged && (targetChanges.length > 0
           ? targetChanges.map(change => <p key={change} className="break-words">{change}</p>)
@@ -114,7 +114,7 @@ export function PersonalAppDraftCall({ item, sessionId, readOnly = false }: { it
   if (!sessionId) return <p className="py-2 text-xs text-muted-foreground">Open the original chat to view this app.</p>;
   if (!reference) {
     const failed = opening ? "App not opened. The reason went back to the chat." : "App not drafted. The reason went back to the chat.";
-    if (item.status === "inProgress") return <SkeletonRegion label={opening ? "Opening an app" : "Drafting an app"}><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion>;
+    if (item.status === "inProgress") return <SkeletonRegion label={opening ? "Opening an app" : "Drafting an app"}><Skeleton className="h-40 rounded-card" /></SkeletonRegion>;
     return <div className="px-1.5 py-2 text-xs text-muted-foreground">{failed}</div>;
   }
   if (reference.kind === "open") return <PersonalAppOpenCard key={`${sessionId}:${reference.openId}:${reference.contentHash}`} sessionId={sessionId} openId={reference.openId} contentHash={reference.contentHash} readOnly={readOnly} />;

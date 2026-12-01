@@ -72,7 +72,7 @@ function NewNoteForm({ onCreate }: { onCreate: (title: string) => Promise<void> 
     catch (cause) { setError(friendlyError(cause, "Couldn't make the note.")); setBusy(false); }
   }
   return (
-    <form onSubmit={submit} aria-label="New note on this trail" className="rounded-xl bg-card p-3">
+    <form onSubmit={submit} aria-label="New note on this trail" className="rounded-panel bg-card p-3">
       <div className="flex items-center gap-2">
         <Input className="min-w-0 flex-1" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} placeholder="New note title" aria-label="New note title" />
         <Button type="submit" size="sm" disabled={!title.trim() || busy}><Plus aria-hidden="true" />New note</Button>

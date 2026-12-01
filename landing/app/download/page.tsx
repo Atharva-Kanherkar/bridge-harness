@@ -1,12 +1,10 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../content/seo";
 import SiteFooter from "../components/SiteFooter";
 import SiteHeader from "../components/SiteHeader";
 import { changelogPath, latestReleaseUrl, linuxDownloadPath, macAdhocBuild, macDownloadPath, releasesUrl, signingIdentity } from "../content/site";
 
-export const metadata: Metadata = {
-  title: "Download",
-  description: "Download the latest stable Bridge release for macOS and Linux.",
-};
+export const metadata: Metadata = pageMetadata("/download");
 
 const requirements = [
   ["macOS", "12 or later, Apple Silicon"],

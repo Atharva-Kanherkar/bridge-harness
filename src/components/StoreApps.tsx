@@ -93,9 +93,9 @@ export function StoreApps({ onOpenApp }: { onOpenApp?: (key: AppKey) => void }) 
           const pinned = row.summary?.pinned !== null && row.summary?.pinned !== undefined;
           const canDisable = row.summary?.canDisable ?? true;
           return (
-            <li key={row.id} data-app={row.id} data-enabled={enabled ? "true" : "false"} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5">
+            <li key={row.id} data-app={row.id} data-enabled={enabled ? "true" : "false"} className="flex flex-col gap-3 rounded-panel border border-border bg-card p-3.5">
               <div className="flex items-start gap-3">
-                <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-card bg-background shadow-control", !enabled && "opacity-50")}><Icon size={18} strokeWidth={1.5} aria-hidden="true" /></span>
+                <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-tile border border-border-card bg-background shadow-control", !enabled && "opacity-50")}><Icon size={18} strokeWidth={1.5} aria-hidden="true" /></span>
                 <div className="min-w-0 flex-1">
                   <h3 className="flex items-center gap-1.5 text-ui font-medium text-foreground">
                     {row.name}
@@ -192,7 +192,7 @@ function MyApps({ apps, unreadable, loaded, failed, onOpenApp, onStatus }: {
     <Button size="sm" variant="destructive" onClick={() => void remove(id, name)}>Delete</Button>
   </div>;
 
-  const empty = "rounded-xl border border-dashed border-border px-3.5 py-3 text-meta text-muted-foreground";
+  const empty = "rounded-panel border border-dashed border-border px-3.5 py-3 text-meta text-muted-foreground";
   let body: React.ReactNode;
   if (!loaded) body = failed
     ? <p className={empty}>Your apps show here once the list loads.</p>
@@ -205,9 +205,9 @@ function MyApps({ apps, unreadable, loaded, failed, onOpenApp, onStatus }: {
         {apps.map(entry => {
           const { app, enabled } = entry;
           const pinned = entry.pinned !== null && entry.pinned !== undefined;
-          return <li key={app.id} data-personal-app={app.id} data-enabled={enabled ? "true" : "false"} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5">
+          return <li key={app.id} data-personal-app={app.id} data-enabled={enabled ? "true" : "false"} className="flex flex-col gap-3 rounded-panel border border-border bg-card p-3.5">
             <div className="flex items-start gap-3">
-              <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-card bg-background shadow-control", !enabled && "opacity-50")}><AppWindow size={18} strokeWidth={1.5} aria-hidden="true" /></span>
+              <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-tile border border-border-card bg-background shadow-control", !enabled && "opacity-50")}><AppWindow size={18} strokeWidth={1.5} aria-hidden="true" /></span>
               <div className="min-w-0 flex-1">
                 <h3 className="flex items-center gap-1.5 text-ui font-medium text-foreground">
                   {app.name}
@@ -234,9 +234,9 @@ function MyApps({ apps, unreadable, loaded, failed, onOpenApp, onStatus }: {
               </div>}
           </li>;
         })}
-        {unreadable.map(({ id, version }) => <li key={id} data-personal-app-unreadable={id} className="flex flex-col gap-3 rounded-xl border border-dashed border-border bg-card p-3.5">
+        {unreadable.map(({ id, version }) => <li key={id} data-personal-app-unreadable={id} className="flex flex-col gap-3 rounded-panel border border-dashed border-border bg-card p-3.5">
           <div className="flex items-start gap-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-card bg-background shadow-control"><FileWarning size={18} strokeWidth={1.5} aria-hidden="true" /></span>
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-tile border border-border-card bg-background shadow-control"><FileWarning size={18} strokeWidth={1.5} aria-hidden="true" /></span>
             <div className="min-w-0 flex-1">
               <h3 className="flex items-center gap-1.5 text-ui font-medium text-foreground">
                 <span className="truncate">{id}</span>

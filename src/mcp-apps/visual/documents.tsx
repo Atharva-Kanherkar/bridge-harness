@@ -62,7 +62,7 @@ function Cards({ content }: { content: Item }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
       {list(content.items).map((item, at) => (
-        <div key={at} className="min-w-0 rounded-xl border border-border p-3.5">
+        <div key={at} className="min-w-0 rounded-panel border border-border p-3.5">
           <div className="text-ui font-medium leading-snug text-foreground">{text(item.title)}</div>
           {item.body !== undefined && <p className="mt-1 text-meta leading-relaxed text-muted-foreground">{text(item.body)}</p>}
           {(item.meta !== undefined || strings(item.tags).length > 0) && (
@@ -93,7 +93,7 @@ function Compare({ content }: { content: Item }) {
       {options.map((option, at) => {
         const values = (typeof option.values === "object" && option.values !== null ? option.values : {}) as Item;
         return (
-          <div key={at} className={cn("min-w-0 rounded-xl border p-3.5", option.highlight === true ? "border-ring ring-1 ring-ring/40" : "border-border")}>
+          <div key={at} className={cn("min-w-0 rounded-panel border p-3.5", option.highlight === true ? "border-ring ring-1 ring-ring/40" : "border-border")}>
             <div className="text-ui font-semibold text-foreground">{text(option.name)}</div>
             {option.summary !== undefined && <p className="mt-1 text-meta leading-snug text-muted-foreground">{text(option.summary)}</p>}
             <dl className="mt-3 grid gap-1.5 text-meta">
@@ -145,7 +145,7 @@ function Callout({ content }: { content: Item }) {
   const tone = text(content.tone);
   const icon = tone === "warning" ? <AlertTriangle size={15} className="text-warning" /> : tone === "danger" ? <XCircle size={15} className="text-destructive" /> : tone === "success" ? <CheckCircle2 size={15} className="text-success" /> : <Info size={15} className="text-muted-foreground" />;
   return (
-    <div className="flex gap-3 rounded-xl border border-border bg-muted/50 p-3.5">
+    <div className="flex gap-3 rounded-panel border border-border bg-muted/50 p-3.5">
       <span className="mt-0.5 shrink-0" aria-hidden="true">{icon}</span>
       <div className="min-w-0">
         {content.title !== undefined && <div className="text-ui font-medium text-foreground">{text(content.title)}</div>}

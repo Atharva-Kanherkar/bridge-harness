@@ -104,6 +104,27 @@ describe("design system", () => {
     expect(offenders(/\brounded-\[(?:[2-57]|10|12)px\]/g)).toEqual([]);
   });
 
+  it("rounds cards, panels and tiles from their roles, not the bubble and composer steps", () => {
+    // rounded-xl and rounded-2xl are 18px and 24px; a card written with them
+    // comes out far rounder than the cards around it. Mission Control keeps
+    // its own classes (the classic scope restores them), project cards are the
+    // xl step on purpose, and the New chat screen is frozen.
+    // Dialogs take xl; other floating layers use the float roles.
+    const allowed = new Set([
+      "components/MissionControl.tsx", "components/ProjectsScreen.tsx",
+      "components/ui/dialog.tsx",
+    ]);
+    const step = /(?<![\w-])(?:[\w-]+:)*rounded(?:-[tblrse]{1,2})?-(?:xl|2xl)(?![\w-])/g;
+    const hits = files
+      .filter(file => !allowed.has(file.name) && !file.name.startsWith("components/missionControl/"))
+      .flatMap(file => {
+        const text = file.name === "App.tsx" ? file.text.replace(/^function Welcome\([\s\S]*?^}$/m, "") : file.text;
+        const found = text.match(step) ?? [];
+        return found.length ? [`${file.name}: ${[...new Set(found)].join(", ")}`] : [];
+      });
+    expect(hits).toEqual([]);
+  });
+
   it("keeps raw colour literals out of components", () => {
     expect(offenders(hexLiteralPattern, name => COLOR_LITERAL_ALLOWLIST.has(name))).toEqual([]);
   });
@@ -220,6 +241,10 @@ describe("theme tokens", () => {
     expect(steps["--radius-composer"]).toBe(steps["--radius-2xl"]);
     expect(steps["--radius-code-block"]).toBe(steps["--radius-lg"]);
     expect(steps["--radius-bubble"]).toBe(steps["--radius-xl"]);
+    // Cards and panels take the lg step, icon tiles md.
+    expect([steps["--radius-card"], steps["--radius-panel"], steps["--radius-tile"]]).toEqual([steps["--radius-lg"], steps["--radius-lg"], steps["--radius-md"]]);
+    // Every floating layer takes the dialog step.
+    expect([steps["--radius-float"], steps["--radius-float-card"]]).toEqual([steps["--radius-xl"], steps["--radius-xl"]]);
     // `inline` would bake the values into each utility, and the classic
     // scope could no longer re-declare them.
     expect(declarations("@theme inline {")["--radius-lg"]).toBeUndefined();
@@ -280,6 +305,13 @@ describe("theme tokens", () => {
     "--radius-composer": "calc(var(--radius) * 1.4)",
     "--radius-bubble": "calc(var(--radius) * 1.8)",
     "--radius-code-block": "calc(var(--radius) * 0.8)",
+    // Cards were rounded-2xl, panels rounded-xl, icon tiles rounded-xl.
+    "--radius-card": "calc(var(--radius) * 1.8)",
+    "--radius-panel": "calc(var(--radius) * 1.4)",
+    "--radius-tile": "calc(var(--radius) * 1.4)",
+    // Floating layers were rounded-xl or rounded-2xl.
+    "--radius-float": "calc(var(--radius) * 1.4)",
+    "--radius-float-card": "calc(var(--radius) * 1.8)",
   };
 
   it("pins every retuned dark token back to its pre-pass value in the classic scope", () => {

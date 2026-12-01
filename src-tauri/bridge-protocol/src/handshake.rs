@@ -297,8 +297,10 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `github/github_prepare_act { workspaceId, action }` for a single-use
 /// approval, then `github/github_act { workspaceId, approvalId }`. The
 /// caller-supplied `confirmed` flag and the action on `github_act` are gone.
-/// Breaking both ways: a 1.67 client would send `confirmed` and fail every
-/// write mid-session, and a 1.67 daemon has no `github_prepare_act`.
+/// An older client still pairs: its `github_act` body carries `confirmed`
+/// and no `approvalId`, so every GitHub write it sends is refused at decode
+/// and nothing else it does is affected. A 1.67 daemon refuses a 1.68 client,
+/// which needs `github_prepare_act`.
 ///
 /// **1.69 lets a person commit and push a chat's checkout**:
 /// `workspaces/commit_session_changes`, then
@@ -334,7 +336,6 @@ impl ProtocolVersion {
         const WORKFLOW_EVENTS_MINOR: u32 = 54;
         const MORE_TRIGGERS_MINOR: u32 = 55;
         const MULTI_STEP_MINOR: u32 = 65;
-        const GITHUB_APPROVAL_MINOR: u32 = 68;
         self.major == client.major
             && client.minor <= self.minor
             && !(self.major == 1
@@ -363,11 +364,6 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= MULTI_STEP_MINOR
                 && client.minor < MULTI_STEP_MINOR)
-            // An older client sends `confirmed` on `github/github_act`, which
-            // the server-issued approval gate refuses at decode.
-            && !(self.major == 1
-                && self.minor >= GITHUB_APPROVAL_MINOR
-                && client.minor < GITHUB_APPROVAL_MINOR)
     }
 }
 
@@ -760,10 +756,13 @@ mod tests {
     }
 
     #[test]
-    fn server_issued_github_approvals_pair_only_with_a_matching_daemon_and_client() {
+    fn server_issued_github_approvals_keep_older_clients_paired() {
         let before = ProtocolVersion { major: 1, minor: 67 };
         let approvals = ProtocolVersion { major: 1, minor: 68 };
-        assert!(!approvals.accepts(before), "a 1.67 client sends `confirmed`, which a 1.68 daemon refuses");
+        assert!(
+            approvals.accepts(before),
+            "a 1.67 client keeps its session; only its GitHub writes are refused, at decode"
+        );
         assert!(!before.accepts(approvals), "a 1.68 client needs github/github_prepare_act");
         assert!(approvals.accepts(approvals));
     }
@@ -776,8 +775,8 @@ mod tests {
         assert!(push.accepts(before), "a 1.68 client never calls the commit or push methods");
         assert!(!before.accepts(push), "a 1.69 client needs workspaces/push_session_branch");
         assert!(
-            !push.accepts(ProtocolVersion { major: 1, minor: 67 }),
-            "1.69 keeps the 1.68 GitHub approval boundary"
+            push.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "a 1.67 client still pairs; its GitHub writes are refused at decode"
         );
     }
 

@@ -87,7 +87,7 @@ export function NotesScreenSkeleton() {
         <h2 className="m-0 flex-1 text-ui font-semibold text-foreground">Notes</h2>
       </div>
       <div aria-hidden="true" className="shrink-0 px-3 pt-3">
-        <div className="h-[5.25rem] rounded-2xl bg-card shadow-sm ring-1 ring-border" />
+        <div className="h-[5.25rem] rounded-card bg-card shadow-sm ring-1 ring-border" />
       </div>
       <div aria-hidden="true" className="shrink-0 px-3 pt-3">
         <div className="h-8 rounded-lg bg-muted" />

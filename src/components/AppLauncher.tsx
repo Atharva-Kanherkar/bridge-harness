@@ -446,8 +446,8 @@ type OptionProps = { id: string; role: "option"; "aria-selected": boolean; "data
 function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: LaunchEntry; pinned: boolean; badge?: BadgeText; active: boolean; onPin: () => void } & OptionProps) {
   const Icon = app.icon;
   return (
-    <div {...option} aria-label={`${app.name}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex cursor-default flex-col items-center gap-2 rounded-xl px-1 pb-2.5 pt-3 text-center", active ? "bg-selection text-selection-foreground" : "text-foreground/90")}>
-      <span className="relative flex size-11 items-center justify-center rounded-xl border border-border-card bg-card shadow-control">
+    <div {...option} aria-label={`${app.name}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex cursor-default flex-col items-center gap-2 rounded-panel px-1 pb-2.5 pt-3 text-center", active ? "bg-selection text-selection-foreground" : "text-foreground/90")}>
+      <span className="relative flex size-11 items-center justify-center rounded-tile border border-border-card bg-card shadow-control">
         <Icon size={19} strokeWidth={1.5} aria-hidden="true" />
         {badge && <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-foreground px-1 text-micro font-semibold leading-4 text-background tabular-nums">{badge.count}</span>}
       </span>

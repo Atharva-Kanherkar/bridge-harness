@@ -66,7 +66,7 @@ export function ProviderSignInDialog({ provider, label, onRetry, onAuthChanged, 
   return <Dialog open={provider !== null} onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="max-w-md">
       <DialogHeader>
-        <span className="grid size-10 place-items-center rounded-xl border border-border-card bg-background">
+        <span className="grid size-10 place-items-center rounded-tile border border-border-card bg-background">
           {phase === "signed-in"
             ? <CircleCheck size={18} className="text-success" aria-hidden="true" />
             : phase === "failed"

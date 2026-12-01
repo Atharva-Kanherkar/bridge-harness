@@ -37,7 +37,7 @@ export function MathPopover({ edit, onSave, onRemove, onClose }: { edit: MathEdi
       aria-label={edit.kind === "block" ? "Math block" : "Inline math"}
       style={{ left, top }}
       onSubmit={event => { event.preventDefault(); if (latex.trim()) onSave(latex.trim()); else if (edit.existing) onRemove(); else onClose(); }}
-      className="fixed z-50 w-[23rem] rounded-xl bg-popover p-2 shadow-lg ring-1 ring-border"
+      className="fixed z-50 w-[23rem] rounded-panel bg-popover p-2 shadow-lg ring-1 ring-border"
     >
       <div className="rounded-lg bg-muted px-2.5 py-2 font-mono text-meta leading-relaxed has-focus-visible:ring-2 has-focus-visible:ring-ring">
       <Textarea unstyled size="bare"

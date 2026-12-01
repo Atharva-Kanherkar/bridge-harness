@@ -93,7 +93,7 @@ export function UsageStrips({ report, window, metric }: UsageLayoutProps) {
           <span className="text-ui font-medium text-foreground">All harnesses</span>
           <div onPointerMove={scrub.fromPointer} onPointerLeave={scrub.clear} className="relative">
             <Strip values={totals} max={totalPeak} geometry={TOTAL_STRIP} index={index} harness={null} gradientId={`${id}-all`} />
-            {index !== null && <div role="status" aria-live="polite" className={cn("u-glass-popover pointer-events-none absolute top-1 z-10 w-52 rounded-xl px-3 py-2 text-caption", readoutRight ? "-translate-x-[calc(100%+12px)]" : "translate-x-3")} style={{ left: `${axisFraction(index, count) * 100}%` }}>
+            {index !== null && <div role="status" aria-live="polite" className={cn("u-glass-popover pointer-events-none absolute top-1 z-10 w-52 rounded-float px-3 py-2 text-caption", readoutRight ? "-translate-x-[calc(100%+12px)]" : "translate-x-3")} style={{ left: `${axisFraction(index, count) * 100}%` }}>
               <div className="mb-1 text-muted-foreground">{formatPeriodLabel(report.periods[index].period, window.resolution, window.timeZone)}</div>
               {series.map(entry => <div key={entry.harness} className="flex items-center gap-2 leading-5">
                 <span className={cn("size-2 rounded-full", harnessChartDot(entry.harness))} aria-hidden="true" />

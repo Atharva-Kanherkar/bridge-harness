@@ -4788,8 +4788,6 @@ mod tests {
         let fake = fake_gh(true, None);
         let surface = GithubSurface::discover_on_path(fake.path());
         let action = GithubAction::Comment { target: GithubTarget::Issue, number: 17, body: "literal `body` with $(text)\nand a newline".into() };
-        let before = invocations(&fake);
-        assert_eq!(before, invocations(&fake), "denial performs no subprocess");
         fs::write(fake.path().join("comment-response.json"), r#"{"id":42,"html_url":"https://github.com/explicit/repository/issues/17#issuecomment-42"}"#).unwrap();
         let (receipt, _) = surface.post_outgoing("github.com", "explicit/repository", &action).unwrap();
         assert_eq!(receipt.remote_ref, "42");
