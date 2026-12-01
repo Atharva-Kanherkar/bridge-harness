@@ -410,7 +410,7 @@ function RemoveConfirmation({ agent, onCancel, onConfirm }: {
       aria-labelledby={titleId}
       data-testid="remove-confirmation"
     >
-      <div ref={dialog} className="u-glass-popover flex max-h-[84dvh] w-full max-w-md flex-col gap-2 overflow-y-auto rounded-xl p-4">
+      <div ref={dialog} className="u-glass-popover flex max-h-[84dvh] w-full max-w-md flex-col gap-2 overflow-y-auto rounded-float p-4">
         <h4 id={titleId} className="text-ui font-medium text-foreground">
           Remove the Bridge-managed {agent.label}
           {agent.version ? ` ${agent.version}` : ""}?

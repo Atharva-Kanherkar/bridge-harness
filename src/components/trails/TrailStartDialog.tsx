@@ -85,7 +85,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
             <Route className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <h2 className="truncate text-ui font-medium text-foreground">New chat on “{trail.title}”</h2>
           </div>
-          <div className="rounded-xl bg-card p-3 text-message">
+          <div className="rounded-panel bg-card p-3 text-message">
             <Textarea
               unstyled
               size="bare"

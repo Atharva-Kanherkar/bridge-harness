@@ -24,7 +24,7 @@ export function ChatOptionsControl({ settings, disabled, onInputChange, onContin
   };
   return <details className="relative shrink-0">
     <summary aria-label="Chat settings" className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent"><Settings2 size={14} aria-hidden="true" /><span className="sr-only">Chat settings</span></summary>
-    <div className="u-glass-popover absolute bottom-full right-0 z-30 mb-2 flex w-72 flex-col gap-2 rounded-xl border border-border p-3 text-ui">
+    <div className="u-glass-popover absolute bottom-full right-0 z-30 mb-2 flex w-72 flex-col gap-2 rounded-float border border-border p-3 text-ui">
       <div className="flex items-center justify-between gap-2"><span>While running</span>
         <Select label="Chat input while running" disabled={disabled || busy || !settings} value={settings?.activeTurnInput ?? "steer"} options={[{value:"steer",label:"Steer"},{value:"queue",label:"Queue"}]} width="w-24" onChange={value => onInputChange(value as ActiveTurnInput)} />
       </div>

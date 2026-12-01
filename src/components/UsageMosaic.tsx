@@ -81,7 +81,7 @@ export function UsageMosaic({ report, window, metric }: UsageLayoutProps) {
             </g>)}
           </svg>
           <AxisLabels slots count={columns.length} label={tick => formatPeriodLabel(columns[tick].period, window.resolution, window.timeZone)} className="ml-[7.86%] mt-1" />
-          {hovered !== null && <div role="status" aria-live="polite" className={cn("u-glass-popover pointer-events-none absolute top-6 z-10 w-48 rounded-xl px-3 py-2 text-caption", hoverLeft > 0.62 ? "-translate-x-[calc(100%+14px)]" : "translate-x-3.5")} style={{ left: `${hoverLeft * 100}%` }}>
+          {hovered !== null && <div role="status" aria-live="polite" className={cn("u-glass-popover pointer-events-none absolute top-6 z-10 w-48 rounded-float px-3 py-2 text-caption", hoverLeft > 0.62 ? "-translate-x-[calc(100%+14px)]" : "translate-x-3.5")} style={{ left: `${hoverLeft * 100}%` }}>
             <div className="mb-1 text-muted-foreground">{formatPeriodLabel(columns[hovered].period, window.resolution, window.timeZone)}</div>
             {harnesses.map(entry => <div key={entry.harness} className="flex items-center gap-2 leading-5">
               <span className={cn("size-2 rounded-full", harnessChartDot(entry.harness))} aria-hidden="true" />

@@ -282,7 +282,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
       <Button variant="outline" size="xs" disabled={busy || !state} tooltip="Open a shell beside the focused pane" onClick={() => { void launch(); }}><Plus />New Terminal</Button>
       <div className="relative">
         <Button variant="ghost" size="xs" disabled={busy || !state} aria-expanded={agentMenu} onClick={() => setAgentMenu(v => !v)}><Bot />New Agent<ChevronDown className="size-3" /></Button>
-        {agentMenu && <div className="u-glass-popover absolute left-0 top-full z-30 mt-1 w-48 rounded-lg border border-border p-1 shadow-lg" onKeyDown={event => { if (event.key === "Escape") setAgentMenu(false); }}>
+        {agentMenu && <div className="u-glass-popover absolute left-0 top-full z-30 mt-1 w-48 rounded-float border border-border p-1 shadow-lg" onKeyDown={event => { if (event.key === "Escape") setAgentMenu(false); }}>
           <p className="px-2 py-1.5 text-micro text-muted-foreground">Run an installed agent CLI</p>
           {AGENTS.map(agent => <RowButton key={agent.id} size="sm" onClick={() => { void launch(agent.id); }}>{agent.label}</RowButton>)}
           <div className="my-1 border-t border-border" />

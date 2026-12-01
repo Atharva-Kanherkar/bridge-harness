@@ -117,7 +117,7 @@ export function BlockHandle({ editor, area }: { editor: Editor; area: RefObject<
       </Button>
       {menu && <>
         <div aria-hidden="true" className="fixed inset-0 z-40" onClick={() => { setMenu(false); setHover(null); }} />
-        <div role="menu" aria-label="Block actions" className="absolute left-0 top-full z-50 mt-1 w-44 rounded-xl bg-popover p-1 shadow-lg ring-1 ring-border">
+        <div role="menu" aria-label="Block actions" className="absolute left-0 top-full z-50 mt-1 w-44 rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border">
           {actions.map(action => <RowButton size="bare" tone="default" shape="card" key={action.label} role="menuitem" disabled={action.disabled} onClick={action.run}><span className="flex h-8 w-full items-center gap-2 px-2 text-ui">
             <action.icon size={14} aria-hidden="true" className="text-muted-foreground" />{action.label}
           </span></RowButton>)}

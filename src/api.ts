@@ -24,6 +24,7 @@ import { LAUNCH_EVENT, LAUNCH_REQUEST_EVENT, parseLaunch, type LaunchRequest } f
 import { normalizeAgentToken } from "./agentMention";
 import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
+import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
@@ -94,6 +95,10 @@ import type {
   WriteWorkspaceFileResult,
   GithubAction,
   GithubActResult,
+  GithubPrepareActResult,
+  CommitSessionChangesResult,
+  PreparePushSessionBranchResult,
+  PushSessionBranchResult,
   GithubReviewResult,
   GithubCheckoutResult,
   GithubConnectResult,
@@ -230,7 +235,52 @@ function call<M extends BridgeMethod>(
   const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
   const web = webDaemon();
   if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
-  return enqueue(() => invoke(COMMAND_BY_METHOD[method], params[0] as Record<string, unknown> | undefined));
+  // The one place the desktop learns whether the daemon is reachable: an
+  // "unreachable" failure raises the banner, the next answered call clears it.
+  return enqueue(async () => {
+    // A failure from a call that began before newer proof of a live link is stale.
+    const stamp = daemonCallStamp();
+    let result: unknown;
+    try {
+      result = await invoke(COMMAND_BY_METHOD[method], params[0] as Record<string, unknown> | undefined);
+    } catch (error) {
+      reportDaemonCallFailure(error, stamp);
+      throw error;
+    }
+    // Outside the try: reporting can never turn an answered call into a rejection.
+    reportDaemonCallSuccess();
+    return result;
+  }) as Promise<BridgeMethodResults[M]>;
+}
+
+/** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
+const RECONNECT_PROBE_MS = 5_000;
+
+/**
+ * Keeps the daemon connection state current for the banner; returns the stop function.
+ * Browser tab: follows the client's own status. Desktop: the host sends reconciliation
+ * events once it re-attaches (`daemon_host.rs` `emit_reconciliation`), and while the state
+ * is "reconnecting" a health read every few seconds clears it even when the person does
+ * nothing. Mock mode has no daemon and stays connected.
+ */
+export function watchDaemonConnection(): () => void {
+  const web = webDaemon();
+  if (web) return web.onStatus(reportWebDaemonStatus);
+  if (!isTauri()) return () => undefined;
+  const offs = (["state-changed", "adapters-changed", "stream-lagged"] as const)
+    .map(name => subscribe(name, reportDaemonReattached));
+  // During an outage a probe waits about ten seconds for the link before it fails
+  // (`CALL_LINK_WAIT`), longer than the interval, so never start one on top of another.
+  let probing = false;
+  const timer = window.setInterval(() => {
+    if (probing || getDaemonConnection() !== "reconnecting") return;
+    probing = true;
+    void call("health/health").catch(() => undefined).finally(() => { probing = false; });
+  }, RECONNECT_PROBE_MS);
+  return () => {
+    window.clearInterval(timer);
+    for (const off of offs) void off.then(unlisten => unlisten()).catch(() => undefined);
+  };
 }
 
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
@@ -2386,8 +2436,17 @@ export const bridgeApi = {
    *  account. Only for media the webview could not load on its own. */
   githubMedia: (workspaceId: string, url: string): Promise<GithubMediaResult> =>
     hasBackend() ? call("github/github_media", { workspaceId, url }) : mockGithubMedia(url),
-  githubAct: (workspaceId: string, action: GithubAction, confirmed: boolean): Promise<GithubActResult> =>
-    hasBackend() ? call("github/github_act", { workspaceId, action, confirmed }) : Promise.resolve(mockGithubAct(action, confirmed)),
+  /** Records the action server-side and issues a single-use approval. */
+  prepareGithubAct: (workspaceId: string, action: GithubAction): Promise<GithubPrepareActResult> =>
+    hasBackend() ? call("github/github_prepare_act", { workspaceId, action }) : Promise.resolve(mockPrepareGithubAct(workspaceId, action)),
+  /** Runs the stored action once; a missing, used or expired approval is declined. */
+  executeGithubAct: (workspaceId: string, approvalId: string): Promise<GithubActResult> =>
+    hasBackend() ? call("github/github_act", { workspaceId, approvalId }) : Promise.resolve(mockExecuteGithubAct(workspaceId, approvalId)),
+  /** Prepare then execute, so a component needs one call. */
+  githubAct: async (workspaceId: string, action: GithubAction): Promise<GithubActResult> => {
+    const { approvalId } = await bridgeApi.prepareGithubAct(workspaceId, action);
+    return bridgeApi.executeGithubAct(workspaceId, approvalId);
+  },
   githubReview: (workspaceId: string, number: number, harness: string, sessionId?: string): Promise<GithubReviewResult> =>
     hasBackend() ? call("github/github_review", { workspaceId, number, harness, sessionId }) : Promise.resolve(mockGithubReview(number, harness)),
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
@@ -4548,6 +4607,16 @@ export const bridgeApi = {
    *  counts come back, which is what the header badge polls for. */
   sessionChanges: (sessionId: string, includePatches = false): Promise<SessionChangesResult> =>
     hasBackend() ? call("workspaces/session_changes", { sessionId, includePatches }) : Promise.resolve(mockSessionChanges(sessionId, includePatches)),
+  /** Commit what is in the chat's checkout: everything, or exactly `paths`.
+   *  Person-initiated only; never offered to an agent. */
+  commitSessionChanges: (sessionId: string, message: string, paths?: string[]): Promise<CommitSessionChangesResult> =>
+    hasBackend() ? call("workspaces/commit_session_changes", { sessionId, message, paths }) : Promise.resolve(mockCommitSessionChanges(message, paths)),
+  /** Records the chat's branch, head and remote server-side and issues a single-use push approval. */
+  preparePushSessionBranch: (sessionId: string): Promise<PreparePushSessionBranchResult> =>
+    hasBackend() ? call("workspaces/prepare_push_session_branch", { sessionId }) : Promise.resolve(mockPreparePushSessionBranch(sessionId)),
+  /** Runs the prepared push once; a missing, used, expired or foreign approval is refused. */
+  pushSessionBranch: (sessionId: string, approvalId: string): Promise<PushSessionBranchResult> =>
+    hasBackend() ? call("workspaces/push_session_branch", { sessionId, approvalId }) : Promise.resolve(mockPushSessionBranch(sessionId, approvalId)),
   listWorkspaceTree: (workspaceId: string): Promise<string[]> =>
     hasBackend() ? call("workspaces/list_workspace_tree", { workspaceId }) : Promise.resolve(mockTreePaths()),
   // `async` rather than `Promise.resolve(mock…())`: the mocks throw on the
@@ -4892,8 +4961,56 @@ const mockReviewThreads = (prUrl: string): GithubPullRequestResult["reviewThread
     ...mockLineThreads.map((entry, index) => thread(`line-${index}`, 50 + index, entry.path, entry.line, "atharva", entry.body, "")),
   ];
 };
-const mockGithubAct = (action: GithubAction, confirmed: boolean): GithubActResult => {
-  if (!confirmed) return { executed: false, message: `Declined: ${action.kind}` };
+const mockGithubApprovals = new Map<string, { workspaceId: string; action: GithubAction; expiresAt: number }>();
+const mockPrepareGithubAct = (workspaceId: string, action: GithubAction): GithubPrepareActResult => {
+  const approvalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  mockGithubApprovals.set(approvalId, { workspaceId, action, expiresAt });
+  const target = "number" in action ? ` #${action.number}` : "";
+  return { approvalId, expiresAt: new Date(expiresAt).toISOString(), statement: `${action.kind}${target}` };
+};
+const mockExecuteGithubAct = (workspaceId: string, approvalId: string): GithubActResult => {
+  const approval = mockGithubApprovals.get(approvalId);
+  mockGithubApprovals.delete(approvalId);
+  if (!approval) return { executed: false, message: "Declined: the approval is missing or was already used" };
+  if (approval.expiresAt < Date.now()) return { executed: false, message: "Declined: the approval expired" };
+  if (approval.workspaceId !== workspaceId) return { executed: false, message: "Declined: the approval belongs to another workspace" };
+  return mockGithubAct(approval.action);
+};
+let mockChatHead = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
+const mockCommitSessionChanges = (message: string, paths?: string[]): CommitSessionChangesResult => {
+  if (!message.trim()) return { status: "refused", reason: "empty_message", message: "Write a commit message first." };
+  if (paths?.some(path => path.startsWith("/") || path.split("/").includes(".."))) {
+    return { status: "refused", reason: "path_outside_checkout", message: "That path is not inside this chat's checkout." };
+  }
+  mockChatHead = Array.from(crypto.getRandomValues(new Uint8Array(20)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const filesChanged = paths?.length ?? 2;
+  return { status: "committed", sha: mockChatHead, branch: "feat/mock-chat", filesChanged, insertions: 12, deletions: 3 };
+};
+const mockPushApprovals = new Map<string, { sessionId: string; expiresAt: number }>();
+const mockPreparePushSessionBranch = (sessionId: string): PreparePushSessionBranchResult => {
+  const approvalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  mockPushApprovals.set(approvalId, { sessionId, expiresAt });
+  return {
+    status: "prepared",
+    approvalId,
+    expiresAt: new Date(expiresAt).toISOString(),
+    statement: `Push 1 commit on \`feat/mock-chat\` (head ${mockChatHead.slice(0, 7)}) to \`origin\` at github.com/example/bridge.`,
+    remote: "origin",
+    branch: "feat/mock-chat",
+    headSha: mockChatHead,
+  };
+};
+const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessionBranchResult => {
+  const approval = mockPushApprovals.get(approvalId);
+  mockPushApprovals.delete(approvalId);
+  if (!approval) return { status: "refused", reason: "approval_unknown", message: "That push approval is unknown or was already used. Prepare the push again." };
+  if (approval.expiresAt <= Date.now()) return { status: "refused", reason: "approval_expired", message: "That push approval expired. Prepare the push again." };
+  if (approval.sessionId !== sessionId) return { status: "refused", reason: "approval_wrong_session", message: "That push approval belongs to another chat." };
+  return { status: "pushed", remote: "origin", branch: "feat/mock-chat", headSha: mockChatHead, upToDate: false, setUpstream: true };
+};
+const mockGithubAct = (action: GithubAction): GithubActResult => {
   if (action.kind === "comment" && action.target === "pullRequest") mockPostedComments.push(action.body);
   else if (action.kind === "resolveThread") mockThreadResolved.set(action.threadId, action.resolved);
   else if (action.kind === "reply") mockThreadReplies.set(action.commentId, [...(mockThreadReplies.get(action.commentId) ?? []), action.body]);

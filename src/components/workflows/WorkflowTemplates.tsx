@@ -44,7 +44,7 @@ export function WorkflowTemplates({ busy, onTry, onCustomize }: {
     <p className="mb-3 text-caption text-muted-foreground">Try one first: it runs as a dry run, so every change it would make is only shown to you. Nothing runs for real until you approve it.</p>
     <div className="@container"><div className="grid gap-3 @min-[520px]:grid-cols-2">{templates.map(template => {
       const blocker = templateBlocker(template);
-      return <article key={template.id} aria-label={template.name} className="flex flex-col rounded-xl border border-border bg-card p-4">
+      return <article key={template.id} aria-label={template.name} className="flex flex-col rounded-panel border border-border bg-card p-4">
         <h3 className="text-ui font-semibold text-foreground">{template.name}</h3>
         <p className="mt-1 flex-1 text-meta leading-relaxed text-muted-foreground">{template.description}</p>
         <div className="mt-3 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">

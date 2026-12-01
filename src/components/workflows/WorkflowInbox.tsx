@@ -40,7 +40,7 @@ function PendingCard({ run, workflowName, onAnswered }: { run: WorkflowRun; work
       setBusy(false);
     }
   };
-  return <div className="rounded-xl border border-border bg-card p-3.5">
+  return <div className="rounded-panel border border-border bg-card p-3.5">
     <div className="flex items-start gap-2.5">
       <ShieldCheck size={15} className="mt-0.5 shrink-0 text-foreground"/>
       <div className="min-w-0 flex-1">
@@ -80,7 +80,7 @@ export function WorkflowInbox({ runs, names, onOpenRun, onChanged }: {
       </span></RowButton>)}</div>
     <p className="mb-2 mt-6 text-caption font-medium text-muted-foreground">Results</p>
     {results.length === 0 && <p className="text-caption text-muted-foreground">No runs yet.</p>}
-    {results.length > 0 && <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">{results.map(run =>
+    {results.length > 0 && <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{results.map(run =>
       <RowButton size="bare" tone="default" shape="card" key={run.id} onClick={() => onOpenRun(run)}><span className="flex w-full items-start gap-3 px-4 py-3.5">
         <span className="mt-[5px] flex shrink-0"><Dot tone={runTone(run.status)}/></span>
         <div className="min-w-0 flex-1">
@@ -101,7 +101,7 @@ export function WorkflowRunsStrip({ runs, names, onOpenRun, variant = "card" }: 
   if (active.length === 0) return null;
   return <div role="group" aria-label="Workflows running" className={variant === "chips"
     ? "flex min-w-0 items-center gap-1.5 overflow-hidden"
-    : "mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2"}>
+    : "mb-3 flex flex-wrap items-center gap-2 rounded-panel border border-border bg-card px-3 py-2"}>
     <span className={variant === "chips" ? "sr-only" : "text-caption font-medium text-muted-foreground"}>Workflows</span>
     {active.map(run => <Button variant="outline" size="2xs" className="max-w-48 shrink-0" key={run.id} onClick={() => onOpenRun(run)}>
       <Dot tone={runTone(run.status)}/>{names.get(run.workflowId) ?? "Workflow"} · {RUN_STATUS_LABEL[run.status]}

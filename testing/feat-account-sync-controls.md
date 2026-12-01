@@ -9,7 +9,7 @@ change: the endpoints merged with C1. No organizations or teams on this page
 
 ## Functional Behavior
 
-### Wire (protocol 1.68)
+### Wire (protocol 1.70)
 
 | Method | Params | Result |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ change: the endpoints merged with C1. No organizations or teams on this page
 - `revoking_after_a_person_change_checks_the_sessions_device`
 
 `bridge-protocol`: `revoke_sync_device_params_deny_unknown_fields`; the
-uniqueness and handshake version tests cover the new names and 1.68.
+uniqueness and handshake version tests cover the new names and 1.70.
 
 `cloud/test`: deleting a personal owner, then `GET /v1/me`, then a push
 succeeds under a personal owner.

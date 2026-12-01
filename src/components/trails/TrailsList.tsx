@@ -45,7 +45,7 @@ function NewTrailForm({ workspaces, defaultWorkspaceId, onCreate, onCancel }: {
     finally { setBusy(false); }
   }
   return (
-    <form onSubmit={submit} className="mb-5 rounded-xl bg-card p-4" aria-label="New trail">
+    <form onSubmit={submit} className="mb-5 rounded-panel bg-card p-4" aria-label="New trail">
       <div className="flex flex-wrap items-center gap-2">
         <Input
           className="min-w-0 flex-1"
@@ -141,7 +141,7 @@ export function TrailsList({ trails, loading, error, workspaces, defaultWorkspac
         {error && <p role="alert" className="mb-4 rounded-lg bg-destructive/8 px-3 py-2 text-ui text-destructive">{error}</p>}
         {!trails && loading && <TrailListSkeleton />}
         {trails && sections.length === 0 && !creating && (
-          <div className="flex flex-col items-center gap-3 rounded-xl bg-card px-6 py-12 text-center">
+          <div className="flex flex-col items-center gap-3 rounded-panel bg-card px-6 py-12 text-center">
             <Route className="size-5 text-muted-foreground" aria-hidden="true" />
             <p className="max-w-md text-ui text-muted-foreground">
               No trails yet. Start one for a piece of work, or add a chat to a trail from its menu. Its pull requests, drafts and notes follow it.

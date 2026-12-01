@@ -208,7 +208,7 @@ export function SessionToolbar({
         >
           <PanelRight size={15} strokeWidth={1.8} aria-hidden="true" />
           {paneAlert && !dockOpen && !overviewOpen && (
-            <span data-testid="dock-alert-toggle" className="mission-live-accent pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-warning" />
+            <span data-testid="dock-alert-toggle" className="mission-live-accent pointer-events-none absolute right-1.5 top-1.5 h-[5px] w-[5px] rounded-full bg-warning" />
           )}
         </Button></Tip>
 
@@ -239,10 +239,10 @@ export function SessionToolbar({
         >
           <MoreHorizontal size={15} strokeWidth={1.8} aria-hidden="true" />
           {overflowAlert && (
-            <span data-testid="dock-alert-overflow" className="mission-live-accent pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-warning" />
+            <span data-testid="dock-alert-overflow" className="mission-live-accent pointer-events-none absolute right-1.5 top-1.5 h-[5px] w-[5px] rounded-full bg-warning" />
           )}
           {!overflowAlert && overflowBadge && (
-            <span className="pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-muted-foreground/70" />
+            <span className="pointer-events-none absolute right-1.5 top-1.5 h-[5px] w-[5px] rounded-full bg-muted-foreground/70" />
           )}
         </Button>
       </div>

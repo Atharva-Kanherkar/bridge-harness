@@ -170,6 +170,13 @@
       "resultSchema": "github-media-result.json"
     },
     {
+      "command": "github_prepare_act",
+      "domain": "github",
+      "method": "github/github_prepare_act",
+      "paramsSchema": "github-prepare-act-params.json",
+      "resultSchema": "github-prepare-act-result.json"
+    },
+    {
       "command": "github_act",
       "domain": "github",
       "method": "github/github_act",
@@ -371,6 +378,27 @@
       "method": "workspaces/session_changes",
       "paramsSchema": "session-changes-params.json",
       "resultSchema": "session-changes-result.json"
+    },
+    {
+      "command": "commit_session_changes",
+      "domain": "workspaces",
+      "method": "workspaces/commit_session_changes",
+      "paramsSchema": "commit-session-changes-params.json",
+      "resultSchema": "commit-session-changes-result.json"
+    },
+    {
+      "command": "prepare_push_session_branch",
+      "domain": "workspaces",
+      "method": "workspaces/prepare_push_session_branch",
+      "paramsSchema": "prepare-push-session-branch-params.json",
+      "resultSchema": "prepare-push-session-branch-result.json"
+    },
+    {
+      "command": "push_session_branch",
+      "domain": "workspaces",
+      "method": "workspaces/push_session_branch",
+      "paramsSchema": "push-session-branch-params.json",
+      "resultSchema": "push-session-branch-result.json"
     },
     {
       "command": "get_session",
@@ -2811,7 +2839,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 68
+    "minor": 70
   },
   "reserved": {
     "cancel": "$/cancel",
