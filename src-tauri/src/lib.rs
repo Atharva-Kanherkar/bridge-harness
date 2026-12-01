@@ -1266,6 +1266,50 @@ async fn uninstall_managed_agent(
 }
 
 #[tauri::command]
+async fn acp_registry(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP Registry", move || Ok(api::acp_registry(&core))).await
+}
+
+#[tauri::command]
+async fn refresh_acp_registry(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP Registry refresh", move || Ok(api::refresh_acp_registry(&core))).await
+}
+
+#[tauri::command]
+async fn install_acp_agent(
+    agent_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP agent install", move || api::install_acp_agent(&core, &agent_id)).await
+}
+
+#[tauri::command]
+async fn uninstall_acp_agent(
+    agent_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP agent removal", move || api::uninstall_acp_agent(&core, &agent_id)).await
+}
+
+#[tauri::command]
+async fn authenticate_acp_agent(
+    agent_id: String,
+    method_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::AcpRegistrySnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ACP agent sign-in", move || api::authenticate_acp_agent(&core, &agent_id, &method_id)).await
+}
+
+#[tauri::command]
 async fn marketplace_action(
     provider: marketplace::MarketplaceProvider,
     plugin_id: String,
@@ -4283,6 +4327,11 @@ pub fn run() -> i32 {
             install_managed_agent,
             repair_managed_agent,
             uninstall_managed_agent,
+            acp_registry,
+            refresh_acp_registry,
+            install_acp_agent,
+            uninstall_acp_agent,
+            authenticate_acp_agent,
             marketplace_action,
             get_work_board,
             task_action,

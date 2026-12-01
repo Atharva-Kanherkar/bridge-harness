@@ -45,7 +45,133 @@ agent_ref_params![
     InstallManagedAgentParams,
     RepairManagedAgentParams,
     UninstallManagedAgentParams,
+    InstallAcpAgentParams,
+    UninstallAcpAgentParams,
 ];
+
+/// Run one of the sign-in methods a registry agent advertised.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthenticateAcpAgentParams {
+    pub agent_id: String,
+    pub method_id: String,
+}
+
+/// How a registry agent signs in, as it declared at `initialize`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpSignInKind {
+    /// The agent runs the flow itself, usually in a browser.
+    Agent,
+    /// A login command run in a terminal.
+    Terminal,
+    /// A key the agent reads from the environment.
+    EnvVar,
+}
+
+/// One sign-in method a registry agent offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSignInMethod {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub kind: AcpSignInKind,
+    /// True when Bridge can also run this method in its sign-in terminal.
+    pub terminal: bool,
+    /// The environment variables an `env_var` method reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<String>,
+    /// Where the agent says to get a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// What Bridge installed for a registry agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpInstalledAgent {
+    pub version: String,
+    /// `binary`, `npx`, or `uvx`.
+    pub distribution: String,
+    pub installed_at: String,
+    /// The registry lists a different version than the one installed.
+    pub update_available: bool,
+    /// Advertised by the agent at its last probe; empty until it has answered.
+    pub sign_in_methods: Vec<AcpSignInMethod>,
+}
+
+/// One agent in the ACP Registry, as this host sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRegistryEntry {
+    /// The registry id, which is also the harness id once installed.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub authors: Vec<String>,
+    pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The agent's logo as a `data:image/svg+xml;base64,` URL, fetched only
+    /// from the registry's CDN. Render it as an image, never as markup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Every install method the entry offers.
+    pub distributions: Vec<String>,
+    /// The method Bridge would use on this host, or none when it has no build
+    /// for this operating system and architecture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_method: Option<String>,
+    /// The Bridge harness that already runs this agent, when it is built in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<AcpInstalledAgent>,
+    /// Installed, but no longer listed by the registry.
+    #[serde(default)]
+    pub delisted: bool,
+    /// An install, update, or sign-in in flight, or the last one's failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<AcpAgentOperation>,
+}
+
+/// What Bridge is doing for one registry agent. Installs and sign-ins run in
+/// the background because both can take minutes; the snapshot carries their
+/// progress and a client re-reads it on `adapters_changed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAgentOperation {
+    /// `install`, `update`, or `sign_in`.
+    pub kind: String,
+    pub running: bool,
+    /// Why the last attempt failed, in the installer's or the agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The ACP Registry catalog with this host's install state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRegistrySnapshot {
+    pub agents: Vec<AcpRegistryEntry>,
+    /// When the catalog was fetched from the registry; absent when Bridge has
+    /// never reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    /// The catalog is a cached copy because the last refresh failed.
+    pub stale: bool,
+    /// Why the last refresh failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The registry platform target of this host, e.g. `darwin-aarch64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+}
 
 /// What backs the runtime Bridge would launch.
 ///
@@ -297,8 +423,52 @@ mod tests {
             InspectManagedAgentParams,
             InstallManagedAgentParams,
             RepairManagedAgentParams,
-            UninstallManagedAgentParams
+            UninstallManagedAgentParams,
+            InstallAcpAgentParams,
+            UninstallAcpAgentParams
         );
+    }
+
+    #[test]
+    fn acp_registry_dtos_round_trip() {
+        round_trip(&AuthenticateAcpAgentParams { agent_id: "gemini".into(), method_id: "oauth-personal".into() });
+        round_trip(&AcpRegistrySnapshot {
+            agents: vec![AcpRegistryEntry {
+                id: "gemini".into(),
+                name: "Gemini CLI".into(),
+                version: "0.71.1".into(),
+                description: "Google's agent".into(),
+                authors: vec!["Google".into()],
+                license: "Apache-2.0".into(),
+                website: None,
+                repository: Some("https://github.com/google-gemini/gemini-cli".into()),
+                icon: Some("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=".into()),
+                distributions: vec!["npx".into()],
+                install_method: Some("npx".into()),
+                built_in: None,
+                installed: Some(AcpInstalledAgent {
+                    version: "0.70.0".into(),
+                    distribution: "npx".into(),
+                    installed_at: "2026-12-01T00:00:00+00:00".into(),
+                    update_available: true,
+                    sign_in_methods: vec![AcpSignInMethod {
+                        id: "oauth-personal".into(),
+                        name: "Log in with Google".into(),
+                        description: None,
+                        kind: AcpSignInKind::Agent,
+                        terminal: false,
+                        variables: vec![],
+                        link: None,
+                    }],
+                }),
+                delisted: false,
+                operation: Some(AcpAgentOperation { kind: "update".into(), running: true, error: None }),
+            }],
+            fetched_at: Some("2026-12-01T00:00:00+00:00".into()),
+            stale: false,
+            error: None,
+            platform: Some("darwin-aarch64".into()),
+        });
     }
 
     #[test]

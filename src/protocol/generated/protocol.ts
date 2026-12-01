@@ -359,6 +359,11 @@ export type BridgeMethod =
   | "agents/install_managed_agent"
   | "agents/repair_managed_agent"
   | "agents/uninstall_managed_agent"
+  | "agents/acp_registry"
+  | "agents/refresh_acp_registry"
+  | "agents/install_acp_agent"
+  | "agents/uninstall_acp_agent"
+  | "agents/authenticate_acp_agent"
   | "marketplace/marketplace_catalog"
   | "marketplace/marketplace_app_auth_states"
   | "marketplace/marketplace_action"
@@ -763,6 +768,11 @@ export const BRIDGE_METHODS = [
   { method: "agents/install_managed_agent", domain: "agents", command: "install_managed_agent" },
   { method: "agents/repair_managed_agent", domain: "agents", command: "repair_managed_agent" },
   { method: "agents/uninstall_managed_agent", domain: "agents", command: "uninstall_managed_agent" },
+  { method: "agents/acp_registry", domain: "agents", command: "acp_registry" },
+  { method: "agents/refresh_acp_registry", domain: "agents", command: "refresh_acp_registry" },
+  { method: "agents/install_acp_agent", domain: "agents", command: "install_acp_agent" },
+  { method: "agents/uninstall_acp_agent", domain: "agents", command: "uninstall_acp_agent" },
+  { method: "agents/authenticate_acp_agent", domain: "agents", command: "authenticate_acp_agent" },
   { method: "marketplace/marketplace_catalog", domain: "marketplace", command: "marketplace_catalog" },
   { method: "marketplace/marketplace_app_auth_states", domain: "marketplace", command: "marketplace_app_auth_states" },
   { method: "marketplace/marketplace_action", domain: "marketplace", command: "marketplace_action" },
@@ -1282,6 +1292,11 @@ export interface BridgeMethodParams {
   "agents/install_managed_agent": InstallManagedAgentParams;
   "agents/repair_managed_agent": RepairManagedAgentParams;
   "agents/uninstall_managed_agent": UninstallManagedAgentParams;
+  "agents/acp_registry": undefined;
+  "agents/refresh_acp_registry": undefined;
+  "agents/install_acp_agent": InstallAcpAgentParams;
+  "agents/uninstall_acp_agent": UninstallAcpAgentParams;
+  "agents/authenticate_acp_agent": AuthenticateAcpAgentParams;
   "marketplace/marketplace_catalog": undefined;
   "marketplace/marketplace_app_auth_states": undefined;
   "marketplace/marketplace_action": MarketplaceActionParams;
@@ -1688,6 +1703,11 @@ export interface BridgeMethodResults {
   "agents/install_managed_agent": ManagedAgentOperationResult;
   "agents/repair_managed_agent": ManagedAgentOperationResult;
   "agents/uninstall_managed_agent": ManagedAgentOperationResult;
+  "agents/acp_registry": AcpRegistrySnapshot;
+  "agents/refresh_acp_registry": AcpRegistrySnapshot;
+  "agents/install_acp_agent": AcpRegistrySnapshot;
+  "agents/uninstall_acp_agent": AcpRegistrySnapshot;
+  "agents/authenticate_acp_agent": AcpRegistrySnapshot;
   "marketplace/marketplace_catalog": unknown;
   "marketplace/marketplace_app_auth_states": unknown;
   "marketplace/marketplace_action": unknown;
@@ -1748,6 +1768,50 @@ export interface AccountUser {
   id: string;
   name: string;
   organizationId?: string | null;
+}
+
+export interface AcpAgentOperation {
+  error?: string | null;
+  kind: string;
+  running: boolean;
+}
+
+export interface AcpInstalledAgent {
+  distribution: string;
+  installedAt: string;
+  signInMethods: AcpSignInMethod[];
+  updateAvailable: boolean;
+  version: string;
+}
+
+export interface AcpRegistryEntry {
+  authors: string[];
+  builtIn?: string | null;
+  delisted?: boolean;
+  description: string;
+  distributions: string[];
+  icon?: string | null;
+  id: string;
+  installMethod?: string | null;
+  installed?: AcpInstalledAgent | null;
+  license: string;
+  name: string;
+  operation?: AcpAgentOperation | null;
+  repository?: string | null;
+  version: string;
+  website?: string | null;
+}
+
+export type AcpSignInKind = "agent" | "terminal" | "env_var";
+
+export interface AcpSignInMethod {
+  description?: string | null;
+  id: string;
+  kind: AcpSignInKind;
+  link?: string | null;
+  name: string;
+  terminal: boolean;
+  variables?: string[];
 }
 
 export type ActiveTurnInput = "steer" | "queue";
@@ -7536,6 +7600,27 @@ export interface RepairManagedAgentParams {
 
 export interface UninstallManagedAgentParams {
   agentId: string;
+}
+
+export interface AcpRegistrySnapshot {
+  agents: AcpRegistryEntry[];
+  error?: string | null;
+  fetchedAt?: string | null;
+  platform?: string | null;
+  stale: boolean;
+}
+
+export interface InstallAcpAgentParams {
+  agentId: string;
+}
+
+export interface UninstallAcpAgentParams {
+  agentId: string;
+}
+
+export interface AuthenticateAcpAgentParams {
+  agentId: string;
+  methodId: string;
 }
 
 export interface MarketplaceActionParams {

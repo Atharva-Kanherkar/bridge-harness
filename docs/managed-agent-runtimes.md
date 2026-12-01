@@ -76,6 +76,30 @@ Status recomputes the payload digest on every call with no mtime or size fast pa
 
 The module's symlink defenses are check-then-use rather than capability-based, and `sync_directory` is a no-op off Unix, so the durability half of atomic promotion is weaker on Windows. Both are recorded rather than implied to be stronger than they are; migrating onto `cap-std`, already used by `workspace_files`, is a scoped follow-up.
 
+## Agents from the ACP Registry
+
+Beyond the built-ins, any agent in the [ACP Registry](https://agentclientprotocol.com/get-started/registry) can be added from **Settings, Coding agents, More agents**, the way T3 Code serves them. One generic harness (`registry_acp_adapter`) runs every one of them over the shared ACP runtime (`acp_harness`, which Grok Build also uses), so adding an agent is data, never code.
+
+```mermaid
+flowchart LR
+  R[registry.json + logos<br/>cdn.agentclientprotocol.com] -->|ETag refresh| C[acp_registry cache]
+  C --> U[More agents panel]
+  U -->|agents/install_acp_agent| I[acp_registry_install]
+  I --> P[receipt.json<br/>data/acp-agents/id]
+  P -->|boot, or live on install| A[AdapterRegistry]
+  A --> H[RegistryAcpAdapter over AcpSession]
+```
+
+- **Install sources are the registry's own.** A binary comes from its entry's HTTPS archive, checked against the published SHA-256 when there is one. An `npx` package is installed with the user's `npm` into `data/acp-agents/<id>/<version>-npx`. A `uvx` package is installed with the user's `uv`, with `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` pointing there. The preference order is binary, then npx, then uvx. Nothing is mirrored or modified, so what runs is the vendor's unmodified artifact. That is also the line vendor terms draw (Antigravity allows its unmodified harness behind a third-party UI over ACP).
+- **Archives are untrusted.** Entries that would land outside the install root are refused, as are symlinks that point out of it. The declared command must resolve inside the root, and downloads are capped at 1 GiB.
+- **The receipt decides.** An agent is installed when its receipt names an executable inside its own directory. The receipt is written last, so a failed update leaves the previous version running. The version an update replaces is kept for sessions still using it, and older ones are pruned.
+- **No duplicates.** Registry ids Bridge already runs natively (`claude-acp`, `codex-acp`, `cursor`, `opencode`, `opencode-v2`, `grok-build`, `pi-acp`) are shown as built in and cannot be installed as a second harness, and a registry install can never take a built-in's id.
+- **Sign-in is the agent's.** An `agent` method runs through ACP `authenticate`, and the agent opens the browser. A `terminal` method, or one carrying `_meta["terminal-auth"]`, runs in the provider-login terminal. An `env_var` method is named so the person can set it. Bridge never reads what the agent stores.
+- **Nothing blocks.** Install and sign-in run in the background, with progress on the catalog snapshot (`operation`), and clients re-read it on `adapters_changed`. Reading the catalog reads the cache, and only an explicit refresh or an install reaches the network.
+- **Logos.** The daemon fetches each agent's SVG only from the registry CDN, capped at 128 KiB, and sends it as a `data:` URL. The client draws it as an image tinted to the mark's ink, never as inline markup.
+
+Not done yet: an entry form for `env_var` keys, custom local ACP commands, native session import, automatic background updates (Update is explicit because the code is third-party), and `linux-*-musl` targets.
+
 ## Verification
 
 The per-behaviour tests run offline against fixtures. Because fixtures always have the shape their author imagined, a separate opt-in test drives the real thing:

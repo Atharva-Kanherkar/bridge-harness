@@ -225,12 +225,105 @@ impl AcpLaunch {
 /// One authentication method an agent offered at initialization.
 ///
 /// Recorded so a caller can tell "not signed in" from "cannot sign in here"
-/// without a second round trip. Nothing in this slice performs authentication.
+/// without a second round trip, and so a client can offer the flow the agent
+/// actually declared: the agent's own `authenticate`, a key in its environment,
+/// or a login command run in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpAuthMethod {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    pub kind: AcpAuthKind,
+}
+
+/// How a method is carried out, as the agent declared it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcpAuthKind {
+    /// The agent runs the flow itself when asked through `authenticate`,
+    /// typically by opening a browser. Some agents also name a terminal
+    /// command for the same method in `_meta["terminal-auth"]`; that command
+    /// is carried so a client can run it instead.
+    Agent { terminal: Option<AcpTerminalCommand> },
+    /// The agent reads a credential from these environment variables.
+    EnvVar {
+        variables: Vec<String>,
+        link: Option<String>,
+    },
+    /// The agent's own executable, started with these arguments in a terminal,
+    /// runs an interactive login.
+    Terminal {
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+    },
+}
+
+/// A login command an agent asked a client to run in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpTerminalCommand {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub label: Option<String>,
+}
+
+impl AcpTerminalCommand {
+    /// The legacy `_meta["terminal-auth"]` shape several agents publish:
+    /// `{ "command": "...", "args": [...], "env": {...}, "label": "..." }`.
+    fn from_meta(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Self> {
+        let value = meta?.get("terminal-auth")?;
+        let command = value.get("command")?.as_str()?.trim();
+        if command.is_empty() {
+            return None;
+        }
+        let strings = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default()
+        };
+        let env = value
+            .get("env")
+            .and_then(serde_json::Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            command: command.to_owned(),
+            args: strings("args"),
+            env,
+            label: value.get("label").and_then(serde_json::Value::as_str).map(str::to_owned),
+        })
+    }
+}
+
+impl AcpAuthMethod {
+    fn from_protocol(method: &agent_client_protocol::schema::v1::AuthMethod) -> Self {
+        use agent_client_protocol::schema::v1::AuthMethod;
+        let kind = match method {
+            AuthMethod::Agent(agent) => AcpAuthKind::Agent {
+                terminal: AcpTerminalCommand::from_meta(agent.meta.as_ref()),
+            },
+            AuthMethod::EnvVar(env) => AcpAuthKind::EnvVar {
+                variables: env.vars.iter().map(|var| var.name.clone()).collect(),
+                link: env.link.clone(),
+            },
+            AuthMethod::Terminal(terminal) => AcpAuthKind::Terminal {
+                args: terminal.args.clone(),
+                env: terminal.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+            },
+            _ => AcpAuthKind::Agent { terminal: None },
+        };
+        Self {
+            id: method.id().0.to_string(),
+            name: method.name().to_owned(),
+            description: method.description().map(str::to_owned),
+            kind,
+        }
+    }
 }
 
 /// What the agent said it can do.
@@ -276,11 +369,7 @@ impl AcpCapabilities {
             auth_methods: response
                 .auth_methods
                 .iter()
-                .map(|method| AcpAuthMethod {
-                    id: method.id().0.to_string(),
-                    name: method.name().to_owned(),
-                    description: method.description().map(str::to_owned),
-                })
+                .map(AcpAuthMethod::from_protocol)
                 .collect(),
             agent_name: response
                 .agent_info
@@ -852,6 +941,13 @@ impl AcpSession {
     /// still covered by the watchdog and durable ledger, then reaped before
     /// this method returns.
     pub fn probe(launch: AcpLaunch) -> Result<AcpCapabilities, AcpError> {
+        Self::spawn_probe(launch, None)
+    }
+
+    fn spawn_probe(
+        launch: AcpLaunch,
+        authenticate: Option<(String, Duration)>,
+    ) -> Result<AcpCapabilities, AcpError> {
         let ledger_label = launch.executable.to_string_lossy().into_owned();
         let (executable, args) = supervised_acp_parts(&launch.executable, &launch.args);
         let mut config = AcpAgentConfig::new(executable).args(args);
@@ -876,6 +972,7 @@ impl AcpSession {
             launch,
             transport,
             shared,
+            authenticate,
             Some(SupervisedChild {
                 process_id,
                 child: Box::new(child),
@@ -883,6 +980,21 @@ impl AcpSession {
                 _ledger: ledger,
             }),
         )
+    }
+
+    /// Launch an agent, negotiate `initialize`, and ask it to run one of the
+    /// authentication methods it advertised.
+    ///
+    /// The agent carries out the flow itself (typically by opening a browser),
+    /// so `timeout` bounds the whole sign-in rather than the handshake. A method
+    /// id the agent did not advertise is refused before it is sent. The process
+    /// is reaped before this returns, exactly as for [`Self::probe`].
+    pub fn authenticate(
+        launch: AcpLaunch,
+        method_id: &str,
+        timeout: Duration,
+    ) -> Result<AcpCapabilities, AcpError> {
+        Self::spawn_probe(launch, Some((method_id.to_owned(), timeout)))
     }
 
     /// Launch an agent, negotiate protocol version 1, and open a session.
@@ -931,6 +1043,7 @@ impl AcpSession {
         launch: AcpLaunch,
         transport: T,
         shared: Arc<Shared>,
+        authenticate: Option<(String, Duration)>,
         supervision: Option<SupervisedChild>,
     ) -> Result<AcpCapabilities, AcpError>
     where
@@ -947,7 +1060,12 @@ impl AcpSession {
                     let mut supervision = supervision;
                     let stderr = supervision.as_mut().map(SupervisedChild::take_stderr);
                     futures::executor::block_on(drive_probe(
-                        launch, transport, shared, ready_tx, stderr,
+                        launch,
+                        transport,
+                        shared,
+                        authenticate,
+                        ready_tx,
+                        stderr,
                     ));
                     if let Some(child) = supervision.as_mut() {
                         child.reap(None);
@@ -1518,6 +1636,7 @@ async fn drive_probe<T>(
     launch: AcpLaunch,
     transport: T,
     shared: Arc<Shared>,
+    authenticate: Option<(String, Duration)>,
     ready: mpsc::SyncSender<Result<AcpCapabilities, AcpError>>,
     stderr: Option<Pin<Box<dyn AsyncRead + Send>>>,
 ) where
@@ -1532,7 +1651,14 @@ async fn drive_probe<T>(
             let ready = ready.clone();
             let delivered = delivered.clone();
             async move |cx: ConnectionTo<Agent>| {
-                let result = initialize_only(&launch, &shared, &cx).await;
+                let mut result = initialize_only(&launch, &shared, &cx).await;
+                if let (Ok(capabilities), Some((method_id, timeout))) = (&result, &authenticate) {
+                    if let Err(error) =
+                        authenticate_with(&shared, &cx, capabilities, method_id, *timeout).await
+                    {
+                        result = Err(error);
+                    }
+                }
                 delivered.store(true, Ordering::Release);
                 let _ = ready.send(result);
                 Ok(())
@@ -1764,6 +1890,40 @@ async fn initialize_only(
         });
     }
     Ok(capabilities)
+}
+
+/// Ask the agent to run one advertised authentication method, bounded by
+/// `timeout` because the agent may be waiting on a person in a browser.
+async fn authenticate_with(
+    shared: &Arc<Shared>,
+    cx: &ConnectionTo<Agent>,
+    capabilities: &AcpCapabilities,
+    method_id: &str,
+    timeout: Duration,
+) -> Result<(), AcpError> {
+    if !capabilities.auth_methods.iter().any(|method| method.id == method_id) {
+        return Err(AcpError::Unsupported {
+            capability: "authMethods",
+            method: "authenticate",
+        });
+    }
+    let request = cx
+        .send_request(agent_client_protocol::schema::v1::AuthenticateRequest::new(
+            method_id.to_owned(),
+        ))
+        .block_task();
+    let deadline = async_io::Timer::after(timeout);
+    match select(std::pin::pin!(request), deadline).await {
+        Either::Left((Ok(_), _)) => Ok(()),
+        Either::Left((Err(error), _)) => Err(AcpError::Agent {
+            code: error.code.into(),
+            message: error.message,
+        }),
+        Either::Right((_, _)) => Err(AcpError::HandshakeTimeout {
+            millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            output: shared.failure_context(),
+        }),
+    }
 }
 
 fn image_prompt(text: &str, images: &[bridge_protocol::messages::TurnImage]) -> Vec<ContentBlock> {
@@ -2347,7 +2507,7 @@ mod tests {
     {
         let (transport, agent) = scripted_agent(handler);
         let capabilities =
-            AcpSession::probe_start(launch, transport, Arc::new(Shared::default()), None);
+            AcpSession::probe_start(launch, transport, Arc::new(Shared::default()), None, None);
         (capabilities, agent)
     }
 
@@ -3651,6 +3811,59 @@ mod tests {
         AcpLaunch::new("/bin/sh", std::env::temp_dir())
             .arg(script.to_string_lossy().into_owned())
             .env("BRIDGE_ACP_FAKE_MODE", mode)
+    }
+
+    const FAKE_AUTH_METHODS: &str = r#"[{"id":"oauth","name":"Sign in with Google","_meta":{"terminal-auth":{"command":"/opt/agent/bin/agent","args":["login"],"label":"Agent login"}}},{"id":"api-key","name":"API key","type":"env_var","vars":[{"name":"AGENT_API_KEY"}],"link":"https://example.com/keys"},{"id":"tui","name":"Terminal","type":"terminal","args":["--login"],"env":{"AGENT_MODE":"login"}}]"#;
+
+    #[test]
+    fn authenticate_sends_the_method_id() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let launch = fake_agent_launch("serve")
+            .env("BRIDGE_ACP_FAKE_AUTH_METHODS", FAKE_AUTH_METHODS)
+            .env("BRIDGE_ACP_FAKE_AUTH_LOG", log.path().to_string_lossy().into_owned());
+        let capabilities = AcpSession::authenticate(launch, "oauth", Duration::from_secs(10)).unwrap();
+        assert_eq!(capabilities.auth_methods.len(), 3);
+        assert_eq!(std::fs::read_to_string(log.path()).unwrap().trim(), "oauth");
+
+        // A method the agent never advertised is refused before it is sent.
+        let launch = fake_agent_launch("serve")
+            .env("BRIDGE_ACP_FAKE_AUTH_METHODS", FAKE_AUTH_METHODS)
+            .env("BRIDGE_ACP_FAKE_AUTH_LOG", log.path().to_string_lossy().into_owned());
+        let refused = AcpSession::authenticate(launch, "made-up", Duration::from_secs(10)).unwrap_err();
+        assert_eq!(refused.code(), "acp_capability_unsupported");
+        assert_eq!(std::fs::read_to_string(log.path()).unwrap().trim(), "oauth");
+    }
+
+    #[test]
+    fn terminal_auth_meta_is_recorded() {
+        let launch = fake_agent_launch("serve").env("BRIDGE_ACP_FAKE_AUTH_METHODS", FAKE_AUTH_METHODS);
+        let capabilities = AcpSession::probe(launch).unwrap();
+        let methods = &capabilities.auth_methods;
+        assert_eq!(
+            methods[0].kind,
+            AcpAuthKind::Agent {
+                terminal: Some(AcpTerminalCommand {
+                    command: "/opt/agent/bin/agent".into(),
+                    args: vec!["login".into()],
+                    env: BTreeMap::new(),
+                    label: Some("Agent login".into()),
+                })
+            }
+        );
+        assert_eq!(
+            methods[1].kind,
+            AcpAuthKind::EnvVar {
+                variables: vec!["AGENT_API_KEY".into()],
+                link: Some("https://example.com/keys".into()),
+            }
+        );
+        assert_eq!(
+            methods[2].kind,
+            AcpAuthKind::Terminal {
+                args: vec!["--login".into()],
+                env: BTreeMap::from([("AGENT_MODE".to_owned(), "login".to_owned())]),
+            }
+        );
     }
 
     /// A number unique to this test binary and call, used as a sleep duration
