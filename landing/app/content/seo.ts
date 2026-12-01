@@ -27,14 +27,14 @@ const staticPages: PublicPage[] = [
   {
     path: downloadPath,
     title: "Download",
-    description: "Download the latest stable Bridge release for macOS and Linux.",
+    description: "Download Bridge for macOS (Apple Silicon).",
   },
   { path: changelogPath, title: "Changelog", description: "New features, fixes, and release notes for Bridge." },
   {
     path: comparePath,
     title: "Compare",
     description:
-      "Bridge next to Conductor, Orca, Superset, and T3 Code. MIT licensed, with a policy engine, cross-family verification, and history you own.",
+      "Bridge next to Conductor, Orca, Paradev, and T3 Code. MIT licensed, with a policy engine, cross-family verification, and history you own.",
   },
   {
     path: docsPath,
