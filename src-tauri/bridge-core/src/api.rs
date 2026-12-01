@@ -5033,15 +5033,16 @@ pub fn resolve_slash_command(
         }));
     }
     // The chat's own agent stays in the catalogue even when it cannot start,
-    // so a command it offers resolves to it and the user hears why it cannot
-    // run, instead of the chat quietly moving to another agent.
-    let own_descriptor = core
-        .adapter_registry
-        .descriptors()
-        .into_iter()
-        .find(|descriptor| descriptor.id == session_harness);
-    let mut listed = available_adapter_ids(core);
-    if own_descriptor.is_some() {
+    // so a command it offers resolves to it and the chat never quietly moves
+    // to another agent. A live chat just runs the command; a chat that needs a
+    // start hears the agent's sentence from the start gate.
+    let descriptors = core.adapter_registry.descriptors();
+    let mut listed: HashSet<String> = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.available)
+        .map(|descriptor| descriptor.id.clone())
+        .collect();
+    if descriptors.iter().any(|descriptor| descriptor.id == session_harness) {
         listed.insert(session_harness.clone());
     }
     let project = cwd.as_deref().map(Path::new);
@@ -5067,12 +5068,6 @@ pub fn resolve_slash_command(
         .or_else(|| matches.first())
         .map(|command| (*command).clone())
         .expect("matches non-empty");
-    if let Some(own) = own_descriptor.filter(|own| own.id == chosen.harness && !own.available) {
-        return Err(BridgeError::Invalid(
-            own.unavailable_reason
-                .unwrap_or_else(|| format!("{} is unavailable", own.label)),
-        ));
-    }
     let switch_harness = kind == "direct" && chosen.harness != session_harness;
     Ok(Some(SlashCommandResolve {
         name: chosen.name.clone(),
@@ -8371,18 +8366,16 @@ mod tests {
     }
 
     #[test]
-    fn a_slash_command_on_an_unavailable_chat_agent_says_why_instead_of_switching() {
+    fn a_slash_command_on_an_unavailable_chat_agent_stays_on_that_agent() {
         let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
 
         // Both agents offer /review (and /compact is Bridge's own): the chat's
-        // own agent is the one meant, so the chat stays where it is and the
-        // user hears why it cannot run.
+        // own agent is the one meant, so the chat stays where it is. The start
+        // gate, not the resolver, says why Codex cannot start.
         let scratch = tempfile::tempdir().unwrap();
         let core = slash_core(scratch.path(), Some(old.clone()));
-        match super::resolve_slash_command(&core, "/review", "chat") {
-            Err(crate::BridgeError::Invalid(message)) => assert_eq!(message, old),
-            other => panic!("expected the Codex version sentence, got {other:?}"),
-        }
+        let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
 
         // Only Claude Code offers /agents: moving the chat there is still right.
         let resolved = super::resolve_slash_command(&core, "/agents", "chat").unwrap().unwrap();
@@ -8393,6 +8386,29 @@ mod tests {
         let core = slash_core(scratch.path(), None);
         let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
         assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
+    }
+
+    #[test]
+    fn a_live_chat_whose_agent_turned_unavailable_still_resolves_to_its_own_agent() {
+        // The chat is already running when Codex's descriptor starts saying it
+        // cannot start (say, Codex was replaced by an older copy). The running
+        // process can still take the command, so resolving neither fails nor
+        // moves the chat.
+        let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), Some(old));
+        core.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE sessions SET status='running', started_at='2026-01-01T00:00:00Z' WHERE id='chat'", [])
+            .unwrap();
+        let resolved = super::resolve_slash_command(&core, "/review", "chat")
+            .expect("a live chat resolves without an error")
+            .expect("its own agent offers /review");
+        assert_eq!(
+            (resolved.name.as_str(), resolved.harness.as_str(), resolved.switch_harness),
+            ("review", "codex", false)
+        );
     }
 
     fn git_cmd(cwd: &Path, args: &[&str]) -> String {
