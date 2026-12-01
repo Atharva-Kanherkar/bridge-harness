@@ -131,7 +131,7 @@ export function SkeletonRows({ label, rows = 4, lead, meta = true, trailing = fa
   density?: keyof typeof ROW_DENSITY;
   className?: string;
 }): React.ReactElement {
-  const frame = cn(density !== "menu" && "divide-y divide-border", framed && "overflow-hidden rounded-xl border border-border-card bg-card", className);
+  const frame = cn(density !== "menu" && "divide-y divide-border", framed && "overflow-hidden rounded-panel border border-border-card bg-card", className);
   const items = Array.from({ length: rows }, (_, row) => <div key={row} data-skeleton-row="" className={cn("flex items-center", ROW_DENSITY[density])}>
     {lead && <Skeleton index={row} className={cn("shrink-0", LEAD[lead])} />}
     <span className="flex min-w-0 flex-1 flex-col gap-2">
@@ -153,6 +153,6 @@ export function SkeletonCards({ label, count = 3, className, cardClassName }: {
   cardClassName?: string;
 }): React.ReactElement {
   return <SkeletonRegion label={label} className={cn("grid gap-4 sm:grid-cols-2 lg:grid-cols-3", className)}>
-    {Array.from({ length: count }, (_, card) => <Skeleton key={card} index={card} className={cn("h-40 rounded-xl", cardClassName)} />)}
+    {Array.from({ length: count }, (_, card) => <Skeleton key={card} index={card} className={cn("h-40 rounded-panel", cardClassName)} />)}
   </SkeletonRegion>;
 }

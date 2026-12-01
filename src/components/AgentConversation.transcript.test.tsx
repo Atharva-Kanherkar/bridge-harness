@@ -1013,7 +1013,7 @@ describe("forest bookkeeping", () => {
     const lines = [...host.querySelectorAll("[data-forest-line]")];
     expect(lines).toHaveLength(2);
     expect(host.textContent).toContain("Workers own isolated paths");
-    for (const line of lines) expect(line.className).not.toContain("rounded-xl");
+    for (const line of lines) expect(line.className).not.toMatch(/rounded-(xl|panel|card)\b/);
     expect(host.textContent).toContain("Explored the alternate");
   });
 

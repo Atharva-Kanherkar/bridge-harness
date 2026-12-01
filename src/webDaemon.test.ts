@@ -293,7 +293,7 @@ describe("WebDaemonClient", () => {
     web.onStatus(next => { status = next; });
     const error = await web.call("health/health").catch((cause: unknown) => cause);
     expect(errorMessage(error)).toBe("the handshake must carry the token from the daemon's daemon.token file");
-    expect(status).toEqual({ state: "refused", message: "the handshake must carry the token from the daemon's daemon.token file" });
+    expect(status).toEqual({ state: "refused", message: "the handshake must carry the token from the daemon's daemon.token file", cause: "unauthorized" });
     const attempts = daemon.sockets.length;
     await flush();
     await flush();

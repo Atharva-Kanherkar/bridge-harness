@@ -187,7 +187,7 @@ function StepCard({ definition, index, options, onChange, onRemove }: { definiti
   const label = `Step ${index + 1}`;
   const agent = options?.harnesses.find(candidate => candidate.id === step.harness);
   const refusal = stepRefusal(options, definition, index);
-  return <section aria-label={label} className="min-w-0 space-y-2.5 rounded-xl border border-border px-3 py-2.5">
+  return <section aria-label={label} className="min-w-0 space-y-2.5 rounded-panel border border-border px-3 py-2.5">
     <div className="flex items-center justify-between"><span className="text-caption font-medium text-foreground">{label}</span>
       <Button variant="text" size="inline" aria-label={`Remove step ${index + 1}`} onClick={onRemove}><X size={11}/>Remove</Button></div>
     <div className="grid gap-3 sm:grid-cols-2">
@@ -340,7 +340,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         <DialogDescription>Check what it may use before you approve it. A change that lets it touch more asks for approval again.</DialogDescription>
       </DialogHeader>
       <DialogPanel className="min-w-0"><div className="space-y-3">
-        {notes.length > 0 && <ul aria-label="Draft notes" className="space-y-1 rounded-xl border border-border bg-muted px-3 py-2 text-caption text-muted-foreground">{notes.map(note => <li key={note}>{note}</li>)}</ul>}
+        {notes.length > 0 && <ul aria-label="Draft notes" className="space-y-1 rounded-panel border border-border bg-muted px-3 py-2 text-caption text-muted-foreground">{notes.map(note => <li key={note}>{note}</li>)}</ul>}
         <label className={FIELD}>Name<Input aria-label="Workflow name" className="mt-1" value={definition.name} onChange={event => update({ name: event.target.value })}/></label>
 
         <div className="grid gap-3 sm:grid-cols-2">
@@ -354,7 +354,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
             <SelectField label="Workflow schedule" className="mt-1" value={preset} options={SCHEDULE_OPTIONS} onChange={next => setPreset(next as SchedulePreset)}/>
           </label>
         </div>
-        {preset === "event" && <div className="space-y-3 rounded-xl border border-border px-3 py-2.5">
+        {preset === "event" && <div className="space-y-3 rounded-panel border border-border px-3 py-2.5">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className={FIELD}>When
               <SelectField label="Event" className="mt-1" value={eventKind} options={EVENT_CHOICES} onChange={next => setEventKind(next as WorkflowEventKind)}/>

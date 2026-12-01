@@ -21,7 +21,7 @@ export interface UsageLayoutProps {
   metric: UsageMetric;
 }
 
-export const LAYOUT_CARD = "u-surface rounded-2xl p-5";
+export const LAYOUT_CARD = "u-surface rounded-card p-5";
 export const EYEBROW = "text-caption font-medium text-muted-foreground";
 
 /** Achromatic ramp for the four parts of processed tokens: colour stays reserved for harnesses. */
@@ -52,7 +52,7 @@ export function UsageLoadingState() {
       <Skeleton index={1} className="h-12 w-56 max-w-full sm:w-64" />
       <Skeleton index={2} className="h-4 w-full max-w-md" />
     </div>
-    <Skeleton index={3} className="h-36 w-full rounded-xl" />
+    <Skeleton index={3} className="h-36 w-full rounded-panel" />
   </SkeletonRegion>;
 }
 

@@ -1347,26 +1347,57 @@ pub fn github_media(core: &Arc<BridgeCore>, workspace_id: &str, url: &str) -> Re
     })
 }
 
-/// Perform one mutating GitHub action. The approval gate is consulted *before*
-/// the surface is touched: a denied action returns without resolving the
-/// repository or spawning any subprocess. Only an approved action reaches `gh`.
-pub fn github_act(
+/// Record one mutating GitHub action and issue a short-lived, single-use
+/// approval for it. Resolves the workspace's repository (read-only) so the
+/// approval and the confirmation statement name the exact target; nothing is
+/// written to GitHub here.
+pub fn github_prepare_act(
     core: &Arc<BridgeCore>,
     workspace_id: &str,
     action: wire::GithubAction,
-    confirmed: bool,
-) -> Result<wire::GithubActResult, BridgeError> {
+) -> Result<wire::GithubPrepareActResult, BridgeError> {
     let action: crate::github_surface::GithubAction = github_wire(action)?;
-    if !crate::github_policy::authorize(confirmed).is_approved() {
-        return Ok(wire::GithubActResult {
-            executed: false,
-            message: format!("Declined: {}", crate::github_policy::summary(&action)),
-        });
-    }
+    let path = locked_workspace_path(core, workspace_id)?;
+    let repository = core
+        .github_surface
+        .approval_repository(Path::new(&path))
+        .map_err(github_error)?;
+    let statement = crate::github_policy::describe(&action, &repository.selector());
+    let (approval_id, expires_at) =
+        crate::github_policy::issue(&core.github_approvals, workspace_id, repository, action);
+    Ok(wire::GithubPrepareActResult {
+        approval_id,
+        expires_at: chrono::DateTime::from_timestamp(expires_at, 0)
+            .unwrap_or_default()
+            .to_rfc3339(),
+        statement,
+    })
+}
+
+/// Run one action prepared by [`github_prepare_act`]. The approval is spent
+/// *before* the workspace is resolved: a missing, used, expired or foreign
+/// approval returns without spawning any subprocess. The action that runs is
+/// the stored one, and only if the workspace still points at the approved
+/// repository.
+pub fn github_act(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+    approval_id: &str,
+) -> Result<wire::GithubActResult, BridgeError> {
+    let approval = match crate::github_policy::consume(&core.github_approvals, approval_id, workspace_id) {
+        Ok(approval) => approval,
+        Err(refusal) => {
+            return Ok(wire::GithubActResult {
+                executed: false,
+                message: format!("Declined: {}", refusal.reason()),
+            })
+        }
+    };
+    let action = approval.action;
     let path = locked_workspace_path(core, workspace_id)?;
     let workspace = Path::new(&path);
     let is_rerun = matches!(action, crate::github_surface::GithubAction::Rerun { .. });
-    let outcome = core.github_surface.act(workspace, &action);
+    let outcome = core.github_surface.act_approved(workspace, &action, &approval.repository);
     // A re-run makes the checks queue again; re-list so the slice-3 poller picks
     // the PR back up and the rollup returns to "running" without a manual nudge.
     // This also runs after a partial rerun failure: one run may already be
@@ -1922,6 +1953,263 @@ pub fn session_changes(
         None => Ok(crate::chat_changes::SessionChanges::unavailable(
             crate::chat_changes::SessionChangesUnavailable::NoFolder,
         )),
+    }
+}
+
+/// A turn is running in a session, by the test the input path uses
+/// (`active_turn_id` or a working status), widened to the statuses of a turn
+/// starting, resuming or paused mid-turn on an approval: any of them may still
+/// write to the checkout.
+const TURN_RUNNING: &str =
+    "(s.active_turn_id IS NOT NULL OR s.status IN ('starting','working','waiting','resuming','checkpointing'))";
+
+/// A chat's checkout for committing or pushing: its folder, which must be a
+/// Git repository, and the workspace whose operation lock guards it.
+fn session_checkout(core: &BridgeCore, session_id: &str) -> Option<(PathBuf, Option<String>)> {
+    let root = core.session_workspace_root(session_id)?;
+    if !git::is_repository(&root) {
+        return None;
+    }
+    let workspace_id: Option<String> = core
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT workspace_id FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+        .flatten();
+    Some((root, workspace_id))
+}
+
+/// Whether the session is a worker rather than a top-level chat, by the same
+/// test `dispatch_agent_shortcut` uses. A worker's worktree is committed by
+/// adoption, so these methods never act on it. Reads the database only.
+fn is_worker_session(core: &BridgeCore, session_id: &str) -> Result<bool, BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let depth: Option<i64> = db
+        .query_row("SELECT COALESCE(depth,0) FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
+        .optional()?;
+    Ok(depth.is_some_and(|depth| depth != 0) || store::worker_runtime(&db, session_id)?.is_some())
+}
+
+/// Whether this chat has a turn running, or any other session (a worker, a
+/// second chat) is running in the checkout or in a folder inside it.
+fn checkout_is_busy(core: &BridgeCore, session_id: &str, root: &Path) -> Result<bool, BridgeError> {
+    let running: Vec<(String, Option<String>)> = {
+        let db = core.db.lock().unwrap();
+        let mut statement = db.prepare(&format!(
+            "SELECT s.id, COALESCE(s.cwd, w.path) FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id
+             WHERE s.ended_at IS NULL AND {TURN_RUNNING}"
+        ))?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Ok(running.into_iter().any(|(id, path)| {
+        id == session_id
+            || path.is_some_and(|path| {
+                // `Path::starts_with` compares whole components: `/a/repo2` is not inside `/a/repo`.
+                std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path)).starts_with(&canonical_root)
+            })
+    }))
+}
+
+fn commit_refused(
+    reason: wire::CommitRefusalReason,
+    message: impl Into<String>,
+    hook_output: Option<String>,
+) -> wire::CommitSessionChangesResult {
+    wire::CommitSessionChangesResult::Refused { reason, message: message.into(), hook_output }
+}
+
+fn push_refused(reason: wire::PushRefusalReason, message: impl Into<String>) -> wire::PreparePushSessionBranchResult {
+    wire::PreparePushSessionBranchResult::Refused { reason, message: message.into() }
+}
+
+fn push_run_refused(
+    reason: wire::PushRefusalReason,
+    message: impl Into<String>,
+    detail: Option<String>,
+) -> wire::PushSessionBranchResult {
+    wire::PushSessionBranchResult::Refused { reason, message: message.into(), detail, hook_output: None }
+}
+
+const NO_CHECKOUT: &str = "This chat has no Git checkout to commit or push from.";
+const TURN_ACTIVE: &str = "A turn is still running in this checkout. Wait for it to finish, or stop it, then try again.";
+const WORKER_CHECKOUT: &str = "This is a worker's checkout. Bridge commits it when its result is adopted.";
+
+fn push_reason(refusal: &git::PushRefusal) -> wire::PushRefusalReason {
+    use git::PushRefusal as Refusal;
+    use wire::PushRefusalReason as Reason;
+    match refusal {
+        Refusal::DetachedHead => Reason::DetachedHead,
+        Refusal::NoRemote => Reason::NoRemote,
+        Refusal::AmbiguousRemote(_) => Reason::AmbiguousRemote,
+        Refusal::MultiplePushUrls { .. } => Reason::MultiplePushUrls,
+        Refusal::MirrorRemote { .. } => Reason::MirrorRemote,
+        Refusal::DefaultBranch { .. } => Reason::DefaultBranch,
+        Refusal::DefaultBranchUnknown { .. } => Reason::DefaultBranchUnknown,
+        Refusal::BranchChanged { .. } => Reason::BranchChanged,
+        Refusal::HeadMoved { .. } => Reason::HeadMoved,
+        Refusal::RemoteChanged { .. } => Reason::RemoteChanged,
+        Refusal::NonFastForward(_) => Reason::NonFastForward,
+        Refusal::AuthFailed(_) => Reason::AuthFailed,
+        Refusal::TimedOut | Refusal::RemoteQueryTimedOut => Reason::TimedOut,
+        Refusal::RemoteUnreachable(_) => Reason::RemoteUnreachable,
+        Refusal::RemoteRejected(_) => Reason::RemoteRejected,
+        Refusal::HookFailed(_) => Reason::HookFailed,
+    }
+}
+
+fn commit_refusal(refusal: git::CommitRefusal) -> wire::CommitSessionChangesResult {
+    use git::CommitRefusal as Refusal;
+    use wire::CommitRefusalReason as Reason;
+    let reason = match &refusal {
+        Refusal::EmptyMessage => Reason::EmptyMessage,
+        Refusal::DetachedHead => Reason::DetachedHead,
+        Refusal::PathOutsideCheckout(_) => Reason::PathOutsideCheckout,
+        Refusal::IdentityMissing => Reason::IdentityMissing,
+        Refusal::NothingToCommit => Reason::NothingToCommit,
+        Refusal::RepositoryBusy => Reason::RepositoryBusy,
+        Refusal::SigningFailed => Reason::SigningFailed,
+        Refusal::HookFailed(_) => Reason::HookFailed,
+        Refusal::TimedOut => Reason::TimedOut,
+    };
+    let hook_output = match &refusal {
+        Refusal::HookFailed(output) => Some(output.clone()),
+        _ => None,
+    };
+    commit_refused(reason, refusal.message(), hook_output)
+}
+
+/// Commit what is in a chat's checkout: everything, or exactly `paths`. A
+/// person-initiated host method; agents are never offered it as a tool.
+/// Needs no approval: the commit is local and the person can undo it.
+///
+/// The workspace lock covers the busy check and staging only. `git commit`
+/// runs the person's hooks, which may take minutes, so it runs unlocked; a
+/// message sent meanwhile starts its turn.
+pub fn commit_session_changes(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    message: &str,
+    paths: Option<&[String]>,
+) -> Result<wire::CommitSessionChangesResult, BridgeError> {
+    use wire::CommitRefusalReason as Reason;
+    if is_worker_session(core, session_id)? {
+        return Ok(commit_refused(Reason::WorkerCheckout, WORKER_CHECKOUT, None));
+    }
+    let Some((root, workspace_id)) = session_checkout(core, session_id) else {
+        return Ok(commit_refused(Reason::NoCheckout, NO_CHECKOUT, None));
+    };
+    let staged = with_optional_workspace_lock(core, workspace_id.as_deref(), || {
+        if checkout_is_busy(core, session_id, &root)? {
+            return Ok(Err(commit_refused(Reason::TurnActive, TURN_ACTIVE, None)));
+        }
+        Ok::<_, BridgeError>(git::stage_checkout(&root, message, paths)?.map_err(commit_refusal))
+    })?;
+    let staged = match staged {
+        Ok(staged) => staged,
+        Err(refused) => return Ok(refused),
+    };
+    let committed = git::commit_staged(&root, &staged, message);
+    crate::repo_stamp::invalidate_containing(&root);
+    let outcome = match committed? {
+        Ok(outcome) => outcome,
+        Err(refusal) => return Ok(commit_refusal(refusal)),
+    };
+    Ok(wire::CommitSessionChangesResult::Committed {
+        sha: outcome.sha,
+        branch: outcome.branch,
+        files_changed: outcome.files_changed,
+        insertions: outcome.insertions,
+        deletions: outcome.deletions,
+    })
+}
+
+/// Decide what pushing the chat's branch would send and issue a single-use,
+/// two-minute approval for exactly that. Read-only: nothing is fetched or pushed.
+pub fn prepare_push_session_branch(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+) -> Result<wire::PreparePushSessionBranchResult, BridgeError> {
+    use wire::PushRefusalReason as Reason;
+    if is_worker_session(core, session_id)? {
+        return Ok(push_refused(Reason::WorkerCheckout, WORKER_CHECKOUT));
+    }
+    let Some((root, _)) = session_checkout(core, session_id) else {
+        return Ok(push_refused(Reason::NoCheckout, NO_CHECKOUT));
+    };
+    if checkout_is_busy(core, session_id, &root)? {
+        return Ok(push_refused(Reason::TurnActive, TURN_ACTIVE));
+    }
+    let plan = match git::plan_push(&root)? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(push_refused(push_reason(&refusal), refusal.message())),
+    };
+    let statement = git::describe_push(&plan);
+    let target = plan.target;
+    let (remote, branch, head_sha) = (target.remote.clone(), target.branch.clone(), target.head_sha.clone());
+    let (approval_id, expires_at) = core.push_approvals.issue(session_id, target);
+    Ok(wire::PreparePushSessionBranchResult::Prepared {
+        approval_id,
+        expires_at: chrono::DateTime::from_timestamp(expires_at, 0).unwrap_or_default().to_rfc3339(),
+        statement,
+        remote,
+        branch,
+        head_sha,
+    })
+}
+
+/// Run a push prepared by [`prepare_push_session_branch`]. The approval is
+/// spent before the checkout is looked at, so a missing, used, expired or
+/// foreign id never starts git. The push runs only if the branch, its head and
+/// the remote's address are still what the person approved.
+pub fn push_session_branch(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    approval_id: &str,
+) -> Result<wire::PushSessionBranchResult, BridgeError> {
+    use crate::approvals::ApprovalRefusal;
+    use wire::PushRefusalReason as Reason;
+    // Checked before the approval is spent and before any git: a worker never
+    // pushes from here, whatever id it holds.
+    if is_worker_session(core, session_id)? {
+        return Ok(push_run_refused(Reason::WorkerCheckout, WORKER_CHECKOUT, None));
+    }
+    let target = match core.push_approvals.consume(approval_id, session_id) {
+        Ok(target) => target,
+        Err(ApprovalRefusal::Unknown) => {
+            return Ok(push_run_refused(Reason::ApprovalUnknown, "That push approval is unknown or was already used. Prepare the push again.", None))
+        }
+        Err(ApprovalRefusal::Expired) => {
+            return Ok(push_run_refused(Reason::ApprovalExpired, "That push approval expired. Prepare the push again.", None))
+        }
+        Err(ApprovalRefusal::WrongSubject) => {
+            return Ok(push_run_refused(Reason::ApprovalWrongSession, "That push approval belongs to another chat.", None))
+        }
+    };
+    let Some((root, _)) = session_checkout(core, session_id) else {
+        return Ok(push_run_refused(Reason::NoCheckout, NO_CHECKOUT, None));
+    };
+    if checkout_is_busy(core, session_id, &root)? {
+        return Ok(push_run_refused(Reason::TurnActive, TURN_ACTIVE, None));
+    }
+    match git::push_target(&root, &target)? {
+        Ok(outcome) => Ok(wire::PushSessionBranchResult::Pushed {
+            remote: target.remote,
+            branch: target.branch,
+            head_sha: target.head_sha,
+            up_to_date: outcome.up_to_date,
+            set_upstream: outcome.set_upstream,
+        }),
+        Err(refusal) => Ok(wire::PushSessionBranchResult::Refused {
+            reason: push_reason(&refusal),
+            message: refusal.message(),
+            detail: refusal.detail().map(str::to_owned),
+            hook_output: refusal.hook_output().map(str::to_owned),
+        }),
     }
 }
 
@@ -8271,7 +8559,8 @@ mod tests {
     struct PolicyReplayCase {
         id: String,
         action: bridge_protocol::messages::GithubAction,
-        confirmed: bool,
+        /// `live`, `missing`, `spent`, `expired` or `otherWorkspace`.
+        approval: String,
         expect_executed: bool,
     }
 
@@ -8740,15 +9029,17 @@ mod tests {
         assert!(super::archive_chat(&fixture.core, "missing").is_err());
     }
 
-    /// Replays the recorded approve/deny decision for every action kind through
-    /// the real `github_act` gate. A denied case must return `executed:false`
-    /// *without* consulting the surface — the test core's surface is
-    /// `unavailable_for_tests`, so any subprocess attempt would surface as an
-    /// `Unavailable` error instead of a clean decline. An approved case must be
-    /// let through the gate (it then fails on the missing workspace, proving the
-    /// gate did not itself short-circuit it).
+    /// Replays a live or refused server-issued approval for every action kind
+    /// through the real `github_act` gate. A refused case must return
+    /// `executed:false` *without* consulting the surface — the test core's
+    /// surface is `unavailable_for_tests`, so any subprocess attempt would
+    /// surface as an `Unavailable` error instead of a clean decline. A live
+    /// case must be let through the gate (it then fails on the missing
+    /// workspace, proving the gate did not itself short-circuit it).
     #[test]
     fn github_act_policy_replay_covers_approve_and_deny_per_action_kind() {
+        use crate::github_policy::{consume, issue, GithubApproval};
+        use crate::github_surface::GithubRepository;
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testing/fixtures/github-act-policy.json");
         let cases: Vec<PolicyReplayCase> =
@@ -8756,8 +9047,34 @@ mod tests {
         assert_eq!(cases.len(), 24, "approve and deny for PR and issue action kinds");
         let scratch = tempfile::tempdir().unwrap();
         let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let workspace = "missing-workspace";
+        let repository = GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() };
         for case in cases {
-            let result = super::github_act(&core, "missing-workspace", case.action, case.confirmed);
+            let action: crate::github_surface::GithubAction = super::github_wire(case.action).unwrap();
+            let approval_id = match case.approval.as_str() {
+                "live" => issue(&core.github_approvals, workspace, repository.clone(), action).0,
+                "missing" => "never-issued".to_owned(),
+                "spent" => {
+                    let (id, _) = issue(&core.github_approvals, workspace, repository.clone(), action);
+                    consume(&core.github_approvals, &id, workspace).unwrap();
+                    id
+                }
+                "expired" => {
+                    core.github_approvals.lock().unwrap().insert(
+                        "expired".into(),
+                        GithubApproval {
+                            workspace_id: workspace.into(),
+                            repository: repository.clone(),
+                            action,
+                            expires_at: chrono::Utc::now().timestamp() - 1,
+                        },
+                    );
+                    "expired".to_owned()
+                }
+                "otherWorkspace" => issue(&core.github_approvals, "other-workspace", repository.clone(), action).0,
+                other => panic!("{}: unknown approval state {other}", case.id),
+            };
+            let result = super::github_act(&core, workspace, &approval_id);
             if case.expect_executed {
                 assert!(
                     result.is_err(),
@@ -8770,6 +9087,82 @@ mod tests {
                 assert!(acted.message.starts_with("Declined:"), "{}: names the decline", case.id);
             }
         }
+    }
+
+    /// A core over a real Git repository whose `origin` is `fixture/project`,
+    /// with the fake `gh` on PATH, registered as workspace `w`.
+    fn github_fixture_core(scratch: &std::path::Path) -> (std::sync::Arc<crate::runtime::BridgeCore>, std::path::PathBuf, std::path::PathBuf) {
+        let repo = scratch.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["remote", "add", "origin", "https://github.com/fixture/project.git"]] {
+            assert!(crate::git::git_command(&repo).args(&args).status().unwrap().success());
+        }
+        let gh = scratch.join("gh-bin");
+        std::fs::create_dir(&gh).unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/github").canonicalize().unwrap();
+        std::fs::write(gh.join("fixture-root"), fixtures.to_str().unwrap()).unwrap();
+        std::fs::write(gh.join("auth-exit"), "0").unwrap();
+        std::os::unix::fs::symlink(fixtures.join("fake-gh.sh"), gh.join("gh")).unwrap();
+        let mut core = crate::runtime::BridgeCore::for_tests(&scratch.join("data"));
+        core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh);
+        let core = std::sync::Arc::new(core);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_string_lossy()]).unwrap();
+            db.execute(
+                "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','c','t','main',?1,'ready','now')",
+                params![repo.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        (core, repo, gh)
+    }
+
+    fn merges_logged(gh: &std::path::Path) -> usize {
+        std::fs::read_to_string(gh.join("invocations.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("pr merge"))
+            .count()
+    }
+
+    fn merge_103() -> wire::GithubAction {
+        wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None }
+    }
+
+    #[test]
+    fn github_act_runs_a_prepared_merge_once() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, _repo, gh) = github_fixture_core(scratch.path());
+        let prepared = super::github_prepare_act(&core, "w", merge_103()).unwrap();
+        assert_eq!(prepared.statement, "merge PR #103 (squash) on fixture/project");
+        assert_eq!(merges_logged(&gh), 0, "preparing writes nothing");
+
+        let acted = super::github_act(&core, "w", &prepared.approval_id).unwrap();
+        assert!(acted.executed, "{}", acted.message);
+        assert_eq!(merges_logged(&gh), 1);
+        let log = std::fs::read_to_string(gh.join("invocations.log")).unwrap();
+        assert!(log.contains("pr merge 103 --repo fixture/project --squash"), "{log}");
+
+        let replayed = super::github_act(&core, "w", &prepared.approval_id).unwrap();
+        assert!(!replayed.executed);
+        assert!(replayed.message.starts_with("Declined:"), "{}", replayed.message);
+        assert_eq!(merges_logged(&gh), 1, "a spent approval spawns nothing");
+    }
+
+    #[test]
+    fn github_act_refuses_when_the_repository_changed_after_prepare() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, repo, gh) = github_fixture_core(scratch.path());
+        let prepared = super::github_prepare_act(&core, "w", merge_103()).unwrap();
+        assert!(crate::git::git_command(&repo)
+            .args(["remote", "set-url", "origin", "https://github.com/fixture/other.git"])
+            .status()
+            .unwrap()
+            .success());
+        let error = super::github_act(&core, "w", &prepared.approval_id).unwrap_err();
+        assert!(error.to_string().contains("fixture/other"), "{error}");
+        assert_eq!(merges_logged(&gh), 0, "the approved repository is the only one written to");
     }
 
     #[test]
@@ -10165,5 +10558,324 @@ mod workflow_default_model_tests {
         assert_eq!(workflow_default_model(None, &catalog[..2]).as_deref(), Some("claude-haiku-4-5"), "else any fast model");
         assert_eq!(workflow_default_model(None, &catalog[..1]).as_deref(), Some("claude-sonnet-5-5"), "else any model");
         assert_eq!(workflow_default_model(Some("haiku".into()), &[]).as_deref(), Some("haiku"), "no catalog to check against");
+    }
+}
+
+#[cfg(test)]
+mod commit_and_push_session_tests {
+    use super::*;
+
+    /// The fixture's own git ignores global and system configuration.
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// Local settings that override the person's global configuration for the
+    /// code under test: identity, no signing, no tag following, and hooks read
+    /// from inside the fixture.
+    fn isolate(repo: &Path, hooks: &Path) {
+        std::fs::create_dir_all(hooks).unwrap();
+        for (key, value) in [
+            ("core.hooksPath", hooks.to_str().unwrap()),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("push.followTags", "false"),
+            ("user.name", "Bridge Test"),
+            ("user.email", "t@example.invalid"),
+        ] {
+            git(repo, &["config", key, value]);
+        }
+    }
+
+    struct Fixture {
+        _scratch: tempfile::TempDir,
+        core: Arc<BridgeCore>,
+        repo: PathBuf,
+        remote: PathBuf,
+    }
+
+    /// A chat `chat` whose checkout is a repository on `feat/x`, with a local
+    /// bare `origin`. Nothing here touches the network.
+    fn fixture() -> Fixture {
+        let scratch = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(scratch.path()));
+        let base = std::fs::canonicalize(scratch.path()).unwrap();
+        let repo = base.join("repo");
+        let remote = base.join("remote.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        isolate(&repo, &repo.join(".git").join("hooks"));
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        git(&base, &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+        isolate(&remote, &remote.join("hooks"));
+        git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        git(&repo, &["checkout", "-q", "-b", "feat/x"]);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')",
+                params![repo.to_string_lossy()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO workspaces(id,project_id,title,branch,path,status,created_at)
+                 VALUES('w','p','Task','feat/x',?1,'idle','now')",
+                params![repo.to_string_lossy()],
+            )
+            .unwrap();
+            for id in ["chat", "worker"] {
+                db.execute(
+                    "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth)
+                     VALUES(?1,'w','claude','Chat','idle','estimated','orchestrator',?2,0)",
+                    params![id, repo.to_string_lossy()],
+                )
+                .unwrap();
+            }
+        }
+        Fixture { _scratch: scratch, core, repo, remote }
+    }
+
+    fn set_status(core: &BridgeCore, id: &str, status: &str) {
+        core.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE sessions SET status=?2 WHERE id=?1", params![id, status])
+            .unwrap();
+    }
+
+    fn refusal_reason<T: serde::Serialize>(result: &T) -> String {
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(value["status"], "refused", "{value}");
+        value["reason"].as_str().unwrap().to_owned()
+    }
+
+    fn prepared(core: &Arc<BridgeCore>) -> (String, String) {
+        match prepare_push_session_branch(core, "chat").unwrap() {
+            wire::PreparePushSessionBranchResult::Prepared { approval_id, statement, .. } => (approval_id, statement),
+            other => panic!("not prepared: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_commit_is_refused_while_a_turn_or_a_worker_runs_in_the_checkout() {
+        let f = fixture();
+        std::fs::write(f.repo.join("new.txt"), "n\n").unwrap();
+        set_status(&f.core, "chat", "working");
+        let refused = commit_session_changes(&f.core, "chat", "m", None).unwrap();
+        assert_eq!(refusal_reason(&refused), "turn_active");
+        set_status(&f.core, "chat", "idle");
+        set_status(&f.core, "worker", "waiting");
+        assert_eq!(refusal_reason(&commit_session_changes(&f.core, "chat", "m", None).unwrap()), "turn_active");
+        assert_eq!(git(&f.repo, &["rev-list", "--count", "HEAD"]), "1", "nothing was committed");
+        set_status(&f.core, "worker", "idle");
+        let committed = commit_session_changes(&f.core, "chat", "feat: add new", None).unwrap();
+        assert!(
+            matches!(&committed, wire::CommitSessionChangesResult::Committed { branch, files_changed: 1, .. } if branch == "feat/x"),
+            "{committed:?}"
+        );
+        assert_eq!(refusal_reason(&commit_session_changes(&f.core, "nobody", "m", None).unwrap()), "no_checkout");
+    }
+
+    #[test]
+    fn a_push_without_a_valid_approval_never_runs_git() {
+        let f = fixture();
+        let before = git::git_processes_started_on_this_thread();
+        let refused = push_session_branch(&f.core, "chat", "made-up").unwrap();
+        assert_eq!(refusal_reason(&refused), "approval_unknown");
+        assert_eq!(git::git_processes_started_on_this_thread(), before, "no git process started");
+        let (approval_id, _) = prepared(&f.core);
+        let before = git::git_processes_started_on_this_thread();
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "worker", &approval_id).unwrap()), "approval_wrong_session");
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "chat", &approval_id).unwrap()), "approval_unknown", "spent by the foreign attempt");
+        assert_eq!(git::git_processes_started_on_this_thread(), before, "no git process started");
+    }
+
+    #[test]
+    fn an_approved_push_sends_the_branch_once() {
+        let f = fixture();
+        std::fs::write(f.repo.join("new.txt"), "n\n").unwrap();
+        commit_session_changes(&f.core, "chat", "feat: one", None).unwrap();
+        let (approval_id, statement) = prepared(&f.core);
+        assert!(statement.starts_with("Push 1 commit on `feat/x` (head "), "{statement}");
+        let pushed = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert!(
+            matches!(&pushed, wire::PushSessionBranchResult::Pushed { up_to_date: false, set_upstream: true, .. }),
+            "{pushed:?}"
+        );
+        assert_eq!(git(&f.remote, &["rev-parse", "refs/heads/feat/x"]), git(&f.repo, &["rev-parse", "HEAD"]));
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "chat", &approval_id).unwrap()), "approval_unknown");
+    }
+
+    #[test]
+    fn a_push_is_refused_when_head_moved_after_approval() {
+        let f = fixture();
+        let (approval_id, _) = prepared(&f.core);
+        git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "after approval"]);
+        let refused = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert_eq!(refusal_reason(&refused), "head_moved");
+        let value = serde_json::to_value(&refused).unwrap();
+        assert!(value["message"].as_str().unwrap().contains("head moved"), "{value}");
+        assert!(git(&f.remote, &["branch", "--list", "feat/x"]).is_empty(), "nothing was pushed");
+    }
+
+    #[test]
+    fn a_push_is_refused_when_the_remote_url_changed_after_approval() {
+        let f = fixture();
+        let (approval_id, _) = prepared(&f.core);
+        let elsewhere = f.remote.with_file_name("elsewhere.git");
+        git(f.remote.parent().unwrap(), &["init", "-q", "--bare", elsewhere.to_str().unwrap()]);
+        git(&f.repo, &["remote", "set-url", "origin", elsewhere.to_str().unwrap()]);
+        let refused = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert_eq!(refusal_reason(&refused), "remote_changed");
+        assert!(git(&elsewhere, &["branch", "--list"]).is_empty(), "nothing was pushed");
+    }
+
+    #[test]
+    fn a_worker_session_is_refused_by_all_three_methods_before_any_git() {
+        let f = fixture();
+        {
+            let db = f.core.db.lock().unwrap();
+            // One worker known by its depth, one only by its worker runtime row,
+            // both pointed at a real repository so only the worker test stops them.
+            for (id, depth) in [("nested", 1), ("runtime-worker", 0)] {
+                db.execute(
+                    "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth,parent_session_id)
+                     VALUES(?1,'w','claude','Worker','idle','estimated','worker',?2,?3,'chat')",
+                    params![id, f.repo.to_string_lossy(), depth],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,updated_at)
+                 VALUES('runtime-worker','chat','active','code','key','now')",
+                [],
+            )
+            .unwrap();
+        }
+        std::fs::write(f.repo.join("new.txt"), "n\n").unwrap();
+        let (approval_id, _) = prepared(&f.core);
+        for worker in ["nested", "runtime-worker"] {
+            let before = git::git_processes_started_on_this_thread();
+            assert_eq!(refusal_reason(&commit_session_changes(&f.core, worker, "m", None).unwrap()), "worker_checkout");
+            assert_eq!(refusal_reason(&prepare_push_session_branch(&f.core, worker).unwrap()), "worker_checkout");
+            let refused = push_session_branch(&f.core, worker, &approval_id).unwrap();
+            assert_eq!(refusal_reason(&refused), "worker_checkout");
+            let message = serde_json::to_value(&refused).unwrap()["message"].as_str().unwrap().to_owned();
+            assert!(message.contains("adopted"), "{message}");
+            assert_eq!(git::git_processes_started_on_this_thread(), before, "no git process started for {worker}");
+        }
+        assert_eq!(git(&f.repo, &["rev-list", "--count", "HEAD"]), "1", "nothing was committed");
+        // The top-level chat in the same checkout is unaffected.
+        let committed = commit_session_changes(&f.core, "chat", "feat: add new", None).unwrap();
+        assert!(matches!(committed, wire::CommitSessionChangesResult::Committed { .. }), "{committed:?}");
+        let (approval_id, _) = prepared(&f.core);
+        let pushed = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert!(matches!(pushed, wire::PushSessionBranchResult::Pushed { .. }), "{pushed:?}");
+    }
+
+    fn add_session(core: &BridgeCore, id: &str, cwd: &Path) {
+        core.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth)
+                 VALUES(?1,'w','claude','Other','idle','estimated','orchestrator',?2,0)",
+                params![id, cwd.to_string_lossy()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prepare_and_push_are_refused_while_a_turn_runs_in_the_checkout() {
+        let f = fixture();
+        set_status(&f.core, "chat", "working");
+        assert_eq!(refusal_reason(&prepare_push_session_branch(&f.core, "chat").unwrap()), "turn_active");
+        set_status(&f.core, "chat", "idle");
+        let (approval_id, _) = prepared(&f.core);
+        // A turn the status does not show yet: the input path's own test.
+        f.core
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE sessions SET active_turn_id='turn-1' WHERE id='worker'", [])
+            .unwrap();
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "chat", &approval_id).unwrap()), "turn_active");
+        assert!(git(&f.remote, &["branch", "--list", "feat/x"]).is_empty(), "nothing was pushed");
+    }
+
+    #[test]
+    fn a_turn_running_in_a_folder_inside_the_checkout_counts_and_a_sibling_does_not() {
+        let f = fixture();
+        std::fs::create_dir_all(f.repo.join("pkg/inner")).unwrap();
+        add_session(&f.core, "inside", &f.repo.join("pkg/inner"));
+        let sibling = f.repo.with_file_name("repo2");
+        std::fs::create_dir_all(&sibling).unwrap();
+        add_session(&f.core, "sibling", &sibling);
+        std::fs::write(f.repo.join("new.txt"), "n\n").unwrap();
+        set_status(&f.core, "sibling", "working");
+        assert!(!checkout_is_busy(&f.core, "chat", &f.repo).unwrap(), "`repo2` is not inside `repo`");
+        set_status(&f.core, "inside", "working");
+        assert_eq!(refusal_reason(&commit_session_changes(&f.core, "chat", "m", None).unwrap()), "turn_active");
+        assert_eq!(refusal_reason(&prepare_push_session_branch(&f.core, "chat").unwrap()), "turn_active");
+    }
+
+    #[test]
+    fn an_expired_approval_is_refused_and_starts_no_git() {
+        let f = fixture();
+        let target = git::plan_push(&f.repo).unwrap().unwrap().target;
+        let long_ago = chrono::Utc::now().timestamp() - 3600;
+        let (approval_id, _) = f.core.push_approvals.issue_at("chat", target, long_ago);
+        let before = git::git_processes_started_on_this_thread();
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "chat", &approval_id).unwrap()), "approval_expired");
+        assert_eq!(git::git_processes_started_on_this_thread(), before, "no git process started");
+    }
+
+    #[test]
+    fn a_push_is_refused_when_the_checkout_changed_branch_after_approval() {
+        let f = fixture();
+        let (approval_id, _) = prepared(&f.core);
+        git(&f.repo, &["checkout", "-q", "-b", "feat/other"]);
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "chat", &approval_id).unwrap()), "branch_changed");
+        assert!(git(&f.remote, &["branch", "--list", "feat/*"]).is_empty(), "nothing was pushed");
+    }
+
+    #[test]
+    fn the_default_branch_and_a_repository_without_a_remote_are_refused_at_prepare() {
+        let f = fixture();
+        git(&f.repo, &["checkout", "-q", "main"]);
+        let refused = prepare_push_session_branch(&f.core, "chat").unwrap();
+        assert_eq!(refusal_reason(&refused), "default_branch");
+        git(&f.repo, &["checkout", "-q", "feat/x"]);
+        git(&f.repo, &["remote", "remove", "origin"]);
+        assert_eq!(refusal_reason(&prepare_push_session_branch(&f.core, "chat").unwrap()), "no_remote");
+    }
+
+    #[test]
+    fn a_worker_attempt_leaves_the_chats_approval_unspent() {
+        let f = fixture();
+        {
+            let db = f.core.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,cwd,depth,parent_session_id)
+                 VALUES('nested','w','claude','Worker','idle','estimated','worker',?1,1,'chat')",
+                params![f.repo.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        let (approval_id, _) = prepared(&f.core);
+        assert_eq!(refusal_reason(&push_session_branch(&f.core, "nested", &approval_id).unwrap()), "worker_checkout");
+        let pushed = push_session_branch(&f.core, "chat", &approval_id).unwrap();
+        assert!(matches!(pushed, wire::PushSessionBranchResult::Pushed { .. }), "{pushed:?}");
     }
 }

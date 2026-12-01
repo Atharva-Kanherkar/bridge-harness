@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 // always tell which is which. Colour follows the harness; everything else is
 // the achromatic chrome. Motion is one reveal per card, never a loop.
 
-export const CARD = "u-surface rounded-2xl p-4";
+export const CARD = "u-surface rounded-card p-4";
 
 export const TONE: Record<UsageInsightTone, { dot: string; label: string }> = {
   neutral: { dot: "bg-muted-foreground/60", label: "Note" },
@@ -54,7 +54,7 @@ function HarnessBars({ report }: { report: UsageInsightsReport }) {
         <div className="h-3 w-full overflow-hidden rounded-sm bg-muted/60">
           <div className={cn("h-full origin-left rounded-r-sm motion-safe:animate-meter-fill", harnessChartDot(entry.harness))} style={{ width: `${Math.max(width, entry.processedTokens > 0 ? 1.5 : 0)}%` }} />
         </div>
-        {hover === entry.harness && <div role="tooltip" className="u-glass-popover absolute right-0 top-full z-10 mt-1 rounded-lg px-2.5 py-1.5 text-caption leading-4 tabular-nums">
+        {hover === entry.harness && <div role="tooltip" className="u-glass-popover absolute right-0 top-full z-10 mt-1 rounded-float px-2.5 py-1.5 text-caption leading-4 tabular-nums">
           <div className="text-foreground">{formatUsd(entry.costMicrousd)} at API rates</div>
           <div className="text-muted-foreground">{formatCount(entry.records)} requests · {formatCount(entry.sessions)} sessions · {formatCount(entry.prompts)} prompts</div>
         </div>}
@@ -74,7 +74,7 @@ function HourColumns({ report }: { report: UsageInsightsReport }) {
     <div className="relative flex h-28 items-end gap-0.5" onMouseLeave={() => setHover(null)}>
       {report.hours.map((entry, index) => <div key={entry.hour} className="group relative flex h-full flex-1 items-end" onMouseEnter={() => setHover(entry.hour)}>
         <div className={cn("w-full origin-bottom rounded-t-sm motion-safe:animate-chart-rise", entry.hour === peakHour.hour && entry.prompts > 0 ? "bg-foreground" : "bg-foreground/35 group-hover:bg-foreground/60")} style={{ height: `${Math.max((entry.prompts / peak) * 100, entry.prompts > 0 ? 3 : 1)}%`, animationDelay: `${index * 15}ms` }} />
-        {hover === entry.hour && <div role="tooltip" className={cn("u-glass-popover pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-lg px-2 py-1 text-caption tabular-nums", index > 15 ? "right-0" : "left-0")}>
+        {hover === entry.hour && <div role="tooltip" className={cn("u-glass-popover pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-float px-2 py-1 text-caption tabular-nums", index > 15 ? "right-0" : "left-0")}>
           <span className="text-foreground">{formatCount(entry.prompts)} prompts</span> <span className="text-muted-foreground">at {String(entry.hour).padStart(2, "0")}:00</span>
         </div>}
       </div>)}
@@ -115,7 +115,7 @@ function DayArea({ report }: { report: UsageInsightsReport }) {
           <circle cx={points[hovered].x} cy={points[hovered].y} r={4} fill="currentColor" className="stroke-background" strokeWidth={2} vectorEffect="non-scaling-stroke" />
         </>}
       </svg>
-      {hovered != null && <div role="tooltip" className={cn("u-glass-popover pointer-events-none absolute top-1 z-10 rounded-lg px-2.5 py-1.5 text-caption leading-4 tabular-nums", (hovered / Math.max(1, days.length - 1)) > 0.6 ? "-translate-x-[calc(100%+10px)]" : "translate-x-2.5")} style={{ left: `${(hovered / Math.max(1, days.length - 1)) * 100}%` }}>
+      {hovered != null && <div role="tooltip" className={cn("u-glass-popover pointer-events-none absolute top-1 z-10 rounded-float px-2.5 py-1.5 text-caption leading-4 tabular-nums", (hovered / Math.max(1, days.length - 1)) > 0.6 ? "-translate-x-[calc(100%+10px)]" : "translate-x-2.5")} style={{ left: `${(hovered / Math.max(1, days.length - 1)) * 100}%` }}>
         <div className="text-foreground">{formatTokens(days[hovered].processedTokens)} tokens</div>
         <div className="text-muted-foreground">{days[hovered].day} · {formatCount(days[hovered].prompts)} prompts</div>
       </div>}

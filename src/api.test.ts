@@ -405,3 +405,46 @@ describe("reviews in browser mode", () => {
     unlisten();
   });
 });
+
+describe("mock write approvals", () => {
+  it("runs a prepared action once and declines a reused approval", async () => {
+    const action = { kind: "comment", target: "pullRequest", number: 1, body: "Looks good." } as const;
+    const { approvalId } = await bridgeApi.prepareGithubAct("w", action);
+    expect(await bridgeApi.executeGithubAct("w", approvalId)).toMatchObject({ executed: true });
+    const again = await bridgeApi.executeGithubAct("w", approvalId);
+    expect(again.executed).toBe(false);
+    expect(again.message).toMatch(/^Declined:/);
+  });
+});
+
+describe("mock chat commit and push", () => {
+  it("commits, then pushes once per approval and only for its own chat", async () => {
+    expect(await bridgeApi.commitSessionChanges("chat", "  ")).toMatchObject({ status: "refused", reason: "empty_message" });
+    const committed = await bridgeApi.commitSessionChanges("chat", "feat: work", ["src/a.ts"]);
+    expect(committed).toMatchObject({ status: "committed", filesChanged: 1 });
+    const prepared = await bridgeApi.preparePushSessionBranch("chat");
+    if (prepared.status !== "prepared" || committed.status !== "committed") throw new Error("expected a prepared push");
+    expect(prepared.headSha).toBe(committed.sha);
+    expect(prepared.statement).toContain(committed.sha.slice(0, 7));
+    expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "pushed", setUpstream: true });
+    expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "approval_unknown" });
+    const foreign = await bridgeApi.preparePushSessionBranch("chat");
+    if (foreign.status !== "prepared") throw new Error("expected a prepared push");
+    expect(await bridgeApi.pushSessionBranch("other", foreign.approvalId)).toMatchObject({ status: "refused", reason: "approval_wrong_session" });
+  });
+
+  it("refuses an approval once its two minutes are up", async () => {
+    const now = vi.spyOn(Date, "now");
+    try {
+      now.mockReturnValue(1_000_000);
+      const prepared = await bridgeApi.preparePushSessionBranch("chat");
+      if (prepared.status !== "prepared") throw new Error("expected a prepared push");
+      expect(Date.parse(prepared.expiresAt)).toBe(1_120_000);
+      now.mockReturnValue(1_120_000);
+      expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "approval_expired" });
+      expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "approval_unknown" });
+    } finally {
+      now.mockRestore();
+    }
+  });
+});

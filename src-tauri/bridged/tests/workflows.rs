@@ -482,6 +482,40 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     running.stop();
 }
 
+/// Refresh ingress until the Inbox holds the one item `arrived` matches.
+///
+/// A refresh reports only what its own cycle announced, and it can honestly
+/// report none while the item still arrives: a cycle that was already running
+/// answers for it through the recheck it queued, and a cycle that failed (a
+/// slow sidecar on a loaded runner) records why and leaves the item for the
+/// next one, as the timer would. So the journey waits for the arrival rather
+/// than a count, and says what each poll recorded if it never comes.
+fn refresh_until_arrived(rpc: &mut Rpc, family: &str, arrived: impl Fn(&Value) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut polls = Vec::new();
+    loop {
+        let refreshed = rpc.call("connectors/connector_refresh", json!({ "family": family }));
+        // `viewing: false`: a test read must not keep ingress polling on.
+        let inbox = rpc.call("connectors/connector_inbox", json!({ "viewing": false }));
+        let landed = inbox["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| arrived(item))
+            .count();
+        if landed > 0 {
+            assert_eq!(landed, 1, "announced once, not once per cycle: {inbox}");
+            return;
+        }
+        polls.push(format!("refresh {refreshed}, poll state {}", inbox["poll"]));
+        assert!(
+            Instant::now() < deadline,
+            "the item never reached the Inbox: {polls:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn save_and_approve(rpc: &mut Rpc, definition: Value) -> String {
     let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
     // A save without an id fails the approve call below, which says why.
@@ -519,8 +553,9 @@ fn e5_a_slack_mention_starts_one_run_carrying_it_and_a_replay_starts_none() {
         "text": "can you look at this?", "permalink": "https://app.slack.com/x", "receivedAt": arrived.to_rfc3339(),
     }] }).to_string()).unwrap();
     std::env::set_var("BRIDGE_E2E_INGRESS", &ingress);
-    let refreshed = rpc.call("connectors/connector_refresh", json!({ "family": "slack" }));
-    assert_eq!(refreshed["announced"], json!(1), "{refreshed}");
+    refresh_until_arrived(&mut rpc, "slack", |item| {
+        item["channelId"] == json!("C-eng") && item["author"] == json!("Priya")
+    });
     let fired = tick_at(&running.daemon, arrived + ChronoDuration::seconds(1));
     assert_eq!(fired.len(), 1, "one event, one run");
     let run = rpc.wait_run(&workflow_id, &fired[0], "the event run to finish", |run| run["status"] == json!("succeeded") || run["status"] == json!("failed"));

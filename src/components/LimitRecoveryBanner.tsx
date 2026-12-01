@@ -46,7 +46,7 @@ export function LimitRecoveryBanner({ sessionId, sessionStatus, adapters, onErro
   const Icon = notice.tone === "problem" ? TriangleAlert : notice.tone === "switched" ? ArrowRightLeft : Clock3;
   const dismissible = notice.tone === "problem" || notice.tone === "switched";
   return <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6" data-limit-recovery={view.state}>
-    <div className="u-glass-soft inline-flex max-w-full items-center gap-2.5 rounded-2xl px-3.5 py-1.5 text-xs text-muted-foreground" role="status">
+    <div className="u-glass-soft inline-flex max-w-full items-center gap-2.5 rounded-card px-3.5 py-1.5 text-xs text-muted-foreground" role="status">
       <Icon size={12} aria-hidden="true" className="shrink-0" />
       <span className="min-w-0">{notice.text}</span>
       {notice.actionable ? <span className="flex shrink-0 items-center gap-2">

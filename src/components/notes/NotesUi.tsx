@@ -38,7 +38,7 @@ export function Popover({ open, onClose, label, align = "start", side = "bottom"
     ref={panel}
     role="dialog"
     aria-label={label}
-    className={clsx("absolute z-30 rounded-xl bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border", width, side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5", align === "end" ? "right-0" : "left-0")}
+    className={clsx("absolute z-30 rounded-panel bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border", width, side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5", align === "end" ? "right-0" : "left-0")}
   >
     {children}
   </div>;

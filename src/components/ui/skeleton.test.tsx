@@ -61,12 +61,12 @@ describe("skeleton kit", () => {
 
   it("frames rows like a settings group, or not at all inside one", () => {
     const framed = render(<SkeletonRows label="Loading settings" />).querySelector('[role="status"]')!;
-    expect(framed.className).toContain("rounded-xl");
+    expect(framed.className).toContain("rounded-panel");
     expect(framed.className).toContain("border-border-card");
     expect(framed.className).toContain("divide-y");
 
     const bare = render(<SkeletonRows label="Loading agents" framed={false} />).querySelector('[role="status"]')!;
-    expect(bare.className).not.toContain("rounded-xl");
+    expect(bare.className).not.toContain("rounded-panel");
     expect(bare.className).toContain("divide-y");
   });
 

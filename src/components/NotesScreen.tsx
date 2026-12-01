@@ -629,7 +629,7 @@ function NotesCapture({ focusRequest, onCapture }: { focusRequest?: number; onCa
     onCapture(body);
   };
   return <div className="shrink-0 px-3 pt-3">
-    <div className="rounded-2xl bg-card px-3 pb-2 pt-2.5 text-body leading-relaxed shadow-sm ring-1 ring-border transition-shadow focus-within:ring-2 focus-within:ring-ring">
+    <div className="rounded-card bg-card px-3 pb-2 pt-2.5 text-body leading-relaxed shadow-sm ring-1 ring-border transition-shadow focus-within:ring-2 focus-within:ring-ring">
       <Tip label={`Capture from anywhere with ${chordLabel("capture-note")}`}><Textarea
         unstyled
         size="bare"
@@ -795,7 +795,7 @@ function PageUnavailable({ detail, onRetry, onBack }: { detail: string; onRetry:
   const gone = isGone(detail);
   return <div role="alert" className="grid flex-1 place-items-center px-8 pb-24">
     <div className="max-w-sm text-center">
-      <span aria-hidden="true" className="mx-auto grid size-10 place-items-center rounded-xl bg-muted text-muted-foreground"><FileQuestion size={18} strokeWidth={1.75} /></span>
+      <span aria-hidden="true" className="mx-auto grid size-10 place-items-center rounded-tile bg-muted text-muted-foreground"><FileQuestion size={18} strokeWidth={1.75} /></span>
       <h2 className="m-0 mt-4 text-heading font-semibold text-foreground">{gone ? "This page is gone" : "This page didn't open"}</h2>
       <p className="m-0 mt-1.5 break-words text-ui leading-relaxed text-muted-foreground">{gone ? "It was deleted, in Bridge or by an agent." : friendlyError(detail, "Bridge couldn't read it.")}</p>
       <div className="mt-5 flex items-center justify-center gap-1">

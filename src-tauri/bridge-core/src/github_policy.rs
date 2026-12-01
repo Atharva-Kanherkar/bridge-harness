@@ -2,11 +2,17 @@
 //!
 //! Every mutation on the GitHub surface — merge, review, reply, re-run, label,
 //! comment, close/reopen, ready-for-review — is an approval-tier operation: it
-//! runs only after the user confirms the exact statement of what will happen. This module owns two things and nothing else:
-//! the decision (approve vs deny) and the canonical statement shown in the
+//! runs only after the user confirms the exact statement of what will happen.
+//! This module owns two things and nothing else: the server-issued approval
+//! (issue, then consume once) and the canonical statement shown in the
 //! confirmation. It never spawns a subprocess and never touches `gh`; the api
-//! layer consults it *before* the surface is reached, so a denial provably
-//! results in zero subprocess calls.
+//! layer consumes the approval *before* the surface is reached, so a refused
+//! approval provably results in zero subprocess calls.
+//!
+//! The approval is the server's record, not the client's word: `issue` stores
+//! the exact action, workspace and repository and hands back an opaque id;
+//! `consume` returns that stored action, so a client can neither assert its
+//! own approval, change the action after preparing, nor replay an id.
 //!
 //! This is deliberately separate from the delegation policy engine. The two
 //! solve different problems — delegation routing decides worker capability and
@@ -14,33 +20,131 @@
 //! proceed — and conflating them is exactly the hierarchy-mixing bug the
 //! architecture warns against.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use chrono::Utc;
+use uuid::Uuid;
+
 use crate::github_surface::{
-    review_label, strategy_label, GithubAction, LabelOperation, StateOperation,
+    review_label, strategy_label, GithubAction, GithubRepository, LabelOperation, StateOperation,
 };
 
-/// The outcome of the approval gate for a single action.
+/// How long a prepared action stays approvable. Long enough to read a
+/// confirmation sheet, short enough that a leaked id is soon worthless.
+pub const GITHUB_APPROVAL_TTL_SECONDS: i64 = 120;
+
+/// The most approvals held at once. Each holds a whole action, comment body
+/// included, so a caller that only ever prepares cannot grow the store without
+/// bound. Far above what a person confirming actions can have open.
+pub const GITHUB_APPROVAL_CAPACITY: usize = 64;
+
+/// One prepared, not yet executed, GitHub write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubApproval {
+    pub workspace_id: String,
+    pub repository: GithubRepository,
+    pub action: GithubAction,
+    /// Unix seconds; the approval is refused at or after this moment.
+    pub expires_at: i64,
+}
+
+/// The in-memory approval store. Approvals never outlive the process.
+pub type GithubApprovals = Mutex<HashMap<String, GithubApproval>>;
+
+/// Why an approval did not authorize an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GithubActionDecision {
-    /// The user confirmed; the action may execute.
-    Approved,
-    /// The user declined; nothing executes and no subprocess is spawned.
-    Denied,
+pub enum ApprovalRefusal {
+    /// Never issued, or already used.
+    Unknown,
+    Expired,
+    /// Issued for a different workspace.
+    WrongWorkspace,
 }
 
-impl GithubActionDecision {
-    pub fn is_approved(self) -> bool {
-        matches!(self, GithubActionDecision::Approved)
+impl ApprovalRefusal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            ApprovalRefusal::Unknown => "the approval is missing or was already used",
+            ApprovalRefusal::Expired => "the approval expired; confirm the action again",
+            ApprovalRefusal::WrongWorkspace => "the approval was issued for another workspace",
+        }
     }
 }
 
-/// Map a native confirmation outcome to a decision. `confirmed` is the result
-/// of the user's per-action approval; there is no implicit approval path.
-pub fn authorize(confirmed: bool) -> GithubActionDecision {
-    if confirmed {
-        GithubActionDecision::Approved
-    } else {
-        GithubActionDecision::Denied
+/// Record an action and return its approval id and expiry (Unix seconds).
+/// Expired approvals are swept on each insert, and the store never holds more
+/// than [`GITHUB_APPROVAL_CAPACITY`].
+pub fn issue(
+    store: &GithubApprovals,
+    workspace_id: &str,
+    repository: GithubRepository,
+    action: GithubAction,
+) -> (String, i64) {
+    issue_at(store, workspace_id, repository, action, Utc::now().timestamp())
+}
+
+fn issue_at(
+    store: &GithubApprovals,
+    workspace_id: &str,
+    repository: GithubRepository,
+    action: GithubAction,
+    now: i64,
+) -> (String, i64) {
+    let id = Uuid::new_v4().to_string();
+    let expires_at = now + GITHUB_APPROVAL_TTL_SECONDS;
+    let mut approvals = store.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    approvals.retain(|_, approval| approval.expires_at > now);
+    while approvals.len() >= GITHUB_APPROVAL_CAPACITY {
+        let Some(oldest) = approvals
+            .iter()
+            .min_by_key(|(_, approval)| approval.expires_at)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        approvals.remove(&oldest);
     }
+    approvals.insert(
+        id.clone(),
+        GithubApproval {
+            workspace_id: workspace_id.to_owned(),
+            repository,
+            action,
+            expires_at,
+        },
+    );
+    (id, expires_at)
+}
+
+/// Spend an approval. The id is removed before it is checked, so it can never
+/// be used twice — not even after a refusal.
+pub fn consume(
+    store: &GithubApprovals,
+    approval_id: &str,
+    workspace_id: &str,
+) -> Result<GithubApproval, ApprovalRefusal> {
+    consume_at(store, approval_id, workspace_id, Utc::now().timestamp())
+}
+
+fn consume_at(
+    store: &GithubApprovals,
+    approval_id: &str,
+    workspace_id: &str,
+    now: i64,
+) -> Result<GithubApproval, ApprovalRefusal> {
+    let approval = store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(approval_id)
+        .ok_or(ApprovalRefusal::Unknown)?;
+    if approval.expires_at <= now {
+        return Err(ApprovalRefusal::Expired);
+    }
+    if approval.workspace_id != workspace_id {
+        return Err(ApprovalRefusal::WrongWorkspace);
+    }
+    Ok(approval)
 }
 
 /// The operation-and-target phrase for an action, without the repository, e.g.
@@ -97,16 +201,63 @@ mod tests {
     use super::*;
     use crate::github_surface::{GithubTarget, MergeStrategy, ReviewEvent, StateOperation};
 
-    #[test]
-    fn a_confirmed_action_authorizes_to_approved() {
-        assert_eq!(authorize(true), GithubActionDecision::Approved);
-        assert!(authorize(true).is_approved());
+    fn repository() -> GithubRepository {
+        GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() }
     }
 
     #[test]
-    fn a_denied_action_authorizes_to_denied() {
-        assert_eq!(authorize(false), GithubActionDecision::Denied);
-        assert!(!authorize(false).is_approved());
+    fn an_issued_approval_is_consumed_once() {
+        let store = GithubApprovals::default();
+        let action = GithubAction::Rerun { number: 104 };
+        let (id, expires_at) = issue_at(&store, "w", repository(), action.clone(), 1_000);
+        assert_eq!(expires_at, 1_000 + GITHUB_APPROVAL_TTL_SECONDS);
+        let approval = consume_at(&store, &id, "w", 1_001).unwrap();
+        assert_eq!(approval.action, action, "the stored action is what runs");
+        assert_eq!(approval.repository, repository());
+        assert_eq!(consume_at(&store, &id, "w", 1_002), Err(ApprovalRefusal::Unknown));
+    }
+
+    #[test]
+    fn an_expired_approval_is_refused() {
+        let store = GithubApprovals::default();
+        let (id, expires_at) = issue_at(&store, "w", repository(), GithubAction::Ready { number: 1 }, 1_000);
+        assert_eq!(consume_at(&store, &id, "w", expires_at), Err(ApprovalRefusal::Expired));
+        assert_eq!(consume_at(&store, &id, "w", 1_001), Err(ApprovalRefusal::Unknown), "spent by the refusal");
+    }
+
+    #[test]
+    fn an_approval_from_another_workspace_is_refused_and_spent() {
+        let store = GithubApprovals::default();
+        let (id, _) = issue_at(&store, "w", repository(), GithubAction::Ready { number: 1 }, 1_000);
+        assert_eq!(consume_at(&store, &id, "other", 1_001), Err(ApprovalRefusal::WrongWorkspace));
+        assert_eq!(consume_at(&store, &id, "w", 1_001), Err(ApprovalRefusal::Unknown));
+    }
+
+    #[test]
+    fn an_unknown_approval_is_refused() {
+        let store = GithubApprovals::default();
+        assert_eq!(consume(&store, "made-up", "w"), Err(ApprovalRefusal::Unknown));
+    }
+
+    #[test]
+    fn the_store_is_bounded_and_drops_the_oldest_approval() {
+        let store = GithubApprovals::default();
+        let (first, _) = issue_at(&store, "w", repository(), GithubAction::Ready { number: 1 }, 1_000);
+        let mut last = String::new();
+        for _ in 0..GITHUB_APPROVAL_CAPACITY {
+            last = issue_at(&store, "w", repository(), GithubAction::Ready { number: 2 }, 1_001).0;
+        }
+        assert_eq!(store.lock().unwrap().len(), GITHUB_APPROVAL_CAPACITY);
+        assert_eq!(consume_at(&store, &first, "w", 1_002), Err(ApprovalRefusal::Unknown));
+        assert!(consume_at(&store, &last, "w", 1_002).is_ok());
+    }
+
+    #[test]
+    fn issuing_sweeps_expired_approvals() {
+        let store = GithubApprovals::default();
+        issue_at(&store, "w", repository(), GithubAction::Ready { number: 1 }, 1_000);
+        issue_at(&store, "w", repository(), GithubAction::Ready { number: 2 }, 1_000 + GITHUB_APPROVAL_TTL_SECONDS);
+        assert_eq!(store.lock().unwrap().len(), 1);
     }
 
     #[test]

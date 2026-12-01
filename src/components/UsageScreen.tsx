@@ -37,7 +37,7 @@ import { useResetOnChange } from "../useResetOnChange";
 // rules are in testing/feat-usage-frontend.md and the notes below say when a
 // number is partial, estimated, or de-duplicated.
 
-const CARD = "u-surface rounded-2xl p-4";
+const CARD = "u-surface rounded-card p-4";
 const TABLE_HEAD = "text-left text-caption font-medium text-muted-foreground";
 const NUM = "text-right tabular-nums";
 

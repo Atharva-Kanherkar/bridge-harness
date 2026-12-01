@@ -92,7 +92,7 @@ function ToolSection({ source, job, starting, otherRunning, onImport }: {
 }) {
   const importable = source.supported && source.installed;
   const running = job?.status === "running";
-  return <section aria-label={source.label} data-import-tool={source.tool} className={cn("rounded-xl border border-border-card bg-card", !source.installed && "opacity-60")}>
+  return <section aria-label={source.label} data-import-tool={source.tool} className={cn("rounded-panel border border-border-card bg-card", !source.installed && "opacity-60")}>
     <div className="flex items-start gap-3 p-4">
       <ToolMark tool={source.tool} label={source.label} />
       <div className="min-w-0 flex-1">
