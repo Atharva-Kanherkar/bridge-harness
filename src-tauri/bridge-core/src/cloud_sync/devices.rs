@@ -49,6 +49,9 @@ fn available<'c>(core: &BridgeCore, config: Option<&'c Config>, account_availabl
 /// their device it is made one and registered first, as a sync pass does.
 pub(crate) fn list_devices_with(core: &BridgeCore, config: Option<&Config>, account_available: bool, auth: &dyn Auth) -> Result<SyncDevices, BridgeError> {
     let config = available(core, config, account_available)?;
+    // Serialized with sync passes so a revoke + re-sign-in cannot race with a
+    // pass's `/v1/me` and register two devices for this Mac.
+    let _exclusive = core.sync.exclusive();
     let mut session = Session::open(core, config, auth).map_err(failed)?;
     session.me().map_err(failed)?;
     fresh_list(&mut session)
@@ -65,6 +68,7 @@ pub(crate) fn revoke_device_with(
     device_id: &str,
 ) -> Result<SyncDevices, BridgeError> {
     let config = available(core, config, account_available)?;
+    let _exclusive = core.sync.exclusive();
     // The device checked is the one of the session that sends the request,
     // so a sign-in in between cannot make it check one person's device and
     // revoke another's. Opening it asks the cloud nothing.

@@ -265,10 +265,15 @@ pub(crate) fn new_device_id() -> String {
 }
 
 /// The cloud revoked this person's device id: from now on this install is a
-/// new device for them, under `id`.
-pub(crate) fn replace_device(db: &Connection, person_id: &str, id: &str) -> Result<(), BridgeError> {
-    db.execute("UPDATE sync_device SET id = ?2, created_at = ?3 WHERE person_id = ?1", params![person_id, id, stamp(Utc::now())])?;
-    Ok(())
+/// new device for them, under `id`. Only updates when `expected` is still
+/// stored, returning the winning device so a racing caller never registers a
+/// second id.
+pub(crate) fn replace_device(db: &Connection, person_id: &str, expected: &str, id: &str) -> Result<Device, BridgeError> {
+    db.execute(
+        "UPDATE sync_device SET id = ?3, created_at = ?4 WHERE person_id = ?1 AND id = ?2",
+        params![person_id, expected, id, stamp(Utc::now())],
+    )?;
+    device(db, person_id)
 }
 
 /// What the person will recognise in a device list: the computer's name.

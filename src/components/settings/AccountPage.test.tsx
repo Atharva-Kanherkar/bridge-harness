@@ -167,16 +167,44 @@ it("shows none of the sync groups when sync is not available", async () => {
   GROUPS.forEach(name => expect(hasGroup(name)).toBe(false));
 });
 
-it("shows a skeleton on the first load", async () => {
-  const fake = host(SIGNED_IN);
-  let release = (_: SyncStatus) => {};
-  fake.api.syncStatus.mockImplementationOnce(() => new Promise<SyncStatus>(resolve => { release = resolve; }));
+it("waits to show a skeleton until sync is available, then shows one while devices load", async () => {
+  const fake = host(SIGNED_IN, allOn());
+  let releaseStatus = (_: SyncStatus) => {};
+  let releaseDevices = (_: SyncDevices) => {};
+  fake.api.syncStatus.mockImplementationOnce(() => new Promise<SyncStatus>(resolve => { releaseStatus = resolve; }));
+  fake.api.listSyncDevices.mockImplementationOnce(() => new Promise<SyncDevices>(resolve => { releaseDevices = resolve; }));
   await act(async () => root.render(<AccountPage api={fake.api} />));
-  expect(container.querySelector("[aria-label='Loading your sync settings']")).toBeTruthy();
-  expect(container.querySelector("[role=switch]")).toBeNull();
-  await act(async () => release(SYNC_OFF));
   expect(container.querySelector("[aria-label='Loading your sync settings']")).toBeNull();
+  expect(container.querySelector("[aria-label='Loading your devices']")).toBeNull();
+  await act(async () => releaseStatus(allOn()));
   expect(switchFor("Sync settings")).toBeTruthy();
+  expect(container.querySelector("[aria-label='Loading your devices']")).toBeTruthy();
+  await act(async () => releaseDevices(DEVICES));
+  expect(container.querySelector("[aria-label='Loading your devices']")).toBeNull();
+  expect(container.textContent).toContain("MacBook Pro");
+});
+
+it("shows the sync error with a retry when the first syncStatus fails", async () => {
+  const fake = host(SIGNED_IN);
+  fake.api.syncStatus.mockRejectedValueOnce("Bridge could not read your sync status.");
+  await act(async () => root.render(<AccountPage api={fake.api} />));
+  expect(container.querySelector("[role=alert]")?.textContent).toBe("Bridge could not read your sync status.");
+  expect(button("Retry")).toBeTruthy();
+  await act(async () => button("Retry")?.click());
+  expect(switchFor("Sync settings")).toBeTruthy();
+  expect(container.querySelector("[role=alert]")).toBeNull();
+});
+
+it("does not read devices while every collection is off until asked or a collection turns on", async () => {
+  const { api, hintSync, hintAccount } = await mount(SIGNED_IN, undefined, SYNC_OFF);
+  expect(api.listSyncDevices).not.toHaveBeenCalled();
+  expect(button("Show devices")).toBeTruthy();
+  await hintSync();
+  await hintAccount();
+  expect(api.listSyncDevices).not.toHaveBeenCalled();
+  await act(async () => button("Show devices")?.click());
+  expect(api.listSyncDevices).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("MacBook Pro");
 });
 
 it("describes each collection and its switch", async () => {
@@ -217,7 +245,7 @@ it("keeps a row for a collection it has no copy for", async () => {
 });
 
 it("says This Mac on the current device and offers no Remove for it", async () => {
-  await mount(SIGNED_IN);
+  await mount(SIGNED_IN, undefined, allOn());
   expect(container.textContent).toContain("This Mac");
   expect(container.querySelector("[aria-label='Remove MacBook Pro']")).toBeNull();
   expect(container.querySelector("[aria-label='Remove Mac Studio']")).toBeTruthy();
@@ -226,7 +254,7 @@ it("says This Mac on the current device and offers no Remove for it", async () =
 });
 
 it("removes a device with one call and drops it from the list", async () => {
-  const { api } = await mount(SIGNED_IN);
+  const { api } = await mount(SIGNED_IN, undefined, allOn());
   await act(async () => container.querySelector<HTMLElement>("[aria-label='Remove Mac Studio']")?.click());
   expect(api.revokeSyncDevice).toHaveBeenCalledTimes(1);
   expect(api.revokeSyncDevice).toHaveBeenCalledWith("d2");
@@ -235,7 +263,7 @@ it("removes a device with one call and drops it from the list", async () => {
 });
 
 it("keeps the Sync group when the device list cannot be read", async () => {
-  const fake = host(SIGNED_IN);
+  const fake = host(SIGNED_IN, allOn());
   fake.api.listSyncDevices.mockRejectedValue("The device list is unavailable.");
   await act(async () => root.render(<AccountPage api={fake.api} />));
   expect(switchFor("Sync settings")).toBeTruthy();
@@ -285,12 +313,13 @@ it("keeps the dialog open and the toggles as they were when the delete fails", a
 });
 
 it("refetches on sync/changed and on account/changed", async () => {
-  const { api, hintSync, hintAccount, setSync } = await mount(SIGNED_IN);
+  const { api, hintSync, hintAccount, setSync } = await mount(SIGNED_IN, undefined, allOn());
   const reads = api.syncStatus.mock.calls.length;
+  const deviceReads = api.listSyncDevices.mock.calls.length;
   setSync(allOn());
   await hintSync();
   expect(api.syncStatus).toHaveBeenCalledTimes(reads + 1);
-  expect(api.listSyncDevices.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(api.listSyncDevices).toHaveBeenCalledTimes(deviceReads + 1);
   expect(checked("Sync settings")).toBe("true");
   await hintAccount();
   expect(api.syncStatus).toHaveBeenCalledTimes(reads + 2);
@@ -326,7 +355,7 @@ it("drops a late toggle reply that a newer status read has outrun", async () => 
 });
 
 it("keeps an in-flight devices read when a toggle reply lands", async () => {
-  const { api, hintSync } = await mount(SIGNED_IN);
+  const { api, hintSync } = await mount(SIGNED_IN, undefined, allOn());
   const read = deferred<SyncDevices>();
   api.listSyncDevices.mockImplementationOnce(() => read.promise);
   await hintSync();
@@ -336,7 +365,7 @@ it("keeps an in-flight devices read when a toggle reply lands", async () => {
 });
 
 it("keeps an in-flight status read when a revoke reply lands", async () => {
-  const { api, hintSync, setSync } = await mount(SIGNED_IN);
+  const { api, hintSync, setSync } = await mount(SIGNED_IN, undefined, allOn());
   const read = deferred<SyncStatus>();
   api.syncStatus.mockImplementationOnce(() => read.promise);
   setSync(allOn());
@@ -346,8 +375,32 @@ it("keeps an in-flight status read when a revoke reply lands", async () => {
   expect(checked("Sync settings")).toBe("true");
 });
 
+it("keeps switch and device Remove pending states independent", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn());
+  const toggleReply = deferred<SyncStatus>();
+  const revokeReply = deferred<SyncDevices>();
+  api.setSyncCollection.mockImplementationOnce(() => toggleReply.promise);
+  api.revokeSyncDevice.mockImplementationOnce(() => revokeReply.promise);
+
+  await act(async () => switchFor("Sync settings")?.click());
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Remove Mac Studio']")?.click());
+  const settingsSwitch = switchFor("Sync settings") as HTMLButtonElement;
+  const removeBtn = container.querySelector<HTMLButtonElement>("[aria-label='Remove Mac Studio']")!;
+  expect(settingsSwitch.disabled).toBe(true);
+  expect(removeBtn.disabled).toBe(true);
+
+  await act(async () => revokeReply.resolve({ devices: DEVICES.devices.slice(0, 1) }));
+  expect((switchFor("Sync settings") as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => switchFor("Sync settings")?.click());
+  expect(api.setSyncCollection).toHaveBeenCalledTimes(1);
+
+  await act(async () => toggleReply.resolve({ ...allOn(), collections: [{ collection: "settings", enabled: false, pending: 0 }, { collection: "taste_rule", enabled: true, pending: 0 }] }));
+  expect((switchFor("Sync settings") as HTMLButtonElement).disabled).toBe(false);
+  expect(checked("Sync settings")).toBe("false");
+});
+
 it("closes the delete dialog and refetches when another person signs in", async () => {
-  const { api, move } = await mount(SIGNED_IN);
+  const { api, move } = await mount(SIGNED_IN, undefined, allOn());
   await act(async () => button("Delete cloud data")?.click());
   await typeWord("delete");
   expect(button("Delete permanently")).toBeTruthy();

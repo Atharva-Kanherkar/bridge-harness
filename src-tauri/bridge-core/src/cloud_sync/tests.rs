@@ -83,7 +83,8 @@ fn two_people_on_one_install_get_their_own_device_ids() {
     let ben = store::device(&db, "user_b").unwrap();
     assert_ne!(ana.id, ben.id, "the cloud binds a device id to one person");
     let replacement = store::new_device_id();
-    store::replace_device(&db, "user_a", &replacement).unwrap();
+    assert_eq!(store::replace_device(&db, "user_a", &ana.id, &replacement).unwrap().id, replacement);
+    assert_eq!(store::replace_device(&db, "user_a", &ana.id, &store::new_device_id()).unwrap().id, replacement, "a stale expected id does not overwrite the winner");
     assert_eq!(store::device(&db, "user_a").unwrap().id, replacement);
     assert_eq!(store::device(&db, "user_b").unwrap(), ben);
 }
@@ -1311,6 +1312,28 @@ fn revoking_after_a_person_change_checks_the_sessions_device() {
     assert!(not_bens.to_string().contains("not one of yours"), "{not_bens}");
     assert_eq!(cloud.devices_of("ana"), vec![(anas, false)], "Ana's device is untouched");
     assert_eq!(cloud.devices_of("ben"), vec![(bens, false)]);
+}
+
+#[test]
+fn relisting_devices_during_a_pass_after_a_revoke_makes_one_new_device() {
+    let cloud = cloud_with(&[("ana", "tok_first")]);
+    let mac = Install::new(Some("ana"), "tok_first");
+    synced(mac.sync(&cloud));
+    let first = store::device(&mac.core.db.lock().unwrap(), "ana").unwrap().id;
+    cloud.revoke_device(&first);
+    cloud.sign_in("ana", "tok_second", "session_second");
+    *mac.auth.token.lock().unwrap() = Some("tok_second".into());
+    *mac.auth.refreshed.lock().unwrap() = Some("tok_second".into());
+    cloud.with(|state| state.delay = std::time::Duration::from_millis(150));
+    std::thread::scope(|scope| {
+        let pass = scope.spawn(|| mac.sync(&cloud));
+        let list = scope.spawn(|| mac.list_devices(&cloud));
+        synced(pass.join().unwrap());
+        assert_eq!(list.join().unwrap().unwrap().devices.len(), 1);
+    });
+    let stored = store::device(&mac.core.db.lock().unwrap(), "ana").unwrap().id;
+    let live: Vec<_> = cloud.devices_of("ana").into_iter().filter(|(_, revoked)| !revoked).collect();
+    assert_eq!(live, vec![(stored, false)], "one live device for this Mac");
 }
 
 // ---------------------------------------------------------------- review fixes

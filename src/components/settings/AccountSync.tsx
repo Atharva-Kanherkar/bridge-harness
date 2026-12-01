@@ -12,9 +12,17 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
 import type { SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
-import { SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
+import { GhostButton, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
 
 export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "onSyncChanged" | "onAccountChanged">;
+
+function markPending(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string, active: boolean) {
+  setter(current => {
+    const next = new Set(current);
+    if (active) next.add(key); else next.delete(key);
+    return next;
+  });
+}
 
 const COLLECTION_COPY: Record<string, { label: string; description: string }> = {
   settings: { label: "Settings", description: "Appearance and chat defaults. Provider logins and tokens stay on this Mac." },
@@ -38,10 +46,14 @@ function synced(iso: string | null | undefined): string {
 export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [status, setStatus] = useState<SyncStatus>();
   const [devices, setDevices] = useState<SyncDevices>();
+  const [devicesShown, setDevicesShown] = useState(false);
+  const [devicesLoading, setDevicesLoading] = useState(false);
   const [devicesFailure, setDevicesFailure] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [readFailure, setReadFailure] = useState<string>();
-  const [pending, setPending] = useState<string>();
+  const [retryingStatus, setRetryingStatus] = useState(false);
+  const [pendingCollections, setPendingCollections] = useState<Set<string>>(() => new Set());
+  const [pendingDevices, setPendingDevices] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
@@ -54,23 +66,43 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   // A status answer never supersedes a devices read, nor the reverse.
   const statusTicket = useRef(0);
   const devicesTicket = useRef(0);
-  const readStatus = useCallback(() => {
-    const mine = ++statusTicket.current;
-    const current = () => alive.current && mine === statusTicket.current;
-    api.syncStatus().then(
-      next => { if (current()) { setStatus(next); setReadFailure(undefined); } },
-      error => { if (current()) setReadFailure(friendlyError(error, "Couldn't read your sync status.")); },
-    );
-  }, [api]);
+  // Devices contact Bridge Cloud (and register this Mac if unseen), so they
+  // stay unread while every collection is off until the person asks to see them.
+  const devicesRequested = useRef(false);
+  const shouldReadDevices = useRef(false);
+
   const readDevices = useCallback(() => {
     const mine = ++devicesTicket.current;
     const current = () => alive.current && mine === devicesTicket.current;
+    setDevicesLoading(true);
     api.listSyncDevices().then(
-      next => { if (current()) { setDevices(next); setDevicesFailure(undefined); } },
-      error => { if (current()) setDevicesFailure(friendlyError(error, "Couldn't read your devices.")); },
+      next => { if (current()) { setDevices(next); setDevicesFailure(undefined); setDevicesLoading(false); } },
+      error => { if (current()) { setDevicesFailure(friendlyError(error, "Couldn't read your devices.")); setDevicesLoading(false); } },
     );
   }, [api]);
-  const read = useCallback(() => { readStatus(); readDevices(); }, [readStatus, readDevices]);
+
+  const readStatus = useCallback((alsoReadDevices = true) => {
+    const mine = ++statusTicket.current;
+    const current = () => alive.current && mine === statusTicket.current;
+    api.syncStatus().then(
+      next => {
+        if (!current()) return;
+        setStatus(next);
+        setReadFailure(undefined);
+        setRetryingStatus(false);
+        const want = next.available && (next.collections.some(item => item.enabled) || devicesRequested.current);
+        shouldReadDevices.current = want;
+        if (alsoReadDevices && want) readDevices();
+      },
+      error => {
+        if (!current()) return;
+        setReadFailure(friendlyError(error, "Couldn't read your sync status."));
+        setRetryingStatus(false);
+      },
+    );
+  }, [api, readDevices]);
+
+  const read = useCallback(() => { readStatus(true); }, [readStatus]);
 
   useEffect(() => {
     alive.current = true;
@@ -84,23 +116,42 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     return () => { alive.current = false; offs.forEach(off => off()); };
   }, [api, read]);
 
+  function retryStatus() {
+    setRetryingStatus(true);
+    readStatus(true);
+  }
+
+  function showDevices() {
+    devicesRequested.current = true;
+    shouldReadDevices.current = true;
+    setDevicesShown(true);
+    setDevicesFailure(undefined);
+    readDevices();
+  }
+
   async function toggle(collection: string, enabled: boolean) {
     const mine = ++statusTicket.current;
-    setPending(collection);
+    markPending(setPendingCollections, collection, true);
     setFailure(undefined);
     try {
       const next = await api.setSyncCollection(collection, enabled);
-      if (alive.current && mine === statusTicket.current) setStatus(next);
+      if (alive.current && mine === statusTicket.current) {
+        setStatus(next);
+        const want = next.available && (next.collections.some(item => item.enabled) || devicesRequested.current);
+        const wasWanting = shouldReadDevices.current;
+        shouldReadDevices.current = want;
+        if (want && !wasWanting) readDevices();
+      }
     } catch (error) {
-      if (alive.current) { setFailure(friendlyError(error, "Couldn't change sync.")); readStatus(); }
+      if (alive.current) { setFailure(friendlyError(error, "Couldn't change sync.")); readStatus(false); }
     } finally {
-      if (alive.current) setPending(undefined);
+      if (alive.current) markPending(setPendingCollections, collection, false);
     }
   }
 
   async function remove(deviceId: string) {
     const mine = ++devicesTicket.current;
-    setPending(deviceId);
+    markPending(setPendingDevices, deviceId, true);
     setDevicesFailure(undefined);
     try {
       const next = await api.revokeSyncDevice(deviceId);
@@ -108,7 +159,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     } catch (error) {
       if (alive.current) { setDevicesFailure(friendlyError(error, "Couldn't remove that device.")); readDevices(); }
     } finally {
-      if (alive.current) setPending(undefined);
+      if (alive.current) markPending(setPendingDevices, deviceId, false);
     }
   }
 
@@ -119,12 +170,16 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     try {
       const next = await api.deleteCloudData();
       if (!alive.current) return;
-      if (mine === statusTicket.current) { setStatus(next); setFailure(undefined); }
+      if (mine === statusTicket.current) {
+        setStatus(next);
+        setFailure(undefined);
+        shouldReadDevices.current = next.available && (next.collections.some(item => item.enabled) || devicesRequested.current);
+      }
       setNotice("Your cloud data was deleted. This Mac was not changed.");
       setConfirming(false);
       setTyped("");
     } catch (error) {
-      if (alive.current) { setDeleteFailure(friendlyError(error, "Couldn't delete your cloud data.")); readStatus(); }
+      if (alive.current) { setDeleteFailure(friendlyError(error, "Couldn't delete your cloud data.")); readStatus(false); }
     } finally {
       if (alive.current) setDeleting(false);
     }
@@ -136,15 +191,22 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     setDeleteFailure(undefined);
   }
 
-  if (!status && !readFailure) {
+  if (!status) {
+    if (!readFailure) return null;
     return <SettingsGroup anchor="account-sync" label="Sync">
-      <SkeletonRows label="Loading your sync settings" rows={2} trailing framed={false} />
+      <SettingsRow
+        label="Sync status unavailable"
+        description={<span role="alert" className="text-destructive">{readFailure}</span>}
+        control={<GhostButton busy={retryingStatus} disabled={retryingStatus} onClick={retryStatus}>Retry</GhostButton>}
+      />
     </SettingsGroup>;
   }
-  if (!status?.available) return null;
+  if (!status.available) return null;
 
   const problem = failure ?? readFailure ?? status.lastError ?? undefined;
   const confirmed = typed.trim() === CONFIRM_WORD;
+  const anyEnabled = status.collections.some(item => item.enabled);
+  const showingDevices = anyEnabled || devicesShown || Boolean(devices || devicesFailure);
 
   return <>
     <SettingsGroup anchor="account-sync" label="Sync" note="Optional. Each collection is off until you turn it on.">
@@ -161,7 +223,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
           </>}
           control={<Switch
             checked={item.enabled}
-            disabled={pending === item.collection}
+            disabled={pendingCollections.has(item.collection)}
             onChange={next => void toggle(item.collection, next)}
             label={`Sync ${copy?.label.toLowerCase() ?? item.collection}`}
           />}
@@ -171,17 +233,28 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       {notice && <p role="status" className="px-3 py-2 text-caption text-muted-foreground">{notice}</p>}
     </SettingsGroup>
 
-    {(devices || devicesFailure) && <SettingsGroup anchor="account-devices" label="Devices" note="The Macs signed in to your Bridge account.">
+    <SettingsGroup anchor="account-devices" label="Devices" note="The Macs signed in to your Bridge account.">
+      {!showingDevices && <SettingsRow
+        label="Signed-in Macs"
+        description="Bridge does not contact Bridge Cloud while every collection is off."
+        control={<GhostButton onClick={showDevices}>Show devices</GhostButton>}
+      />}
+      {showingDevices && !devices && !devicesFailure && <SkeletonRows label="Loading your devices" rows={2} trailing framed={false} />}
+      {showingDevices && !devices && devicesFailure && <SettingsRow
+        label="Devices unavailable"
+        description={<span role="alert" className="text-destructive">{devicesFailure}</span>}
+        control={<GhostButton busy={devicesLoading} disabled={devicesLoading} onClick={showDevices}>Retry</GhostButton>}
+      />}
       {devices?.devices.map(device => <SettingsRow
         key={device.id}
         label={device.name}
         description={`${PLATFORM_LABEL[device.platform] ?? device.platform}. ${seen(device.lastSeenAt)}`}
         control={device.current
           ? <StatusPill>This Mac</StatusPill>
-          : <TextButton tone="destructive" busy={pending === device.id} disabled={pending === device.id} ariaLabel={`Remove ${device.name}`} onClick={() => void remove(device.id)}>Remove</TextButton>}
+          : <TextButton tone="destructive" busy={pendingDevices.has(device.id)} disabled={pendingDevices.has(device.id)} ariaLabel={`Remove ${device.name}`} onClick={() => void remove(device.id)}>Remove</TextButton>}
       />)}
-      {devicesFailure && <p role="alert" className="px-3 py-2 text-caption text-destructive">{devicesFailure}</p>}
-    </SettingsGroup>}
+      {devices && devicesFailure && <p role="alert" className="px-3 py-2 text-caption text-destructive">{devicesFailure}</p>}
+    </SettingsGroup>
 
     <SettingsGroup anchor="account-delete-cloud-data" label="Delete my cloud data">
       <SettingsRow

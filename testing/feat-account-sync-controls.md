@@ -85,16 +85,20 @@ change: the endpoints merged with C1. No organizations or teams on this page
   - `taste_rule`: "The rules Bridge learned from your reviews. The findings
     behind them stay on this Mac."
 - **Devices**: name, platform, last seen, "This Mac" on the current one and
-  Remove on the others.
+  Remove on the others. While every collection is off, opening Settings >
+  Account makes no cloud request; Devices stays behind a "Show devices" button
+  until clicked or a collection is turned on.
 - **Cloud data**: "Erases what Bridge Cloud holds and turns sync off. This
   Mac is unchanged." A destructive action behind a dialog, whose body says
   the person's other Macs should turn sync off first or they will upload
   their copies again. The confirm button is disabled until the person types
   `delete`. On success the page says the Mac was not changed.
 - The page refetches on `sync/changed` and `account/changed`. The latest read
-  wins.
-- First load is a skeleton. A busy control keeps its label. No string ends in
-  an ellipsis.
+  wins. Switch and Remove pending states are independent.
+- If the first `sync/sync_status` read fails, the Sync group shows the error
+  and a Retry button. No sync skeleton flashes before `sync_status` confirms
+  sync is available; Devices shows a skeleton on its first load. A busy control
+  keeps its label. No string ends in an ellipsis.
 - Settings search finds the groups by "sync", "devices" and "delete cloud
   data". The hits show when signed out too. There they open the Account
   page, where the person signs in, and scroll to nothing.
@@ -118,6 +122,7 @@ change: the endpoints merged with C1. No organizations or teams on this page
 - `a_pull_in_flight_during_a_delete_applies_nothing_afterwards`
 - `a_person_change_mid_delete_returns_the_error_and_cleans_up_only_the_first_person`
 - `revoking_after_a_person_change_checks_the_sessions_device`
+- `relisting_devices_during_a_pass_after_a_revoke_makes_one_new_device`
 
 `bridge-protocol`: `revoke_sync_device_params_deny_unknown_fields`; the
 uniqueness and handshake version tests cover the new names and 1.72.

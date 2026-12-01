@@ -320,11 +320,11 @@ impl Pass<'_> {
         let me = self.client.me(&self.token, &candidate.id, &self.person).map_err(PassError::from)?;
         let me = self.check(me)?;
         self.same_person()?;
-        {
+        let settled = {
             let db = self.core.try_db()?;
-            store::replace_device(&db, &self.person.id, &candidate.id)?;
-        }
-        self.device = candidate;
+            store::replace_device(&db, &self.person.id, &self.device.id, &candidate.id)?
+        };
+        self.device = settled;
         Ok(me)
     }
 

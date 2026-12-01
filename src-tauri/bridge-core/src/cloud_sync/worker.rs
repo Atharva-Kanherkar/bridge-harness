@@ -31,9 +31,9 @@ pub struct SyncRuntime {
     signal: Mutex<Signal>,
     wake: Condvar,
     started: AtomicBool,
-    /// Held for a whole pass, and for a whole cloud data delete: no pass runs
-    /// between the start of a delete and the end of its local cleanup, and
-    /// one that waited reads the switches afresh.
+    /// Held for a whole pass, a device call, and a cloud data delete: no pass
+    /// runs between the start of a delete and the end of its local cleanup, and
+    /// concurrent calls cannot register two devices for this Mac after a revoke.
     exclusive: Mutex<()>,
 }
 
