@@ -106,7 +106,7 @@ function Tooltip({ tip, width }: { tip: Tip | null; width: number }) {
   // Hidden from assistive tech: the chart's live region reads the same entry.
   return (
     <div
-      className="u-overlay pointer-events-none absolute z-10 min-w-[160px] rounded-xl px-3 py-2 text-meta"
+      className="u-overlay pointer-events-none absolute z-10 min-w-[160px] rounded-panel px-3 py-2 text-meta"
       style={{ left, top: Math.max(tip.y - 12, 0) }}
       aria-hidden="true"
       data-chart-tooltip=""

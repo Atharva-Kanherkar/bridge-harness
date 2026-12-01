@@ -31,7 +31,7 @@ function FamilyIcon({ spec }: { spec: VisualSpec }) {
 
 function Placeholder({ title }: { title?: string }) {
   return (
-    <div data-visual-state="drawing" className="rounded-2xl border border-dashed border-border px-4 py-3 text-meta text-muted-foreground">
+    <div data-visual-state="drawing" className="rounded-card border border-dashed border-border px-4 py-3 text-meta text-muted-foreground">
       <span className="animate-pulse">Drawing{title ? ` “${title}”` : " a visual"}…</span>
     </div>
   );
@@ -90,7 +90,7 @@ function VisualCard({ spec, input }: { spec: VisualSpec; input: Record<string, u
   );
 
   return (
-    <div ref={ref} data-visual-state="drawn" className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card">
+    <div ref={ref} data-visual-state="drawn" className="min-w-0 overflow-hidden rounded-card border border-border bg-card">
       {header(false)}
       {near
         ? <McpAppFrame input={input} theme={theme} actions={actions} title={spec.title} initialHeight={height} onHeight={setHeight} />

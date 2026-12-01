@@ -278,7 +278,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
   return (
     <div ref={boxRef} className="relative mt-4" aria-label="Merge pull request">
       <div className={cn(
-        "relative rounded-xl border bg-card transition-colors duration-300",
+        "relative rounded-panel border bg-card transition-colors duration-300",
         failed ? "border-destructive/55" : merged ? "border-merged/40" : "border-border-card",
       )}>
         {/* Readiness */}
@@ -513,7 +513,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.2, ease: ENTER_EASE } }}
             exit={{ opacity: 0, y: 6, scale: 0.97, transition: { duration: 0.2, ease: "easeIn" } }}
             style={{ transformOrigin: "20% 100%" }}
-            className="absolute bottom-[calc(100%+6px)] left-3.5 z-20 w-[300px] rounded-xl border border-border-card bg-popover p-1.5 shadow-lg"
+            className="absolute bottom-[calc(100%+6px)] left-3.5 z-20 w-[300px] rounded-panel border border-border-card bg-popover p-1.5 shadow-lg"
           >
             {strategies.map(strategy => (
               <RowButton

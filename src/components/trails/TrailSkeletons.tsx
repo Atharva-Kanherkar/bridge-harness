@@ -71,7 +71,7 @@ export function TrailBriefSkeleton({ rows = 3 }: { rows?: number }) {
 export function TrailRailSkeleton() {
   return (
     <div aria-hidden="true" className="space-y-3">
-      <div className="rounded-xl bg-card p-4">
+      <div className="rounded-panel bg-card p-4">
         <Skeleton className="mb-4 h-2.5 w-32" />
         <span className="flex flex-col gap-3">
           {[0, 1, 2].map(row => (
@@ -82,7 +82,7 @@ export function TrailRailSkeleton() {
           ))}
         </span>
       </div>
-      <div className="rounded-xl bg-card p-4">
+      <div className="rounded-panel bg-card p-4">
         <Skeleton className="mb-4 h-2.5 w-12" />
         <Skeleton index={1} className="w-1/2" />
       </div>

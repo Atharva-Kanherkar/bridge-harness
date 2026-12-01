@@ -27,7 +27,7 @@ export function mergeActivity(current: ReviewActivityEntry[], incoming: ReviewAc
 function PromptBubble({ entry }: { entry: ReviewActivityEntry }) {
   const [open, setOpen] = useState(false);
   return <li className="flex justify-end">
-    <div className="max-w-[85%] rounded-xl rounded-tr-sm border border-border bg-muted/50 px-3 py-2 text-meta">
+    <div className="max-w-[85%] rounded-panel rounded-tr-sm border border-border bg-muted/50 px-3 py-2 text-meta">
       <Button variant="link" size="inline" aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
         {entry.title ?? "Bridge's request"}
@@ -50,7 +50,7 @@ function Step({ entry }: { entry: ReviewActivityEntry }) {
 }
 
 function Message({ entry, repositoryUrl }: { entry: ReviewActivityEntry; repositoryUrl?: string }) {
-  return <li className="max-w-[92%] rounded-xl rounded-tl-sm bg-card px-3 py-2 text-meta text-foreground shadow-xs ring-1 ring-border">
+  return <li className="max-w-[92%] rounded-panel rounded-tl-sm bg-card px-3 py-2 text-meta text-foreground shadow-xs ring-1 ring-border">
     {entry.title && <p className="mb-1 text-caption font-medium text-muted-foreground">{entry.title}</p>}
     <GithubMarkdown text={entry.text ?? ""} repositoryUrl={repositoryUrl} />
   </li>;

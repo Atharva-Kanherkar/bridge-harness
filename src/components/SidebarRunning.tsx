@@ -51,7 +51,9 @@ function RunningRow({ row, now, active, onOpen, trail, onOpenTrail }: {
         active ? "bg-selection text-selection-foreground" : "hover:bg-accent",
       )}
     >
-      <RowButton size="bare" tone="default" shape="card"
+      {/* The frame owns the fill, so the row adds none of its own: a second
+          fill inside it stopped short of the mark and showed its own edge. */}
+      <RowButton size="bare" tone="plain" shape="rounded"
         onClick={onOpen}
         data-running-row={row.chat.id}
         data-active={active || undefined}><span className="flex h-11 min-w-0 flex-1 items-center gap-2 pl-2 font-sans">
