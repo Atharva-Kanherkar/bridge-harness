@@ -188,6 +188,13 @@ export function agentAuthState(agentId: string, adapters: AdapterDescriptor[]): 
   return adapters.find(adapter => adapter.id === agentId)?.authState ?? null;
 }
 
+/** Why an installed agent cannot start (Node.js or Codex too old), in the adapter's own words. */
+export function agentStartBlocker(agentId: string, adapters: AdapterDescriptor[]): string | undefined {
+  const adapter = adapters.find(item => item.id === agentId);
+  if (!adapter || adapter.available || !adapter.unavailableReason) return undefined;
+  return friendlyError(adapter.unavailableReason, `${adapter.label} cannot start on this computer.`);
+}
+
 function needsRepair(agent: ManagedAgentStatus): boolean {
   return agent.state === "repairable" || agent.state === "broken";
 }
@@ -254,6 +261,7 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
     {groups.map((group, index) => <SettingsGroup key={group.label} anchor={index === 0 ? "installed-agents" : undefined} label={group.label} note={group.note}>
       {group.agents.map(agent => {
         const authState = agentAuthState(agent.agentId, adapters);
+        const blocker = agentStartBlocker(agent.agentId, adapters);
         return <div key={agent.agentId} data-testid={`agent-card-${agent.agentId}`}>
         <SettingsRow
           lead={<HarnessMark harness={agent.agentId} size={14} />}
@@ -272,6 +280,7 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
           </>}
         />
         {login === agent.agentId && <div className="px-3.5 pb-3"><ProviderLoginPane provider={agent.agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(null); state.reload(); onAuthenticationChanged?.(); }} /></div>}
+        {!isAbsent(agent) && blocker && <p className="break-words px-3.5 pb-2.5 text-meta text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</p>}
         {agent.vendorMessage && <p className="px-3.5 pb-2.5 text-meta text-warning" data-testid={`agent-vendor-${agent.agentId}`}>
           {agent.vendorMessage}
         </p>}
@@ -291,6 +300,7 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
 export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthenticationChanged }: { state: ManagedAgents; agentId: string; adapters?: AdapterDescriptor[]; onAuthenticationChanged?: () => void }) {
   const [login, setLogin] = useState(false);
   const auth = agentAuthState(agentId, adapters);
+  const blocker = agentStartBlocker(agentId, adapters);
   const reasonId = useId();
   const agent = state.agents?.find(item => item.agentId === agentId);
   if (!agent) return null;
@@ -326,6 +336,7 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
             >Remove</TextButton>}
           </>}
     />
+    {!isAbsent(agent) && blocker && <SettingsRow label="Cannot start" description={<span className="break-words text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</span>} />}
     {!isAbsent(agent) && auth !== null && <SettingsRow label="Account" description={auth === "signed_in" ? "Sign-in information found on this computer" : auth === "signed_out" ? "Sign in to use this coding agent" : "Bridge cannot confirm sign-in yet"} control={auth !== "signed_in" && <GhostButton onClick={() => setLogin(true)}>Sign in</GhostButton>} />}
     {login && <div className="px-3.5 pb-3"><ProviderLoginPane provider={agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(false); state.reload(); onAuthenticationChanged?.(); }} /></div>}
     {isAbsent(agent) && !canInstallManagedAgent(agent) && <SettingsRow label="Manual installation needed" description="Bridge has no supported download for this computer. Install the agent using the vendor's instructions, then check again." />}
