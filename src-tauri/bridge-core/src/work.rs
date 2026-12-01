@@ -1361,6 +1361,7 @@ mod tests {
                 fetched: false,
                 dirty: false,
                 unavailable_reason: None,
+                default_base_ahead: None,
             }),
             instant("2026-08-19T09:00:00+00:00").unwrap(),
         )

@@ -92,6 +92,12 @@ pub struct BaseBranchDivergence {
     pub fetched: bool,
     pub dirty: bool,
     pub unavailable_reason: Option<String>,
+    /// Commits ahead of the default branch that "Verify these changes"
+    /// measures from. That base skips the branch's own remote copy, so a
+    /// pushed branch still counts what it has over `main`. Set only by
+    /// `workspace/base_divergence`; absent when no default branch resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_base_ahead: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -190,6 +196,12 @@ pub enum VerifySessionChangesRefusal {
     NotTopLevel,
     /// No agent from another model family can review. Only a full request refuses this way.
     NoEligibleVerifier,
+    /// Agents from more than one family changed this checkout, so no single
+    /// outside reviewer can be chosen. Only a full request refuses this way.
+    MixedAuthors,
+    /// No build or test command was found for the changed files, so a
+    /// checks-only request would have nothing to run.
+    NoChecksAvailable,
 }
 
 /// The gate that was opened, or was already open for this tree, or a typed
@@ -322,6 +334,7 @@ mod tests {
             markdown_committed: false,
             waiver_reason: None,
             reviewed: Some(false),
+            implementer_family: Some("codex".into()),
         };
         let opened = VerifySessionChangesResult::Opened { completion: summary };
         let wire = serde_json::to_value(&opened).unwrap();
@@ -343,6 +356,8 @@ mod tests {
             (VerifySessionChangesRefusal::NothingChanged, "nothing_changed"),
             (VerifySessionChangesRefusal::TurnRunning, "turn_running"),
             (VerifySessionChangesRefusal::NotTopLevel, "not_top_level"),
+            (VerifySessionChangesRefusal::MixedAuthors, "mixed_authors"),
+            (VerifySessionChangesRefusal::NoChecksAvailable, "no_checks_available"),
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
         }

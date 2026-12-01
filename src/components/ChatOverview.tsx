@@ -11,7 +11,7 @@ import { Kbd } from "./ui/kbd";
 import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
-import { useVerifyChanges, VerifyButton, VerifyRefusalNote, type VerifyChanges, type VerifyRefusal } from "./VerifyChanges";
+import { useVerifyChanges, VerifyButton, VerifyRefusalNote, VerifyStatusNote, type VerifyChanges, type VerifyRefusal, type VerifyStatus } from "./VerifyChanges";
 
 // The head of the dock's Work pane: where this chat runs, which branch, what
 // it has not committed, how its last checks went, and what each turn did. It
@@ -152,9 +152,11 @@ export type ChatOverviewViewProps = {
   verifying?: boolean;
   /** Why the last Verify request opened nothing. */
   verifyRefusal?: VerifyRefusal | null;
+  /** What the last Verify request opened. */
+  verifyStatus?: (VerifyStatus & { attemptId: string }) | null;
 };
 
-export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenTurn, onVerify, verifying = false, verifyRefusal }: ChatOverviewViewProps) {
+export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenTurn, onVerify, verifying = false, verifyRefusal, verifyStatus }: ChatOverviewViewProps) {
   const [allTurns, setAllTurns] = useState(false);
   const turns = allTurns ? model.turns : model.turns.slice(0, TURNS_SHOWN);
   const hidden = model.turns.length - turns.length;
@@ -168,6 +170,7 @@ export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenT
         onVerify={onVerify ? () => onVerify(false) : undefined} verifying={verifying} />)}
     </div>}
     {verifyRefusal && onVerify && <VerifyRefusalNote className="mt-2" refusal={verifyRefusal} pending={verifying} onChecksOnly={() => onVerify(true)} />}
+    {verifyStatus && onVerify && <VerifyStatusNote className="mt-2 px-2" status={verifyStatus} />}
     {model.turns.length > 0 && <div className="mt-4">
       <h3 className="mb-1 flex items-center gap-2 px-2 text-caption font-medium text-faint">
         Turn history<span className="ml-auto tabular-nums">{model.turns.length} {model.turns.length === 1 ? "turn" : "turns"}</span>
@@ -242,7 +245,7 @@ export function ChatOverview({ session, workspace, projectName, entries, activeL
     turnActive,
   }), [session.cwd, workspace, projectName, hasRepo, divergence, completion, items, turnActive]);
 
-  const verify = useVerifyChanges(onVerify, sessionId);
+  const verify = useVerifyChanges(onVerify, sessionId, completion?.attemptId);
 
   return <ChatOverviewView
     model={model}
@@ -253,5 +256,6 @@ export function ChatOverview({ session, workspace, projectName, entries, activeL
     onVerify={onVerify && hasRepo ? checksOnly => void verify.run(checksOnly) : undefined}
     verifying={verify.pending}
     verifyRefusal={verify.refusal}
+    verifyStatus={verify.status}
   />;
 }

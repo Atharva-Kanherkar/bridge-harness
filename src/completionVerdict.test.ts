@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completionReviewed, completionVerdict, NOT_REVIEWED_NOTE, NOT_REVIEWED_TITLE } from "./completionVerdict";
+import { completionReviewed, completionVerdict, NO_COMMANDS_NOTE, NOT_REVIEWED_TITLE } from "./completionVerdict";
 import type { CompletionSummary } from "./types";
 
 type Check = CompletionSummary["checks"][number];
@@ -18,28 +18,41 @@ describe("completionVerdict", () => {
     expect(completionVerdict({ verdict: "verified", checks: [shell("build"), review()], reviewed: true })).toEqual({ title: "Verified", tone: "passed" });
   });
 
-  it("never says Verified for checks that passed with no review, and says why", () => {
+  it("never says Verified for checks that passed with no review, and does not guess why", () => {
     const wording = completionVerdict({ verdict: "verified", checks: [shell("build"), shell("tests")], reviewed: false });
-    expect(wording).toEqual({ title: NOT_REVIEWED_TITLE, tone: "passed", note: NOT_REVIEWED_NOTE });
+    expect(wording).toEqual({ title: NOT_REVIEWED_TITLE, tone: "passed" });
     expect(wording.title).toBe("Checks passed, not reviewed");
-    expect(wording.note).toBe("No agent from another model family was signed in, so no review ran.");
   });
 
-  it("does not blame a missing family when a review was planned but did not pass", () => {
+  it("does not blame a missing family on an older gate", () => {
     const wording = completionVerdict({ verdict: "verified", checks: [shell("build"), review({ status: "pending", verifierFamily: null })], reviewed: false });
     expect(wording).toEqual({ title: NOT_REVIEWED_TITLE, tone: "passed" });
+    expect(JSON.stringify(wording)).not.toContain("signed in");
   });
 
   it("trusts the host's reviewed flag over the checks", () => {
-    expect(completionVerdict({ verdict: "verified", checks: [review()], reviewed: false }).title).toBe(NOT_REVIEWED_TITLE);
+    expect(completionVerdict({ verdict: "verified", checks: [shell("build"), review()], reviewed: false }).title).toBe(NOT_REVIEWED_TITLE);
   });
 
-  it("derives reviewed from the checks for a host older than the flag", () => {
-    expect(completionReviewed({ verdict: "verified", checks: [shell("build"), review()] })).toBe(true);
-    expect(completionReviewed({ verdict: "verified", checks: [shell("build")] })).toBe(false);
-    expect(completionReviewed({ verdict: "verified", checks: [review({ verifierFamily: " " })] })).toBe(false);
-    expect(completionReviewed({ verdict: "verified", checks: [review({ executor: "bridge.system" })] })).toBe(false);
+  it("derives reviewed for a host older than the flag only from a family other than the implementer's", () => {
+    expect(completionReviewed({ verdict: "verified", checks: [shell("build"), review()], implementerFamily: "codex" })).toBe(true);
+    // The implementer's own family, in any letter case, is not a review.
+    expect(completionReviewed({ verdict: "verified", checks: [review({ verifierFamily: "Codex" })], implementerFamily: "codex" })).toBe(false);
+    expect(completionReviewed({ verdict: "verified", checks: [review({ verifierFamily: "claude" })], implementerFamily: " CLAUDE " })).toBe(false);
+    // With no recorded implementer, nothing proves the reader was someone else.
+    expect(completionReviewed({ verdict: "verified", checks: [review()] })).toBe(false);
+    expect(completionReviewed({ verdict: "verified", checks: [shell("build")], implementerFamily: "codex" })).toBe(false);
+    expect(completionReviewed({ verdict: "verified", checks: [review({ verifierFamily: " " })], implementerFamily: "codex" })).toBe(false);
+    expect(completionReviewed({ verdict: "verified", checks: [review({ executor: "bridge.system" })], implementerFamily: "codex" })).toBe(false);
     expect(completionVerdict({ verdict: "verified", checks: [shell("build")] }).title).toBe(NOT_REVIEWED_TITLE);
+  });
+
+  it("says plainly when no build or test command was found", () => {
+    expect(completionVerdict({ verdict: "verifying", checks: [review({ status: "pending", verifierFamily: null })] }))
+      .toEqual({ title: "Verifying", tone: "pending", note: NO_COMMANDS_NOTE });
+    expect(NO_COMMANDS_NOTE).toBe("No build or test command was found for these files.");
+    expect(completionVerdict({ verdict: "verified", checks: [review()], reviewed: true }).note).toBe(NO_COMMANDS_NOTE);
+    expect(completionVerdict({ verdict: "verifying", checks: [shell("build"), review({ status: "pending" })] }).note).toBeUndefined();
   });
 
   it("words every other verdict without claiming a pass", () => {

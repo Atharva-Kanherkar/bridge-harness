@@ -244,6 +244,7 @@ mod tests {
             fetched: false,
             dirty: false,
             unavailable_reason: None,
+            default_base_ahead: None,
         }
     }
 

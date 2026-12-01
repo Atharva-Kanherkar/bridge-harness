@@ -8,6 +8,7 @@ import { formatShortcut } from "@/lib/platform";
 import { bridgeApi } from "../api";
 import type { Session, Workspace } from "../types";
 import { ChatOverview, ChatOverviewView } from "./ChatOverview";
+import { canVerifySession, VERIFY_TOOLTIP } from "./VerifyChanges";
 import { WorkPane } from "./WorkPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -219,6 +220,28 @@ describe("ChatOverview Verify", () => {
   it("offers no Verify without a handler", async () => {
     await mount(undefined);
     expect(verifyButton()).toBeUndefined();
+  });
+
+  it("names the short Verify button in full, with a tooltip that holds for checks only", async () => {
+    await mount(vi.fn());
+    expect(verifyButton()!.getAttribute("aria-label")).toBe("Verify these changes");
+    expect(VERIFY_TOOLTIP).toContain("when one is available");
+  });
+
+  it("says what the click opened", async () => {
+    await mount(vi.fn().mockResolvedValue({ kind: "opened", completion: { attemptId: "gate-9", verdict: "verifying", checks: [] } }));
+    await act(async () => verifyButton()!.click());
+    const status = host.querySelector("[data-verify-status]")!;
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.textContent).toContain("Verification started.");
+    expect(status.textContent).toContain("Show the card");
+  });
+
+  it("is offered to the chat a person started, never to a worker", () => {
+    expect(canVerifySession({ parentSessionId: null, depth: 0 })).toBe(true);
+    expect(canVerifySession({})).toBe(true);
+    expect(canVerifySession({ parentSessionId: "chat-1", depth: 1 })).toBe(false);
+    expect(canVerifySession({ parentSessionId: null, depth: 2 })).toBe(false);
   });
 });
 

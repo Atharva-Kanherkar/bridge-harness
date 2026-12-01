@@ -204,11 +204,17 @@ pub struct CompletionSummary {
     pub markdown_committed: bool,
     pub waiver_reason: Option<String>,
     /// True when a check that is not a shell or system check passed with a
-    /// recorded verifier family: someone other than a script read the change.
-    /// A `verified` verdict without it means the checks passed and no review
-    /// ran. Derived when the summary is read. Absent from hosts before 1.68.
+    /// recorded verifier family, and that family is another than the
+    /// implementer's (or the check was planned to need another family):
+    /// someone other than the author read the change. A `verified` verdict
+    /// without it means no independent review ran. Derived when the summary is
+    /// read. Absent from hosts before 1.70.
     #[serde(default)]
     pub reviewed: Option<bool>,
+    /// The model family (harness id) recorded as having made the change, when
+    /// known. Absent from hosts before 1.70.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementer_family: Option<String>,
 }
 
 /// Mirrors `bridge_core::model::SessionForestSnapshot`.
@@ -420,6 +426,7 @@ mod tests {
                 markdown_committed: true,
                 waiver_reason: None,
                 reviewed: Some(false),
+                implementer_family: None,
             }),
             entry_window: SessionEntryWindowSummary {
                 returned: safe_i64(2),

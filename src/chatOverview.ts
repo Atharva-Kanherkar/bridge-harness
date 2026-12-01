@@ -219,9 +219,11 @@ export function chatOverview(input: ChatOverviewInput): ChatOverviewModel {
   const branch = input.divergence && !input.divergence.unavailableReason && input.divergence.branch ? input.divergence.branch : input.branch;
   if (branch) rows.push({ kind: "branch", name: branch, detail: divergencePhrase(input.divergence) });
   if (input.changes) rows.push({ kind: "changes", ...input.changes });
-  // Something to verify: uncommitted edits, or commits the base branch lacks.
+  // Something to verify: uncommitted edits, or commits the default branch
+  // lacks. The count is the one the gate itself measures from, so a branch
+  // pushed to its own remote copy still has something to verify.
   const changed = (input.changes?.files ?? 0) > 0
-    || (!!input.divergence && !input.divergence.unavailableReason && input.divergence.ahead > 0);
+    || (!!input.divergence && !input.divergence.unavailableReason && (input.divergence.defaultBaseAhead ?? input.divergence.ahead) > 0);
   let checks = checksRow(input.completion, input.items);
   if (!checks && changed) checks = { kind: "checks", tone: "pending", label: "Not verified", detail: "No checks have run on these changes" };
   // A gate already running, or a turn still writing, has nothing new to verify.
