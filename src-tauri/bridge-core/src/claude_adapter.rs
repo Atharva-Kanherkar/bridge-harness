@@ -22,6 +22,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod failure;
+
 /// Where the Node module-compile cache for the Claude sidecar lives, so its
 /// SDK module load warms across launches (Node 22+; `NODE_COMPILE_CACHE`).
 /// Unregistered (e.g. in tests) means every launch skips the env var —

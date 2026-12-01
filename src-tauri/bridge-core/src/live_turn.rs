@@ -3831,18 +3831,20 @@ fn handle_agent_value_timed(
                         // branches on depth or lifecycle: a rate-limited turn
                         // produces no assistant message and no typed result,
                         // so every downstream detector that reads those sees
-                        // nothing at all. Never run limit cooldown or recovery
-                        // on a provider safety block: Bridge must never retry
-                        // or reroute one on its own.
-                        let is_safety_block = event
-                            .data
-                            .pointer("/failure/category")
-                            .and_then(serde_json::Value::as_str)
-                            == Some("safety_block");
-                        let limit = if is_safety_block {
-                            None
-                        } else {
-                            record_provider_limit(&db, session_id, event.text.as_deref())
+                        // nothing at all. The harness says how the turn
+                        // ended (`resolve_outcome`); the registry is shared
+                        // without a lock, so asking it under the db lock is
+                        // safe. Only a limit runs cooldown or recovery: a
+                        // provider safety block resolves to `SafetyBlock`,
+                        // and Bridge must never retry or reroute one on its
+                        // own.
+                        let outcome = crate::harness_lifecycle::TerminalSignal::from_event(&adapter_id, event)
+                            .map(|signal| state.adapter_registry.resolve_outcome(&adapter_id, &signal));
+                        let limit = match outcome {
+                            Some(crate::harness_lifecycle::TurnOutcome::LimitReached { kind, reset_at, signal }) => {
+                                Some(record_provider_limit(&db, session_id, provider_limit::ProviderLimit { signal, reset_at, kind }))
+                            }
+                            _ => None,
                         };
                         // A root chat the person asked Bridge to carry past
                         // a limit: schedule the resume or the switch. Only a
@@ -8654,7 +8656,7 @@ pub fn process_worker_result_output(
     }
 }
 
-/// Cool a harness down when its own error frame says the account is spent.
+/// Cool a harness down when it resolved a turn's error frame to a limit.
 ///
 /// Deliberately indifferent to what kind of session this is and to what state
 /// it is in. A chat hitting the limit is the same fact about the same account
@@ -8664,9 +8666,8 @@ pub fn process_worker_result_output(
 fn record_provider_limit(
     db: &Connection,
     session_id: &str,
-    text: Option<&str>,
-) -> Option<provider_limit::ProviderLimit> {
-    let limit = text.and_then(provider_limit::detect)?;
+    limit: provider_limit::ProviderLimit,
+) -> provider_limit::ProviderLimit {
     let Some((workspace_id, harness)) = db
         .query_row(
             "SELECT workspace_id,harness FROM sessions WHERE id=?1",
@@ -8676,7 +8677,7 @@ fn record_provider_limit(
         .ok()
         .and_then(|(workspace_id, harness)| workspace_id.map(|id| (id, harness)))
     else {
-        return Some(limit);
+        return limit;
     };
     let _ = learning_router::mark_harness_quota_exhausted_until(
         db,
@@ -8696,7 +8697,7 @@ fn record_provider_limit(
         session_id,
         &limit.signal,
     );
-    Some(limit)
+    limit
 }
 
 /// The event that says Bridge watched this worker go silent.
@@ -21760,6 +21761,67 @@ mod retry_settlement_tests {
             )
             .unwrap();
         assert_eq!(cooldowns, 0, "a provider safety block must never cool down or auto-reroute");
+    }
+
+    /// Turn limit recovery on, as a person does in Settings.
+    fn resume_after_limits(core: &BridgeCore) {
+        let settings = wire::LimitRecoverySettings { mode: wire::LimitRecoveryMode::Resume, backup: None };
+        crate::limit_recovery::save_settings(&core.db.lock().unwrap(), &settings, |_| true).unwrap();
+    }
+
+    /// The root chat reaches recovery through the harness's own reading.
+    /// Codex says `usageLimitExceeded` in a frame whose words name no limit
+    /// at all, so only the typed code can schedule this row.
+    #[test]
+    fn a_typed_codex_limit_on_a_root_chat_schedules_limit_recovery() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        resume_after_limits(&core);
+        let frame = serde_json::json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "t", "status": "failed", "error": {
+                "codexErrorInfo": "usageLimitExceeded",
+                "message": "Upgrade to Pro to keep going."
+            }}}
+        });
+        let turn = Arc::new(Mutex::new(Some("t".into())));
+        handle_agent_value(&core, "parent", &turn, &frame);
+
+        let db = core.db.lock().unwrap();
+        let recovery = crate::limit_recovery::get(&db, "parent")
+            .unwrap()
+            .expect("a usage limit on a root chat schedules recovery");
+        assert_eq!(recovery.state, wire::LimitRecoveryState::Pending);
+        assert_eq!(recovery.signal, "usage limit");
+        assert_eq!(recovery.reset_at, None, "the frame names no reset");
+        let cooldowns: i64 = db
+            .query_row("SELECT COUNT(*) FROM harness_quota_cooldowns WHERE workspace_id='w' AND harness='codex'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cooldowns, 1, "the same limit cools the harness down");
+    }
+
+    #[test]
+    fn a_safety_block_on_a_root_chat_schedules_no_limit_recovery() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        resume_after_limits(&core);
+        let frame = serde_json::json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "t", "status": "failed", "error": {
+                "codexErrorInfo": "cyberPolicy",
+                "message": "You've hit your usage limit. This content was flagged for possible cybersecurity risk."
+            }}}
+        });
+        let turn = Arc::new(Mutex::new(Some("t".into())));
+        handle_agent_value(&core, "parent", &turn, &frame);
+
+        let db = core.db.lock().unwrap();
+        assert!(
+            crate::limit_recovery::get(&db, "parent").unwrap().is_none(),
+            "a provider safety block is never resumed or switched on Bridge's own"
+        );
+        let cooldowns: i64 = db
+            .query_row("SELECT COUNT(*) FROM harness_quota_cooldowns WHERE workspace_id='w'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cooldowns, 0);
     }
 
     /// An expired warm worker on an exhausted provider cannot write a

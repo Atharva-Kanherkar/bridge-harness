@@ -26,6 +26,7 @@ const MINIMUM_VERSION: (u64, u64, u64) = (0, 153, 4);
 
 pub mod account;
 mod connectors_off;
+pub(crate) mod failure;
 
 /// `turn/start` ids live in their own band so a rejected start is recognisable
 /// from its response alone (see `agent::codex_turn_start_rejection`).
