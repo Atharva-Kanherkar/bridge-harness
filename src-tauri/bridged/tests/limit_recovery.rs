@@ -433,13 +433,9 @@ fn configure_failover_harnesses(data_dir: &Path, enable_grok: bool) {
     }
 }
 
-#[test]
-fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_and_files() {
-    fake_model();
-    let fixture = tempfile::tempdir().unwrap();
-    configure_failover_harnesses(fixture.path(), true);
-    let trace_path = fixture.path().join("grok-failover-trace.log");
-    let fake_grok_bin = fixture.path().join("grok-fake-wrapper.sh");
+fn install_fake_grok_wrapper(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let trace_path = dir.join("grok-failover-trace.log");
+    let fake_grok_bin = dir.join("grok-fake-wrapper.sh");
     std::fs::write(
         &fake_grok_bin,
         format!(
@@ -454,10 +450,10 @@ fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_an
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake_grok_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    std::env::set_var("BRIDGE_GROK_BIN", &fake_grok_bin);
+    (fake_grok_bin, trace_path)
+}
 
-    let running = RunningDaemon::start(fixture.path());
-    // Wait for Grok adapter discovery to finish so it advertises as available.
+fn wait_for_grok_available(running: &RunningDaemon) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let grok_ready = running
@@ -468,27 +464,54 @@ fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_an
             .into_iter()
             .any(|adapter| adapter.id == "grok" && adapter.available);
         if grok_ready {
-            break;
+            return;
         }
         assert!(Instant::now() < deadline, "timed out waiting for fake grok adapter to become available");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
 
-    let mut rpc = running.rpc();
-    let (primary, _) = claude_models(&mut rpc);
+fn wait_for_trace_prompt(trace_path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = std::fs::read_to_string(trace_path).unwrap_or_default();
+        if text.contains("session/prompt") {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for Grok prompt: {text}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
-    let saved = rpc.call("config/save_limit_recovery_settings", json!({ "settings": { "mode": "failover" } }));
-    assert_eq!(saved["mode"], json!("failover"));
-
-    let session = create_chat(&mut rpc, &primary);
-    let cwd: String = running
+fn session_cwd(running: &RunningDaemon, session: &str) -> String {
+    running
         .daemon
         .core
         .db
         .lock()
         .unwrap()
-        .query_row("SELECT cwd FROM sessions WHERE id=?1", [&session], |row| row.get(0))
-        .unwrap();
+        .query_row("SELECT cwd FROM sessions WHERE id=?1", [session], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_and_files() {
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    configure_failover_harnesses(fixture.path(), true);
+    let (fake_grok_bin, trace_path) = install_fake_grok_wrapper(fixture.path());
+    std::env::set_var("BRIDGE_GROK_BIN", &fake_grok_bin);
+
+    let running = RunningDaemon::start(fixture.path());
+    wait_for_grok_available(&running);
+
+    let mut rpc = running.rpc();
+    let (primary, _) = claude_models(&mut rpc);
+    let saved = rpc.call("config/save_limit_recovery_settings", json!({ "settings": { "mode": "failover" } }));
+    assert_eq!(saved["mode"], json!("failover"));
+
+    let session = create_chat(&mut rpc, &primary);
+    let cwd = session_cwd(&running, &session);
     std::fs::create_dir_all(&cwd).unwrap();
     let active_file = Path::new(&cwd).join("in-progress.txt");
     std::fs::write(&active_file, "step-1-done\n").unwrap();
@@ -504,16 +527,7 @@ fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_an
     assert_eq!(done["from"]["harness"], json!("claude"));
     assert_eq!(done["target"]["harness"], json!("grok"));
 
-    // Wait for Grok to receive the failover prompt with carried context.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let trace = loop {
-        let text = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        if text.contains("session/prompt") {
-            break text;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for Grok prompt: {text}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let trace = wait_for_trace_prompt(&trace_path);
     assert!(
         trace.contains("Finish implementing parser-v2 in in-progress.txt"),
         "fallback harness must receive the original active task context: {trace}"
@@ -523,21 +537,11 @@ fn j6_auto_failover_switches_to_eligible_alternate_harness_preserving_context_an
         "fallback harness must receive the automatic failover continuation prompt: {trace}"
     );
 
-    // Same session id, same working directory, and active files preserved.
     let (harness_now, _, _) = session_model(&running.daemon, &session);
     assert_eq!(harness_now, "grok");
-    let cwd_after: String = running
-        .daemon
-        .core
-        .db
-        .lock()
-        .unwrap()
-        .query_row("SELECT cwd FROM sessions WHERE id=?1", [&session], |row| row.get(0))
-        .unwrap();
-    assert_eq!(cwd_after, cwd);
+    assert_eq!(session_cwd(&running, &session), cwd);
     assert_eq!(std::fs::read_to_string(&active_file).unwrap(), "step-1-done\n");
 
-    // Structured failover ledger events were written.
     let selected_events: i64 = running
         .daemon
         .core

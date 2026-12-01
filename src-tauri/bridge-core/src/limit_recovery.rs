@@ -508,6 +508,60 @@ struct PickedModel {
     meets_floor: bool,
 }
 
+fn pick_model_without_catalog(
+    candidate: &FallbackCandidate,
+    preferred_on_harness: Option<&Selection>,
+    constraints: &RoutingConstraints,
+) -> Option<PickedModel> {
+    if constraints.pinned_model.is_some() {
+        return None;
+    }
+    let (model, effort) = match preferred_on_harness {
+        Some(preferred) => (
+            preferred.model.clone().or_else(|| candidate.default_model.clone()),
+            preferred.effort.clone(),
+        ),
+        None => (candidate.default_model.clone(), None),
+    };
+    if model
+        .as_deref()
+        .is_some_and(|id| model_excluded(&candidate.harness, id, &constraints.excluded_models))
+    {
+        return None;
+    }
+    Some(PickedModel { model, effort, meets_floor: true })
+}
+
+fn model_rank_key(
+    candidate: &FallbackCandidate,
+    current_tier: Option<CapabilityTier>,
+    model: &FallbackModelOption,
+) -> (u8, u8, bool, bool, u8, String) {
+    let not_harness_default = candidate
+        .default_model
+        .as_deref()
+        .is_none_or(|default| !model.id.eq_ignore_ascii_case(default));
+    let not_tier_default = !model.default_for_tier;
+    match current_tier {
+        Some(wanted) => {
+            let wanted_rank = tier_rank(wanted);
+            let rank = tier_rank(model.tier);
+            let bucket = if rank == wanted_rank {
+                0u8
+            } else if rank > wanted_rank {
+                1u8
+            } else {
+                2u8
+            };
+            (bucket, rank.abs_diff(wanted_rank), not_tier_default, not_harness_default, 2u8 - rank, model.id.clone())
+        }
+        None => {
+            let inv_tier = 2u8 - tier_rank(model.tier);
+            (0u8, u8::from(not_harness_default), not_tier_default, false, inv_tier, model.id.clone())
+        }
+    }
+}
+
 fn pick_model_for_candidate(
     candidate: &FallbackCandidate,
     current_tier: Option<CapabilityTier>,
@@ -518,35 +572,7 @@ fn pick_model_for_candidate(
         .filter(|target| target.harness.eq_ignore_ascii_case(&candidate.harness));
 
     if candidate.models.is_empty() {
-        if constraints.pinned_model.is_some() {
-            return None;
-        }
-        if let Some(preferred) = preferred_on_harness {
-            let model = preferred.model.clone().or_else(|| candidate.default_model.clone());
-            if model
-                .as_deref()
-                .is_some_and(|id| model_excluded(&candidate.harness, id, &constraints.excluded_models))
-            {
-                return None;
-            }
-            return Some(PickedModel {
-                model,
-                effort: preferred.effort.clone(),
-                meets_floor: true,
-            });
-        }
-        if candidate
-            .default_model
-            .as_deref()
-            .is_some_and(|id| model_excluded(&candidate.harness, id, &constraints.excluded_models))
-        {
-            return None;
-        }
-        return Some(PickedModel {
-            model: candidate.default_model.clone(),
-            effort: None,
-            meets_floor: true,
-        });
+        return pick_model_without_catalog(candidate, preferred_on_harness, constraints);
     }
 
     let eligible: Vec<&FallbackModelOption> = candidate
@@ -583,38 +609,12 @@ fn pick_model_for_candidate(
         }
     }
 
-    let rank_key = |model: &FallbackModelOption| match current_tier {
-        Some(wanted) => {
-            let wanted_rank = tier_rank(wanted);
-            let rank = tier_rank(model.tier);
-            let bucket = if rank == wanted_rank {
-                0u8
-            } else if rank > wanted_rank {
-                1u8
-            } else {
-                2u8
-            };
-            let distance = rank.abs_diff(wanted_rank);
-            let not_tier_default = !model.default_for_tier;
-            let not_harness_default = candidate
-                .default_model
-                .as_deref()
-                .is_none_or(|default| !model.id.eq_ignore_ascii_case(default));
-            (bucket, distance, not_tier_default, not_harness_default, 2u8 - rank, model.id.clone())
-        }
-        None => {
-            let not_harness_default = candidate
-                .default_model
-                .as_deref()
-                .is_none_or(|default| !model.id.eq_ignore_ascii_case(default));
-            let not_tier_default = !model.default_for_tier;
-            let inv_tier = 2u8 - tier_rank(model.tier);
-            (0u8, u8::from(not_harness_default), not_tier_default, false, inv_tier, model.id.clone())
-        }
-    };
     let best = eligible
         .iter()
-        .min_by(|left, right| rank_key(left).cmp(&rank_key(right)))
+        .min_by(|left, right| {
+            model_rank_key(candidate, current_tier, left)
+                .cmp(&model_rank_key(candidate, current_tier, right))
+        })
         .copied()?;
     let meets_floor = current_tier.is_none_or(|floor| tier_rank(best.tier) >= tier_rank(floor));
     let effort = preferred_on_harness.and_then(|preferred| preferred.effort.clone());
@@ -675,6 +675,44 @@ fn summarize_no_fallback(
     "No eligible alternate harness is available right now (others are unavailable, disabled, excluded by routing, or at their limit). Enable another harness in Settings, switch models manually, or wait for the limit to reset.".to_owned()
 }
 
+fn candidate_ineligible_reason(
+    candidate: &FallbackCandidate,
+    current_harness: &str,
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+) -> Option<IneligibleReason> {
+    if candidate.harness.eq_ignore_ascii_case(current_harness) {
+        return Some(IneligibleReason::SameAsExhausted);
+    }
+    if let Some(pin) = constraints
+        .pinned_harness
+        .as_deref()
+        .filter(|pin| !candidate.harness.eq_ignore_ascii_case(pin))
+    {
+        return Some(IneligibleReason::PinnedElsewhere(pin.to_owned()));
+    }
+    if constraints
+        .excluded_harnesses
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(&candidate.harness))
+    {
+        return Some(IneligibleReason::UserExcluded);
+    }
+    if !candidate.available {
+        return Some(IneligibleReason::Unavailable);
+    }
+    if !candidate.enabled {
+        return Some(IneligibleReason::Disabled);
+    }
+    if !candidate.access_compatible {
+        return Some(IneligibleReason::AccessIncompatible);
+    }
+    candidate
+        .cooled_down_until
+        .filter(|until| *until > now)
+        .map(IneligibleReason::CooledDown)
+}
+
 /// Select the best eligible alternate harness for automatic failover.
 ///
 /// Pure and deterministic: respects installed/enabled state, active quota
@@ -716,43 +754,8 @@ pub fn select_fallback(
     let mut eligible: Vec<((bool, bool, bool, u8, String), Selection, String)> = Vec::new();
 
     for candidate in candidates {
-        if candidate.harness.eq_ignore_ascii_case(&current.harness) {
-            excluded.push((candidate.harness.clone(), IneligibleReason::SameAsExhausted));
-            continue;
-        }
-        if let Some(pin) = constraints
-            .pinned_harness
-            .as_deref()
-            .filter(|pin| !candidate.harness.eq_ignore_ascii_case(pin))
-        {
-            excluded.push((
-                candidate.harness.clone(),
-                IneligibleReason::PinnedElsewhere(pin.to_owned()),
-            ));
-            continue;
-        }
-        if constraints
-            .excluded_harnesses
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(&candidate.harness))
-        {
-            excluded.push((candidate.harness.clone(), IneligibleReason::UserExcluded));
-            continue;
-        }
-        if !candidate.available {
-            excluded.push((candidate.harness.clone(), IneligibleReason::Unavailable));
-            continue;
-        }
-        if !candidate.enabled {
-            excluded.push((candidate.harness.clone(), IneligibleReason::Disabled));
-            continue;
-        }
-        if !candidate.access_compatible {
-            excluded.push((candidate.harness.clone(), IneligibleReason::AccessIncompatible));
-            continue;
-        }
-        if let Some(until) = candidate.cooled_down_until.filter(|until| *until > now) {
-            excluded.push((candidate.harness.clone(), IneligibleReason::CooledDown(until)));
+        if let Some(reason) = candidate_ineligible_reason(candidate, &current.harness, constraints, now) {
+            excluded.push((candidate.harness.clone(), reason));
             continue;
         }
         let Some(PickedModel { model, effort, meets_floor }) =
@@ -1200,6 +1203,97 @@ pub fn observe_with_descriptors(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn persist_observation_decision(
+    db: &Connection,
+    session_id: &str,
+    mode: LimitRecoveryMode,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    current: &Selection,
+    prior: Option<&Recovery>,
+    decision: &Decision,
+    now: DateTime<Utc>,
+) -> Result<(), BridgeError> {
+    match decision {
+        Decision::Ignore(_) => {}
+        Decision::Schedule { due_at, target, switches_model, attempts } => {
+            upsert(
+                db,
+                &Recovery {
+                    session_id: session_id.to_owned(),
+                    mode,
+                    state: LimitRecoveryState::Pending,
+                    signal: signal.to_owned(),
+                    reset_at,
+                    due_at: *due_at,
+                    from: current.clone(),
+                    target: target.clone(),
+                    switches_model: *switches_model,
+                    attempts: *attempts,
+                    outcome: None,
+                    observed_at: now,
+                    updated_at: now,
+                },
+            )?;
+            if *switches_model && mode == LimitRecoveryMode::Failover {
+                ledger(
+                    db,
+                    "limit_recovery",
+                    "limit_recovery.failover_selected",
+                    session_id,
+                    &format!(
+                        "{} ({signal}) -> {}:{}; attempt {attempts}",
+                        current.harness,
+                        target.harness,
+                        target.model.as_deref().unwrap_or("default")
+                    ),
+                );
+            }
+            ledger(
+                db,
+                "limit_recovery",
+                "limit_recovery.scheduled",
+                session_id,
+                &format!("{} at {}", if *switches_model { "switch" } else { "resume" }, due_at.to_rfc3339()),
+            );
+        }
+        Decision::Pause { reason } => {
+            upsert(
+                db,
+                &Recovery {
+                    session_id: session_id.to_owned(),
+                    mode,
+                    state: LimitRecoveryState::Paused,
+                    signal: signal.to_owned(),
+                    reset_at,
+                    due_at: now,
+                    from: current.clone(),
+                    target: current.clone(),
+                    switches_model: false,
+                    attempts: prior.map_or(0, |row| row.attempts),
+                    outcome: Some(reason.clone()),
+                    observed_at: now,
+                    updated_at: now,
+                },
+            )?;
+            ledger(db, "limit_recovery", "limit_recovery.paused", session_id, reason);
+        }
+        Decision::GiveUp { attempts } => {
+            // `plan` gives up only on a prior row's streak.
+            let Some(mut row) = prior.cloned() else { return Ok(()) };
+            row.state = LimitRecoveryState::GaveUp;
+            row.outcome = Some(format!("the limit came back {attempts} times in a row"));
+            row.updated_at = now;
+            row.signal = signal.to_owned();
+            row.reset_at = reset_at;
+            upsert(db, &row)?;
+            ledger(db, "limit_recovery", "limit_recovery.gave_up", session_id, signal);
+        }
+    }
+    Ok(())
+}
+
 /// [`observe`] over pre-built fallback candidates and routing constraints,
 /// testable with arbitrary harnesses without spawning adapters.
 #[allow(clippy::too_many_arguments)]
@@ -1261,81 +1355,17 @@ pub fn observe_with_candidates(
         prior.as_ref(),
         now,
     );
-    match &decision {
-        Decision::Ignore(_) => {}
-        Decision::Schedule { due_at, target, switches_model, attempts } => {
-            upsert(
-                db,
-                &Recovery {
-                    session_id: session_id.to_owned(),
-                    mode: settings.mode,
-                    state: LimitRecoveryState::Pending,
-                    signal: signal.to_owned(),
-                    reset_at,
-                    due_at: *due_at,
-                    from: current.clone(),
-                    target: target.clone(),
-                    switches_model: *switches_model,
-                    attempts: *attempts,
-                    outcome: None,
-                    observed_at: now,
-                    updated_at: now,
-                },
-            )?;
-            if *switches_model && settings.mode == LimitRecoveryMode::Failover {
-                ledger(
-                    db,
-                    "limit_recovery",
-                    "limit_recovery.failover_selected",
-                    session_id,
-                    &format!(
-                        "{} ({signal}) -> {}:{}; attempt {attempts}",
-                        current.harness,
-                        target.harness,
-                        target.model.as_deref().unwrap_or("default")
-                    ),
-                );
-            }
-            ledger(db,
-                "limit_recovery",
-                "limit_recovery.scheduled",
-                session_id,
-                &format!("{} at {}", if *switches_model { "switch" } else { "resume" }, due_at.to_rfc3339()),
-            );
-        }
-        Decision::Pause { reason } => {
-            upsert(
-                db,
-                &Recovery {
-                    session_id: session_id.to_owned(),
-                    mode: settings.mode,
-                    state: LimitRecoveryState::Paused,
-                    signal: signal.to_owned(),
-                    reset_at,
-                    due_at: now,
-                    from: current.clone(),
-                    target: current.clone(),
-                    switches_model: false,
-                    attempts: prior.as_ref().map_or(0, |row| row.attempts),
-                    outcome: Some(reason.clone()),
-                    observed_at: now,
-                    updated_at: now,
-                },
-            )?;
-            ledger(db, "limit_recovery", "limit_recovery.paused", session_id, reason);
-        }
-        Decision::GiveUp { attempts } => {
-            // `plan` gives up only on a prior row's streak.
-            let Some(mut row) = prior.clone() else { return Ok(decision) };
-            row.state = LimitRecoveryState::GaveUp;
-            row.outcome = Some(format!("the limit came back {attempts} times in a row"));
-            row.updated_at = now;
-            row.signal = signal.to_owned();
-            row.reset_at = reset_at;
-            upsert(db, &row)?;
-            ledger(db, "limit_recovery", "limit_recovery.gave_up", session_id, signal);
-        }
-    }
+    persist_observation_decision(
+        db,
+        session_id,
+        settings.mode,
+        signal,
+        reset_at,
+        &current,
+        prior.as_ref(),
+        &decision,
+        now,
+    )?;
     Ok(decision)
 }
 
@@ -1470,6 +1500,59 @@ fn chat_facts(db: &Connection, session_id: &str) -> Result<ChatFacts, BridgeErro
     }))
 }
 
+fn continue_prompt_for(row: &Recovery) -> &'static str {
+    if !row.switches_model {
+        CONTINUE_PROMPT
+    } else if row.mode == LimitRecoveryMode::Failover {
+        CONTINUE_ON_FAILOVER_PROMPT
+    } else {
+        CONTINUE_ON_BACKUP_PROMPT
+    }
+}
+
+fn success_outcome_for(row: &Recovery) -> String {
+    if !row.switches_model {
+        "continued after the reset".to_owned()
+    } else if row.mode == LimitRecoveryMode::Failover {
+        format!("failed over from {} to {} and continued", row.from.harness, row.target.harness)
+    } else {
+        "switched to the backup model and continued".to_owned()
+    }
+}
+
+fn settle_tick_result(
+    db: &Connection,
+    row: &Recovery,
+    result: Result<(), BridgeError>,
+    now: DateTime<Utc>,
+    report: &mut TickReport,
+) -> Result<(), BridgeError> {
+    match result {
+        Ok(()) => {
+            let outcome = success_outcome_for(row);
+            transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Done, Some(&outcome), now)?;
+            ledger(db, "limit_recovery", "limit_recovery.acted", &row.session_id, &outcome);
+            report.acted.push(row.session_id.clone());
+        }
+        Err(error) if store_busy(&error) && now - row.due_at < TRANSIENT_RETRY_WINDOW => {
+            // A busy store says nothing about the chat: try again on the
+            // next pass. The guard runs first then, so a continue that did
+            // start finds the chat running and is never sent twice.
+            let outcome = format!("Retrying after: {error}");
+            transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Pending, Some(&outcome), now)?;
+            ledger(db, "limit_recovery", "limit_recovery.retrying", &row.session_id, &outcome);
+            report.retrying.push(row.session_id.clone());
+        }
+        Err(error) => {
+            let message = error.to_string();
+            transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Failed, Some(&message), now)?;
+            ledger(db, "limit_recovery", "limit_recovery.failed", &row.session_id, &message);
+            report.failed.push((row.session_id.clone(), message));
+        }
+    }
+    Ok(())
+}
+
 /// Act on every due row. Holds the database lock only to read and to move
 /// rows between states, never across an action: switching a model and
 /// starting a turn both take the lock themselves.
@@ -1520,52 +1603,10 @@ pub fn tick(
             if needs_switch {
                 actions.switch_model(&row.session_id, &row.target)?;
             }
-            let prompt = if row.switches_model {
-                if row.mode == LimitRecoveryMode::Failover {
-                    CONTINUE_ON_FAILOVER_PROMPT
-                } else {
-                    CONTINUE_ON_BACKUP_PROMPT
-                }
-            } else {
-                CONTINUE_PROMPT
-            };
-            actions.send_continue(&row.session_id, prompt)
+            actions.send_continue(&row.session_id, continue_prompt_for(&row))
         })();
         let db = lock(db);
-        match result {
-            Ok(()) => {
-                let outcome = if row.switches_model {
-                    if row.mode == LimitRecoveryMode::Failover {
-                        format!(
-                            "failed over from {} to {} and continued",
-                            row.from.harness, row.target.harness
-                        )
-                    } else {
-                        "switched to the backup model and continued".to_owned()
-                    }
-                } else {
-                    "continued after the reset".to_owned()
-                };
-                transition(&db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Done, Some(&outcome), now)?;
-                ledger(&db, "limit_recovery", "limit_recovery.acted", &row.session_id, &outcome);
-                report.acted.push(row.session_id.clone());
-            }
-            Err(error) if store_busy(&error) && now - row.due_at < TRANSIENT_RETRY_WINDOW => {
-                // A busy store says nothing about the chat: try again on the
-                // next pass. The guard runs first then, so a continue that did
-                // start finds the chat running and is never sent twice.
-                let outcome = format!("Retrying after: {error}");
-                transition(&db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Pending, Some(&outcome), now)?;
-                ledger(&db, "limit_recovery", "limit_recovery.retrying", &row.session_id, &outcome);
-                report.retrying.push(row.session_id.clone());
-            }
-            Err(error) => {
-                let message = error.to_string();
-                transition(&db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Failed, Some(&message), now)?;
-                ledger(&db, "limit_recovery", "limit_recovery.failed", &row.session_id, &message);
-                report.failed.push((row.session_id.clone(), message));
-            }
-        }
+        settle_tick_result(&db, &row, result, now, &mut report)?;
     }
     Ok(report)
 }
