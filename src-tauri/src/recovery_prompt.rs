@@ -3,9 +3,9 @@
 //! When the host that owns the data directory finds the database damaged
 //! (see `bridge_core::database_recovery`), the app does not stop at a lone
 //! Quit. It shows the same native dialog it uses for any startup failure,
-//! with three choices: restore the newest good history snapshot, start
-//! fresh, or quit. With no restorable snapshot the choices are start fresh
-//! and quit. Either recovery keeps the damaged files beside the new
+//! with three choices: quit (the default button), restore the newest good
+//! history snapshot, or start fresh. With no restorable snapshot the choices
+//! are quit and start fresh. Either recovery keeps the damaged files beside the new
 //! database under a `.damaged-` name; nothing is deleted.
 //!
 //! The host that found the damage recovers it. A daemon client starts
@@ -46,22 +46,36 @@ pub(crate) struct DamagedStart {
 }
 
 /// Show the recovery prompt. Called once, at `RunEvent::Ready`, with the
-/// host slot still empty.
+/// host slot still empty. The snapshot lookup reads and hashes whole files,
+/// so it runs on its own thread; the dialog plugin then shows the dialog on
+/// the main thread.
 pub(crate) fn show(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart) {
-    // Read-only: verifies checksums and opens candidates immutably.
-    let snapshot = database_recovery::newest_restorable_snapshot(
-        &start.data.join(database_recovery::SNAPSHOT_DIR),
-    );
-    let snapshot_date = snapshot.as_ref().map(|snapshot| snapshot_date(&snapshot.created_at));
+    let worker_app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("database-recovery-prompt".into())
+        .spawn(move || {
+            // Read-only: verifies checksums and opens candidates immutably.
+            let snapshot = database_recovery::newest_restorable_snapshot(
+                &start.data.join(database_recovery::SNAPSHOT_DIR),
+            );
+            ask(worker_app, host, start, snapshot.map(|snapshot| snapshot.created_at));
+        });
+    if let Err(error) = spawned {
+        crate::show_startup_failure(&app, &format!("Bridge could not start: could not check the history snapshots: {error}"));
+    }
+}
+
+fn ask(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, snapshot_created_at: Option<String>) {
+    let can_restore = snapshot_created_at.is_some();
+    let snapshot_date = snapshot_created_at.as_deref().map(snapshot_date);
     let message = prompt_message(&start.detail, snapshot_date.as_deref(), crate::diagnostics::path());
-    let buttons = prompt_buttons(snapshot.is_some());
     let handle = app.clone();
     app.dialog()
         .message(message)
         .title("Bridge's database is damaged")
         .kind(MessageDialogKind::Error)
-        .buttons(buttons)
-        .show_with_result(move |result| match choice_for(&result, snapshot.is_some()) {
+        .buttons(prompt_buttons(can_restore))
+        .show_with_result(move |result| match choice_for(&result, can_restore) {
             Some(choice) => {
                 crate::diagnostics::record(&format!("database recovery chosen: {}", choice.as_str()));
                 spawn_recovery(handle, host, start, choice);
@@ -141,7 +155,7 @@ fn snapshot_date(created_at: &str) -> String {
 
 fn prompt_message(detail: &str, snapshot_date: Option<&str>, log: Option<&std::path::Path>) -> String {
     let mut message = String::from(
-        "Bridge could not open its database because the file is damaged. Nothing has been moved or deleted yet.\n\n",
+        "Bridge could not open its database because the file is damaged. Nothing has been moved aside yet.\n\n",
     );
     match snapshot_date {
         Some(date) => message.push_str(&format!(
@@ -163,29 +177,43 @@ fn prompt_message(detail: &str, snapshot_date: Option<&str>, log: Option<&std::p
     message
 }
 
+/// Quit is always the first button. On macOS the dialog plugin (through
+/// `rfd`) adds buttons in the order given, and `NSAlert` makes the first one
+/// the default, so Return quits. No button is titled "Cancel", so Escape
+/// picks nothing. Every click comes back as `Custom(<label>)`.
 fn prompt_buttons(can_restore: bool) -> MessageDialogButtons {
     if can_restore {
         MessageDialogButtons::YesNoCancelCustom(
+            QUIT_LABEL.into(),
             RESTORE_LABEL.into(),
             START_FRESH_LABEL.into(),
-            QUIT_LABEL.into(),
         )
     } else {
-        MessageDialogButtons::OkCancelCustom(START_FRESH_LABEL.into(), QUIT_LABEL.into())
+        MessageDialogButtons::OkCancelCustom(QUIT_LABEL.into(), START_FRESH_LABEL.into())
     }
 }
 
-/// What a dialog answer means. Anything unrecognised is Quit: the safe
-/// answer, which changes nothing.
+/// The labels in the order the dialog shows them; the first is the default.
+#[cfg(test)]
+fn button_labels(buttons: &MessageDialogButtons) -> Vec<&str> {
+    match buttons {
+        MessageDialogButtons::YesNoCancelCustom(first, second, third) => {
+            vec![first.as_str(), second.as_str(), third.as_str()]
+        }
+        MessageDialogButtons::OkCancelCustom(first, second) => vec![first.as_str(), second.as_str()],
+        MessageDialogButtons::OkCustom(first) => vec![first.as_str()],
+        _ => Vec::new(),
+    }
+}
+
+/// What a dialog answer means. Only a button's own label counts; anything
+/// else is Quit, the safe answer, which changes nothing.
 fn choice_for(result: &MessageDialogResult, can_restore: bool) -> Option<RecoveryChoice> {
     match result {
         MessageDialogResult::Custom(label) if label == RESTORE_LABEL && can_restore => {
             Some(RecoveryChoice::RestoreSnapshot)
         }
         MessageDialogResult::Custom(label) if label == START_FRESH_LABEL => Some(RecoveryChoice::StartFresh),
-        MessageDialogResult::Yes if can_restore => Some(RecoveryChoice::RestoreSnapshot),
-        MessageDialogResult::No if can_restore => Some(RecoveryChoice::StartFresh),
-        MessageDialogResult::Ok if !can_restore => Some(RecoveryChoice::StartFresh),
         _ => None,
     }
 }
@@ -200,29 +228,36 @@ mod tests {
         assert_eq!(choice_for(&custom(RESTORE_LABEL), true), Some(RecoveryChoice::RestoreSnapshot));
         assert_eq!(choice_for(&custom(START_FRESH_LABEL), true), Some(RecoveryChoice::StartFresh));
         assert_eq!(choice_for(&custom(QUIT_LABEL), true), None);
-        assert_eq!(choice_for(&MessageDialogResult::Yes, true), Some(RecoveryChoice::RestoreSnapshot));
-        assert_eq!(choice_for(&MessageDialogResult::No, true), Some(RecoveryChoice::StartFresh));
-        assert_eq!(choice_for(&MessageDialogResult::Cancel, true), None);
+        // Positional answers are never read as a choice: Yes would be the
+        // first button, which is Quit.
+        for positional in [
+            MessageDialogResult::Yes,
+            MessageDialogResult::No,
+            MessageDialogResult::Ok,
+            MessageDialogResult::Cancel,
+        ] {
+            assert_eq!(choice_for(&positional, true), None);
+            assert_eq!(choice_for(&positional, false), None);
+        }
         // No snapshot: restore is never chosen, whatever comes back.
         assert_eq!(choice_for(&custom(RESTORE_LABEL), false), None);
-        assert_eq!(choice_for(&MessageDialogResult::Yes, false), None);
         assert_eq!(choice_for(&custom(START_FRESH_LABEL), false), Some(RecoveryChoice::StartFresh));
-        assert_eq!(choice_for(&MessageDialogResult::Ok, false), Some(RecoveryChoice::StartFresh));
-        assert_eq!(choice_for(&MessageDialogResult::Cancel, false), None);
         assert_eq!(choice_for(&custom("anything"), true), None);
     }
 
     #[test]
-    fn the_buttons_offer_restore_only_with_a_snapshot() {
-        assert!(matches!(
-            prompt_buttons(true),
-            MessageDialogButtons::YesNoCancelCustom(ref a, ref b, ref c)
-                if a == RESTORE_LABEL && b == START_FRESH_LABEL && c == QUIT_LABEL
-        ));
-        assert!(matches!(
-            prompt_buttons(false),
-            MessageDialogButtons::OkCancelCustom(ref a, ref b) if a == START_FRESH_LABEL && b == QUIT_LABEL
-        ));
+    fn quit_is_the_first_button_and_so_the_default_in_both_variants() {
+        for can_restore in [true, false] {
+            let buttons = prompt_buttons(can_restore);
+            let labels = button_labels(&buttons);
+            assert_eq!(labels.first(), Some(&QUIT_LABEL), "{labels:?}");
+            // The plugin answers a click on the button at a position with
+            // Custom(label at that position): the first one changes nothing.
+            assert_eq!(choice_for(&MessageDialogResult::Custom(labels[0].into()), can_restore), None);
+            assert!(!labels.contains(&"Cancel"), "Escape must not pick a button: {labels:?}");
+        }
+        assert_eq!(button_labels(&prompt_buttons(true)), [QUIT_LABEL, RESTORE_LABEL, START_FRESH_LABEL]);
+        assert_eq!(button_labels(&prompt_buttons(false)), [QUIT_LABEL, START_FRESH_LABEL]);
     }
 
     #[test]

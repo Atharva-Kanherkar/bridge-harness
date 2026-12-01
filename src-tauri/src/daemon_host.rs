@@ -76,6 +76,19 @@ const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 /// How long a freshly spawned daemon may take to accept its first handshake.
 /// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a start that recovers a damaged database may take. A restore
+/// copies and checks a whole store; cutting it off at [`START_DEADLINE`]
+/// would stop the daemon mid-recovery.
+const RECOVERY_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+/// The startup deadline for a spawn, long when it carries a recovery choice.
+fn startup_deadline(base: Duration, recovering: bool) -> Duration {
+    if recovering {
+        base.max(RECOVERY_DEADLINE)
+    } else {
+        base
+    }
+}
 
 /// Handshake budget per connection attempt against a live socket.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -582,6 +595,10 @@ impl Launcher {
             .map_err(|error| error.to_string())?;
         let initial: Result<Vec<Arc<DaemonClient>>, ClientError> = match self.attach() {
             Ok(clients) => {
+                // A daemon is already serving: a pending recovery choice was
+                // made for a start that is not happening, so it is dropped
+                // rather than applied by some later restart.
+                self.recovery = None;
                 self.validate_build(&clients)?;
                 return Ok(clients);
             }
@@ -615,6 +632,7 @@ impl Launcher {
             }
         };
         let already_running = matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)));
+        let start_deadline = startup_deadline(start_deadline, self.recovery.is_some());
         if !already_running && !retrying_live_daemon {
             self.spawn(binary.as_deref().expect("binary checked above"))?;
         }
@@ -627,6 +645,7 @@ impl Launcher {
             std::thread::sleep(Duration::from_millis(200));
             match self.attach() {
                 Ok(clients) => {
+                    self.recovery = None;
                     // Another desktop may have won the startup race, or a
                     // daemon may have restarted during the handshake retry.
                     // Apply the same identity check on every successful attach.
@@ -1602,6 +1621,30 @@ mod tests {
         assert!(error.to_string().contains("different Bridge build"), "{error}");
         drop(launcher);
         daemon.assert_untouched();
+    }
+
+    #[test]
+    fn attaching_to_a_running_daemon_drops_a_pending_recovery_choice() {
+        let mut daemon = ForeignDaemon::start(Some("0000000000000000"), false);
+        let mut launcher = daemon
+            .launcher(true)
+            .with_recovery(bridge_core::database_recovery::RecoveryChoice::StartFresh);
+        let clients = launcher.ensure().expect("attach-only clients accept the running build");
+        assert!(
+            launcher.recovery.is_none(),
+            "a choice not used by a spawn must never reach a later restart"
+        );
+        drop(clients);
+        drop(launcher);
+        daemon.assert_untouched();
+    }
+
+    #[test]
+    fn a_start_that_recovers_gets_the_long_deadline() {
+        assert_eq!(startup_deadline(START_DEADLINE, false), START_DEADLINE);
+        assert_eq!(startup_deadline(START_DEADLINE, true), RECOVERY_DEADLINE);
+        assert!(RECOVERY_DEADLINE >= Duration::from_secs(30 * 60));
+        assert_eq!(startup_deadline(Duration::from_secs(2), true), RECOVERY_DEADLINE);
     }
 
     #[test]
