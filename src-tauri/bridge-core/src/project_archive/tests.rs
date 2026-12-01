@@ -1,10 +1,10 @@
 use super::*;
 use crate::api;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(cwd: &Path, args: &[&str]) {
-    let output = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    // Through the counted constructor, like every git Bridge starts.
+    let output = crate::git::git_command(cwd).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
