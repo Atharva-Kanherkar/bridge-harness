@@ -16,6 +16,16 @@ If installation detection fails, you can retry or choose **Use detected agents**
 
 Bridge checks local sign-in facts. It does not verify your subscription, credits, or access to every advertised model. Setup chooses model defaults from the selected agents' usable catalogs. A limited catalog can use the same actual model for several purposes; this does not give it additional capabilities. You can change model preferences later. Existing installations with saved Bridge data or completed setup retain their current onboarding state.
 
+### From setup to a first chat
+
+Finishing agent setup opens the new-chat screen with a short guide above the composer. It has three steps, and each one ticks from what Bridge has recorded, not from a click:
+
+1. **Add a Git project.** Choose a folder that is a Git repository. A plain folder still opens, but the guide says it is not a Git repository, because an isolated worktree needs one, and offers **Choose another folder**.
+2. **Describe a first task.** Write it in the composer and send it. Bridge sets the work mode of this first chat to an isolated worktree once: it runs in its own worktree, a separate checkout of your repository, and your own checkout is not touched. If you switch the work mode to Work on branch, it stays that way. **Use an example** fills an empty composer with a starter task and never sends it. Later chats use your usual defaults.
+3. **Changes ready to review.** When a turn of that first chat ends with file changes, the step ticks and the guide points you to that turn's Review button, which is marked in the chat.
+
+**Dismiss** hides the guide for good, and **Close** on the finished guide does the same. Only finishing agent setup shows it, so an existing install never sees it. The guide's state is kept in this app's local storage, not in the data folder.
+
 ## Where settings live
 
 | Destination | Controls |
