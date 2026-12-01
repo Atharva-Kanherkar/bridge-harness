@@ -14,9 +14,9 @@ The desktop app uses `~/Library/Application Support/dev.bridge.deck`. Setting `B
 | `bridge-telemetry.db` | Provider telemetry spans, kept for 14 days. Separate so it can never hold up `bridge.db`. |
 | `history-snapshots/` | Verified copies of `bridge.db`, each with a `.manifest.json` holding its creation time and SHA-256 checksum. |
 | `bridge.db.backup-<time>` | The copy taken just before a schema migration. Old ones are pruned automatically. |
-| `bridge.db.damaged-<time>`, and the same for `bridge.db-wal`, `bridge.db-shm` and `bridge.db-journal` | A damaged database moved aside by recovery. Bridge never deletes these. |
+| `bridge.db.damaged-<time>`, and the same for `bridge.db-wal`, `bridge.db-shm` and `bridge.db-journal` | A damaged database moved aside by recovery. The database and its side files always share one ending (with the same `-2` when one name was taken), so they belong together. Bridge never deletes these. |
 | `bridge.db.backup-<time>.before-recovery-<time>`, `history-snapshots.before-recovery-<time>/` | The damaged database's migration backups and history snapshots, set aside by recovery so pruning never reaches them. Bridge never deletes or reads these. |
-| `bridge.db.failed-recovery-<time>` and side files | What a recovery attempt that failed had put in place, kept when the attempt was rolled back. |
+| `bridge.db.failed-recovery-<time>` and side files, `bridge.db.restore-copy.failed-recovery-<time>`, `history-snapshots.failed-recovery-<time>/` | What a recovery attempt that failed or was stopped had put in place, kept when the attempt was undone: the database it had opened (with its side files under the same ending), the copy of a snapshot it had made, and a snapshot folder the new database had started. Bridge never deletes these. |
 | `bridge.db.recovering` | Present only while a recovery runs. If Bridge finds it at startup, a recovery was stopped before it finished; see below. |
 | `owner.lock`, `desktop.lock` | Locks that keep a second owner or a second app copy out of the folder. |
 | `bridged.sock`, `daemon.token`, `bridged.log` | The daemon's socket, the token clients use to connect to it, and its log. |
@@ -47,7 +47,7 @@ A snapshot counts as restorable only when its checksum matches its manifest, it 
 Either choice goes in this order:
 
 1. Bridge writes `bridge.db.recovering`, a small record of the choice and of every rename it is about to make, and flushes it to disk.
-2. For a restore, the snapshot is copied to a hidden name beside the database, flushed to disk and checked against its manifest's checksum. Nothing has moved yet.
+2. For a restore, the snapshot is copied to a new hidden name beside the database (never over an existing file), flushed to disk and checked against its manifest's checksum. Nothing has moved yet.
 3. The damaged database's migration backups are renamed to `bridge.db.backup-<time>.before-recovery-<time>`, a name the pruning does not touch.
 4. `bridge.db-wal`, `bridge.db-shm` and `bridge.db-journal` are renamed to `<name>.damaged-<time>`.
 5. For a restore, the checked copy and `bridge.db` swap names in one step, so there is never a moment without a `bridge.db`; the damaged database then gets its `bridge.db.damaged-<time>` name. For a fresh start, `bridge.db` is renamed to `bridge.db.damaged-<time>`.
@@ -57,15 +57,26 @@ Either choice goes in this order:
 
 No rename overwrites a file: a taken name gets a `-2`, `-3` suffix, and on macOS the rename itself refuses to replace anything.
 
-If any step fails, recovery rolls back. A half-made copy is removed. Whatever the attempt left under the database's own names is kept as `bridge.db.failed-recovery-<time>` (and the same for its side files). Every file that was moved goes back under its original name. Then `bridge.db.recovering` is removed, and the next start finds the damaged database again and asks again. If something cannot be put back, the error names it and where it is, and `bridge.db.recovering` stays.
+If any step fails, recovery rolls back, and deletes nothing. A half-made or checked copy is kept as `bridge.db.restore-copy.failed-recovery-<time>`. Whatever the attempt left under the database's own names is kept as `bridge.db.failed-recovery-<time>`, its side files under the same ending. Every file that was moved goes back under its original name. Then `bridge.db.recovering` is removed, and the next start finds the damaged database again and asks again. If something cannot be put back, the error names it and where it is, and `bridge.db.recovering` stays.
 
 ### If recovery is stopped midway
 
 A crash, a forced quit or a power cut can stop a recovery at any step. Because `bridge.db.recovering` is written before the first rename and removed only after the last step (or after a clean rollback), the next start always finds it. Bridge then treats the database as damaged and asks again, whatever is under `bridge.db` at that moment and even if nothing is: it never opens a half-made database and never creates an empty one in place of the damaged one. The dialog says that an earlier recovery stopped.
 
-Whichever choice the person then makes, Bridge first undoes the stopped attempt from what it finds on disk. It recognises the damaged database by its file identity, wherever the attempt left it, and swaps or renames it back to `bridge.db`; whatever else is under the database's names is kept as `bridge.db.failed-recovery-<time>`; the side files, migration backups and snapshot folder go back under their names. Then the choice runs as usual. If the undo cannot finish, `bridge.db.recovering` stays and the next start asks again.
+The record is checked before Bridge acts on it. Every name in it must be a plain file name inside the data folder: one of the database's own files (`bridge.db`, its side files, its migration backups or `history-snapshots`) moving to its own `.damaged-` or `.before-recovery-` name, and a restore copy named `.bridge.db.restoring-<time>`. A record that fails any check, or cannot be read, is left alone: nothing is moved, the dialog offers no snapshot from it, and the steps under "By hand" below apply.
 
-To keep a recovery from being stopped in the first place, the daemon holds off a quit signal (SIGINT or SIGTERM) while it recovers and stops once recovery has finished or rolled back, and the desktop app never stops a daemon that is recovering: after 30 minutes it notes in its log that recovery is taking long and keeps waiting. When the app recovers in its own process, a quit during recovery waits until recovery has finished or rolled back.
+Whichever choice the person then makes, Bridge first undoes the stopped attempt from what it finds on disk, and deletes nothing. It recognises the damaged database by its inode, its size and a checksum of its first 4 KiB, wherever the attempt left it, and swaps or renames it back to `bridge.db`. Whatever else is under the database's names is kept as `bridge.db.failed-recovery-<time>`, its side files under the same ending; a snapshot copy the attempt made is kept as `bridge.db.restore-copy.failed-recovery-<time>`; the side files, migration backups and snapshot folder go back under their names. Then the choice runs as usual. The dialog shown after the recovery, and the daemon log, list what the undo kept. If the undo cannot finish, `bridge.db.recovering` stays and the next start asks again.
+
+The dialog offers the snapshot the recovery will really restore: after a stopped attempt that is the newest one in the snapshot folder the attempt had set aside (which the undo puts back), not one in a `history-snapshots/` the undo is about to set aside.
+
+Bridge refuses to undo on its own in two cases, moves nothing, and says so:
+
+- The damaged database is under none of the names the attempt gave it. The usual cause is a data folder copied, moved to another disk or restored from a backup since the recovery stopped: a copy gets new inodes. (The identity leaves out the disk's device number, so a disk that is only mounted again still matches.)
+- The database at `bridge.db` is not the damaged one, opens, and it or its `bridge.db-wal` was changed more than a minute after the record was last written. A Bridge build too old to know the record may have used it since, so it may hold newer work. Recovery updates the record's time after each step that writes under the database's names, so its own writes never count. A recovery stopped during a very slow open can still leave writes later than that minute, and then Bridge refuses too: the cautious side.
+
+In either case, follow "By hand" below and choose which database to keep.
+
+To keep a recovery from being stopped in the first place, the daemon holds off a quit signal (SIGINT or SIGTERM) while it recovers and stops once recovery has finished or rolled back. The desktop app does not stop a recovering daemon at its startup deadline: it allows the recovery 30 minutes, and past that the window title and any request the window makes say that recovery is still running, and the app keeps waiting. When the daemon writes `bridged: database recovery finished` to its log, the normal 30-second startup deadline applies to the start that follows. When the app recovers in its own process, a quit during recovery waits until recovery has finished or rolled back, and is carried out then (also if the recovery panicked).
 
 The one-step swap needs macOS and a volume that supports it (APFS does). Elsewhere the damaged database is renamed aside and the copy renamed into place as two steps; between them there is no `bridge.db`, and `bridge.db.recovering` still makes the next start ask instead of creating an empty database.
 
@@ -80,7 +91,7 @@ bridged --data-dir <folder> --recover-database restore-snapshot
 bridged --data-dir <folder> --recover-database start-fresh
 ```
 
-It recovers, then serves as usual, and prints where each file went. The flag applies to that one start. The desktop app does exactly this when you choose in its dialog.
+It recovers, prints `bridged: database recovery finished`, says where each file went (each file kept from undoing a stopped recovery on a line starting `bridged: kept from the recovery that had stopped:`), then serves as usual. The flag applies to that one start. The desktop app does exactly this when you choose in its dialog.
 
 ### By hand
 
@@ -92,7 +103,7 @@ You can also restore a snapshot yourself:
 4. Copy the snapshot to `bridge.db` in the data folder.
 5. Start Bridge.
 
-If `bridge.db.recovering` is in the folder, a recovery was stopped. Choosing in the dialog (or starting `bridged` with `--recover-database`) puts things back first. To do it by hand instead: the file lists every rename as `from` and `to` names; rename each `to` that still exists back to its `from`, put the file that is `bridge.db.damaged-<time>` or the hidden `.bridge.db.restoring-<time>` (whichever is the damaged database; the other is a copy of a snapshot) back as `bridge.db`, then delete `bridge.db.recovering`.
+If `bridge.db.recovering` is in the folder, a recovery was stopped. Choosing in the dialog (or starting `bridged` with `--recover-database`) puts things back first. To do it by hand instead, or when Bridge refused to: first move whatever is at `bridge.db` (with its `-wal`, `-shm` and `-journal`, keeping them together) out of the data folder, and keep it; when Bridge refused because that database was used since, it is the one that may hold newer work, so decide which to keep before going on. The record lists every rename as `from` and `to` names; rename each `to` that still exists back to its `from`, put the file that is `bridge.db.damaged-<time>` or the hidden `.bridge.db.restoring-<time>` (whichever is the damaged database; the other is a copy of a snapshot, or after a stop during an undo, the attempt's database) back as `bridge.db`, then delete `bridge.db.recovering`.
 
 After an earlier recovery, the snapshots from before it are in `history-snapshots.before-recovery-<time>/`. Bridge never prunes that folder and never looks in it when it restores, so restoring one of those is always done this way, by hand. When no snapshot in `history-snapshots/` can be restored but such a folder exists, the dialog names it.
 
