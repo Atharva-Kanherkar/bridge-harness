@@ -27,16 +27,25 @@ after the person agreed.
    only remote. One function makes the choice for both. The remote must have
    exactly one push URL (after Git's own rewriting) and must not be a mirror.
 4. The repository (`host/owner/repo`) is parsed from that one push URL and from
-   nothing else: no `gh repo set-default`, no other remote. A push URL that does
-   not parse to a repository address (a local folder, a `file://` URL) is
-   refused. When the remote's fetch URL names another repository than its push
+   nothing else: no `gh repo set-default`, no other remote. Its host must be
+   `github.com` (any letter case) or `ssh.github.com` (SSH over port 443), and is
+   then written `github.com`. Any other host is refused, look-alikes included
+   (`github.com.evil.example`, `evil.example/github.com/...`, userinfo such as
+   `github.com@evil.example`, a trailing dot), as is a push URL that is not a
+   repository address (a local folder, a `file://` URL). Bridge has no
+   configured list of GitHub Enterprise hosts, so none is accepted. When the remote's fetch URL names another repository than its push
    URL, prepare refuses: a head in another repository (a fork) is out of scope.
-5. One `git ls-remote --symref -- <push URL> HEAD refs/heads/<head>
-   [refs/heads/<base>]` (no prompt, 15 s bound) reads that same address: the head
-   branch's commit, the base's commit and, when no base was given, the remote's
-   default branch, which becomes the base. The repository and the commit check
-   therefore always come from one address.
-6. When the base commit is present locally, `git rev-list --count <base>..HEAD`
+5. One `git ls-remote --symref -- <push URL> HEAD refs/heads/<head>` (no prompt,
+   15 s bound) checks the address can be reached and, when no base was given,
+   names the remote's default branch, which becomes the base. Nothing relies on
+   it for a commit: Git runs with the checkout's own configuration
+   (`core.sshCommand`, `url.*.insteadOf`), which the agent working there can
+   change. The head branch's commit and the base's existence and commit are read
+   from GitHub through `gh`, the channel that opens the pull request:
+   `gh api --hostname github.com repos/<owner>/<repo>/branches/<branch>`, the
+   branch name percent-encoded as one path segment. GitHub's head must be the
+   checkout's head commit; a 404 is a missing branch.
+6. When GitHub's base commit is present locally, `git rev-list --count <base>..HEAD`
    must be at least 1. When it is not present locally the check is left to GitHub
    (behaviour 16).
 7. Prepare records, in an approval store keyed by the session: the repository,
@@ -55,11 +64,13 @@ after the person agreed.
     must equal what prepare recorded; each difference has its own reason.
 11. Then the checkout must still be on the approved branch at the approved commit,
     the same remote name must be chosen with the same push URL (and so the same
-    repository), and that address must still have the head branch at the
-    approved commit and still have the base.
+    repository).
+11a. Then, under the lock of behaviour 12 and immediately before the lookup and
+    the create, GitHub must still have the head branch at the approved commit and
+    still have the base (behaviour 5, read again).
 12. Then, holding one host-wide lock until the link is written (so two approvals
     for one branch cannot both create), the open pull requests for that head
-    branch are looked up: `gh pr list --repo <owner/repo> --head=<branch> --state
+    branch are looked up: `gh pr list --repo github.com/<owner>/<repo> --head=<branch> --state
     open --json number,title,url,isDraft,headRefName,headRefOid,baseRefName,
     isCrossRepository`. A pull request whose head is in another repository is
     ignored. One into the approved base is linked with GitHub's head commit and
@@ -67,13 +78,22 @@ after the person agreed.
     When the only ones go into another base, the answer is the refusal
     `already_open_into_another_base`, naming that base, with the pull request's
     URL in `detail`; nothing is linked or created.
-13. Otherwise `gh pr create --repo <owner/repo> --head=<branch> --base=<base>
-    --title=<title> --body-file - [--draft]` runs with the body on stdin,
-    `GH_PROMPT_DISABLED=1`, and a 60 s bound. The title and body are never part
-    of a shell string; no shell is involved. The URL `gh` prints is parsed and
-    must name the approved repository; a URL in another repository is
-    `github_refused` with a message saying so, and nothing is linked.
-13a. After a create, `gh pr view <n> --repo <owner/repo> --json
+13. Otherwise `gh pr create --repo github.com/<owner>/<repo> --head=<branch>
+    --base=<base> --title=<title> --body-file - [--draft]` runs with the body on
+    stdin, `GH_PROMPT_DISABLED=1`, and a 60 s bound. The title and body are never
+    part of a shell string; no shell is involved. Every `gh` call on this path
+    names the repository with its host and runs with `GH_HOST` and `GH_REPO`
+    removed from its environment. The URL `gh` prints is parsed:
+    - in the approved repository: behaviour 13a;
+    - in another repository: `{ status: "openedElsewhere", url, repository,
+      approvedRepository, notice }`, never linked and never read back;
+    - none at all: the open pull requests for the branch are looked up again. One
+      into the approved base is the one just opened (the first lookup, under the
+      same lock, found none) and continues as 13a. Otherwise `{ status:
+      "openedUnconfirmed", repository, head, base, readBack: unconfirmed,
+      recorded: false, notice, detail? }`: the notice says to check GitHub before
+      preparing again. Neither answer reads as "not opened".
+13a. After a create, `gh pr view <n> --repo github.com/<owner>/<repo> --json
     headRefOid,baseRefName` reads the pull request back. The answer is
     `{ status: "created", pullRequest, readBack, recorded, notice? }`:
     `readBack` is `confirmed` (GitHub's commit and base are the approved ones),
@@ -114,7 +134,9 @@ after the person agreed.
     and open pull requests are kept per chat and per base: a second open into the
     same base answers `existing`, one into another base is
     `already_open_into_another_base`. A created answer carries a confirmed
-    `readBack` and `recorded: true`. These are person-initiated host methods: no agent tool,
+    `readBack` and `recorded: true`; the page address parameter
+    `?mockOpenPullRequest=differs|unconfirmed|openedUnconfirmed|openedElsewhere`
+    makes the mock's creates answer that way instead. These are person-initiated host methods: no agent tool,
     MCP server or slash command exposes them.
 
 ## Refusals
@@ -137,18 +159,18 @@ Prepare and act:
 - R8 `github_unavailable`: `gh` is not installed or not signed in; `availability`
   carries the existing `GithubAvailability` value (`notInstalled`, or
   `notAuthenticated` with its remediation).
-- R9 `remote_not_github`: the chosen remote's push URL is not a repository
-  address (a local folder, a `file://` URL). Checked before the remote is read.
+- R9 `remote_not_github`: the chosen remote's push URL is not a repository on
+  `github.com` (behaviour 4). Checked before the remote is read or `gh` is asked.
 - R10 `no_remote`, `ambiguous_remote`: as for a push. `unsupported_remote`: the
   remote has several push URLs or is a mirror.
 - R11 `repository_mismatch`: the remote reads from one repository and pushes to
   another.
 - R12 `auth_failed`, `remote_unreachable`, `timed_out`: the remote could not be read.
-- R13 `branch_not_on_remote`: the remote has no branch of that name. Push first.
-- R14 `remote_branch_not_at_head`: the remote branch is not at the local head. The
-  message says to push first.
+- R13 `branch_not_on_remote`: GitHub has no branch of that name. Push first.
+- R14 `remote_branch_not_at_head`: the branch on GitHub is not at the local head,
+  whatever Git's own reading of the remote says. The message says to push first.
 - R15 `default_branch_unknown`: no base was given and the remote named no default.
-- R16 `base_missing`: the base branch is not on the remote.
+- R16 `base_missing`: GitHub has no branch of the base's name.
 - R17 `head_is_base`: the head branch is the base branch.
 - R18 `nothing_to_open`: the head has no commit the base lacks.
 
@@ -163,11 +185,11 @@ Act only:
 - R22 `repository_changed`: the branch now pushes to another repository.
   `remote_changed`: the same repository, but another remote name or push URL.
   R9 to R11 are checked again here.
-- R23 R13 to R16 again, read fresh from the remote: a branch pushed again after
-  approval is `remote_branch_not_at_head`.
+- R23 R13 to R16 again, read fresh from GitHub under the lock (behaviour 11a): a
+  branch pushed again after approval is `remote_branch_not_at_head`.
 - R24 `github_refused`: `gh pr create` failed for another reason; `detail` carries
-  its words. Also: the printed URL names another repository, or GitHub said one
-  exists and none was found open.
+  its words. Also: GitHub said one exists and none was found open, or a `gh`
+  read on this path failed.
 - R25 `already_open_into_another_base`: an open pull request for the branch goes
   into another base (behaviour 12); `detail` is its URL.
 
@@ -182,8 +204,15 @@ Act only:
 - The approval store is in memory: a daemon restart forgets prepared opens.
 - Expiry is wall-clock time, read the same way as the push approvals in the same
   store. An act from the wrong chat spends the approval.
-- The address check parses any host: a push URL on a host that is not GitHub
-  (or GitHub Enterprise) parses as a repository and is refused by `gh` instead.
+- Only `github.com` is accepted; a GitHub Enterprise remote is `remote_not_github`.
+- Read-back (behaviour 13a) remains the defence for the race between the last
+  check on GitHub and the create: a push in that window is reported as `differs`.
+- In a fork workflow the pull request opens inside the fork, against the fork's
+  base, never upstream (`--head owner:branch` is not used).
+- One lock serialises opening across all chats.
+- Bridge runs `git ls-remote` with the checkout's own Git configuration, which the
+  agent can write (the push path has the same property); nothing on this path
+  trusts it for a commit. A follow-up can run it without repository-local config.
 - A pull request Bridge opened in a timed-out create is labelled `manual` when
   preparing again links it (behaviour 14).
 - No reviewers, labels, assignees or milestones; no title or body written by a
@@ -194,10 +223,10 @@ Act only:
 ## Tests
 
 - T1 `api.rs`, local bare remotes and a stubbed `gh` only. The remotes keep
-  GitHub addresses (`git@github.com:o/r.git`, `git@ghe.example:corp/api.git`):
-  the fixture sets `core.sshCommand` (with `ssh.variant=simple`) to a script
+  GitHub addresses (`git@github.com:o/r.git`): the fixture sets `core.sshCommand` (with `ssh.variant=simple`) to a script
   that serves the address from a local bare repository, so the code under test
-  parses a real GitHub URL and nothing leaves the machine. Prepare then act creates
+  parses a real GitHub URL and nothing leaves the machine. The stubbed `gh api`
+  answers a branch's commit from the same bare repositories, as GitHub's view. Prepare then act creates
   the pull request, reads it back as confirmed and links it with `bridgeOpened`; the title is passed as one
   argument and the body arrives on stdin byte for byte, including shell
   metacharacters; an existing open pull request is linked and none is created; a
@@ -217,7 +246,14 @@ Act only:
   changed between prepare and act; a read-back that differs and one that fails;
   an open pull request into another base, before the create and on the
   "already exists" second look; "already exists" with nothing found; a created
-  URL in another repository; a GitHub Enterprise selector; two acts on two
+  URL in another repository is `openedElsewhere`; a create that names no pull
+  request is found by head and base, or is `openedUnconfirmed`; a push URL on
+  any host but github.com (GitHub Enterprise and look-alikes) is refused with no
+  `gh` call, and an upper-case `GitHub.COM` is sent as `github.com`; with
+  `GH_HOST` and `GH_REPO` set in the test's environment every `gh` call still
+  receives `github.com/o/r` and neither variable; a checkout whose Git
+  configuration (`url.*.insteadOf`) reports the old head while GitHub has
+  another is refused at prepare and act before any `gh pr create`; two acts on two
   approvals at once create one pull request; a link that cannot be written
   still answers `created` with `recorded: false`.
 - T2 `github_policy.rs`: the statement for a ready and a draft pull request.
@@ -227,5 +263,5 @@ Act only:
   test (a 1.69 client pairs).
 - T5 Vitest `src/api.test.ts`: mock prepare and open, single use, a different
   title is refused, wrong chat, expiry at two minutes, a second open answers
-  `existing`, a worker and an unknown chat, `invalid_base`, `head_moved`, and
-  another base.
+  `existing`, a worker and an unknown chat, `invalid_base`, `head_moved`,
+  another base, and the four outcomes the mock address parameter asks for.
