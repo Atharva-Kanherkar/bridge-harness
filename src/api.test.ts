@@ -432,4 +432,19 @@ describe("mock chat commit and push", () => {
     if (foreign.status !== "prepared") throw new Error("expected a prepared push");
     expect(await bridgeApi.pushSessionBranch("other", foreign.approvalId)).toMatchObject({ status: "refused", reason: "approval_wrong_session" });
   });
+
+  it("refuses an approval once its two minutes are up", async () => {
+    const now = vi.spyOn(Date, "now");
+    try {
+      now.mockReturnValue(1_000_000);
+      const prepared = await bridgeApi.preparePushSessionBranch("chat");
+      if (prepared.status !== "prepared") throw new Error("expected a prepared push");
+      expect(Date.parse(prepared.expiresAt)).toBe(1_120_000);
+      now.mockReturnValue(1_120_000);
+      expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "approval_expired" });
+      expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "approval_unknown" });
+    } finally {
+      now.mockRestore();
+    }
+  });
 });

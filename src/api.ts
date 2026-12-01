@@ -4947,7 +4947,7 @@ const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessi
   const approval = mockPushApprovals.get(approvalId);
   mockPushApprovals.delete(approvalId);
   if (!approval) return { status: "refused", reason: "approval_unknown", message: "That push approval is unknown or was already used. Prepare the push again." };
-  if (approval.expiresAt < Date.now()) return { status: "refused", reason: "approval_expired", message: "That push approval expired. Prepare the push again." };
+  if (approval.expiresAt <= Date.now()) return { status: "refused", reason: "approval_expired", message: "That push approval expired. Prepare the push again." };
   if (approval.sessionId !== sessionId) return { status: "refused", reason: "approval_wrong_session", message: "That push approval belongs to another chat." };
   return { status: "pushed", remote: "origin", branch: "feat/mock-chat", headSha: mockChatHead, upToDate: false, setUpstream: true };
 };
