@@ -2755,6 +2755,31 @@ fn classify_read_back(
     }
 }
 
+/// Spend the approval for an open. A worker is refused before the approval is
+/// spent and before any process: it never opens a pull request from here,
+/// whatever id it holds.
+fn spend_open_approval(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    approval_id: &str,
+) -> Result<Result<ApprovedPullRequest, OpenRefusal>, BridgeError> {
+    use crate::approvals::ApprovalRefusal;
+    use wire::OpenPullRequestRefusalReason as Reason;
+    if is_worker_session(core, session_id)? {
+        return Ok(Err(OpenRefusal::new(
+            Reason::WorkerCheckout,
+            "This is a worker's checkout. Its work reaches GitHub through the chat that adopts it.",
+        )));
+    }
+    Ok(core.pull_request_approvals.consume(approval_id, session_id).map_err(|refusal| match refusal {
+        ApprovalRefusal::Unknown => {
+            OpenRefusal::new(Reason::ApprovalUnknown, "That approval is unknown or was already used. Prepare the pull request again.")
+        }
+        ApprovalRefusal::Expired => OpenRefusal::new(Reason::ApprovalExpired, "That approval expired. Prepare the pull request again."),
+        ApprovalRefusal::WrongSubject => OpenRefusal::new(Reason::ApprovalWrongSession, "That approval belongs to another chat."),
+    }))
+}
+
 /// Open the pull request prepared by [`prepare_open_pull_request`], once. The
 /// approval is spent before anything else is looked at. An open pull request
 /// already on the branch into the same base is linked instead of a second one
@@ -2765,25 +2790,11 @@ pub fn open_pull_request(
     approval_id: &str,
     request: &OpenPullRequestRequest<'_>,
 ) -> Result<wire::GithubOpenPullRequestResult, BridgeError> {
-    use crate::approvals::ApprovalRefusal;
     use crate::github_surface::{Mergeability, PullRequestBrief, PullRequestCreate, PullRequestCreateFailure, PullRequestState};
     use wire::OpenPullRequestRefusalReason as Reason;
-    // Checked before the approval is spent and before any process: a worker
-    // never opens a pull request from here, whatever id it holds.
-    if is_worker_session(core, session_id)? {
-        return Ok(OpenRefusal::new(Reason::WorkerCheckout, "This is a worker's checkout. Its work reaches GitHub through the chat that adopts it.").open());
-    }
-    let approved = match core.pull_request_approvals.consume(approval_id, session_id) {
+    let approved = match spend_open_approval(core, session_id, approval_id)? {
         Ok(approved) => approved,
-        Err(ApprovalRefusal::Unknown) => {
-            return Ok(OpenRefusal::new(Reason::ApprovalUnknown, "That approval is unknown or was already used. Prepare the pull request again.").open())
-        }
-        Err(ApprovalRefusal::Expired) => {
-            return Ok(OpenRefusal::new(Reason::ApprovalExpired, "That approval expired. Prepare the pull request again.").open())
-        }
-        Err(ApprovalRefusal::WrongSubject) => {
-            return Ok(OpenRefusal::new(Reason::ApprovalWrongSession, "That approval belongs to another chat.").open())
-        }
+        Err(refusal) => return Ok(refusal.open()),
     };
     if let Some(refusal) = request_differs(request, &approved) {
         return Ok(refusal.open());

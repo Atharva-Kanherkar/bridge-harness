@@ -936,7 +936,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn open_pull_request_payloads_carry_camel_case_fields_under_a_status_tag() {
+    fn open_pull_request_prepare_payloads_carry_camel_case_fields_under_a_status_tag() {
         let prepare = GithubPrepareOpenPullRequestParams {
             session_id: "chat".into(),
             title: "Add the thing".into(),
@@ -983,6 +983,10 @@ mod tests {
             json!({"status": "refused", "reason": "github_unavailable", "message": "m",
                    "availability": {"status": "notAuthenticated", "remediation": "gh auth login"}})
         );
+    }
+
+    #[test]
+    fn open_pull_request_act_payloads_carry_camel_case_fields_under_a_status_tag() {
         let act = GithubOpenPullRequestParams {
             session_id: "chat".into(),
             approval_id: "a".into(),
