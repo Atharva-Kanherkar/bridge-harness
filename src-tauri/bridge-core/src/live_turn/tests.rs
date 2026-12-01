@@ -1332,8 +1332,8 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
         db.execute_batch(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind)
                 VALUES('parent','w','claude','Parent','working','reported',0,'orchestrator');
-             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth,model,provider_session_id)
-                VALUES('worker','w','claude','Research','stopped','reported','parent',1,'standard','worker-thread');
+             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth,model,provider_session_id,stop_reason)
+                VALUES('worker','w','claude','Research','stopped','reported','parent',1,'standard','worker-thread','interrupted');
              INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,owned_paths,write_mode,lease_status,created_at,updated_at)
                 VALUES('worker','w','research','standard','research','[]','readOnly','checkpointed','now','now');
              INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at)
@@ -1350,6 +1350,9 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
         }
     }
     assert_eq!(verbs(&asked(&script)), [("resume", Some("worker-thread"))]);
+    // The worker had been cut off; launching it again clears that.
+    let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id='worker'", [], |row| row.get(0)).unwrap();
+    assert_eq!(reason, None, "a relaunched worker is no longer cut off");
     let seeded = seeds(&script);
     assert_eq!(seeded.len(), 1, "{seeded:?}");
     assert_eq!((seeded[0].0, seeded[0].1.as_str()), ("claude", "worker-thread"));
@@ -2763,4 +2766,179 @@ fn start_session_skips_an_aside_with_a_pending_fork() {
     assert!(warm_thread(&core, aside).is_none());
     let started = new_session_of(&core, "w", "claude", &[aside]);
     assert!(warm_thread(&core, &started).is_some());
+}
+
+/// A chat whose folder is `path`, in a workspace on `branch` when given one.
+fn chat_in(core: &Arc<BridgeCore>, path: &Path, workspace_branch: Option<&str>) -> String {
+    let chat = core.create_chat_id(&Harness::Claude, None, None).unwrap();
+    let db = core.db.lock().unwrap();
+    if let Some(branch) = workspace_branch {
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('gone-p','Demo','/tmp/gone-project','now')", []).unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('gone-w','gone-p','Oslo','Task',?1,?2,'idle','now')",
+            params![branch, path.to_string_lossy()],
+        )
+        .unwrap();
+        db.execute("UPDATE sessions SET workspace_id='gone-w' WHERE id=?1", params![chat]).unwrap();
+    }
+    db.execute("UPDATE sessions SET cwd=?2,status='stopped',stop_reason='interrupted' WHERE id=?1", params![chat, path.to_string_lossy()]).unwrap();
+    chat
+}
+
+fn worktree_rows(core: &BridgeCore) -> Vec<(String, String, Option<String>, String)> {
+    let db = core.db.lock().unwrap();
+    let mut statement = db.prepare("SELECT id,path,branch,state FROM worktrees ORDER BY id").unwrap();
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+#[test]
+fn a_chat_whose_recorded_worktree_is_gone_is_refused_with_its_branch_and_nothing_is_created() {
+    let (dir, core, calls) = fixture();
+    let gone = dir.path().join("worktrees").join("gone-task");
+    let chat = chat_in(&core, &gone, None);
+    // Bridge cut it from a repository that is gone too, so it cannot be restored.
+    crate::worktree_registry::register(
+        &core.db.lock().unwrap(),
+        &crate::worktree_registry::NewWorktree {
+            kind: crate::worktree_registry::KIND_DIRECT.into(),
+            repo_root: dir.path().join("missing-repo").to_string_lossy().into_owned(),
+            path: gone.to_string_lossy().into_owned(),
+            branch: Some("bridge/gone-task".into()),
+            owner_session_id: Some(chat.clone()),
+            owner_workspace_id: None,
+            base_commit: None,
+        },
+    )
+    .unwrap();
+    let rows_before = worktree_rows(&core);
+
+    let error = start_chat(&core, chat.clone()).unwrap_err();
+    assert!(matches!(&error, BridgeError::WorktreeMissing(missing) if missing.branch.as_deref() == Some("bridge/gone-task")), "{error}");
+    assert!(error.to_string().contains("bridge/gone-task"), "{error}");
+    assert_eq!(bridge_protocol::ErrorCode::from(&error).name(), "worktree_missing");
+    assert!(!gone.exists(), "no empty folder in the worktree's place");
+    assert!(!gone.parent().unwrap().exists(), "nor any parent of it");
+    assert_eq!(worktree_rows(&core), rows_before, "the recorded worktree row is untouched");
+    assert!(calls.lock().unwrap().is_empty(), "the agent never started");
+    // The chat keeps its interrupted mark: no turn ran.
+    let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id=?1", [&chat], |row| row.get(0)).unwrap();
+    assert_eq!(reason.as_deref(), Some("interrupted"));
+}
+
+#[test]
+fn a_recorded_worktree_with_no_branch_of_its_own_names_the_workspace_branch() {
+    let (dir, core, calls) = fixture();
+    let gone = dir.path().join("task-checkout");
+    let chat = chat_in(&core, &gone, Some("bridge/task"));
+    crate::worktree_registry::register(
+        &core.db.lock().unwrap(),
+        &crate::worktree_registry::NewWorktree {
+            kind: crate::worktree_registry::KIND_DIRECT.into(),
+            repo_root: dir.path().join("missing-repo").to_string_lossy().into_owned(),
+            path: gone.to_string_lossy().into_owned(),
+            branch: None,
+            owner_session_id: Some(chat.clone()),
+            owner_workspace_id: None,
+            base_commit: None,
+        },
+    )
+    .unwrap();
+    let error = start_chat(&core, chat).unwrap_err();
+    assert!(matches!(&error, BridgeError::WorktreeMissing(missing) if missing.branch.as_deref() == Some("bridge/task")), "{error}");
+    assert!(!gone.exists());
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+fn register_direct(core: &BridgeCore, repo_root: &Path, path: &Path, branch: &str, owner: &str) {
+    crate::worktree_registry::register(
+        &core.db.lock().unwrap(),
+        &crate::worktree_registry::NewWorktree {
+            kind: crate::worktree_registry::KIND_DIRECT.into(),
+            repo_root: repo_root.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            branch: Some(branch.into()),
+            owner_session_id: Some(owner.into()),
+            owner_workspace_id: None,
+            base_commit: None,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_chat_in_a_subfolder_of_a_gone_worktree_is_refused_and_nothing_is_created() {
+    let (dir, core, calls) = fixture();
+    // The worktree is registered while it exists, as Bridge does when it cuts one.
+    let worktree = dir.path().join("worktrees").join("nested-task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let inside = worktree.join("packages").join("api");
+    let chat = chat_in(&core, &inside, None);
+    register_direct(&core, &dir.path().join("missing-repo"), &worktree, "bridge/nested-task", &chat);
+    std::fs::remove_dir_all(&worktree).unwrap();
+
+    let error = start_chat(&core, chat).unwrap_err();
+    assert!(matches!(&error, BridgeError::WorktreeMissing(missing) if missing.branch.as_deref() == Some("bridge/nested-task")), "{error}");
+    assert!(!worktree.exists(), "neither the worktree nor its subfolders are rebuilt as empty folders");
+    assert!(calls.lock().unwrap().is_empty(), "the agent never started");
+}
+
+#[test]
+fn a_missing_subfolder_of_a_worktree_that_is_still_there_is_created() {
+    let (dir, core, calls) = fixture();
+    let worktree = dir.path().join("worktrees").join("live-task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let inside = worktree.join("packages").join("api");
+    let chat = chat_in(&core, &inside, None);
+    register_direct(&core, &dir.path().join("missing-repo"), &worktree, "bridge/live-task", &chat);
+
+    assert_eq!(launches(&core, &calls, &chat).len(), 1);
+    assert!(inside.is_dir());
+}
+
+#[test]
+fn a_cut_off_chat_that_starts_again_loses_its_reason() {
+    let (_dir, core, script) = live();
+    let chat = chat_on(&core, "codex", None);
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='stopped',stop_reason='interrupted' WHERE id=?1", [&chat]).unwrap();
+    let served = |core: &BridgeCore| {
+        store::state(&core.db.lock().unwrap()).unwrap().sessions.into_iter().find(|s| s.id == chat).unwrap().stop_reason
+    };
+    assert_eq!(served(&core), Some(crate::session_interruption::ServedStopReason::Interrupted));
+    start_chat(&core, chat.clone()).unwrap();
+    assert_eq!(verbs(&asked(&script)), [("start", None)]);
+    let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id=?1", [&chat], |row| row.get(0)).unwrap();
+    assert_eq!(reason, None, "the start itself clears the mark");
+    assert_eq!(served(&core), None);
+}
+
+#[test]
+fn a_workspace_folder_bridge_never_recorded_as_a_worktree_is_still_created() {
+    // A workspace row alone is not proof a worktree was ever there, so the
+    // start keeps its old behaviour and makes the folder.
+    let (dir, core, calls) = fixture();
+    let folder = dir.path().join("plain-workspace");
+    let chat = chat_in(&core, &folder, Some("bridge/task"));
+    assert_eq!(launches(&core, &calls, &chat).len(), 1);
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn a_chat_with_no_project_still_gets_its_folder_created() {
+    let (_dir, core, calls) = fixture();
+    let chat = core.create_chat_id(&Harness::Claude, None, None).unwrap();
+    let scratch = core.chat_scratch_dir(&chat);
+    if scratch.exists() {
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+    assert_eq!(launches(&core, &calls, &chat).len(), 1);
+    assert!(scratch.is_dir());
+
+    // A chat with no workspace and no recorded worktree at its folder has no
+    // project either, wherever its folder is.
+    let (dir, core, calls) = fixture();
+    let elsewhere = dir.path().join("loose-folder");
+    let loose = chat_in(&core, &elsewhere, None);
+    assert_eq!(launches(&core, &calls, &loose).len(), 1);
+    assert!(elsewhere.is_dir());
 }

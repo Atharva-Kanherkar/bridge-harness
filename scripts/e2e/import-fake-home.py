@@ -208,8 +208,8 @@ t3_db = os.path.join(home, ".t3/userdata/statev2.sqlite")
 os.makedirs(os.path.dirname(t3_db), exist_ok=True)
 t3_fixtures = os.path.join(repo, "testing/fixtures/import/t3code")
 db = sqlite3.connect(t3_db)
-db.executescript(open(os.path.join(t3_fixtures, "schema-102.sql")).read())
-for line in open(os.path.join(t3_fixtures, "migrations-102.txt")):
+db.executescript(open(os.path.join(t3_fixtures, "schema-121.sql")).read())
+for line in open(os.path.join(t3_fixtures, "migrations-121.txt")):
     number, name = line.rstrip("\n").split("\t", 1)
     db.execute("INSERT INTO effect_sql_migrations(migration_id,name) VALUES(?,?)", (int(number), name))
 db.execute("INSERT INTO auth_sessions(session_id,subject,scopes,method,issued_at,expires_at) VALUES('CANARY-t3code-secret','owner','[]','bootstrap','2026-11-20','2027-11-20')")
@@ -330,7 +330,7 @@ def superset_db(name, head):
     for when in open(os.path.join(superset_fixtures, f"{name}-{head}.txt")).read().split():
         db.execute("INSERT INTO __drizzle_migrations(hash, created_at) VALUES('h', ?)", (int(when),))
     return db
-db = superset_db("host", 38)
+db = superset_db("host", 39)
 db.execute("INSERT INTO projects(id, repo_path, name, created_at, updated_at) VALUES('p1', ?, 'storefront', 1, 1)", (os.path.realpath(store_repo),))
 db.execute("INSERT INTO workspaces(id, project_id, worktree_path, branch, name, type, created_at, updated_at) VALUES('w-badge', 'p1', ?, 'badge-copy', 'Badge copy', 'worktree', 1, 1)", (superset_tree,))
 db.execute("INSERT INTO workspaces(id, project_id, worktree_path, branch, name, type, archived_at, archive_reason, created_at, updated_at) VALUES('w-old', 'p1', ?, 'old-badge', 'Old badge', 'worktree', 1795427138800, 'deleted', 1, 1)", (os.path.join(superset_home, "worktrees/storefront/old-badge"),))
@@ -340,7 +340,7 @@ db.execute("INSERT INTO host_agent_configs(id, preset_id, label, command, args_j
 db.execute("INSERT INTO host_agent_configs(id, preset_id, label, command, args_json, prompt_transport, prompt_args_json, env_json, display_order, created_at, updated_at) VALUES('cfg-key', 'claude', 'Claude (work key)', 'claude', '[]', 'argv', '[]', ?, 1, 1, 1)", (json.dumps({"ANTHROPIC_API_KEY": "CANARY-superset-secret"}),))
 db.commit()
 db.close()
-db = superset_db("chat", 5)
+db = superset_db("chat", 6)
 db.execute("INSERT INTO chat_sessions_local(session_id, scope_id, harness, harness_session_id, epoch, status, updated_at) VALUES('c-open', 'w-badge', 'opencode-acp', 'ses_checkout', 'e1', 'idle', 1795426792536)")
 db.execute("INSERT INTO chat_sessions_local(session_id, scope_id, harness, harness_session_id, epoch, status, updated_at) VALUES('c-copy', 'w-badge', 'claude-acp', '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d', 'e1', 'idle', 1795426792536)")
 events = [

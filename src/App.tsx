@@ -18,6 +18,7 @@ import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
+import { BUILT_IN_HARNESSES } from "./acpRegistry";
 import { backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
@@ -35,6 +36,7 @@ import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { AgentConversation } from "./components/AgentConversation";
+import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
@@ -1068,6 +1070,17 @@ function AppContent() {
   }, [selectedSessionId]);
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
+  // Logos and names of agents installed from the ACP Registry, for every place
+  // that draws a harness. Read again only when the set of such harnesses
+  // changes (an install or a removal), not on every availability event.
+  const registryHarnessIds = useMemo(
+    () => adapters.map(adapter => adapter.id).filter(id => !BUILT_IN_HARNESSES.has(id)).sort().join(" "),
+    [adapters],
+  );
+  useEffect(() => {
+    if (!registryHarnessIds) return;
+    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+  }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
   // Resolve across every session, not just top-level ones: a worker can be
@@ -1223,6 +1236,12 @@ function AppContent() {
   // edit or send. Nothing a view asks for is ever sent on its own.
   const followUpToComposer = useCallback((text: string) => {
     setComposer(current => current.trim() ? `${current.trimEnd()}\n${text}` : text);
+    composerRef.current?.focus();
+  }, [setComposer]);
+  // Continue a chat Bridge closed mid-turn: a note lands in the composer and
+  // waits for Send. A draft already there is kept; the note joins it below.
+  const continueToComposer = useCallback(() => {
+    setComposer(current => appendContinuation(current));
     composerRef.current?.focus();
   }, [setComposer]);
   // Reply on an earlier agent message: the composer answers that message
@@ -4357,6 +4376,7 @@ function AppContent() {
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}

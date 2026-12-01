@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const CANARY: &str = "CANARY-t3code-secret";
 
 /// The real schema heads there are fixtures for, oldest first.
-pub const VERSIONS: &[i64] = &[5, 17, 23, 36, 43, 48, 54, 55, 63, 76, 87, 95, 102, 119];
+pub const VERSIONS: &[i64] = &[5, 17, 23, 36, 43, 48, 54, 55, 63, 76, 87, 95, 102, 119, 120, 121];
 
 /// A text value.
 pub fn t(value: impl Into<String>) -> Value {

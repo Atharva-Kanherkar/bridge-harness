@@ -7,6 +7,7 @@ Issue #1060 (Superset, which now calls itself Paradev), on the worktree adoption
 
 Facts this is built on:
 - Superset's source at `superset-sh/superset@17bbe650`.
+- Migrations 0039 (`host.db`) and 0006 (`chat.db`), read at `superset-sh/superset@bdaac9568`. 0039 rewrites the `args_json` value of one built-in preset and changes no column. 0006 adds a nullable `terminal_id` to `chat_sessions_local`, which Bridge does not read.
 - The released Paradev CLI 2.0.11 (its checksum matches the release). Its host service ran headless under `env -i`, with a throwaway HOME and app home. It ran offline with a dummy organization and token, as Superset's own sandbox build boots it. Through its own CLI and API it made:
   - a project with two worktree workspaces (one tagged) and a project-less session workspace;
   - an archived workspace;
@@ -14,7 +15,7 @@ Facts this is built on:
   - a Claude Code chat that never started;
   - OpenCode terminal agents, three that failed to start and one that ran;
   - an agent configuration with an API key.
-- Schemas rebuilt with Superset's own drizzle migrations at 8 `host.db` heads and 5 `chat.db` heads (`testing/fixtures/import/superset/`, `rebuild.py`). The newest heads match what the real host created, column for column.
+- Schemas rebuilt with Superset's own drizzle migrations at 9 `host.db` heads and 6 `chat.db` heads (`testing/fixtures/import/superset/`, `rebuild.py`). The 0038 and 0005 heads match what the real host created, column for column.
 
 Structure and counts only.
 
@@ -27,8 +28,8 @@ Structure and counts only.
   - `chat.db` sits beside it, made on the first chat.
   - `host/standalone/` holds no database.
 - **Versions:** both databases are drizzle databases. The version is the newest `__drizzle_migrations.created_at`, the migration's journal time.
-  - `host.db`: 0000 (1773188543980) to 0038 (1792467855578).
-  - `chat.db`: 0000 (1785962456515) to 0005 (1794194559956).
+  - `host.db`: 0000 (1773188543980) to 0039 (1795979765080).
+  - `chat.db`: 0000 (1785962456515) to 0006 (1795620142681).
 - **Projects:** `projects` (`id`, `repo_path`, `name`, `worktree_base_dir`, `deleted_at`).
 - **Workspaces:** `workspaces` (`id`, `project_id`, `worktree_path`, `branch`, `name`, `type`, `archived_at`).
   - `type` is `worktree` (its own checkout), `local` (the project's checkout) or `session` (a project-less scratch folder in `<home>/sessions/`).
@@ -69,8 +70,9 @@ Structure and counts only.
     - workspaces: worktree workspaces not archived.
   - `~/.paradev` and a `~/.superset` symlink to it are one home, counted once.
 - **The version gate:**
-  - `host.db` is read from 0000 to 0038 and `chat.db` from 0000 to 0005.
-  - It fails closed, saying the version it saw, when either is newer or older, has no migration journal, is missing a column Bridge reads, is not SQLite, or is damaged.
+  - `host.db` is read from 0000 to 0039 and `chat.db` from 0000 to 0006.
+  - A newer database is read while it has every column Bridge reads.
+  - It fails closed, saying the version it saw, when either is older, has no migration journal, is missing a column Bridge reads, is not SQLite, or is damaged.
 - **Read-only access:**
   - Databases are opened read-only. With no live WAL they are opened immutable, so no `-wal` or `-shm` file is created.
   - A WAL Superset left behind is read through. Superset's host stops without checkpointing, so after it quits most of the data is still in the WAL.
@@ -107,7 +109,7 @@ Structure and counts only.
 
 ## Unit Tests
 
-- **Reader on every fixture head** (host 0, 6, 17, 20, 26, 33, 36, 38; chat 0, 1, 3, 4, 5): projects, workspaces with their type and archived state, chats with native ids, terminal bindings, with the columns each head has.
+- **Reader on every fixture head** (host 0, 6, 17, 20, 26, 33, 36, 38, 39; chat 0, 1, 3, 4, 5, 6): projects, workspaces with their type and archived state, chats with native ids, terminal bindings, with the columns each head has.
 - **Harness and agent ids:** every ACP and legacy harness; terminal agent ids; unknown ones have no harness.
 - **The journal:** latest body by id at first position; hidden parts and `<superset-context>` stripped; subagent items, plans and notices skipped; another epoch skipped.
 - **Gate:**

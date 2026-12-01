@@ -2487,6 +2487,41 @@
       "resultSchema": "managed-agent-operation-result.json"
     },
     {
+      "command": "acp_registry",
+      "domain": "agents",
+      "method": "agents/acp_registry",
+      "paramsSchema": null,
+      "resultSchema": "acp-registry-snapshot.json"
+    },
+    {
+      "command": "refresh_acp_registry",
+      "domain": "agents",
+      "method": "agents/refresh_acp_registry",
+      "paramsSchema": null,
+      "resultSchema": "acp-registry-snapshot.json"
+    },
+    {
+      "command": "install_acp_agent",
+      "domain": "agents",
+      "method": "agents/install_acp_agent",
+      "paramsSchema": "install-acp-agent-params.json",
+      "resultSchema": "acp-registry-snapshot.json"
+    },
+    {
+      "command": "uninstall_acp_agent",
+      "domain": "agents",
+      "method": "agents/uninstall_acp_agent",
+      "paramsSchema": "uninstall-acp-agent-params.json",
+      "resultSchema": "acp-registry-snapshot.json"
+    },
+    {
+      "command": "authenticate_acp_agent",
+      "domain": "agents",
+      "method": "agents/authenticate_acp_agent",
+      "paramsSchema": "authenticate-acp-agent-params.json",
+      "resultSchema": "acp-registry-snapshot.json"
+    },
+    {
       "command": "marketplace_catalog",
       "domain": "marketplace",
       "method": "marketplace/marketplace_catalog",
@@ -2839,7 +2874,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 70
+    "minor": 71
   },
   "reserved": {
     "cancel": "$/cancel",

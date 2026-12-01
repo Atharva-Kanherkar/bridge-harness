@@ -184,6 +184,17 @@
         "status": {
           "$ref": "#/definitions/SessionStatus"
         },
+        "stopReason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionStopReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why a `stopped` chat stopped when nobody stopped it. Present only while `status` is `stopped`; absent for a chat a person stopped. The status itself stays `stopped`, so a client that ignores this field still shows a stopped chat."
+        },
         "title": {
           "type": [
             "string",
@@ -244,6 +255,18 @@
         "cancelled"
       ],
       "type": "string"
+    },
+    "SessionStopReason": {
+      "description": "Why a chat stopped without anyone stopping it.",
+      "oneOf": [
+        {
+          "description": "Bridge closed while the chat was working or waiting: the last turn did not finish, and files it was changing may be half-written. Bridge cannot tell a quit from a crash here.",
+          "enum": [
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "StoredHarnessId": {
       "description": "The harness a session runs under. Usually a HarnessId, but unconstrained on purpose: a session persisted by a newer Bridge, or one whose agent was uninstalled, still reports the id it was stored with so its history stays readable. Such an id cannot be sent back as a parameter.",

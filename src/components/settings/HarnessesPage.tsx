@@ -21,6 +21,7 @@ import { ManagedAgentDetail, ManagedAgentRows, type ManagedAgents } from "../Man
 import { OpenCodeHarnessSettings, type OpenCodeAdvancedSettings } from "../OpenCodeHarnessSettings";
 import { accountsOf, supportsAccounts } from "../../providerAccounts";
 import { ProviderAccountsSettings } from "./ProviderAccountsSettings";
+import { AcpRegistryPanel } from "./AcpRegistryPanel";
 import { PAGES } from "./sections";
 import {
   Field, SaveBar, Select, SettingsBlockRow, SettingsFold, SettingsGroup, SettingsPage, SettingsRow, StatusPill,
@@ -82,6 +83,7 @@ export function HarnessesPage(props: Shared & {
           control={<StatusPill tone={adapter?.available ? "success" : "neutral"}>{adapter?.available ? "Available" : "Unavailable"}</StatusPill>} />
       </SettingsGroup>;
     })}
+    <AcpRegistryPanel onAgentsChanged={onAuthenticationChanged} />
     {extra}
     {bridge && <SettingsFold><SettingsGroup label="Bridge defaults" note="Bridge's own routing">
       <SettingsRow

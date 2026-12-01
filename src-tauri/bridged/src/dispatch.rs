@@ -731,7 +731,7 @@ pub fn dispatch(
 
         MethodName::StartProviderLogin => {
             let p: wire::StartProviderLoginParams = decode(method, params)?;
-            reply(api::start_provider_login(core, &p.provider, p.account.as_deref()))
+            reply(api::start_provider_login(core, &p.provider, p.account.as_deref(), p.method.as_deref()))
         }
         MethodName::CancelProviderLogin => {
             let p: wire::CancelProviderLoginParams = decode(method, params)?;
@@ -1396,6 +1396,20 @@ pub fn dispatch(
         MethodName::UninstallManagedAgent => {
             let p: wire::UninstallManagedAgentParams = decode(method, params)?;
             reply_managed(api::uninstall_managed_agent(core, &p.agent_id))
+        }
+        MethodName::AcpRegistry => encode(api::acp_registry(core)),
+        MethodName::RefreshAcpRegistry => encode(api::refresh_acp_registry(core)),
+        MethodName::InstallAcpAgent => {
+            let p: wire::InstallAcpAgentParams = decode(method, params)?;
+            reply(api::install_acp_agent(core, &p.agent_id))
+        }
+        MethodName::UninstallAcpAgent => {
+            let p: wire::UninstallAcpAgentParams = decode(method, params)?;
+            reply(api::uninstall_acp_agent(core, &p.agent_id))
+        }
+        MethodName::AuthenticateAcpAgent => {
+            let p: wire::AuthenticateAcpAgentParams = decode(method, params)?;
+            reply(api::authenticate_acp_agent(core, &p.agent_id, &p.method_id))
         }
         MethodName::MarketplaceAction => {
             let p: wire::MarketplaceActionParams = decode(method, params)?;

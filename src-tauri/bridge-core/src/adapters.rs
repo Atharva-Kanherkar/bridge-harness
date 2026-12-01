@@ -17,7 +17,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     any::Any,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     io::BufRead,
     path::{Path, PathBuf},
@@ -939,6 +939,29 @@ pub trait HarnessAdapter: Send + Sync + Any {
 
 pub struct AdapterRegistry {
     adapters: HashMap<String, Box<dyn HarnessAdapter>>,
+    /// Agents installed from the ACP Registry. Separate from the built-ins
+    /// because they come and go while Bridge runs (install, update, remove)
+    /// and the built-ins never do; one [`AdapterRegistry::lookup`] serves both.
+    registry_agents: RwLock<BTreeMap<String, Arc<dyn HarnessAdapter>>>,
+}
+
+/// An adapter found by [`AdapterRegistry::lookup`]: borrowed for a built-in,
+/// shared for a registry agent so a concurrent removal cannot pull it out from
+/// under a call in flight.
+enum AdapterRef<'a> {
+    Builtin(&'a dyn HarnessAdapter),
+    Registry(Arc<dyn HarnessAdapter>),
+}
+
+impl std::ops::Deref for AdapterRef<'_> {
+    type Target = dyn HarnessAdapter;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Builtin(adapter) => *adapter,
+            Self::Registry(adapter) => adapter.as_ref(),
+        }
+    }
 }
 
 /// One compatibility contract for settings, routing, and adapter startup.
@@ -1034,6 +1057,7 @@ impl AdapterRegistry {
     pub fn empty() -> Self {
         Self {
             adapters: HashMap::new(),
+            registry_agents: RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -1073,9 +1097,7 @@ impl AdapterRegistry {
         on_discovered: Option<Box<dyn Fn() + Send + Sync>>,
         opencode_cache_path: Option<PathBuf>,
     ) -> Result<Self, BridgeError> {
-        let mut registry = Self {
-            adapters: HashMap::new(),
-        };
+        let mut registry = Self::empty();
         let on_discovered: Option<Arc<dyn Fn() + Send + Sync>> = on_discovered.map(Arc::from);
         registry.register(Box::new(CodexAdapter::new(on_discovered.clone())))?;
         registry.register(Box::new(ClaudeAdapter::new(on_discovered.clone())))?;
@@ -1117,12 +1139,79 @@ impl AdapterRegistry {
         Ok(())
     }
 
+    fn lookup(&self, id: &str) -> Option<AdapterRef<'_>> {
+        if let Some(adapter) = self.adapters.get(id) {
+            return Some(AdapterRef::Builtin(adapter.as_ref()));
+        }
+        self.registry_agents
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .map(AdapterRef::Registry)
+    }
+
+    /// Add, or replace after an update, an agent installed from the ACP
+    /// Registry. A registry agent can never take a built-in's id: the
+    /// built-in always wins, so an install cannot shadow Claude or Codex.
+    pub fn register_registry_agent(&self, adapter: Arc<dyn HarnessAdapter>) -> Result<(), BridgeError> {
+        let id = adapter.descriptor().id;
+        bridge_protocol::messages::HarnessId::parse(&id)
+            .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        if self.adapters.contains_key(&id) || crate::acp_registry::builtin_alias(&id).is_some() {
+            return Err(BridgeError::Invalid(format!(
+                "{id} is a built-in agent and cannot be replaced by a registry install"
+            )));
+        }
+        self.registry_agents
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, adapter);
+        Ok(())
+    }
+
+    /// Remove a registry agent. Returns whether one was registered.
+    pub fn unregister_registry_agent(&self, id: &str) -> bool {
+        self.registry_agents
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id)
+            .is_some()
+    }
+
+    /// Run `f` against an installed registry agent's adapter.
+    pub fn with_registry_agent<R>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&crate::registry_acp_adapter::RegistryAcpAdapter) -> R,
+    ) -> Option<R> {
+        let adapter = self
+            .registry_agents
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned()?;
+        adapter
+            .as_any()
+            .downcast_ref::<crate::registry_acp_adapter::RegistryAcpAdapter>()
+            .map(f)
+    }
+
+    fn registry_snapshot(&self) -> Vec<Arc<dyn HarnessAdapter>> {
+        self.registry_agents
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// Ask one adapter to re-establish its availability.
     ///
     /// A no-op for an unknown id: the caller names whichever provider just
     /// finished a sign-in, and not every provider has a structured adapter.
     pub fn refresh_availability(&self, id: &str) {
-        if let Some(adapter) = self.adapters.get(id) {
+        if let Some(adapter) = self.lookup(id) {
             adapter.refresh_availability();
         }
     }
@@ -1131,12 +1220,14 @@ impl AdapterRegistry {
         for adapter in self.adapters.values() {
             adapter.refresh_availability();
         }
+        for adapter in self.registry_snapshot() {
+            adapter.refresh_availability();
+        }
     }
 
     pub fn prepare_agent_setup(&self, id: &str) -> Result<AdapterDescriptor, BridgeError> {
         let adapter = self
-            .adapters
-            .get(id)
+            .lookup(id)
             .ok_or_else(|| BridgeError::Invalid(format!("Unknown coding agent: {id}")))?;
         adapter.prepare_setup()?;
         Ok(adapter.descriptor())
@@ -1146,7 +1237,7 @@ impl AdapterRegistry {
     /// `--version` or a Keychain lookup, so a caller that needs one harness
     /// must not pay for all of them.
     pub fn descriptor(&self, id: &str) -> Option<AdapterDescriptor> {
-        self.adapters.get(id).map(|adapter| adapter.descriptor())
+        self.lookup(id).map(|adapter| adapter.descriptor())
     }
 
     pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
@@ -1154,6 +1245,7 @@ impl AdapterRegistry {
             .adapters
             .values()
             .map(|adapter| adapter.descriptor())
+            .chain(self.registry_snapshot().iter().map(|adapter| adapter.descriptor()))
             .collect();
         descriptors.sort_by(|a, b| a.id.cmp(&b.id));
         descriptors
@@ -1209,10 +1301,9 @@ impl AdapterRegistry {
         self.launch(self.prepare(id, LaunchPlan::resume_chat(request, tools))?)
     }
 
-    fn registered(&self, id: &str) -> Result<&dyn HarnessAdapter, BridgeError> {
-        self.adapters
-            .get(id)
-            .map(|adapter| adapter.as_ref())
+    /// A built-in or an installed registry agent, as [`Self::lookup`] finds it.
+    fn registered(&self, id: &str) -> Result<AdapterRef<'_>, BridgeError> {
+        self.lookup(id)
             .ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))
     }
 
@@ -1221,7 +1312,7 @@ impl AdapterRegistry {
     /// candidate before choosing one. Every launch verb goes through here.
     pub fn prepare<'a>(&self, id: &str, plan: LaunchPlan<'a>) -> Result<PreparedLaunch<'a>, BridgeError> {
         let adapter = self.registered(id)?;
-        let prepared = harness_lifecycle::prepare_launch(id, adapter, plan)?;
+        let prepared = harness_lifecycle::prepare_launch(id, &*adapter, plan)?;
         adapter.prepare(&prepared)?;
         Ok(prepared)
     }
@@ -1230,19 +1321,19 @@ impl AdapterRegistry {
     /// it was prepared for.
     pub fn launch(&self, prepared: PreparedLaunch<'_>) -> Result<StartedAdapter, BridgeError> {
         let adapter = self.registered(prepared.adapter_id())?;
-        harness_lifecycle::start_prepared(adapter, prepared)
+        harness_lifecycle::start_prepared(&*adapter, prepared)
     }
 
     /// What the host may rely on from `id`, or `None` for an unknown id.
     /// Reads the descriptor, which can cost a `--version` run.
     pub fn host_capabilities(&self, id: &str) -> Option<HostCapabilities> {
-        let adapter = self.adapters.get(id)?;
+        let adapter = self.lookup(id)?;
         Some(adapter.host_capabilities(&adapter.descriptor()))
     }
 
     /// The resolve stage for `id`. An unknown id gets the default reading.
     pub fn resolve_outcome(&self, id: &str, signal: &TerminalSignal<'_>) -> TurnOutcome {
-        match self.adapters.get(id) {
+        match self.lookup(id) {
             Some(adapter) => adapter.resolve_outcome(signal),
             None => harness_lifecycle::resolve_default(signal),
         }
@@ -1251,33 +1342,29 @@ impl AdapterRegistry {
     /// The cleanup stage for `id`. An unknown id still has its process
     /// stopped.
     pub fn cleanup(&self, id: &str, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
-        match self.adapters.get(id) {
+        match self.lookup(id) {
             Some(adapter) => adapter.cleanup(runtime, reason),
             None => runtime.stop(reason),
         }
     }
 
     pub fn supports_native_resume(&self, id: &str) -> bool {
-        self.adapters
-            .get(id)
+        self.lookup(id)
             .is_some_and(|adapter| adapter.supports_native_resume())
     }
 
     pub fn supports_native_fork(&self, id: &str) -> bool {
-        self.adapters
-            .get(id)
+        self.lookup(id)
             .is_some_and(|adapter| adapter.supports_native_fork())
     }
 
     pub fn supports_native_compaction(&self, id: &str) -> bool {
-        self.adapters
-            .get(id)
+        self.lookup(id)
             .is_some_and(|adapter| adapter.supports_native_compaction())
     }
 
     pub fn supports_cross_account_continuation(&self, id: &str) -> bool {
-        self.adapters
-            .get(id)
+        self.lookup(id)
             .is_some_and(|adapter| adapter.supports_cross_account_continuation())
     }
 
@@ -1286,8 +1373,7 @@ impl AdapterRegistry {
     /// adapter alike.
     pub fn normalize(&self, id: &str, value: &Value) -> Vec<agent::NormalizedEvent> {
         let mut events = self
-            .adapters
-            .get(id)
+            .lookup(id)
             .map(|adapter| adapter.normalize(value))
             .unwrap_or_default();
         crate::provider_failure::stamp(id, &mut events);
@@ -1295,13 +1381,13 @@ impl AdapterRegistry {
     }
 
     pub fn forget_session(&self, id: &str, provider_session_id: &str) {
-        if let Some(adapter) = self.adapters.get(id) {
+        if let Some(adapter) = self.lookup(id) {
             adapter.forget_session(provider_session_id);
         }
     }
 
     pub fn seed_usage_totals(&self, id: &str, provider_session_id: &str, usage_event: &Value) {
-        if let Some(adapter) = self.adapters.get(id) {
+        if let Some(adapter) = self.lookup(id) {
             adapter.seed_usage_totals(provider_session_id, usage_event);
         }
     }
@@ -1361,8 +1447,7 @@ impl AdapterRegistry {
         model_hint: Option<&str>,
     ) -> Result<ModelResolution, BridgeError> {
         let descriptor = self
-            .adapters
-            .get(id)
+            .lookup(id)
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
             })?
@@ -1435,8 +1520,7 @@ impl AdapterRegistry {
         model: &str,
     ) -> Result<ModelResolution, BridgeError> {
         let descriptor = self
-            .adapters
-            .get(id)
+            .lookup(id)
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
             })?
@@ -3060,9 +3144,7 @@ mod tests {
                 REFRESHED.fetch_add(1, Ordering::SeqCst);
             }
         }
-        let mut registry = AdapterRegistry {
-            adapters: HashMap::new(),
-        };
+        let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(Refreshing)).unwrap();
         registry.register(Box::new(Fake)).unwrap();
         registry.refresh_availability("refreshing");
@@ -3075,19 +3157,62 @@ mod tests {
     }
 
     #[test]
+    fn registry_agents_register_and_unregister_at_runtime() {
+        // A shared registry, the way the core holds it: no `&mut` after boot.
+        let registry = Arc::new(AdapterRegistry::empty());
+        assert!(registry.descriptor("fake").is_none());
+        registry.register_registry_agent(Arc::new(Fake)).unwrap();
+        assert_eq!(registry.descriptor("fake").unwrap().label, "Fake");
+        assert!(registry.descriptors().iter().any(|descriptor| descriptor.id == "fake"));
+        assert!(!registry.supports_native_resume("fake"));
+        // An update replaces it in place.
+        registry.register_registry_agent(Arc::new(Fake)).unwrap();
+        assert_eq!(registry.descriptors().iter().filter(|descriptor| descriptor.id == "fake").count(), 1);
+        assert!(registry.unregister_registry_agent("fake"));
+        assert!(registry.descriptor("fake").is_none());
+        assert!(!registry.unregister_registry_agent("fake"));
+    }
+
+    /// The lifecycle stages find an installed ACP agent the way every other
+    /// registry call does: a launch reaches its adapter rather than failing as
+    /// unregistered, and it has capabilities. Once removed, it is unknown again.
+    #[test]
+    fn the_lifecycle_stages_reach_an_installed_registry_agent() {
+        let registry = AdapterRegistry::empty();
+        registry.register_registry_agent(Arc::new(Fake)).unwrap();
+        let error = |result: Result<StartedAdapter, BridgeError>| result.err().map(|error| error.to_string());
+
+        assert_eq!(error(registry.start("fake", plain_start(None))).as_deref(), Some("not launched in registry test"));
+        assert!(registry.prepare("fake", LaunchPlan::reviewer(plain_start(None))).is_ok());
+        assert!(registry.host_capabilities("fake").is_some());
+
+        assert!(registry.unregister_registry_agent("fake"));
+        assert_eq!(
+            error(registry.start("fake", plain_start(None))).as_deref(),
+            Some("No structured adapter is registered for fake")
+        );
+        assert!(registry.host_capabilities("fake").is_none());
+    }
+
+    #[test]
+    fn a_registry_agent_cannot_shadow_a_builtin() {
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(Fake)).unwrap();
+        let error = registry.register_registry_agent(Arc::new(Fake)).unwrap_err();
+        assert!(error.to_string().contains("built-in"), "{error}");
+        assert_eq!(registry.descriptors().len(), 1);
+    }
+
+    #[test]
     fn rejects_duplicate_ids() {
-        let mut registry = AdapterRegistry {
-            adapters: HashMap::new(),
-        };
+        let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(Fake)).unwrap();
         let error = registry.register(Box::new(Fake)).unwrap_err();
         assert!(error.to_string().contains("Duplicate adapter id"));
     }
     #[test]
     fn capabilities_are_discovered_through_registry() {
-        let mut registry = AdapterRegistry {
-            adapters: HashMap::new(),
-        };
+        let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(Fake)).unwrap();
         assert_eq!(registry.descriptors()[0].capabilities, vec!["messages"]);
     }
