@@ -2909,6 +2909,50 @@ mod tests {
         assert_eq!(failover_events, 1);
     }
 
+    #[test]
+    fn tick_records_distinct_outcomes_for_resume_backup_and_failover() {
+        let base = now();
+        let make_row = |session_id: &str, mode: LimitRecoveryMode, switches_model: bool, target: Selection| Recovery {
+            session_id: session_id.into(),
+            mode,
+            state: LimitRecoveryState::Pending,
+            signal: "usage limit".into(),
+            reset_at: Some(base),
+            due_at: base,
+            from: sel("claude", "opus"),
+            target,
+            switches_model,
+            attempts: 1,
+            outcome: None,
+            observed_at: base,
+            updated_at: base,
+        };
+
+        let db = crate::runtime::DbLock::new(db());
+        {
+            let guard = lock(&db);
+            for id in ["chat-resume", "chat-backup", "chat-failover"] {
+                guard
+                    .execute(
+                        "INSERT INTO sessions(id,workspace_id,harness,label,status,model,effort) VALUES(?1,NULL,'claude','Chat','failed','opus','high')",
+                        [id],
+                    )
+                    .unwrap();
+            }
+            upsert(&guard, &make_row("chat-resume", LimitRecoveryMode::Resume, false, sel("claude", "opus"))).unwrap();
+            upsert(&guard, &make_row("chat-backup", LimitRecoveryMode::Backup, true, sel("claude", "sonnet"))).unwrap();
+            upsert(&guard, &make_row("chat-failover", LimitRecoveryMode::Failover, true, sel("codex", "gpt"))).unwrap();
+        }
+        let actions = Recorder::default();
+        let report = tick(&db, &actions, base + Duration::seconds(1)).unwrap();
+        assert_eq!(report.acted.len(), 3);
+
+        let guard = lock(&db);
+        assert_eq!(get(&guard, "chat-resume").unwrap().unwrap().outcome.as_deref(), Some("continued after the reset"));
+        assert_eq!(get(&guard, "chat-backup").unwrap().unwrap().outcome.as_deref(), Some("switched to the backup model and continued"));
+        assert_eq!(get(&guard, "chat-failover").unwrap().unwrap().outcome.as_deref(), Some("failed over from claude to codex and continued"));
+    }
+
     // ------------------------------------------------------------ fuzz
 
     mod fuzz {
