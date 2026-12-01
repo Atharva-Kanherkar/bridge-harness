@@ -134,7 +134,7 @@ describe("AgentChat", () => {
   it("draws no empty headings and no filler for a minimal result", async () => {
     await mount({
       session: worker({ status: "completed" }),
-      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", suggestedNextAction: "finish" } }),
+      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done." } }),
     });
     const text = container.querySelector('section[aria-label="Worker result"]')!.textContent ?? "";
     expect(text).toContain("Done.");
@@ -149,6 +149,31 @@ describe("AgentChat", () => {
     expect(await card({ status: "completed", summary: "Done.", suggestedNextAction: "follow_up" })).not.toContain("Suggested next step");
     expect(await card({ status: "completed", summary: "Done.", suggestedNextAction: "follow_up", suggestedRole: "verification" })).toContain("Follow up · verification worker");
     expect(await card({ status: "completed", summary: "Done.", suggestedTask: "Check the guard." })).toContain("Check the guard.");
+  });
+
+  it("shows a finish suggestion alone, without a role or task", async () => {
+    await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", suggestedNextAction: "finish" } }) });
+    const text = container.querySelector('section[aria-label="Worker result"]')!.textContent ?? "";
+    expect(text).toContain("Suggested next step");
+    expect(text).toContain("Finish");
+  });
+
+  it("words a skipped check neutrally and gives it no green icon", async () => {
+    await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", tests: [{ command: "bun test", status: "passed" }, { command: "slow suite", status: "skipped" }, { command: "odd", status: "weird" }] } }) });
+    const card = container.querySelector('section[aria-label="Worker result"]')!;
+    expect(card.textContent).toContain("1 check passing · 1 skipped · 1 unknown");
+    const rows = [...card.querySelectorAll("li")];
+    expect(rows[0]!.querySelector("svg")!.getAttribute("class")).toContain("text-success");
+    expect(rows[1]!.querySelector("svg")!.getAttribute("class")).not.toContain("text-success");
+    expect(rows[2]!.querySelector("svg")!.getAttribute("class")).not.toContain("text-success");
+  });
+
+  it("folds a long list and keeps worker text wrapping", async () => {
+    const risks = Array.from({ length: 7 }, (_, index) => `risk ${index}`);
+    await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", risks, decisions: ["one"] } }) });
+    const card = container.querySelector('section[aria-label="Worker result"]')!;
+    expect([...card.querySelectorAll("details summary")].map(node => node.textContent)).toContain("Risks (7)");
+    expect(card.querySelector("li")!.className).toContain("break-words");
   });
 
   it("drops blank list items so no empty bullet renders", async () => {

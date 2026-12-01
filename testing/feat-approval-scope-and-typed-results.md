@@ -1,18 +1,23 @@
 # Approval cards that say what they grant, and typed results shown as typed
 
 ## The write-scope approval card
-- It leads with what approving does. An accepted card makes its paths trusted for every delegation in that orchestrator turn, so the copy is "Lets workers delegated in this turn write to these paths", with the paths below. A card with no paths reads "Lets workers delegated in this turn write anywhere in their worktree" and keeps the well text "No path limit (the worker named none)".
-- The write mode and the role the approval already carries are shown as plain labelled values. A value the approval does not carry renders nothing.
+- What an accepted card covers, for the rest of that orchestrator turn: any later delegation, of any role and any write mode except read-only, whose named paths all fall under an approved path. An empty approved list covers only requests that name no paths; a request that names paths still gets its own card. A declined card grants nothing.
+- The headline follows the card's state. Pending with paths: "Lets workers delegated in this turn write to these paths". Pending with no path limit: "Lets workers delegated in this turn write with no path limit", then "Covers workers that name no paths. A worker that names paths gets its own request." Accepted: "Allowed workers delegated in this turn to write to these paths" / "... to write with no path limit" (the caveat line stays). Declined, cancelled or any other resolved state: no headline and no caveat.
+- The well text "No path limit (the worker named none)" stays.
+- Role and write mode are the request, not a limit: one muted line, "Requested by an implementation worker, isolated.", built from whichever of the two values the card carries. On pending and accepted cards it continues "Applies to any worker in this turn, whatever its role or write mode."
 - Buttons keep their labels (Decline, Allow once). The approval lifetime, scope and policy decision are unchanged.
 
 ## Typed results
-- The worker pane's result card shows risks and remaining work, then decisions, then the suggested next step. A field with no content renders no heading and no filler; list items are trimmed and blank ones dropped.
-- "Suggested next step" renders only when the result carries a suggested role or task. A bare next action is the host's default, not the worker's suggestion.
-- The orchestrator's "Worker finished" row, and the same row inside a fan-out card, shows the reported status, the files changed and the checks: "2 checks passing", "2 checks passing · 1 skipped", "1 of 3 checks failing". Skipped checks are named separately and never counted as passing.
-- Files and checks come from the runtime's latest result, so they appear only on the newest result row of that worker; older rows show the status alone.
+- The worker pane's result card shows risks and remaining work, then decisions, then the suggested next step. A field with no content renders no heading and no filler; list items are trimmed and blank ones dropped; a list longer than five items folds like the files list; worker text wraps.
+- "Suggested next step": a `finish` action shows "Finish" alone. Any other action shows only when the result carries a suggested role or task, because a bare action is the host's default, not the worker's suggestion.
+- One counting rule for the parent's "Worker finished" row and the worker pane's result card: passing is exactly "passed", failing "failed", skipped "skipped"; any other status is unknown and never passing. Wordings: "1 check passing", "2 checks passing · 1 skipped", "1 of 1 check failing", "1 of 3 checks failing", "N unknown" appended when present. In the worker pane a skipped or unknown check gets a neutral icon, not the green one.
+- Files and checks on a "Worker finished" row come from the runtime's latest result and attach only to the newest result row of that worker; older rows show the status alone.
 - A failed or unreadable result keeps its existing failure row. The mirrored approval block on the parent chat is unchanged.
+
+## Known limits
+- The runtime's latest result carries neither the result row's evidence id nor a time of its own (`updatedAt` moves on any runtime change), so a row cannot be matched to it exactly. After forking or rewinding the parent to a point before a worker's newer result, the older row can show the newer run's counts.
 
 ## Not in this slice
 - Answering a worker's approval from the parent chat: the mirror event carries no request id, so an inline answer cannot be bound to the exact request shown.
 
-Verification: component cases in `AgentChat`, `AgentConversation`, `FanOutCard` and `WorkerControls` tests for a full, a minimal and a failed result; the card copy with and without a path limit; the check wordings; the newest-row rule; blank list items; the hop calling its open handler.
+Verification: component cases in `AgentChat`, `AgentConversation`, `FanOutCard` and `WorkerControls` tests for a full, a minimal and a failed result; the card copy by state and with and without a path limit; the request line; the check wordings and unknown status; the newest-row rule including a resumed worker; blank and folded list items; the hop calling its open handler.

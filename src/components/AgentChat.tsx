@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Check, X } from "lucide-react";
+import { Check, Minus, X } from "lucide-react";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { bridgeApi } from "../api";
 import { usePolledSessionForest } from "../forest";
@@ -10,7 +10,7 @@ import { agentName } from "./agentIdentity";
 import { AgentConversation } from "./AgentConversation";
 import { Markdown } from "./Markdown";
 import { SteerComposer } from "./SteerComposer";
-import { WorkerDiagnostics, reportedResult, workerDiagnostics, type ReportedResult } from "./WorkerControls";
+import { WorkerDiagnostics, reportedResult, summarizeChecks, workerDiagnostics, type ReportedResult } from "./WorkerControls";
 import { workerStatus } from "./workerStatus";
 
 // One agent's chat as the Agents pane shows it: the conversation Bridge draws
@@ -122,22 +122,30 @@ const NEXT_ACTION_WORDS: Record<string, string> = {
   request_approval: "Ask for approval",
 };
 
-/// What the worker suggests doing next: the role it proposes and the task. A
-/// bare next action with neither is the host's default for the status, not the
-/// worker's suggestion, so it renders nothing.
+/// What the worker suggests doing next. "Finish" stands alone. Any other
+/// action is the host's default for the status, so it shows only beside the
+/// role or task the worker itself proposed.
 function suggestedNextStep(result: ReportedResult): { headline: string; task?: string } | undefined {
+  if (result.suggestedNextAction === "finish") return { headline: NEXT_ACTION_WORDS.finish };
   if (!result.suggestedRole && !result.suggestedTask) return undefined;
   const action = result.suggestedNextAction ? NEXT_ACTION_WORDS[result.suggestedNextAction] ?? result.suggestedNextAction.replaceAll("_", " ") : undefined;
   const role = result.suggestedRole ? `${result.suggestedRole.replaceAll("_", " ")} worker` : undefined;
   return { headline: [action, role].filter(Boolean).join(" · "), task: result.suggestedTask };
 }
 
-/// A list of short statements from the worker. No items, no heading.
+/// A list of short statements from the worker. No items, no heading. A long
+/// list folds like the files and checks lists do.
+const FOLD_AFTER = 5;
 function ResultList({ title, items }: { title: string; items: string[] }) {
   if (items.length === 0) return null;
+  const list = <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/85">{items.map((item, index) => <li key={`${index}:${item}`} className="break-words">{item}</li>)}</ul>;
+  if (items.length > FOLD_AFTER) return <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
+    <summary className="cursor-pointer font-medium text-foreground">{title} ({items.length})</summary>
+    {list}
+  </details>;
   return <div className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
     <b className="block font-medium text-foreground">{title}</b>
-    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/85">{items.map((item, index) => <li key={`${index}:${item}`}>{item}</li>)}</ul>
+    {list}
   </div>;
 }
 
@@ -146,7 +154,7 @@ function ResultList({ title, items }: { title: string; items: string[] }) {
 /// not bury the summary.
 function ResultCard({ result }: { result: ReportedResult }) {
   const tone = RESULT_TONE[result.status ?? ""] ?? { dot: "bg-warning", text: "text-warning" };
-  const failing = result.tests.filter(test => test.status === "failed").length;
+  const checks = summarizeChecks(result.tests);
   const nextStep = suggestedNextStep(result);
   return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card">
     <header className="flex items-center gap-2 px-3.5 pb-2 pt-2.5">
@@ -160,17 +168,17 @@ function ResultCard({ result }: { result: ReportedResult }) {
     <ResultList title="Decisions" items={result.decisions} />
     {nextStep && <div className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
       <b className="block font-medium text-foreground">Suggested next step</b>
-      {nextStep.headline && <p className="mt-1 leading-relaxed text-foreground/85">{nextStep.headline}</p>}
-      {nextStep.task && <p className="mt-0.5 leading-relaxed text-foreground/85">{nextStep.task}</p>}
+      {nextStep.headline && <p className="mt-1 break-words leading-relaxed text-foreground/85">{nextStep.headline}</p>}
+      {nextStep.task && <p className="mt-0.5 break-words leading-relaxed text-foreground/85">{nextStep.task}</p>}
     </div>}
     {result.filesChanged.length > 0 && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
       <summary className="cursor-pointer">{result.filesChanged.length} file{result.filesChanged.length === 1 ? "" : "s"} changed</summary>
       <ul className="mt-1.5 space-y-0.5">{result.filesChanged.map(path => <li key={path} className="truncate font-mono text-foreground/80">{path}</li>)}</ul>
     </details>}
-    {result.tests.length > 0 && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
-      <summary className={cn("cursor-pointer", failing ? "text-destructive" : "text-success")}>{failing ? `${failing} of ${result.tests.length} checks failing` : `${result.tests.length} check${result.tests.length === 1 ? "" : "s"} passing`}</summary>
+    {checks && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
+      <summary className={cn("cursor-pointer", checks.tone === "failing" ? "text-destructive" : checks.tone === "passing" ? "text-success" : "text-muted-foreground")}>{checks.text}</summary>
       <ul className="mt-1.5 space-y-0.5">{result.tests.map((test, index) => <li key={`${index}:${test.command}`} className="flex items-center gap-1.5 font-mono text-foreground/80">
-        {test.status === "failed" ? <X size={11} className="shrink-0 text-destructive" aria-hidden="true" /> : <Check size={11} className="shrink-0 text-success" aria-hidden="true" />}
+        {test.status === "failed" ? <X size={11} className="shrink-0 text-destructive" aria-hidden="true" /> : test.status === "passed" ? <Check size={11} className="shrink-0 text-success" aria-hidden="true" /> : <Minus size={11} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
         <span className="min-w-0 truncate">{test.command}</span>
       </li>)}</ul>
     </details>}

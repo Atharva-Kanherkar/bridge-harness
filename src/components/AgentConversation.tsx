@@ -46,7 +46,7 @@ import { CHECK_LABEL } from "../transcript/checks";
 import { FanOutCard } from "./FanOutCard";
 import { fanOutWorkers, groupFanOuts, isQuietWorkerRow, summarizeFanOut, type FanOuts, type WorkerLookup } from "./workerFanOut";
 import type { WorkerRuntimeRecord } from "../types";
-import { reportedResult } from "./WorkerControls";
+import { reportedResult, summarizeChecks } from "./WorkerControls";
 
 import { PromptMutationApprovalCard } from "./PromptMutationApprovalCard";
 import { QuestionCard, type ResolveQuestion } from "./QuestionCard";
@@ -939,15 +939,18 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const fanOuts = useMemo(() => groupFanOuts(visibleItems), [visibleItems]);
   // The newest result row of each worker: the only one the worker's latest
   // reported result belongs to.
-  const latestResult = useMemo(() => {
+  // Keyed by a string of the pairs, so a streamed token that changes no pair
+  // keeps the same map and the rows do not re-render.
+  const latestResultKey = useMemo(() => {
     const latest = new Map<string, string>();
     for (const row of visibleItems) {
       if (row.type !== "delegation" || delegationFacet(row) !== "result") continue;
       const child = delegationChildSessionId(row);
       if (child) latest.set(child, row.key);
     }
-    return latest;
+    return JSON.stringify([...latest]);
   }, [visibleItems]);
+  const latestResult = useMemo(() => new Map<string, string>(JSON.parse(latestResultKey) as [string, string][]), [latestResultKey]);
   const fanOutView = useMemo<FanOutView>(() => ({
     fanOuts,
     latestResult,
@@ -2298,6 +2301,14 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
   const unscoped = item.data.approvalType === "delegation_path_scope" && scope.length === 0;
   const writeMode = approvalWriteMode(item.data.writeMode);
   const role = typeof item.data.role === "string" && item.data.role ? item.data.role.replaceAll("_", " ") : "";
+  // What accepting grants is a fact about the turn, so the sentence follows the
+  // card's state: offered while pending, reported once accepted, and silent on a
+  // declined or cancelled card, which grants nothing.
+  const grantState = pending ? "pending" : accepted ? "accepted" : "closed";
+  const grant = grantState === "closed" ? "" : grantState === "pending"
+    ? (unscoped ? "Lets workers delegated in this turn write with no path limit" : "Lets workers delegated in this turn write to these paths")
+    : (unscoped ? "Allowed workers delegated in this turn to write with no path limit" : "Allowed workers delegated in this turn to write to these paths");
+  const requestedBy = [role && `by ${/^[aeiou]/i.test(role) ? "an" : "a"} ${role} worker`, writeMode && (role ? writeMode : `with ${writeMode} write mode`)].filter(Boolean).join(", ");
   // The machine-readable routing reason and its remediation are persisted on the
   // approval entry. Showing them is what turns "allow this?" into a decision the
   // user can actually make.
@@ -2310,13 +2321,11 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
     {human.detail ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{human.detail}</p> : null}
     {item.data.objective ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{String(item.data.objective)}</p> : null}
     {(scope.length > 0 || unscoped) && <div className="mt-2 px-3.5 sm:px-4">
-      <p className="text-ui font-medium text-foreground">{unscoped ? "Lets workers delegated in this turn write anywhere in their worktree" : "Lets workers delegated in this turn write to these paths"}</p>
+      {grant && <p className="text-ui font-medium text-foreground">{grant}</p>}
+      {grant && unscoped && <p className="mt-0.5 text-caption text-muted-foreground">Covers workers that name no paths. A worker that names paths gets its own request.</p>}
       <small className="mt-1.5 block text-muted-foreground text-caption font-medium">Write scope</small>
       <code className={`mt-1 ${WELL}`}>{unscoped ? "No path limit (the worker named none)" : scope.join("\n")}</code>
-      {(writeMode || role) && <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption">
-        {writeMode && <div className="flex gap-1.5"><dt className="text-muted-foreground">Write mode</dt><dd className="font-medium text-foreground">{writeMode}</dd></div>}
-        {role && <div className="flex gap-1.5"><dt className="text-muted-foreground">Role</dt><dd className="font-medium text-foreground">{role}</dd></div>}
-      </dl>}
+      {(requestedBy || grant) && <p className="mt-2 text-caption text-muted-foreground">{requestedBy && `Requested ${requestedBy}.`}{requestedBy && grant ? " " : ""}{grant && "Applies to any worker in this turn, whatever its role or write mode."}</p>}
     </div>}
     {!remediation && item.text && <p className="mt-1.5 px-3.5 text-ui leading-relaxed text-muted-foreground sm:px-4">{item.text}</p>}
     {item.data.command ? <code className={`mt-2.5 mx-3.5 sm:mx-4 ${WELL}`}>{String(item.data.command)}</code> : null}
@@ -2512,7 +2521,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       <RowButton tone="muted" className="flex-1" onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
         <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis">{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
-        {facts && <span data-worker-result-facts className="flex-none text-caption text-muted-foreground">{facts}</span>}
+        {facts && <span data-worker-result-facts className="min-w-0 truncate text-caption text-muted-foreground">{facts}</span>}
         {model && <em className="hidden flex-none font-mono text-caption text-muted-foreground not-italic border border-border rounded px-1.5 py-0.5 sm:inline">{model}{effort ? ` · ${effort}` : ""}</em>}
         {item.text && <ChevronRight size={12} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />}
       </RowButton>
@@ -2537,16 +2546,11 @@ export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRec
   const status = typeof item.data.status === "string" && item.data.status ? item.data.status : reported?.status;
   const files = reported?.filesChanged.length ?? 0;
   const tests = reported?.tests ?? [];
-  const failing = tests.filter(test => test.status === "failed").length;
-  const skipped = tests.filter(test => test.status === "skipped").length;
-  const passing = tests.length - failing - skipped;
+  const checks = summarizeChecks(tests);
   const parts: ReactNode[] = [];
   if (status) parts.push(<span key="status" className={status === "completed" ? "text-success" : status === "failed" ? "text-destructive" : "text-warning"}>{status.replaceAll("_", " ")}</span>);
   if (files > 0) parts.push(<span key="files">{files} file{files === 1 ? "" : "s"}</span>);
-  const plural = (count: number) => `${count} check${count === 1 ? "" : "s"}`;
-  if (failing > 0) parts.push(<span key="tests" className="text-destructive">{failing} of {tests.length} checks failing{skipped > 0 ? ` · ${skipped} skipped` : ""}</span>);
-  else if (passing > 0) parts.push(<span key="tests">{plural(passing)} passing{skipped > 0 ? ` · ${skipped} skipped` : ""}</span>);
-  else if (skipped > 0) parts.push(<span key="tests">{plural(skipped)} skipped</span>);
+  if (checks) parts.push(<span key="tests" className={checks.tone === "failing" ? "text-destructive" : undefined}>{checks.text}</span>);
   if (parts.length === 0) return undefined;
   return parts.flatMap((part, index) => index === 0 ? [part] : [" · ", part]);
 }
