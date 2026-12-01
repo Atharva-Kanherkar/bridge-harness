@@ -1347,26 +1347,57 @@ pub fn github_media(core: &Arc<BridgeCore>, workspace_id: &str, url: &str) -> Re
     })
 }
 
-/// Perform one mutating GitHub action. The approval gate is consulted *before*
-/// the surface is touched: a denied action returns without resolving the
-/// repository or spawning any subprocess. Only an approved action reaches `gh`.
-pub fn github_act(
+/// Record one mutating GitHub action and issue a short-lived, single-use
+/// approval for it. Resolves the workspace's repository (read-only) so the
+/// approval and the confirmation statement name the exact target; nothing is
+/// written to GitHub here.
+pub fn github_prepare_act(
     core: &Arc<BridgeCore>,
     workspace_id: &str,
     action: wire::GithubAction,
-    confirmed: bool,
-) -> Result<wire::GithubActResult, BridgeError> {
+) -> Result<wire::GithubPrepareActResult, BridgeError> {
     let action: crate::github_surface::GithubAction = github_wire(action)?;
-    if !crate::github_policy::authorize(confirmed).is_approved() {
-        return Ok(wire::GithubActResult {
-            executed: false,
-            message: format!("Declined: {}", crate::github_policy::summary(&action)),
-        });
-    }
+    let path = locked_workspace_path(core, workspace_id)?;
+    let repository = core
+        .github_surface
+        .approval_repository(Path::new(&path))
+        .map_err(github_error)?;
+    let statement = crate::github_policy::describe(&action, &repository.selector());
+    let (approval_id, expires_at) =
+        crate::github_policy::issue(&core.github_approvals, workspace_id, repository, action);
+    Ok(wire::GithubPrepareActResult {
+        approval_id,
+        expires_at: chrono::DateTime::from_timestamp(expires_at, 0)
+            .unwrap_or_default()
+            .to_rfc3339(),
+        statement,
+    })
+}
+
+/// Run one action prepared by [`github_prepare_act`]. The approval is spent
+/// *before* the workspace is resolved: a missing, used, expired or foreign
+/// approval returns without spawning any subprocess. The action that runs is
+/// the stored one, and only if the workspace still points at the approved
+/// repository.
+pub fn github_act(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+    approval_id: &str,
+) -> Result<wire::GithubActResult, BridgeError> {
+    let approval = match crate::github_policy::consume(&core.github_approvals, approval_id, workspace_id) {
+        Ok(approval) => approval,
+        Err(refusal) => {
+            return Ok(wire::GithubActResult {
+                executed: false,
+                message: format!("Declined: {}", refusal.reason()),
+            })
+        }
+    };
+    let action = approval.action;
     let path = locked_workspace_path(core, workspace_id)?;
     let workspace = Path::new(&path);
     let is_rerun = matches!(action, crate::github_surface::GithubAction::Rerun { .. });
-    let outcome = core.github_surface.act(workspace, &action);
+    let outcome = core.github_surface.act_approved(workspace, &action, &approval.repository);
     // A re-run makes the checks queue again; re-list so the slice-3 poller picks
     // the PR back up and the rollup returns to "running" without a manual nudge.
     // This also runs after a partial rerun failure: one run may already be
@@ -8271,7 +8302,8 @@ mod tests {
     struct PolicyReplayCase {
         id: String,
         action: bridge_protocol::messages::GithubAction,
-        confirmed: bool,
+        /// `live`, `missing`, `spent`, `expired` or `otherWorkspace`.
+        approval: String,
         expect_executed: bool,
     }
 
@@ -8740,15 +8772,17 @@ mod tests {
         assert!(super::archive_chat(&fixture.core, "missing").is_err());
     }
 
-    /// Replays the recorded approve/deny decision for every action kind through
-    /// the real `github_act` gate. A denied case must return `executed:false`
-    /// *without* consulting the surface — the test core's surface is
-    /// `unavailable_for_tests`, so any subprocess attempt would surface as an
-    /// `Unavailable` error instead of a clean decline. An approved case must be
-    /// let through the gate (it then fails on the missing workspace, proving the
-    /// gate did not itself short-circuit it).
+    /// Replays a live or refused server-issued approval for every action kind
+    /// through the real `github_act` gate. A refused case must return
+    /// `executed:false` *without* consulting the surface — the test core's
+    /// surface is `unavailable_for_tests`, so any subprocess attempt would
+    /// surface as an `Unavailable` error instead of a clean decline. A live
+    /// case must be let through the gate (it then fails on the missing
+    /// workspace, proving the gate did not itself short-circuit it).
     #[test]
     fn github_act_policy_replay_covers_approve_and_deny_per_action_kind() {
+        use crate::github_policy::{consume, issue, GithubApproval};
+        use crate::github_surface::GithubRepository;
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testing/fixtures/github-act-policy.json");
         let cases: Vec<PolicyReplayCase> =
@@ -8756,8 +8790,34 @@ mod tests {
         assert_eq!(cases.len(), 24, "approve and deny for PR and issue action kinds");
         let scratch = tempfile::tempdir().unwrap();
         let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let workspace = "missing-workspace";
+        let repository = GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() };
         for case in cases {
-            let result = super::github_act(&core, "missing-workspace", case.action, case.confirmed);
+            let action: crate::github_surface::GithubAction = super::github_wire(case.action).unwrap();
+            let approval_id = match case.approval.as_str() {
+                "live" => issue(&core.github_approvals, workspace, repository.clone(), action).0,
+                "missing" => "never-issued".to_owned(),
+                "spent" => {
+                    let (id, _) = issue(&core.github_approvals, workspace, repository.clone(), action);
+                    consume(&core.github_approvals, &id, workspace).unwrap();
+                    id
+                }
+                "expired" => {
+                    core.github_approvals.lock().unwrap().insert(
+                        "expired".into(),
+                        GithubApproval {
+                            workspace_id: workspace.into(),
+                            repository: repository.clone(),
+                            action,
+                            expires_at: chrono::Utc::now().timestamp() - 1,
+                        },
+                    );
+                    "expired".to_owned()
+                }
+                "otherWorkspace" => issue(&core.github_approvals, "other-workspace", repository.clone(), action).0,
+                other => panic!("{}: unknown approval state {other}", case.id),
+            };
+            let result = super::github_act(&core, workspace, &approval_id);
             if case.expect_executed {
                 assert!(
                     result.is_err(),
@@ -8770,6 +8830,82 @@ mod tests {
                 assert!(acted.message.starts_with("Declined:"), "{}: names the decline", case.id);
             }
         }
+    }
+
+    /// A core over a real Git repository whose `origin` is `fixture/project`,
+    /// with the fake `gh` on PATH, registered as workspace `w`.
+    fn github_fixture_core(scratch: &std::path::Path) -> (std::sync::Arc<crate::runtime::BridgeCore>, std::path::PathBuf, std::path::PathBuf) {
+        let repo = scratch.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["remote", "add", "origin", "https://github.com/fixture/project.git"]] {
+            assert!(crate::git::git_command(&repo).args(&args).status().unwrap().success());
+        }
+        let gh = scratch.join("gh-bin");
+        std::fs::create_dir(&gh).unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/github").canonicalize().unwrap();
+        std::fs::write(gh.join("fixture-root"), fixtures.to_str().unwrap()).unwrap();
+        std::fs::write(gh.join("auth-exit"), "0").unwrap();
+        std::os::unix::fs::symlink(fixtures.join("fake-gh.sh"), gh.join("gh")).unwrap();
+        let mut core = crate::runtime::BridgeCore::for_tests(&scratch.join("data"));
+        core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh);
+        let core = std::sync::Arc::new(core);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_string_lossy()]).unwrap();
+            db.execute(
+                "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','c','t','main',?1,'ready','now')",
+                params![repo.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        (core, repo, gh)
+    }
+
+    fn merges_logged(gh: &std::path::Path) -> usize {
+        std::fs::read_to_string(gh.join("invocations.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("pr merge"))
+            .count()
+    }
+
+    fn merge_103() -> wire::GithubAction {
+        wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None }
+    }
+
+    #[test]
+    fn github_act_runs_a_prepared_merge_once() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, _repo, gh) = github_fixture_core(scratch.path());
+        let prepared = super::github_prepare_act(&core, "w", merge_103()).unwrap();
+        assert_eq!(prepared.statement, "merge PR #103 (squash) on fixture/project");
+        assert_eq!(merges_logged(&gh), 0, "preparing writes nothing");
+
+        let acted = super::github_act(&core, "w", &prepared.approval_id).unwrap();
+        assert!(acted.executed, "{}", acted.message);
+        assert_eq!(merges_logged(&gh), 1);
+        let log = std::fs::read_to_string(gh.join("invocations.log")).unwrap();
+        assert!(log.contains("pr merge 103 --repo fixture/project --squash"), "{log}");
+
+        let replayed = super::github_act(&core, "w", &prepared.approval_id).unwrap();
+        assert!(!replayed.executed);
+        assert!(replayed.message.starts_with("Declined:"), "{}", replayed.message);
+        assert_eq!(merges_logged(&gh), 1, "a spent approval spawns nothing");
+    }
+
+    #[test]
+    fn github_act_refuses_when_the_repository_changed_after_prepare() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, repo, gh) = github_fixture_core(scratch.path());
+        let prepared = super::github_prepare_act(&core, "w", merge_103()).unwrap();
+        assert!(crate::git::git_command(&repo)
+            .args(["remote", "set-url", "origin", "https://github.com/fixture/other.git"])
+            .status()
+            .unwrap()
+            .success());
+        let error = super::github_act(&core, "w", &prepared.approval_id).unwrap_err();
+        assert!(error.to_string().contains("fixture/other"), "{error}");
+        assert_eq!(merges_logged(&gh), 0, "the approved repository is the only one written to");
     }
 
     #[test]

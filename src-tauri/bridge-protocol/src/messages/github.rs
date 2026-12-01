@@ -494,14 +494,34 @@ pub enum GithubAction {
     },
 }
 
+/// Record one mutating action and get a short-lived, single-use approval for
+/// it. Nothing is written to GitHub; `github/github_act` runs it later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GithubPrepareActParams {
+    pub workspace_id: String,
+    pub action: GithubAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPrepareActResult {
+    /// The server-issued approval `github/github_act` must send back.
+    pub approval_id: String,
+    /// RFC 3339; the approval is refused after this moment.
+    pub expires_at: String,
+    /// The exact operation and target, e.g. `merge PR #5 (squash) on o/r`.
+    pub statement: String,
+}
+
+/// Run the action recorded by `github/github_prepare_act`. The approval is
+/// spent on first use; the action that runs is the stored one, so a client
+/// cannot change it after preparing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubActParams {
     pub workspace_id: String,
-    pub action: GithubAction,
-    /// The outcome of the native per-action confirmation. `false` means the
-    /// user declined; the backend then executes nothing.
-    pub confirmed: bool,
+    pub approval_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -782,7 +802,7 @@ mod tests {
 
     #[test]
     fn github_act_payloads_round_trip_camel_case_and_reject_unknown_fields() {
-        let params = GithubActParams {
+        let prepare = GithubPrepareActParams {
             workspace_id: "workspace-1".into(),
             action: GithubAction::Merge {
                 number: 328,
@@ -791,37 +811,53 @@ mod tests {
                 body: None,
                 delete_branch: Some(true),
             },
-            confirmed: true,
         };
         // Optional merge fields ride the same camelCase wire; absent options
         // serialize away so an old payload still round-trips.
         assert_eq!(
-            serde_json::to_value(&params).unwrap(),
+            serde_json::to_value(&prepare).unwrap(),
             json!({
                 "workspaceId": "workspace-1",
                 "action": {"kind": "merge", "number": 328, "strategy": "squash", "deleteBranch": true},
-                "confirmed": true,
             })
         );
-        assert_eq!(round_trip(&params), params);
-        assert_eq!(
-            serde_json::to_value(&params).unwrap(),
-            json!({
-                "workspaceId": "workspace-1",
-                "action": {"kind": "merge", "number": 328, "strategy": "squash", "deleteBranch": true},
-                "confirmed": true,
-            })
-        );
-        assert_eq!(round_trip(&params), params);
+        assert_eq!(round_trip(&prepare), prepare);
 
-        let reply = GithubActParams {
+        let prepared = GithubPrepareActResult {
+            approval_id: "a-1".into(),
+            expires_at: "2026-12-01T00:02:00+00:00".into(),
+            statement: "merge PR #328 (squash) on o/r".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&prepared).unwrap(),
+            json!({"approvalId": "a-1", "expiresAt": "2026-12-01T00:02:00+00:00", "statement": "merge PR #328 (squash) on o/r"})
+        );
+        assert_eq!(round_trip(&prepared), prepared);
+
+        let params = GithubActParams { workspace_id: "w".into(), approval_id: "a-1".into() };
+        assert_eq!(serde_json::to_value(&params).unwrap(), json!({"workspaceId": "w", "approvalId": "a-1"}));
+        assert_eq!(round_trip(&params), params);
+        // The caller can no longer assert its own approval or pick the action.
+        assert!(serde_json::from_value::<GithubActParams>(
+            json!({"workspaceId": "w", "approvalId": "a-1", "confirmed": true})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<GithubActParams>(
+            json!({"workspaceId": "w", "approvalId": "a-1", "action": {"kind": "rerun", "number": 1}})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<GithubActParams>(
+            json!({"workspaceId": "w", "action": {"kind": "rerun", "number": 1}, "confirmed": true})
+        )
+        .is_err());
+
+        let reply = GithubPrepareActParams {
             workspace_id: "w".into(),
             action: GithubAction::Reply {
                 number: 341,
                 comment_id: 7,
                 body: "thanks".into(),
             },
-            confirmed: false,
         };
         assert_eq!(round_trip(&reply), reply);
 
@@ -838,8 +874,8 @@ mod tests {
         assert_eq!(round_trip(&label), label);
 
         // Unknown fields are rejected at both the params and the action level.
-        assert!(serde_json::from_value::<GithubActParams>(
-            json!({"workspaceId": "w", "action": {"kind": "rerun", "number": 1}, "confirmed": true, "extra": 1})
+        assert!(serde_json::from_value::<GithubPrepareActParams>(
+            json!({"workspaceId": "w", "action": {"kind": "rerun", "number": 1}, "extra": 1})
         )
         .is_err());
         assert!(serde_json::from_value::<GithubAction>(

@@ -224,6 +224,7 @@ typed_methods![
     (GithubRepository, GithubRepositoryParams, GithubRepositoryResult),
     (GithubMergeConfig, GithubMergeConfigParams, GithubMergeConfigResult),
     (GithubMedia, GithubMediaParams, GithubMediaResult),
+    (GithubPrepareAct, GithubPrepareActParams, GithubPrepareActResult),
     (GithubAct, GithubActParams, GithubActResult),
     (GithubReview, GithubReviewParams, GithubReviewResult),
     (GithubCheckout, GithubCheckoutParams, GithubCheckoutResult),

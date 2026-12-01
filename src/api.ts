@@ -93,6 +93,7 @@ import type {
   WriteWorkspaceFileResult,
   GithubAction,
   GithubActResult,
+  GithubPrepareActResult,
   GithubReviewResult,
   GithubCheckoutResult,
   GithubConnectResult,
@@ -2373,8 +2374,17 @@ export const bridgeApi = {
    *  account. Only for media the webview could not load on its own. */
   githubMedia: (workspaceId: string, url: string): Promise<GithubMediaResult> =>
     hasBackend() ? call("github/github_media", { workspaceId, url }) : mockGithubMedia(url),
-  githubAct: (workspaceId: string, action: GithubAction, confirmed: boolean): Promise<GithubActResult> =>
-    hasBackend() ? call("github/github_act", { workspaceId, action, confirmed }) : Promise.resolve(mockGithubAct(action, confirmed)),
+  /** Records the action server-side and issues a single-use approval. */
+  prepareGithubAct: (workspaceId: string, action: GithubAction): Promise<GithubPrepareActResult> =>
+    hasBackend() ? call("github/github_prepare_act", { workspaceId, action }) : Promise.resolve(mockPrepareGithubAct(workspaceId, action)),
+  /** Runs the stored action once; a missing, used or expired approval is declined. */
+  executeGithubAct: (workspaceId: string, approvalId: string): Promise<GithubActResult> =>
+    hasBackend() ? call("github/github_act", { workspaceId, approvalId }) : Promise.resolve(mockExecuteGithubAct(workspaceId, approvalId)),
+  /** Prepare then execute, so a component needs one call. */
+  githubAct: async (workspaceId: string, action: GithubAction): Promise<GithubActResult> => {
+    const { approvalId } = await bridgeApi.prepareGithubAct(workspaceId, action);
+    return bridgeApi.executeGithubAct(workspaceId, approvalId);
+  },
   githubReview: (workspaceId: string, number: number, harness: string, sessionId?: string): Promise<GithubReviewResult> =>
     hasBackend() ? call("github/github_review", { workspaceId, number, harness, sessionId }) : Promise.resolve(mockGithubReview(number, harness)),
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
@@ -4879,8 +4889,23 @@ const mockReviewThreads = (prUrl: string): GithubPullRequestResult["reviewThread
     ...mockLineThreads.map((entry, index) => thread(`line-${index}`, 50 + index, entry.path, entry.line, "atharva", entry.body, "")),
   ];
 };
-const mockGithubAct = (action: GithubAction, confirmed: boolean): GithubActResult => {
-  if (!confirmed) return { executed: false, message: `Declined: ${action.kind}` };
+const mockGithubApprovals = new Map<string, { workspaceId: string; action: GithubAction; expiresAt: number }>();
+const mockPrepareGithubAct = (workspaceId: string, action: GithubAction): GithubPrepareActResult => {
+  const approvalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  mockGithubApprovals.set(approvalId, { workspaceId, action, expiresAt });
+  const target = "number" in action ? ` #${action.number}` : "";
+  return { approvalId, expiresAt: new Date(expiresAt).toISOString(), statement: `${action.kind}${target}` };
+};
+const mockExecuteGithubAct = (workspaceId: string, approvalId: string): GithubActResult => {
+  const approval = mockGithubApprovals.get(approvalId);
+  mockGithubApprovals.delete(approvalId);
+  if (!approval) return { executed: false, message: "Declined: the approval is missing or was already used" };
+  if (approval.expiresAt < Date.now()) return { executed: false, message: "Declined: the approval expired" };
+  if (approval.workspaceId !== workspaceId) return { executed: false, message: "Declined: the approval belongs to another workspace" };
+  return mockGithubAct(approval.action);
+};
+const mockGithubAct = (action: GithubAction): GithubActResult => {
   if (action.kind === "comment" && action.target === "pullRequest") mockPostedComments.push(action.body);
   else if (action.kind === "resolveThread") mockThreadResolved.set(action.threadId, action.resolved);
   else if (action.kind === "reply") mockThreadReplies.set(action.commentId, [...(mockThreadReplies.get(action.commentId) ?? []), action.body]);
