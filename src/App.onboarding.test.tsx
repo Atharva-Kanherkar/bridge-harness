@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
+import { reportDaemonCallFailure, reportDaemonCallSuccess, resetDaemonConnection } from "./daemonConnection";
 
 describe("fresh-install agent onboarding", () => {
   let container: HTMLDivElement;
@@ -28,6 +29,7 @@ describe("fresh-install agent onboarding", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    resetDaemonConnection();
     vi.restoreAllMocks();
   });
 
@@ -40,5 +42,25 @@ describe("fresh-install agent onboarding", () => {
     expect(container.textContent).toContain("Which coding agents do you want to use?");
     expect(container.textContent).toContain("Codex");
     expect(container.textContent).not.toContain("Your workspace, ready");
+  });
+
+  it("shows the connection banner on the setup screen, and clears it when the service answers", async () => {
+    await act(async () => {
+      root.render(<App />);
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    const sentence = "Reconnecting to Bridge's background service. A message you send now can fail until the connection is back.";
+    const region = container.querySelector('[role="status"]');
+    expect(region).not.toBeNull();
+    expect(region?.closest(".fixed")?.className).toContain("pointer-events-none");
+    expect(container.textContent).not.toContain(sentence);
+
+    await act(async () => reportDaemonCallFailure("The Bridge daemon is not reachable; still reconnecting"));
+    expect(container.textContent).toContain(sentence);
+    expect(container.textContent).toContain("Which coding agents do you want to use?");
+    expect(container.querySelector('[data-slot="alert"]')?.className).toContain("pointer-events-auto");
+
+    await act(async () => reportDaemonCallSuccess());
+    expect(container.textContent).not.toContain(sentence);
   });
 });

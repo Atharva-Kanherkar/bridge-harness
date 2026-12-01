@@ -26,7 +26,7 @@ Review amendments:
 | B9 | Which errors raise it | Only the host's two strings (anywhere in the text, any case). "Broken pipe (os error 32)", "Structured adapter session is not running" and "docker daemon is not running" change nothing. |
 | B10 | Screen readers | A `role="status"` region is always mounted; the Alert inside has no role. After a banner, "Reconnected to Bridge's background service." sits in the region for about four seconds, and its timer is cleared on unmount. |
 | B11 | Refusals | Unauthorized and incompatible protocol each have their own sentence. A later `reconnecting` does not replace a refusal; only `attached` clears it. |
-| B12 | Where it shows | The watcher starts once from `AppContent`. The banner shows on the main view, in settings, and on the loading and startup-error screens. |
+| B12 | Where it shows | The watcher starts once from `AppContent`. The banner shows on the main view, in settings, and on the loading, startup-error and agent setup screens. |
 | B13 | Ordering and isolation | A failure from a call that began before a newer success is ignored. A throwing subscriber cannot reject an answered call. `stop()` clears the interval and listeners; the web and mock paths create no timer. |
 
 ## Unit Tests
@@ -34,6 +34,8 @@ Review amendments:
 - `src/errors.test.ts`: B1.
 - `src/daemonConnection.test.ts`: B2, B3, B4, B5, B6 through `api.ts` with a faked Tauri bridge and a faked web client.
 - `src/components/DaemonConnectionBanner.test.tsx`: B7.
+- `src/App.test.tsx`: B12 for the settings view and a refused link on the startup screen.
+- `src/App.onboarding.test.tsx`: B12 for the agent setup screen: the status region is mounted, a link-down failure shows the reconnecting sentence beside the setup heading, a success removes it, and the floating wrapper carries `pointer-events-none`.
 
 ## Integration / Functional Tests
 

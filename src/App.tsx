@@ -3887,13 +3887,14 @@ function AppContent() {
     <CodexUpdateDialog open={codexUpdatePrompt} phase={codexUpdatePhase}
       onOpenChange={setCodexUpdatePrompt} onConfirm={() => void confirmCodexUpdate()} />
   </>;
-  // Startup screens have no column to put it in, so it floats at the top, out of the layout.
-  const startupBanner = <div className="fixed inset-x-0 top-0 z-50"><DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" /></div>;
+  // The startup, loading and agent setup screens have no column to put it in, so it floats at the
+  // top, out of the layout. The wrapper takes no clicks; only the banner box itself does.
+  const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><DaemonConnectionBanner className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <>{startupBanner}<AppShellSkeleton /></>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
-  if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
+  if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background">{startupBanner}<ModelSetupWizard
     adapters={health.adapters}
     onHealthChange={invalidateHealth}
     onComplete={finishAgentOnboarding}
