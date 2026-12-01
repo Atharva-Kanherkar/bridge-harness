@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HarnessMark, harnessTintClass } from "./harnessMarks";
+import { afterEach } from "vitest";
+import { HarnessMark, RegistryLogo, harnessTintClass } from "./harnessMarks";
+import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 
 const markup = (harness?: string | null, live = false) =>
@@ -101,5 +103,33 @@ describe("HarnessMark", () => {
     for (const harness of ["claude", "codex", "opencode", "cursor", "unknown"]) {
       expect(markup(harness)).toContain('aria-hidden="true"');
     }
+  });
+});
+
+describe("HarnessMark for agents from the ACP Registry", () => {
+  afterEach(resetRegistryAgents);
+  const icon = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+  const agent = (id: string, builtIn?: string) => ({
+    id, name: id, version: "1", description: "", authors: [], license: "MIT", distributions: [], icon, builtIn,
+  });
+
+  it("draws an installed registry agent's own logo, tinted to the ink", () => {
+    rememberRegistryAgents({ agents: [agent("gemini")] });
+    const html = markup("gemini");
+    expect(html).toContain(`href="${icon}"`);
+    expect(html).toContain("<feFlood");
+    expect(html).toContain('data-registry-icon="true"');
+  });
+
+  it("keeps the generic mark for an id with no logo, and the drawn mark for a built-in", () => {
+    expect(markup("amp-acp")).not.toContain("<image");
+    rememberRegistryAgents({ agents: [{ ...agent("claude-acp", "claude") }, agent("claude")] });
+    expect(markup("claude")).toContain("m4.7144 15.9555");
+    expect(markup("claude")).not.toContain("<image");
+  });
+
+  it("draws a catalog row's logo before the agent is installed", () => {
+    expect(renderToStaticMarkup(<RegistryLogo icon={icon} />)).toContain(`href="${icon}"`);
+    expect(renderToStaticMarkup(<RegistryLogo />)).not.toContain("<image");
   });
 });

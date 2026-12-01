@@ -736,6 +736,19 @@ function AppContent() {
     setProviderAccounts(accountChoices(config.harnesses));
     setHarnessConfigs(config.harnesses);
   }, { maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS }), []);
+  // Logos and names of agents installed from the ACP Registry, for every place
+  // that draws a harness. A cache read on the daemon; it never waits on the CDN.
+  useEffect(() => {
+    let active = true;
+    let off: (() => void) | undefined;
+    const remember = () => { void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined); };
+    remember();
+    void Promise.resolve()
+      .then(() => bridgeApi.onAdaptersChanged(remember))
+      .then(fn => { if (active) off = fn; else fn(); })
+      .catch(() => undefined);
+    return () => { active = false; off?.(); };
+  }, []);
   // The first reload can fail because a browser tab's daemon was not up yet.
   // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {

@@ -68,6 +68,8 @@ import type {
   PreviewExternalImportParams,
 } from "./protocol/generated/protocol";
 import type { ComposerAttachment } from "./pasteAttachments";
+import type { AcpRegistrySnapshot } from "./protocol/generated/protocol";
+import { mockAcpRegistry, rememberRegistryAgents } from "./acpRegistry";
 import { accountsOf, normalizeAccount, supportsAccounts } from "./providerAccounts";
 import { providerLoginTerminalId } from "./providerLoginPresentation";
 import type { GithubCiFinishedPayload } from "./githubSurface";
@@ -2867,6 +2869,21 @@ export const bridgeApi = {
   uninstallManagedAgent: (agentId: string): Promise<ManagedAgentOperationResult> =>
     hasBackend() ? call("agents/uninstall_managed_agent", { agentId }) : mockManagedOperation(agentId, "uninstall"),
 
+  // ── agents: the ACP Registry ───────────────────────────────────────────────
+  //
+  // Every snapshot also teaches the app the logos and names of installed
+  // registry agents, so a chat on one draws its mark everywhere.
+  acpRegistry: (): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
+  refreshAcpRegistry: (): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/refresh_acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
+  installAcpAgent: (agentId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/install_acp_agent", { agentId }) : mockRegistryInstall(agentId)),
+  uninstallAcpAgent: (agentId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/uninstall_acp_agent", { agentId }) : mockRegistryUninstall(agentId)),
+  authenticateAcpAgent: (agentId: string, methodId: string): Promise<AcpRegistrySnapshot> =>
+    remembered(hasBackend() ? call("agents/authenticate_acp_agent", { agentId, methodId }) : Promise.resolve(structuredClone(mockRegistry))),
+
   health: (): Promise<Health> => hasBackend() ? call("health/health") : Promise.resolve(structuredClone(mockHealth)),
   refreshModelCatalogs: (): Promise<Health> => hasBackend() ? call("health/refresh_model_catalogs") : Promise.resolve(structuredClone(mockHealth)),
   prepareAgentSetup: (agentId: string): Promise<AdapterDescriptor> => {
@@ -5165,6 +5182,37 @@ function mockWorkspaceChanges(): WorkspaceChangesResult {
 /// Treated as immutable. An operation returns a fresh status rather than mutating
 /// these, so a browser session does not accumulate state that a real daemon would
 /// never report.
+let mockRegistry: AcpRegistrySnapshot = structuredClone(mockAcpRegistry);
+
+function remembered(snapshot: Promise<AcpRegistrySnapshot>): Promise<AcpRegistrySnapshot> {
+  return snapshot.then(value => { rememberRegistryAgents(value); return value; });
+}
+
+function mockRegistryInstall(agentId: string): Promise<AcpRegistrySnapshot> {
+  const entry = mockRegistry.agents.find(agent => agent.id === agentId);
+  if (!entry || entry.builtIn || !entry.installMethod) return Promise.reject(new Error(`${agentId} cannot be installed here`));
+  entry.installed = {
+    version: entry.version,
+    distribution: entry.installMethod,
+    installedAt: new Date().toISOString(),
+    updateAvailable: false,
+    signInMethods: entry.installed?.signInMethods ?? [],
+  };
+  return Promise.resolve(structuredClone(mockRegistry));
+}
+
+function mockRegistryUninstall(agentId: string): Promise<AcpRegistrySnapshot> {
+  const entry = mockRegistry.agents.find(agent => agent.id === agentId);
+  if (!entry?.installed) return Promise.reject(new Error(`${agentId} is not installed`));
+  entry.installed = null;
+  return Promise.resolve(structuredClone(mockRegistry));
+}
+
+/** Restore the mock registry between tests. */
+export function resetMockAcpRegistry(): void {
+  mockRegistry = structuredClone(mockAcpRegistry);
+}
+
 const mockManagedAgents: ManagedAgentList = {
   agents: [
     {

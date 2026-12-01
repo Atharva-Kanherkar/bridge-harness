@@ -17,7 +17,8 @@ import { useResetOnChange } from "../useResetOnChange";
 const SLOW_START_MS = 12_000;
 
 export function ProviderLoginPane({ provider, label, account, onClose, onExited, bare = false }: {
-  provider: UsageProvider | "github" | "grok";
+  /** A built-in provider, or the id of an agent installed from the ACP Registry. */
+  provider: UsageProvider | "github" | "grok" | (string & {});
   label: string;
   /** An account stored in Settings, whose isolated folder Bridge resolves. */
   account?: string;
