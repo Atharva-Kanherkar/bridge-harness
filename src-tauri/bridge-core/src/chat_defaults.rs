@@ -125,11 +125,19 @@ pub(crate) fn validate_model(
         .iter()
         .find(|d| d.id == choice.harness)
         .ok_or_else(|| invalid("Selected harness is not registered"))?;
-    if !descriptor.available || !agent_config::is_harness_enabled(db, &choice.harness) {
-        return Err(invalid(format!(
-            "{} is unavailable or disabled",
-            descriptor.label
-        )));
+    if !agent_config::is_harness_enabled(db, &choice.harness) {
+        return Err(invalid(format!("{} is disabled", descriptor.label)));
+    }
+    // The adapter's own sentence, as the start gate gives it: a restart of an
+    // existing chat must say why (and keep the Update Codex action), not
+    // only that the agent cannot start.
+    if !descriptor.available {
+        return Err(invalid(
+            descriptor
+                .unavailable_reason
+                .clone()
+                .unwrap_or_else(|| format!("{} is unavailable", descriptor.label)),
+        ));
     }
     if let Some(account) = &choice.account {
         agent_config::account(db, &choice.harness, account)?;
@@ -959,6 +967,100 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+    /// Codex as it looks when the installed copy is older than Bridge needs.
+    struct OldCodex;
+    fn old_codex_reason() -> String {
+        crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")
+    }
+    impl adapters::HarnessAdapter for OldCodex {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> AdapterDescriptor {
+            let mut descriptor = descriptor();
+            descriptor.available = false;
+            descriptor.unavailable_reason = Some(old_codex_reason());
+            descriptor
+        }
+        fn start(
+            &self,
+            _: adapters::StartRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("an unavailable agent must not start")
+        }
+        fn resume(
+            &self,
+            _: adapters::ResumeRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("an unavailable agent must not resume")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+    fn old_codex_registry() -> adapters::AdapterRegistry {
+        let mut registry = adapters::AdapterRegistry::empty();
+        registry.register(Box::new(OldCodex)).unwrap();
+        registry
+    }
+    fn invalid_text(result: Result<impl std::fmt::Debug, BridgeError>) -> String {
+        match result {
+            Err(BridgeError::Invalid(message)) => message,
+            other => panic!("expected an invalid-request error, got {other:?}"),
+        }
+    }
+    #[test]
+    fn a_saved_default_on_an_unavailable_agent_gives_the_adapter_sentence() {
+        let (_dir, core) = fixture();
+        let result = resolve(
+            &core.db.lock().unwrap(),
+            &old_codex_registry(),
+            &ResolveChatSettingsParams {
+                workspace_id: Some("a".into()),
+                overrides: defaults(json!({"model":{"harness":"codex","model":"standard"}})),
+                expected_revision: None,
+            },
+        );
+        assert_eq!(invalid_text(result), old_codex_reason());
+    }
+    #[test]
+    fn restarting_a_chat_on_an_unavailable_agent_gives_the_adapter_sentence() {
+        let (_dir, core) = fixture();
+        let chat = create_value(&core, "a", json!({}));
+        let db = core.db.lock().unwrap();
+        let result = validate_launch(
+            &db,
+            &old_codex_registry(),
+            &chat.session_id,
+            "codex",
+            Some("standard"),
+            None,
+        );
+        assert_eq!(invalid_text(result), old_codex_reason());
+    }
+    #[test]
+    fn a_disabled_agent_says_disabled_even_when_it_is_also_unavailable() {
+        let (_dir, core) = fixture();
+        let db = core.db.lock().unwrap();
+        let mut codex = agent_config::state(&db)
+            .unwrap()
+            .harnesses
+            .into_iter()
+            .find(|item| item.id == "codex")
+            .unwrap();
+        codex.enabled = false;
+        agent_config::save_harness(&db, codex).unwrap();
+        let choice: ChatModelChoice =
+            serde_json::from_value(json!({"harness":"codex","model":"standard"})).unwrap();
+        let descriptors = old_codex_registry().descriptors();
+        assert_eq!(
+            invalid_text(validate_model(&choice, None, &descriptors, &db)),
+            "Codex is disabled"
+        );
     }
     #[test]
     fn precedence_and_explicit_false_and_null_are_preserved() {
