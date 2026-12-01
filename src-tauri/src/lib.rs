@@ -4907,6 +4907,9 @@ pub fn run() -> i32 {
             }
         }
         if matches!(event, tauri::RunEvent::Exit) {
+            // Quit from the app menu, Cmd-Q or the Dock reaches here with no
+            // ExitRequested before it, and the process ends once this returns.
+            recovery_prompt::EMBEDDED_RECOVERY.wait_for_recovery();
             menu_bar::shutdown();
             bridge_core::provider_usage::shutdown();
             if let Some(HostMode::Daemon(runtime)) = exit_host.get() {

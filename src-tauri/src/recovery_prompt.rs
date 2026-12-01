@@ -382,6 +382,18 @@ impl ExitGuard {
     pub(crate) fn take_quit_request(&self) -> bool {
         self.quit_requested.swap(false, Ordering::SeqCst)
     }
+
+    /// For `RunEvent::Exit`: block until no recovery runs. On macOS, Quit
+    /// from the app menu, Cmd-Q and the Dock end the app through
+    /// `applicationWillTerminate`, which sends `Exit` without an
+    /// `ExitRequested` that could be prevented, and the process ends right
+    /// after `Exit` returns. Waiting here lets the recovery finish or roll
+    /// back first.
+    pub(crate) fn wait_for_recovery(&self) {
+        while self.recovering.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 }
 
 /// The snapshot's time in the person's own time zone.
@@ -572,6 +584,28 @@ mod tests {
         });
         assert!(panicked.is_err());
         assert!(!guard.should_prevent_exit(), "a panic does not leave quitting blocked");
+    }
+
+    /// Quit from the app menu or the Dock never asks first: the exit itself
+    /// waits until the recovery has ended.
+    #[test]
+    fn an_exit_that_never_asked_waits_for_an_embedded_recovery() {
+        let guard = ExitGuard::new();
+        let started = std::time::Instant::now();
+        guard.wait_for_recovery();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "no recovery: the exit goes on at once");
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let held = guard.hold();
+            let ended = &ended;
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                ended.store(true, Ordering::SeqCst);
+                drop(held);
+            });
+            guard.wait_for_recovery();
+            assert!(ended.load(Ordering::SeqCst), "the exit waited for the recovery to end");
+        });
     }
 
     #[test]
