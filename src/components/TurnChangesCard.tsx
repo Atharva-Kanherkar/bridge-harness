@@ -20,10 +20,11 @@ const MARK_TONE: Record<ChangeMark, string> = { A: "text-success", M: "text-info
 const MARK_WORD: Record<ChangeMark, string> = { A: "added", M: "modified", D: "deleted" };
 
 /**
- * The turn whose Review action the first-run guide points at, by its changes.
- * Null everywhere else, which leaves every card as it was.
+ * The turn whose Review action the first-run guide points at, by its changes,
+ * and what pressing it also does. Null everywhere else, which leaves every
+ * card as it was.
  */
-export const MarkedReview = createContext<TurnChanges | null>(null);
+export const MarkedReview = createContext<{ changes: TurnChanges; onReview: () => void } | null>(null);
 
 /** `+12 −3`, green then red, in the mono figures every diffstat in Bridge uses. */
 function DiffCounts({ additions, deletions }: { additions: number; deletions: number }) {
@@ -56,7 +57,8 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
   const allOpen = expandable.length > 0 && expandable.every(file => openFiles.has(file.path));
   const count = changes.files.length;
   const chord = onReview ? changesChord() : null;
-  const marked = useContext(MarkedReview) === changes;
+  const mark = useContext(MarkedReview);
+  const marked = mark?.changes === changes;
   const hidden = showAll ? 0 : Math.max(0, count - SHOWN_FILES);
 
   // The first files in tree order, so a cut never leaves a folder half drawn
@@ -116,7 +118,7 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
           size="xs"
           data-review-changes
           data-first-run-review={marked || undefined}
-          onClick={onReview}
+          onClick={marked && mark ? () => { onReview(); mark.onReview(); } : onReview}
           tooltip={chord ? `Open the Changes pane  ${chord}` : "Open the Changes pane"}
         >
           Review

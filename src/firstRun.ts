@@ -76,6 +76,11 @@ export function firstRunChangesReady(result: SessionChangesResult | undefined, c
   return (result.changes?.totalFiles ?? result.changes?.files.length ?? 0) > 0;
 }
 
+/** The measure alone shows changed files: nothing left for the guide to poll for. */
+export function firstRunChangesMeasured(result: SessionChangesResult): boolean {
+  return firstRunChangesReady(result, { activeTurnId: null });
+}
+
 export type FirstRunStep = "project" | "task" | "review" | "done";
 
 export interface FirstRunProgress {
@@ -91,14 +96,19 @@ export interface FirstRunProgress {
 export function firstRunProgress(input: {
   workspaces: readonly Workspace[];
   sessions: readonly Session[];
-  /** Selected on the new-chat screen: preferred when it is a project. */
+  /**
+   * The folder the new-chat draft is on. Before the first chat the guide
+   * describes that draft: a plain folder there keeps it on the first step,
+   * whatever else is connected.
+   */
   selectedWorkspaceId?: string | null;
   changesReady: boolean;
 }): FirstRunProgress {
   const chat = firstRunChat(input.workspaces, input.sessions);
   const chatWorkspace = chat ? input.workspaces.find(workspace => workspace.id === chat.workspaceId) : undefined;
-  const selected = input.workspaces.find(workspace => workspace.id === input.selectedWorkspaceId && !!workspace.projectId);
-  const project = chatWorkspace ?? selected ?? input.workspaces.find(workspace => !!workspace.projectId) ?? null;
+  const selected = input.workspaces.find(workspace => workspace.id === input.selectedWorkspaceId);
+  const project = chatWorkspace
+    ?? (selected ? (selected.projectId ? selected : null) : input.workspaces.find(workspace => !!workspace.projectId) ?? null);
   const step: FirstRunStep = !project ? "project" : !chat ? "task" : !input.changesReady ? "review" : "done";
   return { project, chat, chatInWorktree: chat ? chatRunsInWorktree(chat, chatWorkspace) : false, step };
 }

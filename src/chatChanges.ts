@@ -50,11 +50,15 @@ const sameStats = (a: SessionChangesResult, b: SessionChangesResult) =>
  * Poll the open chat's own change counts (no patches) on the same clock as
  * the workspace stats. `loaded` turns true once this chat has an answer,
  * including a failed one, so the badge can fall back instead of waiting.
+ * `settled` stops the poll once a result answers what the caller waits for;
+ * the result is kept.
  */
-export function useChatChanges(sessionId: string | undefined, enabled: boolean, intervalMs = 5000) {
+export function useChatChanges(sessionId: string | undefined, enabled: boolean, intervalMs = 5000, settled?: (result: SessionChangesResult) => boolean) {
   const [state, setState] = useState<{ sessionId: string; result?: SessionChangesResult; failed?: boolean }>();
+  const kept = state?.sessionId === sessionId ? state?.result : undefined;
+  const done = !!kept && !!settled?.(kept);
   useEffect(() => {
-    if (!sessionId || !enabled) return;
+    if (!sessionId || !enabled || done) return;
     let active = true;
     const stop = startSerialPoll(async () => {
       try {
@@ -65,7 +69,7 @@ export function useChatChanges(sessionId: string | undefined, enabled: boolean, 
       }
     }, intervalMs);
     return () => { active = false; stop(); };
-  }, [sessionId, enabled, intervalMs]);
+  }, [sessionId, enabled, intervalMs, done]);
   const current = state?.sessionId === sessionId ? state : undefined;
   const result = current?.result;
   const files = result?.changes?.totalFiles ?? result?.changes?.files.length ?? 0;
