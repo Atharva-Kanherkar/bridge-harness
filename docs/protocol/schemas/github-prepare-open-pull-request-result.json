@@ -97,9 +97,16 @@
           "type": "string"
         },
         {
-          "description": "The base is not a valid branch name.",
+          "description": "The base is not a valid branch name, or it holds a Unicode format character (a bidirectional override, a zero-width space) that could make it read as another name. A default branch GitHub names is checked the same way.",
           "enum": [
             "invalid_base"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The chat's branch name holds a Unicode format character that could make it read as another name.",
+          "enum": [
+            "invalid_head"
           ],
           "type": "string"
         },

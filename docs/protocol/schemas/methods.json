@@ -2888,7 +2888,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 71
+    "minor": 72
   },
   "reserved": {
     "cancel": "$/cancel",

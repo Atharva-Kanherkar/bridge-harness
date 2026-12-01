@@ -176,9 +176,16 @@
           "type": "string"
         },
         {
-          "description": "The base is not a valid branch name.",
+          "description": "The base is not a valid branch name, or it holds a Unicode format character (a bidirectional override, a zero-width space) that could make it read as another name. A default branch GitHub names is checked the same way.",
           "enum": [
             "invalid_base"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The chat's branch name holds a Unicode format character that could make it read as another name.",
+          "enum": [
+            "invalid_head"
           ],
           "type": "string"
         },
@@ -262,7 +269,7 @@
       ]
     },
     "OpenedPullRequestReadBack": {
-      "description": "What GitHub says the pull request it just opened is, read back after the create, against what was approved.",
+      "description": "What GitHub says the pull request it just opened is, read back after the create, against what was approved. A read-back that names another commit or base is not a read-back state: the answer is `openedDiffers`.",
       "oneOf": [
         {
           "description": "GitHub's head commit and base are the approved ones.",
@@ -283,37 +290,6 @@
           "required": [
             "base",
             "headSha",
-            "status"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "GitHub's head commit or base is not the approved one. The pull request exists; it records GitHub's commit.",
-          "properties": {
-            "approvedBase": {
-              "type": "string"
-            },
-            "approvedHeadSha": {
-              "type": "string"
-            },
-            "githubBase": {
-              "type": "string"
-            },
-            "githubHeadSha": {
-              "type": "string"
-            },
-            "status": {
-              "enum": [
-                "differs"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "approvedBase",
-            "approvedHeadSha",
-            "githubBase",
-            "githubHeadSha",
             "status"
           ],
           "type": "object"
@@ -605,6 +581,60 @@
       "required": [
         "approvedRepository",
         "notice",
+        "repository",
+        "status",
+        "url"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "GitHub opened the pull request, but reading it back shows a head commit or base other than the approved one: the branch moved between Bridge's check and the create. It is not linked as opened by Bridge; the person reviews it on GitHub. It is not turned into a draft.",
+      "properties": {
+        "approvedBase": {
+          "type": "string"
+        },
+        "approvedHeadSha": {
+          "type": "string"
+        },
+        "githubBase": {
+          "type": "string"
+        },
+        "githubHeadSha": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "notice": {
+          "type": "string"
+        },
+        "recorded": {
+          "description": "Always false: Bridge does not link a pull request it cannot confirm it opened as approved.",
+          "type": "boolean"
+        },
+        "repository": {
+          "description": "The approved repository, host-qualified.",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "openedDiffers"
+          ],
+          "type": "string"
+        },
+        "url": {
+          "description": "The pull request's address.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approvedBase",
+        "approvedHeadSha",
+        "githubBase",
+        "githubHeadSha",
+        "head",
+        "notice",
+        "recorded",
         "repository",
         "status",
         "url"
