@@ -5327,9 +5327,21 @@ pub fn resolve_slash_command(
             switch_harness: false,
         }));
     }
-    let available = available_adapter_ids(core);
+    // The chat's own agent stays in the catalogue even when it cannot start,
+    // so a command it offers resolves to it and the chat never quietly moves
+    // to another agent. A live chat just runs the command; a chat that needs a
+    // start hears the agent's sentence from the start gate.
+    let descriptors = core.adapter_registry.descriptors();
+    let mut listed: HashSet<String> = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.available)
+        .map(|descriptor| descriptor.id.clone())
+        .collect();
+    if descriptors.iter().any(|descriptor| descriptor.id == session_harness) {
+        listed.insert(session_harness.clone());
+    }
     let project = cwd.as_deref().map(Path::new);
-    let catalog = slash::list_commands_for_project(&available, project);
+    let catalog = slash::list_commands_for_project(&listed, project);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
@@ -8596,6 +8608,103 @@ mod tests {
         // unfiltered catalog rather than an empty menu.
         let unfiltered = super::filter_catalog_for_session_harness(catalog, None);
         assert_eq!(unfiltered.len(), 4);
+    }
+
+    /// An agent known only by its descriptor, for slash command resolution.
+    struct SlashAgent {
+        id: &'static str,
+        label: &'static str,
+        unavailable_reason: Option<String>,
+    }
+    impl crate::adapters::HarnessAdapter for SlashAgent {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> crate::model::AdapterDescriptor {
+            let mut descriptor: crate::model::AdapterDescriptor = serde_json::from_value(serde_json::json!({
+                "id": self.id, "label": self.label, "available": true, "authState": "unknown",
+                "capabilities": [], "sandboxModes": [], "models": []
+            }))
+            .unwrap();
+            descriptor.available = self.unavailable_reason.is_none();
+            descriptor.unavailable_reason = self.unavailable_reason.clone();
+            descriptor
+        }
+        fn start(&self, _: crate::adapters::StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, crate::BridgeError> {
+            panic!("resolving a slash command must not start an agent")
+        }
+        fn resume(&self, _: crate::adapters::ResumeRequest<'_>) -> Result<crate::adapters::StartedAdapter, crate::BridgeError> {
+            panic!("resolving a slash command must not resume an agent")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &serde_json::Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+
+    fn slash_core(
+        scratch: &Path,
+        codex_reason: Option<String>,
+    ) -> std::sync::Arc<crate::runtime::BridgeCore> {
+        let mut core = crate::runtime::BridgeCore::for_tests(scratch);
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry
+            .register(Box::new(SlashAgent { id: "codex", label: "Codex", unavailable_reason: codex_reason }))
+            .unwrap();
+        registry
+            .register(Box::new(SlashAgent { id: "claude", label: "Claude Code", unavailable_reason: None }))
+            .unwrap();
+        core.adapter_registry = std::sync::Arc::new(registry);
+        crate::trails::timeline::tests::add_session(&core.db.lock().unwrap(), "chat", "codex", "Chat", None);
+        std::sync::Arc::new(core)
+    }
+
+    #[test]
+    fn a_slash_command_on_an_unavailable_chat_agent_stays_on_that_agent() {
+        let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
+
+        // Both agents offer /review (and /compact is Bridge's own): the chat's
+        // own agent is the one meant, so the chat stays where it is. The start
+        // gate, not the resolver, says why Codex cannot start.
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), Some(old.clone()));
+        let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
+
+        // Only Claude Code offers /agents: moving the chat there is still right.
+        let resolved = super::resolve_slash_command(&core, "/agents", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("claude", true));
+
+        // A healthy Codex keeps its own command, as before.
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), None);
+        let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
+    }
+
+    #[test]
+    fn a_live_chat_whose_agent_turned_unavailable_still_resolves_to_its_own_agent() {
+        // The chat is already running when Codex's descriptor starts saying it
+        // cannot start (say, Codex was replaced by an older copy). The running
+        // process can still take the command, so resolving neither fails nor
+        // moves the chat.
+        let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), Some(old));
+        core.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE sessions SET status='running', started_at='2026-01-01T00:00:00Z' WHERE id='chat'", [])
+            .unwrap();
+        let resolved = super::resolve_slash_command(&core, "/review", "chat")
+            .expect("a live chat resolves without an error")
+            .expect("its own agent offers /review");
+        assert_eq!(
+            (resolved.name.as_str(), resolved.harness.as_str(), resolved.switch_harness),
+            ("review", "codex", false)
+        );
     }
 
     fn git_cmd(cwd: &Path, args: &[&str]) -> String {

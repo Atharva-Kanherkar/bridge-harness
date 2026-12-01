@@ -5189,6 +5189,38 @@ const mockManagedAgents: ManagedAgentList = {
   ],
 };
 
+/**
+ * Mock mode only: `?mockAgents=<state>[,onboarding]` puts one agent in a state
+ * where it is installed but cannot start, with the sentence its adapter gives
+ * (testing/fixtures/agent-availability/reasons.json). `onboarding` empties the
+ * demo projects so the setup wizard shows.
+ */
+export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; version: string | null }> = {
+  "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", version: "0.3.209" },
+  "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", version: "0.3.209" },
+  "codex-old": { id: "codex", reason: "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", version: "codex-cli 0.147.0" },
+  "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", version: null },
+};
+
+export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }, managed?: ManagedAgentList): void {
+  const parts = (new URLSearchParams(search).get("mockAgents") ?? "").split(",").map(part => part.trim());
+  for (const part of parts) {
+    const blocked = MOCK_AGENT_STATES[part];
+    const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
+    if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, version: blocked.version });
+    // A version that could not be read is not shown anywhere else either.
+    const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
+    if (installation) delete installation.version;
+  }
+  if (parts.includes("onboarding")) {
+    state.projects.length = 0;
+    state.workspaces.length = 0;
+    state.sessions.length = 0;
+  }
+}
+
+if (typeof window !== "undefined" && !isTauri() && !webDaemon()) applyMockAgents(window.location.search, mockHealth, mockState, mockManagedAgents);
+
 function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind): Promise<ManagedAgentOperationResult> {
   const agent = mockManagedAgents.agents.find(item => item.agentId === agentId);
   if (!agent) return Promise.reject(new Error(`${agentId} is not a built-in agent`));

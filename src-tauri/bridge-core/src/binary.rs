@@ -350,7 +350,8 @@ pub fn version(name: &str) -> Option<String> {
 /// are Node launchers, so one call is a process launch, and every adapter
 /// descriptor builds one. Health, new-chat resolution and model-profile saves all
 /// build descriptors, so an unmemoized probe was paid several times per new chat.
-/// A replaced binary has a new fingerprint and is probed again.
+/// A replaced binary has a new fingerprint and is probed again, and
+/// [`forget_failed_versions`] lets a failed probe run again.
 pub fn version_at(binary: &Path) -> Option<String> {
     let fingerprint = file_fingerprint(binary);
     if let Some(fingerprint) = fingerprint {
@@ -364,7 +365,7 @@ pub fn version_at(binary: &Path) -> Option<String> {
             return version;
         }
     }
-    let version = version_at_with_path(binary, hydrated_command_path_for(Some(binary)));
+    let version = version_at_with_path(binary, hydrated_command_path_for(Some(binary)), VERSION_PROBE_TIMEOUT);
     if let Some(fingerprint) = fingerprint {
         version_probes().lock().unwrap().insert(
             binary.to_path_buf(),
@@ -394,14 +395,28 @@ fn version_probes() -> &'static Mutex<HashMap<PathBuf, VersionProbe>> {
     PROBES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Run `binary --version` with `path` as the child's `PATH`.
-fn version_at_with_path(binary: &Path, path: Option<OsString>) -> Option<String> {
+/// Drop every probe that read no version, so the next [`version_at`] runs it
+/// again. An agent's "Check again" calls this: a probe can fail for a reason
+/// that has passed (a slow first launch, a missing interpreter since installed)
+/// without the executable's own file changing.
+pub fn forget_failed_versions() {
+    version_probes()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|_, probe| probe.version.is_some());
+}
+
+/// How long `--version` may take before it counts as unreadable.
+const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run `binary --version` with `path` as the child's `PATH`, bounded by `timeout`.
+fn version_at_with_path(binary: &Path, path: Option<OsString>, timeout: std::time::Duration) -> Option<String> {
     let mut command = Command::new(binary);
     command.arg("--version");
     if let Some(path) = path {
         command.env("PATH", path);
     }
-    let output = command.output().ok()?;
+    let output = crate::git::command_output_deadline(&mut command, timeout).ok()?;
     output
         .status
         .success()
@@ -508,6 +523,7 @@ mod tests {
             version_at_with_path(
                 &launcher,
                 hydrated_path_from(Some(sparse_path.as_os_str()), None, &[], &UserEnvironment::with_home(Some(home.path()))),
+                VERSION_PROBE_TIMEOUT,
             )
             .as_deref(),
             Some("codex-cli 1.2.3")
@@ -554,6 +570,45 @@ mod tests {
         // win over the recorded answer.
         fs::write(&binary, script("codex-cli 2.0.0-beta")).unwrap();
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 2.0.0-beta"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_version_probe_runs_again_once_failures_are_forgotten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let binary = dir.path().join("codex-fixture");
+        // The executable's own file never changes; what it prints does.
+        fs::write(&binary, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
+        let mut permissions = fs::metadata(&binary).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&binary, permissions).unwrap();
+
+        assert_eq!(version_at(&binary), None);
+        fs::write(&answer, "codex-cli 1.0.0\n").unwrap();
+        forget_failed_versions();
+        assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
+        // A version that was read stays memoized.
+        fs::remove_file(&answer).unwrap();
+        forget_failed_versions();
+        assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_probe_that_hangs_is_unreadable_at_its_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("codex-fixture");
+        fs::write(&binary, "#!/bin/sh\nsleep 30\nprintf 'codex-cli 1.0.0\\n'\n").unwrap();
+        let mut permissions = fs::metadata(&binary).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&binary, permissions).unwrap();
+
+        let started = std::time::Instant::now();
+        assert_eq!(version_at_with_path(&binary, None, std::time::Duration::from_millis(300)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[cfg(unix)]

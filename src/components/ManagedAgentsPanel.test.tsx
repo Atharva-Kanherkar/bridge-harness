@@ -351,6 +351,37 @@ describe("the runtime list", () => {
     await view.unmount();
   });
 
+  it("an_installed_agent_that_cannot_start_says_why_in_the_list_and_the_detail", async () => {
+    const reason = "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
+    const old = { ...adapter(), available: false, unavailableReason: reason };
+    const list = await render([agent()], undefined, [old]);
+    expect(list.host.querySelector('[data-testid="agent-blocker-codex"]')?.textContent).toBe(reason);
+    await list.unmount();
+    const detail = await renderDetail([agent()], "codex", [old]);
+    expect(detail.host.querySelector('[data-testid="agent-blocker-codex"]')?.textContent).toBe(reason);
+    expect(detail.text()).toContain("Cannot start");
+    await detail.unmount();
+    // A ready agent has nothing to explain.
+    const ready = await render([agent()], undefined, [adapter()]);
+    expect(ready.host.querySelector('[data-testid="agent-blocker-codex"]')).toBeNull();
+    expect(ready.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Ready");
+    await ready.unmount();
+  });
+  it.each(["ready", "external"] as const)("a_%s_install_that_cannot_start_never_reads_as_working", async state => {
+    const reason = "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
+    const old = { ...adapter(), available: false, unavailableReason: reason };
+    const installedAgent = agent({ state, backing: state === "external" ? "external" : "managed" });
+    const list = await render([installedAgent], undefined, [old]);
+    expect(list.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Cannot start");
+    expect(list.text()).not.toContain("Working");
+    // Sign-in is a separate fact and may stay.
+    expect(list.host.querySelector('[data-testid="agent-auth-codex"]')?.textContent).toBe("Signed in");
+    await list.unmount();
+    const detail = await renderDetail([installedAgent], "codex", [old]);
+    expect(detail.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Cannot start");
+    expect(detail.text()).not.toContain("Working");
+    await detail.unmount();
+  });
   it("a_broken_agent_reads_as_unavailable_rather_than_a_raw_state_string", async () => {
     const view = await render([agent({ state: "broken" })]);
     expect(view.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Unavailable");

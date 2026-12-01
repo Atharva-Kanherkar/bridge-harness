@@ -117,6 +117,21 @@ describe("a workflow's steps", () => {
     expect(saved.steps[0].servers ?? null).toBeNull();
   });
 
+  it("call an agent that cannot start unavailable, not uninstalled", async () => {
+    const options = await bridgeApi.workflowOptions();
+    const offline = { ...options, harnesses: options.harnesses.map(harness => harness.id === "claude" ? { ...harness, available: false } : harness) };
+    await act(async () => root.render(<WorkflowEditor open workflow={null} options={offline} projects={[]} busy={false} error={null} onCancel={() => {}} onSubmit={() => {}}/>));
+    const claude = field<HTMLElement>("Claude Code")!.closest("label")!;
+    expect(claude.textContent).toContain("unavailable");
+    expect(document.body.textContent).not.toMatch(/not installed/i);
+
+    await click(button("Add a step"));
+    const choices = await openSelect(field("Step 2 agent")!);
+    const option = choices!.querySelector<HTMLElement>('[role="option"][data-value="claude"]')!;
+    expect(option.textContent).toContain("(unavailable)");
+    expect(option.textContent).not.toMatch(/not installed/i);
+  });
+
   it("let a step work in the worktree on Codex, with no connectors", async () => {
     const options = await bridgeApi.workflowOptions();
     const projects = [{ id: "proj-1", name: "app", path: "/repo/app" }] as never;

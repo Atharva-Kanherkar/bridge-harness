@@ -72,6 +72,14 @@ function stateTone(status: ManagedAgentStatus): PillTone {
   return STATE_PILL[status.state]?.tone ?? "neutral";
 }
 
+/** The row's pill. An installation that reads as fine ("Working", "Ready")
+ *  while its adapter says it cannot start shows "Cannot start" instead, so the
+ *  pill and the reason under it agree. */
+function agentPill(status: ManagedAgentStatus, blocker: string | undefined): { label: string; tone: PillTone } {
+  if (blocker && stateTone(status) === "success") return { label: "Cannot start", tone: "warning" };
+  return { label: stateLabel(status), tone: stateTone(status) };
+}
+
 /** Source and version on one line, which is what a row has room for. */
 export function sourceLine(agent: ManagedAgentStatus): string {
   const source = agent.version ? `${SOURCE_LABEL[agent.backing]} · ${agent.version}` : SOURCE_LABEL[agent.backing];
@@ -188,6 +196,13 @@ export function agentAuthState(agentId: string, adapters: AdapterDescriptor[]): 
   return adapters.find(adapter => adapter.id === agentId)?.authState ?? null;
 }
 
+/** Why an installed agent cannot start (Node.js or Codex too old), in the adapter's own words. */
+export function agentStartBlocker(agentId: string, adapters: AdapterDescriptor[]): string | undefined {
+  const adapter = adapters.find(item => item.id === agentId);
+  if (!adapter || adapter.available || !adapter.unavailableReason) return undefined;
+  return friendlyError(adapter.unavailableReason, `${adapter.label} cannot start on this computer.`);
+}
+
 function needsRepair(agent: ManagedAgentStatus): boolean {
   return agent.state === "repairable" || agent.state === "broken";
 }
@@ -254,6 +269,8 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
     {groups.map((group, index) => <SettingsGroup key={group.label} anchor={index === 0 ? "installed-agents" : undefined} label={group.label} note={group.note}>
       {group.agents.map(agent => {
         const authState = agentAuthState(agent.agentId, adapters);
+        const blocker = agentStartBlocker(agent.agentId, adapters);
+        const pill = agentPill(agent, isAbsent(agent) ? undefined : blocker);
         return <div key={agent.agentId} data-testid={`agent-card-${agent.agentId}`}>
         <SettingsRow
           lead={<HarnessMark harness={agent.agentId} size={14} />}
@@ -262,8 +279,8 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
           description={<span data-testid={`agent-source-${agent.agentId}`}>{sourceLine(agent)}</span>}
           onOpen={onOpen && (() => onOpen(agent.agentId))}
           control={<>
-            <StatusPill tone={stateTone(agent)}>
-              <span data-testid={`agent-state-${agent.agentId}`}>{stateLabel(agent)}</span>
+            <StatusPill tone={pill.tone}>
+              <span data-testid={`agent-state-${agent.agentId}`}>{pill.label}</span>
             </StatusPill>
             <RowAction agent={agent} state={state} />
             {!isAbsent(agent) && authState === "signed_in" && <span className="text-caption font-medium text-success" data-testid={`agent-auth-${agent.agentId}`}>Signed in</span>}
@@ -272,6 +289,7 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
           </>}
         />
         {login === agent.agentId && <div className="px-3.5 pb-3"><ProviderLoginPane provider={agent.agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(null); state.reload(); onAuthenticationChanged?.(); }} /></div>}
+        {!isAbsent(agent) && blocker && <p className="break-words px-3.5 pb-2.5 text-meta text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</p>}
         {agent.vendorMessage && <p className="px-3.5 pb-2.5 text-meta text-warning" data-testid={`agent-vendor-${agent.agentId}`}>
           {agent.vendorMessage}
         </p>}
@@ -291,14 +309,16 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
 export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthenticationChanged }: { state: ManagedAgents; agentId: string; adapters?: AdapterDescriptor[]; onAuthenticationChanged?: () => void }) {
   const [login, setLogin] = useState(false);
   const auth = agentAuthState(agentId, adapters);
+  const blocker = agentStartBlocker(agentId, adapters);
   const reasonId = useId();
   const agent = state.agents?.find(item => item.agentId === agentId);
   if (!agent) return null;
   const busy = state.busy[agentId];
   const running = agent.state === "running";
+  const pill = agentPill(agent, isAbsent(agent) ? undefined : blocker);
 
-  return <SettingsGroup label="Installation" note={<StatusPill tone={stateTone(agent)}>
-    <span data-testid={`agent-state-${agent.agentId}`}>{stateLabel(agent)}</span>
+  return <SettingsGroup label="Installation" note={<StatusPill tone={pill.tone}>
+    <span data-testid={`agent-state-${agent.agentId}`}>{pill.label}</span>
   </StatusPill>}>
     <SettingsRow
       lead={<HarnessMark harness={agent.agentId} size={14} />}
@@ -326,6 +346,7 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
             >Remove</TextButton>}
           </>}
     />
+    {!isAbsent(agent) && blocker && <SettingsRow label="Cannot start" description={<span className="break-words text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</span>} />}
     {!isAbsent(agent) && auth !== null && <SettingsRow label="Account" description={auth === "signed_in" ? "Sign-in information found on this computer" : auth === "signed_out" ? "Sign in to use this coding agent" : "Bridge cannot confirm sign-in yet"} control={auth !== "signed_in" && <GhostButton onClick={() => setLogin(true)}>Sign in</GhostButton>} />}
     {login && <div className="px-3.5 pb-3"><ProviderLoginPane provider={agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(false); state.reload(); onAuthenticationChanged?.(); }} /></div>}
     {isAbsent(agent) && !canInstallManagedAgent(agent) && <SettingsRow label="Manual installation needed" description="Bridge has no supported download for this computer. Install the agent using the vendor's instructions, then check again." />}
