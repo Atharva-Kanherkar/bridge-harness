@@ -3,17 +3,19 @@
 //! Opening (or migrating) the store can fail because the file is not a
 //! database or is malformed. That failure is classified here as *damaged*;
 //! every other failure (a locked file, no permission, a full disk, a schema
-//! newer than this build, a migration logic error) is *other* and keeps the
+//! newer than this build or schema syntax this SQLite cannot parse, a
+//! migration logic error) is *other* and keeps the
 //! hosts' existing behaviour. The open path gains no integrity check of its
 //! own: classification only reads the error opening already raised.
 //!
 //! For a damaged store a person may choose to restore the newest history
 //! snapshot that verifies, or to start fresh. Either way the damaged file and
-//! its `-wal` and `-shm` side files are first renamed to
-//! `<name>.damaged-<UTC timestamp>` in the data directory. Nothing is deleted
-//! and nothing runs on its own: a host calls [`recover`] only for a choice a
-//! person made, and only while it holds the data directory's ownership lease.
-//! See `docs/data-directory-and-recovery.md`.
+//! its `-wal`, `-shm` and `-journal` side files are first renamed to
+//! `<name>.damaged-<UTC timestamp>` in the data directory (side files first,
+//! the store last), and a failure after that rolls everything back. Nothing
+//! is deleted and nothing runs on its own: a host calls [`recover`] only for a
+//! choice a person made, and only while it holds the data directory's
+//! ownership lease. See `docs/data-directory-and-recovery.md`.
 
 use crate::ownership::DataDirLease;
 use crate::{store, BridgeError};
@@ -55,8 +57,16 @@ pub fn classify(error: &BridgeError) -> OpenFailure {
     }
 }
 
-/// The only SQLite result codes that count as damage.
+/// The only SQLite result codes that count as damage. SQLite also reports
+/// `SQLITE_CORRUPT` with "malformed database schema" when an older SQLite
+/// meets schema syntax a newer one wrote; that file is not damaged, so it is
+/// *other*.
 fn is_damage_code(error: &rusqlite::Error) -> bool {
+    if let rusqlite::Error::SqliteFailure(_, Some(message)) = error {
+        if message.starts_with("malformed database schema") {
+            return false;
+        }
+    }
     matches!(
         error.sqlite_error_code(),
         Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
@@ -184,7 +194,14 @@ pub enum RecoveryOutcome {
     Recovered {
         /// Where each damaged file now lives.
         moved_aside: Vec<PathBuf>,
-        /// The snapshot restored, for a restore.
+        /// The old store's migration backups and the history snapshot folder
+        /// as it was before recovery, each renamed with
+        /// `.before-recovery-<timestamp>`. Retention never prunes those names
+        /// and a later restore never looks there, so the new store's own
+        /// snapshots cannot push the pre-damage ones out.
+        set_aside: Vec<PathBuf>,
+        /// The snapshot restored, for a restore. Its paths point into the
+        /// set-aside snapshot folder.
         restored: Option<RestorableSnapshot>,
     },
 }
@@ -194,24 +211,69 @@ pub enum RecoveryOutcome {
 /// Refused unless `lease` is this process's lease on `data_dir`. Re-checks
 /// the store through the normal open path first: a store that opens is left
 /// exactly where it is, and a failure that is not damage is returned with
-/// nothing moved. Then the damaged files are moved aside (a failed rename puts
-/// back what was already moved and stops), and the snapshot is copied in or
-/// the open path creates an empty store.
+/// nothing moved. Then the old migration backups and the damaged files are
+/// moved aside (side files first, `bridge.db` last), the snapshot is copied in
+/// or the open path creates an empty store, and the history snapshot folder is
+/// set aside. Any failure after the first rename rolls back: a partial copy is
+/// removed, whatever the attempt left under the store's names is kept as
+/// `<name>.failed-recovery-<timestamp>`, and every moved file goes back under
+/// its original name, so the next start finds the damage and asks again.
 pub fn recover(
     data_dir: &Path,
     lease: &DataDirLease,
     choice: RecoveryChoice,
 ) -> Result<RecoveryOutcome, BridgeError> {
-    recover_with(data_dir, lease, choice, &|from, to| std::fs::rename(from, to))
+    recover_with(
+        data_dir,
+        lease,
+        choice,
+        &Hooks {
+            rename: &rename_no_clobber,
+            before: &|_, _| Ok(()),
+        },
+    )
 }
 
-type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
+/// The steps after the damaged files have moved. Tests make each one fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Copy,
+    Checksum,
+    PlaceRestored,
+    Open,
+    SetSnapshotsAside,
+}
+
+/// Every rename recovery makes, and a hook run before each later step.
+struct Hooks<'a> {
+    rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    before: &'a dyn Fn(Step, &Path) -> std::io::Result<()>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MovedKind {
+    Damaged,
+    SetAside,
+}
+
+#[derive(Debug)]
+struct Moved {
+    from: PathBuf,
+    to: PathBuf,
+    kind: MovedKind,
+}
+
+/// The side files SQLite may keep beside a store, in the order they move.
+/// The store file itself moves after them, so a process killed between two
+/// renames leaves `bridge.db` in place, still damaged, and the next start
+/// asks again.
+const SIDE_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 fn recover_with(
     data_dir: &Path,
     lease: &DataDirLease,
     choice: RecoveryChoice,
-    rename: Rename<'_>,
+    hooks: &Hooks<'_>,
 ) -> Result<RecoveryOutcome, BridgeError> {
     require_lease(data_dir, lease)?;
     let database = data_dir.join(DATABASE_FILE);
@@ -242,16 +304,39 @@ fn recover_with(
         ),
         RecoveryChoice::StartFresh => None,
     };
-    let moved_aside = move_aside(data_dir, rename)?;
-    if let Some(snapshot) = &snapshot {
-        copy_into_place(snapshot, &database)?;
+    let stamp = Utc::now().format(store::MIGRATION_BACKUP_TIMESTAMP_FORMAT).to_string();
+    let mut moved: Vec<Moved> = Vec::new();
+    let mut pending: Option<PathBuf> = None;
+    if let Err(error) = run_recovery(
+        data_dir,
+        snapshot.as_ref(),
+        &stamp,
+        hooks,
+        &mut moved,
+        &mut pending,
+    ) {
+        return Err(roll_back(data_dir, &stamp, &moved, pending.as_deref(), hooks, error));
     }
-    // The normal open path: migrations run on a restored store, and a fresh
-    // one is created when nothing is there.
-    drop(store::open(&database)?);
+    let snapshot_folder = moved
+        .iter()
+        .find(|entry| entry.from == data_dir.join(SNAPSHOT_DIR))
+        .map(|entry| entry.to.clone());
+    let restored = snapshot.map(|mut snapshot| {
+        if let Some(folder) = &snapshot_folder {
+            for path in [&mut snapshot.database_path, &mut snapshot.manifest_path] {
+                if let Some(name) = path.file_name() {
+                    *path = folder.join(name);
+                }
+            }
+        }
+        snapshot
+    });
+    let (damaged, set_aside): (Vec<Moved>, Vec<Moved>) =
+        moved.into_iter().partition(|entry| entry.kind == MovedKind::Damaged);
     Ok(RecoveryOutcome::Recovered {
-        moved_aside: moved_aside.into_iter().map(|(_, to)| to).collect(),
-        restored: snapshot,
+        moved_aside: damaged.into_iter().map(|entry| entry.to).collect(),
+        set_aside: set_aside.into_iter().map(|entry| entry.to).collect(),
+        restored,
     })
 }
 
@@ -271,49 +356,171 @@ fn require_lease(data_dir: &Path, lease: &DataDirLease) -> Result<(), BridgeErro
     Ok(())
 }
 
-/// Rename the store and its side files to `<name>.damaged-<timestamp>`,
-/// store first. Returns `(from, to)` per moved file. On a failed rename the
-/// files already moved are put back and the error is returned.
-fn move_aside(data_dir: &Path, rename: Rename<'_>) -> Result<Vec<(PathBuf, PathBuf)>, BridgeError> {
-    let stamp = Utc::now().format(store::MIGRATION_BACKUP_TIMESTAMP_FORMAT).to_string();
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in ["", "-wal", "-shm"] {
+/// Everything from the first rename on. Each rename is recorded in `moved`
+/// as it happens, and the restore's pending copy in `pending`, so the caller
+/// can roll back from wherever this stops.
+fn run_recovery(
+    data_dir: &Path,
+    snapshot: Option<&RestorableSnapshot>,
+    stamp: &str,
+    hooks: &Hooks<'_>,
+    moved: &mut Vec<Moved>,
+    pending: &mut Option<PathBuf>,
+) -> Result<(), BridgeError> {
+    let database = data_dir.join(DATABASE_FILE);
+    // The old store's migration backups go first, under a name retention
+    // does not parse, so the open below cannot prune them.
+    for backup in migration_backups(data_dir)? {
+        let Some(name) = backup.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let to = move_to_free_name(hooks, &backup, data_dir, &format!("{name}.before-recovery-{stamp}"))?;
+        moved.push(Moved { from: backup, to, kind: MovedKind::SetAside });
+    }
+    for suffix in SIDE_SUFFIXES.iter().chain(std::iter::once(&"")) {
         let name = format!("{DATABASE_FILE}{suffix}");
         let from = data_dir.join(&name);
         if std::fs::symlink_metadata(&from).is_err() {
             continue;
         }
-        let result = free_name(data_dir, &format!("{name}.damaged-{stamp}")).and_then(|to| {
-            rename(&from, &to)?;
+        let to = move_to_free_name(hooks, &from, data_dir, &format!("{name}.damaged-{stamp}"))?;
+        moved.push(Moved { from, to, kind: MovedKind::Damaged });
+    }
+    if let Some(snapshot) = snapshot {
+        copy_into_place(snapshot, &database, stamp, hooks, pending)?;
+    }
+    // The normal open path: migrations run on a restored store, and a fresh
+    // one is created when nothing is there.
+    (hooks.before)(Step::Open, &database)?;
+    drop(store::open(&database)?);
+    // The snapshots taken before the damage are the only copies of that
+    // history. Set the folder aside so the new store's own snapshots, and
+    // retention counting them, never push those out.
+    let snapshots = data_dir.join(SNAPSHOT_DIR);
+    if std::fs::symlink_metadata(&snapshots).is_ok() {
+        (hooks.before)(Step::SetSnapshotsAside, &snapshots)?;
+        let to = move_to_free_name(
+            hooks,
+            &snapshots,
+            data_dir,
+            &format!("{SNAPSHOT_DIR}.before-recovery-{stamp}"),
+        )?;
+        moved.push(Moved { from: snapshots, to, kind: MovedKind::SetAside });
+    }
+    sync_directory(data_dir)?;
+    Ok(())
+}
+
+/// `bridge.db.backup-*` files in `data_dir`, named exactly as the store's
+/// migration backups and their pending copies are.
+fn migration_backups(data_dir: &Path) -> Result<Vec<PathBuf>, BridgeError> {
+    let prefix = format!("{DATABASE_FILE}.backup-");
+    let mut backups: Vec<PathBuf> = std::fs::read_dir(data_dir)?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(&prefix))
+                .map(|suffix| suffix.strip_suffix(".pending").unwrap_or(suffix))
+                .is_some_and(|stamp| {
+                    chrono::NaiveDateTime::parse_from_str(stamp, store::MIGRATION_BACKUP_TIMESTAMP_FORMAT).is_ok()
+                })
+        })
+        .map(|entry| entry.path())
+        .collect();
+    backups.sort();
+    Ok(backups)
+}
+
+fn move_to_free_name(hooks: &Hooks<'_>, from: &Path, directory: &Path, base: &str) -> Result<PathBuf, BridgeError> {
+    free_name(directory, base)
+        .and_then(|to| {
+            (hooks.rename)(from, &to)?;
             Ok(to)
-        });
-        match result {
-            Ok(to) => moved.push((from, to)),
-            Err(error) => {
-                let mut message = format!(
-                    "Could not move {} aside: {error}. Recovery stopped; no snapshot was copied and \
-                     no database was created.",
-                    from.display()
-                );
-                for (original, aside) in moved.iter().rev() {
-                    if let Err(undo) = std::fs::rename(aside, original) {
-                        message.push_str(&format!(
-                            " {} also could not be put back from {}: {undo}.",
-                            original.display(),
-                            aside.display()
-                        ));
-                    }
-                }
-                return Err(BridgeError::Invalid(message));
+        })
+        .map_err(|error| BridgeError::Invalid(format!("Could not move {} aside: {error}.", from.display())))
+}
+
+/// Undo a recovery that stopped after its first rename, and return the error
+/// to report. Never deletes anything but the restore's own pending copy.
+fn roll_back(
+    data_dir: &Path,
+    stamp: &str,
+    moved: &[Moved],
+    pending: Option<&Path>,
+    hooks: &Hooks<'_>,
+    error: BridgeError,
+) -> BridgeError {
+    let mut problems: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    if let Some(pending) = pending {
+        match std::fs::remove_file(pending) {
+            Ok(()) => {}
+            Err(remove) if remove.kind() == std::io::ErrorKind::NotFound => {}
+            Err(remove) => problems.push(format!("the partial copy is left at {}: {remove}", pending.display())),
+        }
+    }
+    // Once the damaged store has moved, anything under the store's names
+    // came from this attempt (a restored copy, a half-made fresh store, the
+    // side files its open made). It is not healthy as far as anyone knows,
+    // so it moves out of the way, side files first, before the damaged files
+    // go back.
+    let database = data_dir.join(DATABASE_FILE);
+    if moved.iter().any(|entry| entry.from == database) {
+        for suffix in SIDE_SUFFIXES.iter().chain(std::iter::once(&"")) {
+            let name = format!("{DATABASE_FILE}{suffix}");
+            let path = data_dir.join(&name);
+            if std::fs::symlink_metadata(&path).is_err() {
+                continue;
+            }
+            match move_to_free_name(hooks, &path, data_dir, &format!("{name}.failed-recovery-{stamp}")) {
+                Ok(to) => kept.push(to.display().to_string()),
+                Err(failure) => problems.push(failure.to_string()),
+            }
+        }
+        // The old backups moved before the store did, so a backup here now
+        // is one the attempt's migration made.
+        for backup in migration_backups(data_dir).unwrap_or_default() {
+            let Some(name) = backup.file_name().and_then(|name| name.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            match move_to_free_name(hooks, &backup, data_dir, &format!("{name}.failed-recovery-{stamp}")) {
+                Ok(to) => kept.push(to.display().to_string()),
+                Err(failure) => problems.push(failure.to_string()),
             }
         }
     }
-    Ok(moved)
+    // Reverse order: the store file goes back first, so a process killed
+    // during the rollback still leaves the damaged store in place.
+    for entry in moved.iter().rev() {
+        if let Err(undo) = (hooks.rename)(&entry.to, &entry.from) {
+            problems.push(format!(
+                "{} could not be put back from {}: {undo}",
+                entry.from.display(),
+                entry.to.display()
+            ));
+        }
+    }
+    if let Err(sync) = sync_directory(data_dir) {
+        problems.push(format!("the data directory could not be synced: {sync}"));
+    }
+    let error = error.to_string();
+    let mut message = format!("{}. Recovery stopped and was rolled back", error.trim_end_matches('.'));
+    if problems.is_empty() {
+        message.push_str(": every moved file is back under its original name, so the next start asks again.");
+    } else {
+        message.push_str(&format!(" as far as it could be. {}.", problems.join("; ")));
+    }
+    if !kept.is_empty() {
+        message.push_str(&format!(" What the attempt made is kept at {}.", kept.join(", ")));
+    }
+    BridgeError::Invalid(message)
 }
 
 /// `base` in `data_dir`, or `base` with `-2`, `-3`, ... when that is taken.
-/// The directory is held under the ownership lease, so no other Bridge
-/// process creates names in it between this check and the rename.
+/// The rename that follows refuses to replace a name taken in between.
 fn free_name(data_dir: &Path, base: &str) -> std::io::Result<PathBuf> {
     for attempt in 1..=1000_u32 {
         let candidate = if attempt == 1 {
@@ -331,35 +538,68 @@ fn free_name(data_dir: &Path, base: &str) -> std::io::Result<PathBuf> {
     ))
 }
 
-/// Copy the snapshot to a pending name beside the store, check the copy
-/// against the manifest, then rename it into place. The snapshot itself stays
-/// where it is.
-fn copy_into_place(snapshot: &RestorableSnapshot, database: &Path) -> Result<(), BridgeError> {
-    let stamp = Utc::now().format(store::MIGRATION_BACKUP_TIMESTAMP_FORMAT).to_string();
+/// Rename `from` to `to`, failing rather than replacing anything at `to`.
+/// macOS does this in one call (`renamex_np` with `RENAME_EXCL`); on a volume
+/// that does not support it, and on other platforms, the check and the rename
+/// are two steps, safe here only because the data directory is held under
+/// the ownership lease.
+fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+        let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+        let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            return Err(error);
+        }
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} already exists", to.display()),
+        ));
+    }
+    std::fs::rename(from, to)
+}
+
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    std::fs::File::open(directory)?.sync_all()
+}
+
+/// Copy the snapshot to a pending name beside the store, flush it, check the
+/// copy against the manifest, then rename it into place without replacing
+/// anything. The snapshot itself stays where it is.
+fn copy_into_place(
+    snapshot: &RestorableSnapshot,
+    database: &Path,
+    stamp: &str,
+    hooks: &Hooks<'_>,
+    pending: &mut Option<PathBuf>,
+) -> Result<(), BridgeError> {
     let directory = database.parent().unwrap_or_else(|| Path::new("."));
-    let pending = free_name(directory, &format!(".{DATABASE_FILE}.restoring-{stamp}"))?;
-    std::fs::copy(&snapshot.database_path, &pending)?;
-    let copied = store::hash_file_streaming(&pending)?;
-    if copied != snapshot.sha256 {
-        // Only the copy this function just made is removed; the snapshot and
-        // the damaged files are untouched.
-        let leftover = match std::fs::remove_file(&pending) {
-            Ok(()) => String::new(),
-            Err(error) => format!(" The copy is left at {}: {error}.", pending.display()),
-        };
+    let copy = free_name(directory, &format!(".{DATABASE_FILE}.restoring-{stamp}"))?;
+    *pending = Some(copy.clone());
+    (hooks.before)(Step::Copy, &copy)?;
+    std::fs::copy(&snapshot.database_path, &copy)?;
+    std::fs::OpenOptions::new().write(true).open(&copy)?.sync_all()?;
+    (hooks.before)(Step::Checksum, &copy)?;
+    if store::hash_file_streaming(&copy)? != snapshot.sha256 {
         return Err(BridgeError::Invalid(format!(
-            "The copy of {} did not match its checksum. Nothing was restored.{leftover}",
+            "The copy of {} did not match its checksum.",
             snapshot.database_path.display()
         )));
     }
-    if std::fs::symlink_metadata(database).is_ok() {
-        return Err(BridgeError::Invalid(format!(
-            "{} appeared while restoring; the restored copy is at {}.",
-            database.display(),
-            pending.display()
-        )));
-    }
-    std::fs::rename(&pending, database)?;
+    sync_directory(directory)?;
+    (hooks.before)(Step::PlaceRestored, &copy)?;
+    rename_no_clobber(&copy, database)?;
+    *pending = None;
+    sync_directory(directory)?;
     Ok(())
 }
 
@@ -388,6 +628,18 @@ mod tests {
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         drop(connection);
         path
+    }
+
+    /// A connection holding an exclusive lock on a store in WAL mode, the
+    /// mode `store::open` leaves every store in.
+    fn wal_lock_holder(path: &Path) -> Connection {
+        let holder = Connection::open(path).unwrap();
+        let mode: String = holder.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        holder
+            .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO recovery_probe(body) VALUES('held');")
+            .unwrap();
+        holder
     }
 
     fn probe_rows(path: &Path) -> i64 {
@@ -525,10 +777,7 @@ mod tests {
     fn a_locked_store_is_not_damaged() {
         let fixture = tempfile::tempdir().unwrap();
         let path = healthy_store(fixture.path());
-        let holder = Connection::open(&path).unwrap();
-        holder
-            .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
-            .unwrap();
+        let holder = wal_lock_holder(&path);
         let error = open_error(&path);
         assert_eq!(classify(&error), OpenFailure::Other, "{error}");
         assert!(!matches!(mark_damage(error), BridgeError::DatabaseDamaged(_)));
@@ -578,6 +827,11 @@ mod tests {
             None,
         );
         assert_eq!(classify(&BridgeError::Db(corrupt)), OpenFailure::Damaged);
+        let newer_syntax = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            Some("malformed database schema (t) - near \"STRICT\": syntax error".into()),
+        );
+        assert_eq!(classify(&BridgeError::Db(newer_syntax)), OpenFailure::Other);
     }
 
     #[test]
@@ -666,14 +920,26 @@ mod tests {
         let originals = damaged_with_side_files(data_dir);
 
         let outcome = recover(data_dir, &lease, RecoveryChoice::RestoreSnapshot).unwrap();
-        let RecoveryOutcome::Recovered { moved_aside, restored } = outcome else {
+        let RecoveryOutcome::Recovered { moved_aside, restored, set_aside } = outcome else {
             panic!("a damaged store was not recovered: {outcome:?}");
         };
-        assert_eq!(restored, Some(snapshot.clone()));
+        let restored = restored.expect("a restore names its snapshot");
+        assert_eq!(restored.created_at, snapshot.created_at);
         assert_moved_aside(data_dir, &moved_aside, &originals);
-        assert_eq!(std::fs::read(&snapshot.database_path).unwrap(), snapshot_bytes, "the snapshot stays");
+        let folder = set_aside
+            .iter()
+            .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("history-snapshots.before-recovery-"))
+            .expect("the snapshot folder is set aside");
+        assert_eq!(restored.database_path.parent(), Some(folder.as_path()));
+        assert_eq!(std::fs::read(&restored.database_path).unwrap(), snapshot_bytes, "the snapshot stays");
+        assert!(!snapshot.database_path.exists());
         assert_eq!(probe_rows(&data_dir.join(DATABASE_FILE)), 7);
         drop(store::open(&data_dir.join(DATABASE_FILE)).unwrap());
+        assert!(
+            listing(data_dir).iter().all(|name| !name.contains(".restoring-")),
+            "{:?}",
+            listing(data_dir)
+        );
     }
 
     #[test]
@@ -684,10 +950,11 @@ mod tests {
         let originals = damaged_with_side_files(data_dir);
 
         let outcome = recover(data_dir, &lease, RecoveryChoice::StartFresh).unwrap();
-        let RecoveryOutcome::Recovered { moved_aside, restored } = outcome else {
+        let RecoveryOutcome::Recovered { moved_aside, restored, set_aside } = outcome else {
             panic!("a damaged store was not recovered: {outcome:?}");
         };
         assert_eq!(restored, None);
+        assert!(set_aside.is_empty(), "nothing else to set aside: {set_aside:?}");
         assert_moved_aside(data_dir, &moved_aside, &originals);
         let fresh = store::open(&data_dir.join(DATABASE_FILE)).unwrap();
         let sessions: i64 = fresh.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap();
@@ -724,9 +991,10 @@ mod tests {
             }
             std::fs::rename(from, to)
         };
-        let error = recover_with(data_dir, &lease, RecoveryChoice::RestoreSnapshot, &failing).unwrap_err();
+        let hooks = Hooks { rename: &failing, before: &|_, _| Ok(()) };
+        let error = recover_with(data_dir, &lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap_err();
         assert!(error.to_string().contains("injected"), "{error}");
-        assert_eq!(calls.get(), 2);
+        assert!(error.to_string().contains("rolled back"), "{error}");
         assert_eq!(listing(data_dir), before, "nothing else changed");
         for (name, bytes) in &originals {
             if *name == "bridge.db-shm" {
@@ -786,10 +1054,7 @@ mod tests {
         let data_dir = fixture.path();
         let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
         let path = healthy_store(data_dir);
-        let holder = Connection::open(&path).unwrap();
-        holder
-            .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
-            .unwrap();
+        let holder = wal_lock_holder(&path);
         let error = recover(data_dir, &lease, RecoveryChoice::StartFresh).unwrap_err();
         assert_eq!(classify(&error), OpenFailure::Other, "{error}");
         assert!(damaged_names(data_dir).is_empty());
@@ -807,6 +1072,251 @@ mod tests {
         let error = recover(data_dir, &elsewhere, RecoveryChoice::StartFresh).unwrap_err();
         assert!(error.to_string().contains("own the data directory"), "{error}");
         assert_eq!(listing(data_dir), before);
+    }
+
+    /// Two real migration backups of the old store, as `store::open` names
+    /// them. Retention would keep one of them and delete the other.
+    fn old_migration_backups(data_dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = healthy_store(source_dir.path());
+        let bytes = std::fs::read(source).unwrap();
+        ["bridge.db.backup-20260101T000000000000000Z", "bridge.db.backup-20260102T000000000000000Z"]
+            .into_iter()
+            .map(|name| {
+                std::fs::write(data_dir.join(name), &bytes).unwrap();
+                (name.to_string(), bytes.clone())
+            })
+            .collect()
+    }
+
+    fn snapshot_folder_listing(data_dir: &Path) -> Vec<String> {
+        listing(&data_dir.join(SNAPSHOT_DIR))
+    }
+
+    /// A rollback journal SQLite does not treat as hot: its first byte is
+    /// zero. A hot journal makes the read-only open fail with
+    /// `SQLITE_READONLY_ROLLBACK`, which is not damage, so recovery refuses.
+    const COLD_JOURNAL: &[u8] = b"\0journal bytes";
+
+    #[test]
+    fn a_hot_journal_beside_a_damaged_store_is_not_recovered() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
+        random_store(data_dir);
+        std::fs::write(data_dir.join("bridge.db-journal"), b"hot journal bytes").unwrap();
+        let before = listing(data_dir);
+        let error = recover(data_dir, &lease, RecoveryChoice::StartFresh).unwrap_err();
+        assert_eq!(classify(&error), OpenFailure::Other, "{error}");
+        assert_eq!(listing(data_dir), before);
+    }
+
+    #[test]
+    fn a_journal_file_is_moved_aside_too() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
+        random_store(data_dir);
+        std::fs::write(data_dir.join("bridge.db-journal"), COLD_JOURNAL).unwrap();
+        let outcome = recover(data_dir, &lease, RecoveryChoice::StartFresh).unwrap();
+        let RecoveryOutcome::Recovered { moved_aside, .. } = outcome else {
+            panic!("a damaged store was not recovered: {outcome:?}");
+        };
+        let journal = moved_aside
+            .iter()
+            .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("bridge.db-journal.damaged-"))
+            .unwrap_or_else(|| panic!("the journal was not moved aside: {moved_aside:?}"));
+        assert_eq!(std::fs::read(journal).unwrap(), COLD_JOURNAL);
+    }
+
+    #[test]
+    fn side_files_move_before_the_store_so_a_kill_leaves_it_damaged_in_place() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
+        damaged_with_side_files(data_dir);
+        std::fs::write(data_dir.join("bridge.db-journal"), COLD_JOURNAL).unwrap();
+        let order = std::cell::RefCell::new(Vec::<String>::new());
+        let recording = |from: &Path, to: &Path| {
+            // A process killed just before this rename would leave the
+            // directory as it is now: the store must still be in place.
+            assert!(data_dir.join(DATABASE_FILE).exists(), "the store moved before {from:?}");
+            order.borrow_mut().push(from.file_name().unwrap().to_string_lossy().into_owned());
+            rename_no_clobber(from, to)
+        };
+        let hooks = Hooks { rename: &recording, before: &|_, _| Ok(()) };
+        recover_with(data_dir, &lease, RecoveryChoice::StartFresh, &hooks).unwrap();
+        assert_eq!(
+            order.into_inner(),
+            ["bridge.db-wal", "bridge.db-shm", "bridge.db-journal", "bridge.db"],
+            "side files first, the store last"
+        );
+    }
+
+    /// For each step after the damaged files move, a failure there puts every
+    /// moved file back under its original name, removes the partial copy,
+    /// keeps whatever the attempt made under a `.failed-recovery-` name, and
+    /// leaves a store the next start finds damaged again.
+    #[test]
+    fn a_failure_after_the_move_rolls_back_at_every_step() {
+        let cases = [
+            (RecoveryChoice::RestoreSnapshot, Step::Copy),
+            (RecoveryChoice::RestoreSnapshot, Step::Checksum),
+            (RecoveryChoice::RestoreSnapshot, Step::PlaceRestored),
+            (RecoveryChoice::RestoreSnapshot, Step::Open),
+            (RecoveryChoice::RestoreSnapshot, Step::SetSnapshotsAside),
+            (RecoveryChoice::StartFresh, Step::Open),
+            (RecoveryChoice::StartFresh, Step::SetSnapshotsAside),
+        ];
+        for (choice, failing_step) in cases {
+            let fixture = tempfile::tempdir().unwrap();
+            let data_dir = fixture.path();
+            let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
+            snapshot(data_dir, 1, 3);
+            let backups = old_migration_backups(data_dir);
+            let originals = damaged_with_side_files(data_dir);
+            let before = listing(data_dir);
+            let snapshots_before = snapshot_folder_listing(data_dir);
+            let reached = std::cell::Cell::new(false);
+            let sabotage = |step: Step, path: &Path| -> std::io::Result<()> {
+                if step != failing_step {
+                    return Ok(());
+                }
+                reached.set(true);
+                match step {
+                    // A copy that died halfway.
+                    Step::Copy => {
+                        std::fs::write(path, b"half a copy")?;
+                        Err(std::io::Error::other("injected copy failure"))
+                    }
+                    // A copy whose bytes changed: the real checksum rejects it.
+                    Step::Checksum => std::fs::write(path, noise(8192, 5)),
+                    // The store in place does not open: the real open fails.
+                    Step::Open => std::fs::write(path, noise(64 * 1024, 9)),
+                    Step::PlaceRestored | Step::SetSnapshotsAside => {
+                        Err(std::io::Error::other("injected rename failure"))
+                    }
+                }
+            };
+            let hooks = Hooks { rename: &rename_no_clobber, before: &sabotage };
+            let error = recover_with(data_dir, &lease, choice, &hooks).unwrap_err();
+            let case = format!("{choice:?} failing at {failing_step:?}: {error}");
+            assert!(reached.get(), "{case}");
+            assert!(error.to_string().contains("rolled back"), "{case}");
+            assert!(!error.to_string().contains("as far as it could"), "{case}");
+
+            let after: Vec<String> = listing(data_dir)
+                .into_iter()
+                .filter(|name| !name.contains(".failed-recovery-"))
+                .collect();
+            assert_eq!(after, before, "{case}");
+            assert!(listing(data_dir).iter().all(|name| !name.contains(".restoring-")), "{case}");
+            assert!(damaged_names(data_dir).is_empty(), "{case}");
+            for (name, bytes) in &originals {
+                if *name == "bridge.db-shm" {
+                    continue; // rebuilt by SQLite on an open attempt
+                }
+                assert_eq!(&std::fs::read(data_dir.join(name)).unwrap(), bytes, "{case}: {name}");
+            }
+            for (name, bytes) in &backups {
+                assert_eq!(&std::fs::read(data_dir.join(name)).unwrap(), bytes, "{case}: {name}");
+            }
+            assert_eq!(snapshot_folder_listing(data_dir), snapshots_before, "{case}");
+            let error = open_error(&data_dir.join(DATABASE_FILE));
+            assert_eq!(classify(&error), OpenFailure::Damaged, "{case}: the next start asks again");
+        }
+    }
+
+    #[test]
+    fn recovery_keeps_the_old_backups_and_snapshots_out_of_retention() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
+        snapshot(data_dir, 1, 3);
+        snapshot(data_dir, 2, 4);
+        let backups = old_migration_backups(data_dir);
+        let snapshots_before = snapshot_folder_listing(data_dir);
+        damaged_with_side_files(data_dir);
+
+        let outcome = recover(data_dir, &lease, RecoveryChoice::RestoreSnapshot).unwrap();
+        let RecoveryOutcome::Recovered { set_aside, restored, .. } = outcome else {
+            panic!("a damaged store was not recovered: {outcome:?}");
+        };
+        assert_eq!(restored.unwrap().created_at, "2026-01-02T00:00:00+00:00");
+        for (name, bytes) in &backups {
+            let kept = set_aside
+                .iter()
+                .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with(&format!("{name}.before-recovery-")))
+                .unwrap_or_else(|| panic!("{name} was not set aside: {set_aside:?}"));
+            assert_eq!(&std::fs::read(kept).unwrap(), bytes);
+        }
+        let folder = set_aside
+            .iter()
+            .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("history-snapshots.before-recovery-"))
+            .expect("the snapshot folder is set aside");
+        assert_eq!(listing(folder), snapshots_before);
+
+        // The new store's retention (which runs on every open) and a later
+        // restore lookup see none of it.
+        drop(store::open(&data_dir.join(DATABASE_FILE)).unwrap());
+        for path in &set_aside {
+            assert!(path.exists(), "{path:?} survived retention");
+        }
+        assert_eq!(newest_restorable_snapshot(&data_dir.join(SNAPSHOT_DIR)), None);
+    }
+
+    #[test]
+    fn a_rename_never_replaces_what_is_there() {
+        let fixture = tempfile::tempdir().unwrap();
+        let from = fixture.path().join("from");
+        let to = fixture.path().join("to");
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"kept").unwrap();
+        let error = rename_no_clobber(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{error}");
+        assert_eq!(std::fs::read(&to).unwrap(), b"kept");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new");
+        std::fs::remove_file(&to).unwrap();
+        rename_no_clobber(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    }
+
+    #[test]
+    fn schema_syntax_this_sqlite_cannot_parse_is_not_damaged() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = healthy_store(fixture.path());
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+            connection
+                .execute(
+                    "UPDATE sqlite_master SET sql='CREATE TABLE recovery_probe(id INTEGER PRIMARY KEY, \
+                     body TEXT NOT NULL) WITH SYNTAX FROM A NEWER SQLITE' WHERE name='recovery_probe'",
+                    [],
+                )
+                .unwrap();
+        }
+        let error = open_error(&path);
+        assert!(error.to_string().contains("malformed database schema"), "{error}");
+        assert_eq!(classify(&error), OpenFailure::Other, "{error}");
+        assert!(!matches!(mark_damage(error), BridgeError::DatabaseDamaged(_)));
+    }
+
+    #[test]
+    fn a_snapshot_with_a_newer_schema_is_skipped() {
+        let fixture = tempfile::tempdir().unwrap();
+        let older = snapshot(fixture.path(), 1, 3);
+        let newer = snapshot(fixture.path(), 2, 4);
+        Connection::open(&newer.database_path)
+            .unwrap()
+            .execute("UPDATE schema_version SET version=version+1000", [])
+            .unwrap();
+        let mut manifest: store::HistorySnapshotManifest =
+            serde_json::from_slice(&std::fs::read(&newer.manifest_path).unwrap()).unwrap();
+        manifest.sha256 = store::hash_file_streaming(&newer.database_path).unwrap();
+        std::fs::write(&newer.manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let chosen = newest_restorable_snapshot(&fixture.path().join(SNAPSHOT_DIR)).unwrap();
+        assert_eq!(chosen.database_path, older.database_path);
     }
 
     #[test]
