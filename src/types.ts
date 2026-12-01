@@ -90,6 +90,8 @@ export type {
   CheckStatus,
    CompletionSummary,
    CompletionVerdict,
+   VerifySessionChangesRefusal,
+   VerifySessionChangesResult,
    CompiledPromptPreviewResult,
    ConfigState,
    PermissionPolicy,

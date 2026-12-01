@@ -13,6 +13,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Tip } from "@/components/ui/tooltip";
 import { PatchView, type HunkRange } from "./DiffView";
 import { useResetOnChange } from "../useResetOnChange";
+import { useVerifyChanges, VerifyButton, VerifyRefusalNote, type VerifyChanges } from "./VerifyChanges";
 
 const InlineFileEditor = lazy(() => import("./editor/InlineFileEditor").then(module => ({ default: module.InlineFileEditor })));
 
@@ -191,7 +192,7 @@ function ChangeFileRow({ file, viewed, expanded, workspaceId, onToggleViewed, on
   </div>;
 }
 
-export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved }: {
+export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved, onVerify }: {
   workspace: Workspace;
   /** The chat on screen. With it the pane opens on what this chat's turns
    *  changed; without it only the folder's uncommitted changes exist. */
@@ -204,6 +205,8 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   onOpenFile?: (path: string) => void;
   /** A file was saved from an inline editor, so the workspace stats are stale. */
   onSaved?: () => void;
+  /** Opens a gate for the chat's own changes. Only a chat can ask. */
+  onVerify?: VerifyChanges;
 }) {
   const [scope, setScope] = useState<ChangesScope>(sessionId ? "chat" : "folder");
   // What was loaded, and for which scope: switching scopes must never show
@@ -218,6 +221,7 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   const [showLowSignal, setShowLowSignal] = useState(false);
   const requestGeneration = useRef(0);
   const statsSeen = useRef<string>();
+  const verify = useVerifyChanges(sessionId ? onVerify : undefined, sessionId ?? "");
 
   /** Re-read the changeset in place. Saving from an expanded row calls this,
    *  so the diff under the editor catches up without collapsing the review. */
@@ -347,6 +351,12 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     <p className="mb-2 font-mono text-caption text-muted-foreground">
       {diffBasis}
     </p>
+    {/* What can be done with these changes. Verify is the first action; the
+        row is where committing and opening a pull request would sit. */}
+    {sessionId && onVerify && changes.files.length > 0 && <div data-changes-actions className="mb-3 flex flex-wrap items-center gap-2">
+      <VerifyButton pending={verify.pending} onClick={() => void verify.run(false)} />
+    </div>}
+    {sessionId && onVerify && verify.refusal && <VerifyRefusalNote className="mb-3" refusal={verify.refusal} pending={verify.pending} onChecksOnly={() => void verify.run(true)} />}
     {/* The turn cards in the chat show what this chat's agent edited; this
         pane is the folder's git state. Without the line, "3 files" in the
         chat and "241 files" here read as the same claim disagreeing. */}
