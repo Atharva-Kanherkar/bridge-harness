@@ -106,7 +106,7 @@ export const controlTable: CompareTable = {
     },
     {
       label: "A different model family can be required to verify the work",
-      hint: "The completion gate excludes the harness that wrote the code from passing it.",
+      hint: "When a check asks for it, the completion gate rejects a pass from the model family that wrote the code.",
       cells: ["Yes", unverified, unverified, unverified, unverified],
     },
     {
