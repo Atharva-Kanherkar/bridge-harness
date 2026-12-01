@@ -1176,6 +1176,42 @@ enum RouteMode<'a> {
     Probe { implementer_family: &'a str },
 }
 
+impl RouteMode<'_> {
+    fn persist(self, db: &Connection, decision: &RouterDecision) -> Result<(), BridgeError> {
+        match self {
+            Self::Live => persist_decision(db, decision),
+            Self::Probe { .. } => Ok(()),
+        }
+    }
+
+    /// The family that made the change under verification: the probe's own, or
+    /// the one recorded on the chat's open gate.
+    fn implementer_family(
+        self,
+        db: &Connection,
+        parent_session_id: &str,
+        request: &DelegationRequest,
+    ) -> Result<Option<String>, BridgeError> {
+        if let Self::Probe { implementer_family } = self {
+            return Ok(Some(implementer_family.to_owned()));
+        }
+        if request.role != WorkerRole::Verification {
+            return Ok(None);
+        }
+        Ok(db.query_row(
+            "SELECT implementer_family FROM eval_attempts WHERE session_id=?1 AND status IN ('verifying','changes_requested') ORDER BY started_at DESC LIMIT 1",
+            params![parent_session_id],
+            |row| row.get(0),
+        ).optional()?.flatten())
+    }
+
+    fn note_substitution(self, db: &Connection, parent_session_id: &str, detail: &str) {
+        if let Self::Live = self {
+            let _ = crate::store::event(db, "router", "router.harness_substituted", parent_session_id, detail);
+        }
+    }
+}
+
 fn route_in_mode(
     db: &Connection,
     parent_session_id: &str,
@@ -1185,10 +1221,7 @@ fn route_in_mode(
     repository_state: &serde_json::Value,
     mode: RouteMode<'_>,
 ) -> Result<RoutedDelegation, BridgeError> {
-    let live = matches!(mode, RouteMode::Live);
-    let persist_decision = |db: &Connection, decision: &RouterDecision| {
-        if live { persist_decision(db, decision) } else { Ok(()) }
-    };
+    let persist_decision = |db: &Connection, decision: &RouterDecision| mode.persist(db, decision);
     let descriptors = &enabled_descriptors(db, descriptors)[..];
     let (workspace_id, trace_id): (Option<String>, Option<String>) = db.query_row(
         "SELECT workspace_id,trace_id FROM sessions WHERE id=?1",
@@ -1250,17 +1283,7 @@ fn route_in_mode(
             .and_then(|profile| profile.latency_preference.clone()),
         prior_weight: workspace_tunables.prior_weight,
     });
-    let implementer_family: Option<String> = if let RouteMode::Probe { implementer_family } = mode {
-        Some(implementer_family.to_owned())
-    } else if request.role == WorkerRole::Verification {
-        db.query_row(
-            "SELECT implementer_family FROM eval_attempts WHERE session_id=?1 AND status IN ('verifying','changes_requested') ORDER BY started_at DESC LIMIT 1",
-            params![parent_session_id],
-            |row| row.get(0),
-        ).optional()?.flatten()
-    } else {
-        None
-    };
+    let implementer_family = mode.implementer_family(db, parent_session_id, request)?;
     if let Some(implementer_family) = implementer_family.as_deref() {
         for evaluation in &mut evaluations {
             if evaluation
@@ -1489,20 +1512,16 @@ fn route_in_mode(
                 .or_else(|| decision.candidates.iter().find(|candidate| candidate.eligible()))
                 .cloned();
             if let Some(alternative) = alternative {
-                if live {
-                    let _ = crate::store::event(
-                        db,
-                        "router",
-                        "router.harness_substituted",
-                        parent_session_id,
-                        &format!(
-                            "{} was not usable ({:?}); substituted {} for this delegation",
-                            selected.candidate.key(),
-                            selected.exclusions,
-                            alternative.candidate.key(),
-                        ),
-                    );
-                }
+                mode.note_substitution(
+                    db,
+                    parent_session_id,
+                    &format!(
+                        "{} was not usable ({:?}); substituted {} for this delegation",
+                        selected.candidate.key(),
+                        selected.exclusions,
+                        alternative.candidate.key(),
+                    ),
+                );
                 decision.executed_candidate = Some(alternative.candidate.key());
                 decision.explanation.push_str(&format!(
                     "; {} was not usable ({:?}), substituted {}",
