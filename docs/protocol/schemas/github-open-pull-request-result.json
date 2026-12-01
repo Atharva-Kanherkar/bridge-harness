@@ -525,6 +525,93 @@
       "type": "object"
     },
     {
+      "description": "`gh pr create` succeeded but named no pull request, and none into the approved base could be found afterwards. A pull request very likely exists; nothing was linked. The person checks GitHub before preparing again.",
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "detail": {
+          "description": "What `gh` printed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head": {
+          "type": "string"
+        },
+        "notice": {
+          "type": "string"
+        },
+        "readBack": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/OpenedPullRequestReadBack"
+            }
+          ],
+          "description": "Always `unconfirmed`: GitHub's head commit could not be read."
+        },
+        "recorded": {
+          "description": "Always false: there was no pull request to link.",
+          "type": "boolean"
+        },
+        "repository": {
+          "description": "The repository the create was sent to, host-qualified.",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "openedUnconfirmed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "base",
+        "head",
+        "notice",
+        "readBack",
+        "recorded",
+        "repository",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "`gh pr create` succeeded and named a pull request in a repository other than the approved one. It is never linked.",
+      "properties": {
+        "approvedRepository": {
+          "description": "The approved repository, host-qualified.",
+          "type": "string"
+        },
+        "notice": {
+          "type": "string"
+        },
+        "repository": {
+          "description": "The repository that address names, host-qualified.",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "openedElsewhere"
+          ],
+          "type": "string"
+        },
+        "url": {
+          "description": "The address `gh` printed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approvedRepository",
+        "notice",
+        "repository",
+        "status",
+        "url"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "availability": {
           "anyOf": [

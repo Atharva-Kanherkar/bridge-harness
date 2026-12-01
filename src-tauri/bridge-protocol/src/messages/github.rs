@@ -888,6 +888,37 @@ pub enum GithubOpenPullRequestResult {
         #[serde(rename = "pullRequest")]
         pull_request: SessionPullRequest,
     },
+    /// `gh pr create` succeeded but named no pull request, and none into the
+    /// approved base could be found afterwards. A pull request very likely
+    /// exists; nothing was linked. The person checks GitHub before preparing
+    /// again.
+    OpenedUnconfirmed {
+        /// The repository the create was sent to, host-qualified.
+        repository: String,
+        head: String,
+        base: String,
+        /// Always `unconfirmed`: GitHub's head commit could not be read.
+        #[serde(rename = "readBack")]
+        read_back: OpenedPullRequestReadBack,
+        /// Always false: there was no pull request to link.
+        recorded: bool,
+        notice: String,
+        /// What `gh` printed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// `gh pr create` succeeded and named a pull request in a repository other
+    /// than the approved one. It is never linked.
+    OpenedElsewhere {
+        /// The address `gh` printed.
+        url: String,
+        /// The repository that address names, host-qualified.
+        repository: String,
+        /// The approved repository, host-qualified.
+        #[serde(rename = "approvedRepository")]
+        approved_repository: String,
+        notice: String,
+    },
     Refused {
         reason: OpenPullRequestRefusalReason,
         message: String,
@@ -993,6 +1024,33 @@ mod tests {
             json!("already_open_into_another_base")
         );
         assert_eq!(serde_json::to_value(OpenPullRequestRefusalReason::RemoteNotGithub).unwrap(), json!("remote_not_github"));
+        let unconfirmed = GithubOpenPullRequestResult::OpenedUnconfirmed {
+            repository: "github.com/o/r".into(),
+            head: "feat/x".into(),
+            base: "main".into(),
+            read_back: OpenedPullRequestReadBack::Unconfirmed { approved_head_sha: "a".into() },
+            recorded: false,
+            notice: "n".into(),
+            detail: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&unconfirmed).unwrap(),
+            json!({"status": "openedUnconfirmed", "repository": "github.com/o/r", "head": "feat/x", "base": "main",
+                   "readBack": {"status": "unconfirmed", "approvedHeadSha": "a"}, "recorded": false, "notice": "n"})
+        );
+        assert_eq!(round_trip(&unconfirmed), unconfirmed);
+        let elsewhere = GithubOpenPullRequestResult::OpenedElsewhere {
+            url: "https://github.com/x/y/pull/1".into(),
+            repository: "github.com/x/y".into(),
+            approved_repository: "github.com/o/r".into(),
+            notice: "n".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&elsewhere).unwrap(),
+            json!({"status": "openedElsewhere", "url": "https://github.com/x/y/pull/1", "repository": "github.com/x/y",
+                   "approvedRepository": "github.com/o/r", "notice": "n"})
+        );
+        assert_eq!(round_trip(&elsewhere), elsewhere);
     }
 
     #[test]

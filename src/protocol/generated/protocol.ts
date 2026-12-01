@@ -5289,7 +5289,7 @@ export interface GithubOpenPullRequestParams {
   title: string;
 }
 
-export type GithubOpenPullRequestResult = { notice?: string | null; pullRequest: SessionPullRequest; readBack: OpenedPullRequestReadBack; recorded: boolean; status: "created" } | { pullRequest: SessionPullRequest; status: "existing" } | { availability?: GithubAvailability | null; detail?: string | null; message: string; reason: OpenPullRequestRefusalReason; status: "refused" };
+export type GithubOpenPullRequestResult = { notice?: string | null; pullRequest: SessionPullRequest; readBack: OpenedPullRequestReadBack; recorded: boolean; status: "created" } | { pullRequest: SessionPullRequest; status: "existing" } | { base: string; detail?: string | null; head: string; notice: string; readBack: OpenedPullRequestReadBack; recorded: boolean; repository: string; status: "openedUnconfirmed" } | { approvedRepository: string; notice: string; repository: string; status: "openedElsewhere"; url: string } | { availability?: GithubAvailability | null; detail?: string | null; message: string; reason: OpenPullRequestRefusalReason; status: "refused" };
 
 export interface GithubReviewParams {
   harness: string;
