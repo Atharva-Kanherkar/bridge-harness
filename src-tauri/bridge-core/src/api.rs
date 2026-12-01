@@ -11907,10 +11907,13 @@ exec git "${verb#git-}" "$root/hosts/$path"
         std::fs::write(p.f.repo.join("feature.txt"), "feature\n").unwrap();
         git(&p.f.repo, &["add", "."]);
         git(&p.f.repo, &["commit", "-q", "-m", "feature"]);
-        // The branch went to `fork` and tracks it; `origin` never saw it.
-        git(&p.f.repo, &["push", "-q", "-u", "fork", "feat/x"]);
-        // Git's own pushRemote is not the rule a Bridge push follows either.
-        git(&p.f.repo, &["config", "branch.feat/x.pushRemote", "origin"]);
+        // A fork workflow: the branch tracks `origin`, which never saw it, and
+        // pushes to `fork`, as a Bridge push of it would.
+        git(&p.f.repo, &["push", "-q", "fork", "feat/x"]);
+        git(&p.f.repo, &["config", "branch.feat/x.remote", "origin"]);
+        git(&p.f.repo, &["config", "branch.feat/x.merge", "refs/heads/feat/x"]);
+        git(&p.f.repo, &["config", "branch.feat/x.pushRemote", "fork"]);
+        assert_eq!(git::plan_push(&p.f.repo).unwrap().unwrap().target.remote, "fork", "the push rule picks the same remote");
         let prepared = prepare_pr(&p.f.core, "chat", "T", "B", false, None);
         let wire::GithubPrepareOpenPullRequestResult::Prepared { approval_id, repository, .. } = prepared.clone() else {
             panic!("not prepared: {prepared:?}");

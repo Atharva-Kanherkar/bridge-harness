@@ -21,9 +21,10 @@ after the person agreed.
    the chat must belong to a workspace).
 2. The head is always the chat's current branch in that checkout
    (`git symbolic-ref -q HEAD`, minus `refs/heads/`). The client never names it.
-3. The remote is chosen by the rule a Bridge push uses: the branch's upstream
-   remote (`branch.<head>.remote`), else `origin`, else the only remote. Git's
-   `pushRemote` settings are not followed, as for a push. The remote must have
+3. The remote is chosen by the rule a Bridge push uses, in Git's own order: the
+   branch's `pushRemote`, else `remote.pushDefault`, else its upstream remote
+   (`branch.<head>.remote`), when that remote exists; else `origin`, else the
+   only remote. One function makes the choice for both. The remote must have
    exactly one push URL (after Git's own rewriting) and must not be a mirror.
 4. The repository (`host/owner/repo`) is parsed from that one push URL and from
    nothing else: no `gh repo set-default`, no other remote. A push URL that does
@@ -210,9 +211,9 @@ Act only:
   create says preparing again is safe, and preparing again links the pull request
   the slow create made as `manual`; a "No commits between" refusal from `gh` is
   `nothing_to_open`. Also: a push URL that is not a repository address is
-  refused at prepare and at act with no `gh pr` call; the upstream remote other
-  than `origin` names both the repository and the commit checked, and a
-  `pushRemote` is ignored; a remote URL, remote name, fetch URL or repository
+  refused at prepare and at act with no `gh pr` call; in a fork workflow
+  (upstream `origin`, `pushRemote` another remote) the push remote names both
+  the repository and the commit checked, the same remote `plan_push` picks; a remote URL, remote name, fetch URL or repository
   changed between prepare and act; a read-back that differs and one that fails;
   an open pull request into another base, before the create and on the
   "already exists" second look; "already exists" with nothing found; a created
