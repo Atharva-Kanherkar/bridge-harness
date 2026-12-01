@@ -1535,6 +1535,14 @@ fn a_damaged_database_stops_the_daemon_until_a_person_chooses_recovery() {
     let mut client = Client::connect(&running.socket_path);
     let handshake = client.handshake(&running.token);
     assert!(handshake["result"].is_object(), "{handshake}");
+    // The restored store is the one served: the seeded harness setting is back.
+    let seeded_path = source.path().join("missing-opencode").to_string_lossy().into_owned();
+    let (config, _) = client.call(1, "config/get_config_state", None);
+    assert!(config["result"].is_object(), "{config}");
+    assert!(
+        config["result"].to_string().contains(&seeded_path),
+        "the seeded opencode path is served after the restore: {config}"
+    );
 
     let aside: Vec<PathBuf> = std::fs::read_dir(data_dir)
         .unwrap()

@@ -61,6 +61,10 @@ fn main() -> ExitCode {
     // Pinned before the runtime boots so no harness can start under another
     // policy, and reported on every `health/health`.
     bridge_core::credential_policy::configure(deployment);
+    // A recovery renames files and copies a whole store. SIGINT/SIGTERM
+    // arriving meanwhile only set a flag, so the recovery finishes or rolls
+    // back before this process stops (SIGKILL cannot be held off).
+    let stop_requested = recovery.map(|_| defer_stop_signals());
     let (daemon, listener) = match bridged::Daemon::start_with_recovery(config, recovery) {
         Ok(started) => started,
         Err(error) => {
@@ -91,6 +95,10 @@ fn main() -> ExitCode {
             });
         }
     }
+    // A stop asked for during recovery is honoured now that it is over.
+    if stop_requested.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    }
 
     eprintln!(
         "bridged: serving {} (data dir {})",
@@ -120,6 +128,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Turn SIGINT and SIGTERM into a flag instead of the default exit, for the
+/// span of a database recovery. The handlers stay installed afterwards; they
+/// only ever set the flag.
+fn defer_stop_signals() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if let Err(error) = signal_hook::flag::register(signal, flag.clone()) {
+            eprintln!("bridged: could not hold off signal {signal} during recovery: {error}");
+        }
+    }
+    flag
 }
 
 /// The Keychain services this helper will read. Anything that can run
@@ -329,6 +350,14 @@ fn default_data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_signal_during_recovery_sets_the_flag_instead_of_ending_the_process() {
+        let flag = defer_stop_signals();
+        signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+        // Still running: the default action would have ended the test binary.
+        assert!(flag.load(Ordering::SeqCst));
+    }
 
     fn parse(args: &[&str]) -> Result<Option<bridge_core::database_recovery::RecoveryChoice>, String> {
         let mut all = vec!["--data-dir", "/tmp/bridge-flag-parse-test", "--health-addr", "none"];

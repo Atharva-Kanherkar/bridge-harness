@@ -188,8 +188,12 @@ pub enum StartupError {
     /// [`bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`] and
     /// names the one-shot recovery flag.
     DatabaseDamaged { data_dir: PathBuf, error: bridge_core::BridgeError },
-    /// A recovery asked for with `--recover-database` failed. Whatever it
-    /// had already moved was put back.
+    /// A recovery asked for with `--recover-database` failed. A failure at
+    /// any step after the first rename rolls back: the partial restored copy
+    /// is removed, whatever the attempt left under the store's names is kept
+    /// as `<name>.failed-recovery-<timestamp>`, and every moved file goes back
+    /// under its original name, so the next start reports the damage again.
+    /// The message names anything that could not be put back.
     Recovery(bridge_core::BridgeError),
     Token(std::io::Error),
     /// The token file exists but cannot be trusted (wrong type, permissions,
@@ -215,7 +219,7 @@ impl std::fmt::Display for StartupError {
             StartupError::Boot(error) => write!(formatter, "runtime boot failed: {error}"),
             StartupError::DatabaseDamaged { data_dir, error } => write!(
                 formatter,
-                "the database in {} is damaged ({error}). Nothing was moved or deleted. To recover, start \
+                "the database in {} is damaged ({error}). Nothing was moved aside. To recover, start \
                  bridged once with {flag} restore-snapshot (put back the newest history snapshot \
                  that verifies) or {flag} start-fresh (begin with an empty database). Either way \
                  the damaged files are kept beside it under a .damaged- name",
@@ -282,6 +286,40 @@ impl StartupError {
     }
 }
 
+/// Run a recovery a person asked for with `--recover-database`, and say on
+/// stderr (the daemon log) what it did and where each file went.
+fn recover_database(
+    data_dir: &std::path::Path,
+    lease: &DataDirLease,
+    choice: bridge_core::database_recovery::RecoveryChoice,
+) -> Result<(), StartupError> {
+    use bridge_core::database_recovery::{recover, RecoveryOutcome};
+    match recover(data_dir, lease, choice).map_err(StartupError::Recovery)? {
+        RecoveryOutcome::NotDamaged => eprintln!(
+            "bridged: {} {}: the database opens, so nothing was moved",
+            bridge_core::database_recovery::RECOVERY_FLAG,
+            choice.as_str()
+        ),
+        RecoveryOutcome::Recovered { moved_aside, set_aside, restored } => {
+            for path in &moved_aside {
+                eprintln!("bridged: moved the damaged file aside to {}", path.display());
+            }
+            for path in &set_aside {
+                eprintln!("bridged: kept {} out of retention", path.display());
+            }
+            match restored {
+                Some(snapshot) => eprintln!(
+                    "bridged: restored the history snapshot from {} ({})",
+                    snapshot.created_at,
+                    snapshot.database_path.display()
+                ),
+                None => eprintln!("bridged: started with an empty database"),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Daemon {
     /// Acquire ownership, boot the runtime, prepare the token, and bind the
     /// socket and health listeners. On return the daemon is ready; call
@@ -293,7 +331,8 @@ impl Daemon {
     /// [`Daemon::start`], first recovering a damaged database with a
     /// person's `recovery` choice (`--recover-database`). Recovery runs under
     /// this process's ownership lease and before boot; on a database that
-    /// opens it does nothing.
+    /// opens it does nothing. The binary holds off SIGINT and SIGTERM while
+    /// this runs, so a recovery finishes or rolls back before it stops.
     pub fn start_with_recovery(
         config: DaemonConfig,
         recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
@@ -310,27 +349,7 @@ impl Daemon {
             .map_err(StartupError::Ownership)?;
 
         if let Some(choice) = recovery {
-            use bridge_core::database_recovery::{recover, RecoveryOutcome};
-            match recover(&config.data_dir, &lease, choice).map_err(StartupError::Recovery)? {
-                RecoveryOutcome::NotDamaged => eprintln!(
-                    "bridged: {} {}: the database opens, so nothing was moved",
-                    bridge_core::database_recovery::RECOVERY_FLAG,
-                    choice.as_str()
-                ),
-                RecoveryOutcome::Recovered { moved_aside, restored } => {
-                    for path in &moved_aside {
-                        eprintln!("bridged: moved the damaged file aside to {}", path.display());
-                    }
-                    match restored {
-                        Some(snapshot) => eprintln!(
-                            "bridged: restored the history snapshot from {} ({})",
-                            snapshot.created_at,
-                            snapshot.database_path.display()
-                        ),
-                        None => eprintln!("bridged: started with an empty database"),
-                    }
-                }
-            }
+            recover_database(&config.data_dir, &lease, choice)?;
         }
 
         // Subscribe-before-boot is the host contract: boot-time events
