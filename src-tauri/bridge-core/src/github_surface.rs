@@ -3743,10 +3743,10 @@ fn run_with_timeout_and_input(
         .stderr(Stdio::piped())
         .spawn()?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        // A child that never reads must not block the deadline below.
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        });
+        // A child that never reads must not block the deadline below. A failed
+        // write means the child closed its input; its exit status and stderr
+        // say why, so the write error itself adds nothing.
+        std::thread::spawn(move || stdin.write_all(&input).unwrap_or_default());
     }
     let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
     let mut stderr_pipe = child.stderr.take().expect("stderr is piped");

@@ -334,7 +334,7 @@ pub fn link_opened(
         row.number == brief.number && row.repo_host == host && row.repo_owner == owner && row.repo_name == name
     };
     let row = {
-        let db = core.db.lock().unwrap();
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let attribution = if created {
             ATTRIBUTION_BRIDGE_OPENED.to_owned()
         } else {
