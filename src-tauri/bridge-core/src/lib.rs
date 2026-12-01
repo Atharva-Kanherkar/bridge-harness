@@ -26,6 +26,7 @@ pub mod attention_wait;
 pub mod api;
 pub mod apps;
 pub mod app_preferences;
+pub mod approvals;
 pub mod attribution_settings;
 pub mod delegation_notify;
 pub mod automations;

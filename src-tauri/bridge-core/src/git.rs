@@ -2179,9 +2179,31 @@ pub(crate) fn command_output_deadline(command: &mut Command, timeout: std::time:
 // Keep one extra byte so prefix callers can distinguish exact output from
 // truncation. Pipes are still drained even after the retention budget is spent.
 fn command_output_prefix_deadline(command: &mut Command, timeout: std::time::Duration, limit: usize) -> Result<std::process::Output, BridgeError> {
+    command_output_with_input(command, None, timeout, limit)?.ok_or_else(|| {
+        BridgeError::Git(format!("repository command timed out after {} ms", timeout.as_millis()))
+    })
+}
+
+/// The deadline runner, optionally writing `input` to the child's stdin.
+/// `None` means the deadline passed and the child's process group was killed.
+fn command_output_with_input(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout: std::time::Duration,
+    limit: usize,
+) -> Result<Option<std::process::Output>, BridgeError> {
     #[cfg(unix)]
     { use std::os::unix::process::CommandExt; command.process_group(0); }
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        // A child that exits without reading must not block the caller.
+        thread::spawn(move || {
+            use std::io::Write as _;
+            // A child that exits early closes the pipe; that is not an error here.
+            if pipe.write_all(&input).is_err() {}
+        });
+    }
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (send_out, receive_out) = std::sync::mpsc::channel();
@@ -2197,7 +2219,7 @@ fn command_output_prefix_deadline(command: &mut Command, timeout: std::time::Dur
         if let Some(status) = child.try_wait()? {
             if out.is_some() && err.is_some() {
                 let stdout = out.unwrap();
-                return Ok(std::process::Output { status, stdout, stderr: err.unwrap() });
+                return Ok(Some(std::process::Output { status, stdout, stderr: err.unwrap() }));
             }
         }
         if start.elapsed() >= timeout {
@@ -2206,13 +2228,536 @@ fn command_output_prefix_deadline(command: &mut Command, timeout: std::time::Dur
             let _ = child.kill();
             // Reap off the caller: an uninterruptible filesystem must not hold it.
             thread::spawn(move || { let _ = child.wait(); });
-            return Err(BridgeError::Git(format!("repository command timed out after {} ms", timeout.as_millis())));
+            return Ok(None);
         }
         thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 pub fn workspace_path(base: &Path, project: &str, city: &str) -> PathBuf {
     base.join(slug(project)).join(city)
+}
+
+// --- committing and pushing a chat's checkout --------------------------------
+
+/// A commit runs the person's hooks, which may lint or test; a push talks to a
+/// remote. Both get the same bound.
+const COMMIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+const PUSH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+/// How much of a failing hook's output a refusal carries: the end, where the
+/// reason usually is.
+pub const HOOK_OUTPUT_LIMIT: usize = 4 * 1024;
+
+/// Why a commit was not made. None of these leaves a commit behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitRefusal {
+    EmptyMessage,
+    DetachedHead,
+    PathOutsideCheckout(String),
+    IdentityMissing,
+    NothingToCommit,
+    HookFailed(String),
+    TimedOut,
+}
+
+impl CommitRefusal {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::EmptyMessage => "empty_message",
+            Self::DetachedHead => "detached_head",
+            Self::PathOutsideCheckout(_) => "path_outside_checkout",
+            Self::IdentityMissing => "identity_missing",
+            Self::NothingToCommit => "nothing_to_commit",
+            Self::HookFailed(_) => "hook_failed",
+            Self::TimedOut => "timed_out",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::EmptyMessage => "Write a commit message first.".into(),
+            Self::DetachedHead => "The checkout is not on a branch (detached HEAD), so there is nothing to commit onto.".into(),
+            Self::PathOutsideCheckout(path) => format!("`{path}` is not inside this chat's checkout."),
+            Self::IdentityMissing => "Git does not know who you are: set user.name and user.email, then commit again.".into(),
+            Self::NothingToCommit => "There is nothing to commit.".into(),
+            Self::HookFailed(_) => "A Git hook refused the commit. Its output is below.".into(),
+            Self::TimedOut => format!("The commit did not finish within {} seconds.", COMMIT_DEADLINE.as_secs()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitOutcome {
+    pub sha: String,
+    pub branch: String,
+    pub files_changed: i64,
+    pub insertions: i64,
+    pub deletions: i64,
+}
+
+/// The branch HEAD is on, or `None` when HEAD is detached.
+fn symbolic_branch(worktree: &Path) -> Option<String> {
+    run(worktree, ["symbolic-ref", "-q", "--short", "HEAD"])
+        .ok()
+        .map(|branch| branch.trim().to_owned())
+        .filter(|branch| !branch.is_empty())
+}
+
+/// `path` as a checkout-relative, `/`-joined path, or `None` when it is
+/// absolute, climbs with `..`, points into `.git`, or reaches outside the
+/// checkout through a symlinked directory.
+fn checkout_relative_path(root: &Path, path: &str) -> Option<String> {
+    use std::path::Component;
+    let candidate = Path::new(path);
+    if path.trim().is_empty() || candidate.is_absolute() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in candidate.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() || parts[0].eq_ignore_ascii_case(".git") {
+        return None;
+    }
+    let canonical_root = std::fs::canonicalize(root).ok()?;
+    // The file itself may be new or deleted; its directory must resolve inside.
+    let mut directory = parts[..parts.len() - 1].iter().fold(root.to_path_buf(), |acc, part| acc.join(part));
+    while !directory.exists() {
+        directory = directory.parent()?.to_path_buf();
+    }
+    let resolved = std::fs::canonicalize(&directory).ok()?;
+    if !resolved.starts_with(&canonical_root) {
+        return None;
+    }
+    let mut inside_git = resolved.strip_prefix(&canonical_root).ok()?.components();
+    if inside_git.next().is_some_and(|first| first.as_os_str().eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether Git can name the author and committer from configuration alone,
+/// without guessing an address from the host name.
+fn identity_is_set(worktree: &Path) -> bool {
+    ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
+        .into_iter()
+        .all(|variable| run(worktree, ["-c", "user.useConfigOnly=true", "var", variable]).is_ok())
+}
+
+/// An executable `pre-commit` or `commit-msg` hook, honouring `core.hooksPath`.
+fn has_commit_hook(worktree: &Path) -> bool {
+    let Ok(hooks) = run(worktree, ["rev-parse", "--git-path", "hooks"]) else {
+        return false;
+    };
+    let hooks = worktree.join(hooks.trim());
+    ["pre-commit", "commit-msg"].into_iter().any(|name| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(hooks.join(name)).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            hooks.join(name).is_file()
+        }
+    })
+}
+
+/// The last `limit` bytes of `bytes` as text, cut on a character boundary.
+fn tail_text(bytes: &[u8], limit: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim_end();
+    if trimmed.len() <= limit {
+        return trimmed.to_owned();
+    }
+    let mut start = trimmed.len() - limit;
+    while !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    trimmed[start..].to_owned()
+}
+
+/// Commit a checkout's changes: everything (`git add -A`), or exactly `paths`.
+/// The message goes in on stdin, verbatim; the person's hooks and identity apply.
+pub fn commit_checkout(
+    worktree: &Path,
+    message: &str,
+    paths: Option<&[String]>,
+) -> Result<Result<CommitOutcome, CommitRefusal>, BridgeError> {
+    if message.trim().is_empty() {
+        return Ok(Err(CommitRefusal::EmptyMessage));
+    }
+    let Some(branch) = symbolic_branch(worktree) else {
+        return Ok(Err(CommitRefusal::DetachedHead));
+    };
+    let selected = match paths {
+        None => None,
+        Some(paths) => {
+            let mut selected = Vec::with_capacity(paths.len());
+            for path in paths {
+                match checkout_relative_path(worktree, path) {
+                    Some(relative) => selected.push(relative),
+                    None => return Ok(Err(CommitRefusal::PathOutsideCheckout(path.clone()))),
+                }
+            }
+            if selected.is_empty() {
+                return Ok(Err(CommitRefusal::NothingToCommit));
+            }
+            Some(selected)
+        }
+    };
+    if !identity_is_set(worktree) {
+        return Ok(Err(CommitRefusal::IdentityMissing));
+    }
+    let pathspec: Vec<&str> = selected
+        .as_deref()
+        .map(|paths| std::iter::once("--").chain(paths.iter().map(String::as_str)).collect())
+        .unwrap_or_default();
+    let mut status = vec!["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all"];
+    status.extend(&pathspec);
+    if run_bytes(worktree, status)?.is_empty() {
+        return Ok(Err(CommitRefusal::NothingToCommit));
+    }
+    let mut add = vec!["--literal-pathspecs", "add", "-A"];
+    add.extend(&pathspec);
+    run(worktree, add)?;
+    let mut commit = vec!["--literal-pathspecs", "commit", "--quiet", "-F", "-"];
+    commit.extend(&pathspec);
+    let Some(output) = command_output_with_input(
+        git_command(worktree).args(&commit),
+        Some(message.as_bytes().to_vec()),
+        git_deadline_or(worktree, COMMIT_DEADLINE),
+        MAX_GIT_OUTPUT_BYTES,
+    )?
+    else {
+        return Ok(Err(CommitRefusal::TimedOut));
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("Author identity unknown")
+            || stderr.contains("Committer identity unknown")
+            || stderr.contains("empty ident name")
+        {
+            return Ok(Err(CommitRefusal::IdentityMissing));
+        }
+        if has_commit_hook(worktree) {
+            let mut combined = output.stdout.clone();
+            combined.extend_from_slice(&output.stderr);
+            return Ok(Err(CommitRefusal::HookFailed(tail_text(&combined, HOOK_OUTPUT_LIMIT))));
+        }
+        return Err(BridgeError::Git(stderr.trim().into()));
+    }
+    let sha = run(worktree, ["rev-parse", "HEAD"])?.trim().to_owned();
+    let numstat = run(worktree, ["diff-tree", "--root", "--no-commit-id", "--numstat", "-r", "HEAD"])?;
+    let (mut files_changed, mut insertions, mut deletions) = (0, 0, 0);
+    for line in numstat.lines().filter(|line| !line.trim().is_empty()) {
+        let mut fields = line.split('\t');
+        files_changed += 1;
+        insertions += fields.next().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+        deletions += fields.next().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+    }
+    Ok(Ok(CommitOutcome { sha, branch, files_changed, insertions, deletions }))
+}
+
+/// What a push approval fixes: the push runs only if all four still hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushTarget {
+    pub branch: String,
+    pub head_sha: String,
+    pub remote: String,
+    /// The remote's push URL as configured. Compared, never shown.
+    pub remote_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushPlan {
+    pub target: PushTarget,
+    /// The push URL with any credentials removed.
+    pub display_url: String,
+    /// Commits the remote does not have yet, when a remote ref to count from is known.
+    pub commits_ahead: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushOutcome {
+    pub up_to_date: bool,
+    pub set_upstream: bool,
+}
+
+/// Why a push was not prepared or not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushRefusal {
+    DetachedHead,
+    NoRemote,
+    AmbiguousRemote(Vec<String>),
+    DefaultBranch { remote: String, branch: String },
+    BranchChanged { approved: String, current: Option<String> },
+    HeadMoved { approved: String, current: String },
+    RemoteChanged { remote: String },
+    NonFastForward(String),
+    AuthFailed(String),
+    TimedOut,
+    RemoteUnreachable(String),
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+impl PushRefusal {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::DetachedHead => "detached_head",
+            Self::NoRemote => "no_remote",
+            Self::AmbiguousRemote(_) => "ambiguous_remote",
+            Self::DefaultBranch { .. } => "default_branch",
+            Self::BranchChanged { .. } => "branch_changed",
+            Self::HeadMoved { .. } => "head_moved",
+            Self::RemoteChanged { .. } => "remote_changed",
+            Self::NonFastForward(_) => "non_fast_forward",
+            Self::AuthFailed(_) => "auth_failed",
+            Self::TimedOut => "timed_out",
+            Self::RemoteUnreachable(_) => "remote_unreachable",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::DetachedHead => "The checkout is not on a branch (detached HEAD), so there is no branch to push.".into(),
+            Self::NoRemote => "This repository has no remote to push to.".into(),
+            Self::AmbiguousRemote(remotes) => format!(
+                "This branch has no upstream and there is no `origin`, so Bridge will not guess between {}.",
+                remotes.iter().map(|remote| format!("`{remote}`")).collect::<Vec<_>>().join(", ")
+            ),
+            Self::DefaultBranch { remote, branch } => format!(
+                "`{branch}` is the default branch of `{remote}`; Bridge does not push to it. Move the work to its own branch first."
+            ),
+            Self::BranchChanged { approved, current } => match current {
+                Some(current) => format!("The checkout moved from `{approved}` to `{current}` after you approved the push."),
+                None => format!("The checkout left `{approved}` (detached HEAD) after you approved the push."),
+            },
+            Self::HeadMoved { approved, current } => format!(
+                "The branch head moved from {} to {} after you approved the push.",
+                short_sha(approved),
+                short_sha(current)
+            ),
+            Self::RemoteChanged { remote } => format!("The address of `{remote}` changed after you approved the push."),
+            Self::NonFastForward(_) => "The remote branch has commits this checkout does not have. Pull or rebase first; Bridge never force-pushes.".into(),
+            Self::AuthFailed(_) => "The remote refused the credentials, or none were available without a prompt.".into(),
+            Self::TimedOut => format!("The push did not finish within {} seconds.", PUSH_DEADLINE.as_secs()),
+            Self::RemoteUnreachable(_) => "The remote could not be reached.".into(),
+        }
+    }
+
+    /// Git's own words, when the refusal came from Git.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::NonFastForward(detail) | Self::AuthFailed(detail) | Self::RemoteUnreachable(detail) => Some(detail),
+            _ => None,
+        }
+    }
+}
+
+/// A remote URL fit to show: no scheme, no `user[:password]@`, no query or
+/// fragment, no trailing `.git`. `git@host:owner/repo.git` reads `host/owner/repo`.
+pub fn display_remote_url(url: &str) -> String {
+    let url = url.trim();
+    let without_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let has_scheme = without_scheme.len() != url.len();
+    let rest = without_scheme.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = match rest.find('/') {
+        Some(index) if has_scheme => (&rest[..index], &rest[index..]),
+        _ => (rest, ""),
+    };
+    let host_and_path = match authority.rfind('@') {
+        Some(index) => format!("{}{path}", &authority[index + 1..]),
+        None => format!("{authority}{path}"),
+    };
+    // scp-like `host:owner/repo` (no scheme, no slash before the colon).
+    let display = if !has_scheme && !url.starts_with('/') && !url.starts_with('.') {
+        match host_and_path.split_once(':') {
+            Some((host, path)) if !host.contains('/') => format!("{host}/{}", path.trim_start_matches('/')),
+            _ => host_and_path,
+        }
+    } else {
+        host_and_path
+    };
+    display.strip_suffix(".git").unwrap_or(&display).trim_end_matches('/').to_owned()
+}
+
+fn remote_push_url(worktree: &Path, remote: &str) -> Option<String> {
+    run(worktree, ["remote", "get-url", "--push", remote]).ok().map(|url| url.trim().to_owned())
+}
+
+fn config_value(worktree: &Path, key: &str) -> Option<String> {
+    run(worktree, ["config", "--get", key]).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+fn ref_exists(worktree: &Path, name: &str) -> bool {
+    run(worktree, ["show-ref", "--verify", "--quiet", name]).is_ok()
+}
+
+/// The remote's default branch from `refs/remotes/<remote>/HEAD`, when known.
+fn remote_default_branch(worktree: &Path, remote: &str) -> Option<String> {
+    let head = run(worktree, ["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")]).ok()?;
+    head.trim().strip_prefix(&format!("refs/remotes/{remote}/")).map(str::to_owned)
+}
+
+/// Decide what a push of this checkout's branch would send, or why not.
+/// Read-only: nothing is fetched and nothing is pushed.
+pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, BridgeError> {
+    let Some(branch) = symbolic_branch(worktree) else {
+        return Ok(Err(PushRefusal::DetachedHead));
+    };
+    let head_sha = run(worktree, ["rev-parse", "--verify", "HEAD"])?.trim().to_owned();
+    let remotes: Vec<String> = run(worktree, ["remote"])?
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if remotes.is_empty() {
+        return Ok(Err(PushRefusal::NoRemote));
+    }
+    let upstream = config_value(worktree, &format!("branch.{branch}.remote")).filter(|remote| remotes.contains(remote));
+    let remote = match upstream {
+        Some(remote) => remote,
+        None if remotes.iter().any(|remote| remote == "origin") => "origin".to_owned(),
+        None if remotes.len() == 1 => remotes[0].clone(),
+        None => return Ok(Err(PushRefusal::AmbiguousRemote(remotes))),
+    };
+    let default_branch = remote_default_branch(worktree, &remote);
+    let is_default = match &default_branch {
+        Some(default) => *default == branch,
+        None => branch == "main" || branch == "master",
+    };
+    if is_default {
+        return Ok(Err(PushRefusal::DefaultBranch { remote, branch }));
+    }
+    let remote_url = remote_push_url(worktree, &remote)
+        .ok_or_else(|| BridgeError::Git(format!("remote `{remote}` has no URL")))?;
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let base = if ref_exists(worktree, &tracking) {
+        Some(tracking)
+    } else {
+        default_branch
+            .into_iter()
+            .chain(["main".to_owned(), "master".to_owned()])
+            .map(|name| format!("refs/remotes/{remote}/{name}"))
+            .find(|name| ref_exists(worktree, name))
+    };
+    let commits_ahead = base.and_then(|base| {
+        run(worktree, ["rev-list", "--count", &format!("{base}..HEAD")]).ok()?.trim().parse().ok()
+    });
+    Ok(Ok(PushPlan {
+        display_url: display_remote_url(&remote_url),
+        target: PushTarget { branch, head_sha, remote, remote_url },
+        commits_ahead,
+    }))
+}
+
+/// The host's own sentence for a push approval.
+pub fn describe_push(plan: &PushPlan) -> String {
+    let PushTarget { branch, head_sha, remote, .. } = &plan.target;
+    let what = match plan.commits_ahead {
+        Some(1) => format!("Push 1 commit on `{branch}`"),
+        Some(count) => format!("Push {count} commits on `{branch}`"),
+        None => format!("Push the branch `{branch}`"),
+    };
+    format!("{what} (head {}) to `{remote}` at {}.", short_sha(head_sha), plan.display_url)
+}
+
+fn classify_push_failure(stdout: &str, stderr: &str) -> Option<PushRefusal> {
+    let rejected = stdout
+        .lines()
+        .find(|line| line.starts_with("!\t"))
+        .map(|line| line.rsplit('\t').next().unwrap_or(line).to_owned());
+    if let Some(summary) = &rejected {
+        if ["non-fast-forward", "fetch first", "stale info"].iter().any(|marker| summary.contains(marker)) {
+            return Some(PushRefusal::NonFastForward(summary.clone()));
+        }
+    }
+    let lower = stderr.to_ascii_lowercase();
+    let detail = tail_text(stderr.as_bytes(), HOOK_OUTPUT_LIMIT);
+    if [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "permission denied",
+        "access denied",
+        "returned error: 401",
+        "returned error: 403",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return Some(PushRefusal::AuthFailed(detail));
+    }
+    if [
+        "could not resolve host",
+        "connection refused",
+        "connection timed out",
+        "network is unreachable",
+        "does not appear to be a git repository",
+        "could not read from remote repository",
+        "unable to access",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return Some(PushRefusal::RemoteUnreachable(detail));
+    }
+    None
+}
+
+/// Push exactly the approved branch head to the approved remote, refusing if
+/// the branch, its head or the remote's address moved since approval. Never
+/// forces; never prompts.
+pub fn push_target(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome, PushRefusal>, BridgeError> {
+    let current = symbolic_branch(worktree);
+    if current.as_deref() != Some(target.branch.as_str()) {
+        return Ok(Err(PushRefusal::BranchChanged { approved: target.branch.clone(), current }));
+    }
+    let head = run(worktree, ["rev-parse", "--verify", "HEAD"])?.trim().to_owned();
+    if head != target.head_sha {
+        return Ok(Err(PushRefusal::HeadMoved { approved: target.head_sha.clone(), current: head }));
+    }
+    if remote_push_url(worktree, &target.remote).as_deref() != Some(target.remote_url.as_str()) {
+        return Ok(Err(PushRefusal::RemoteChanged { remote: target.remote.clone() }));
+    }
+    let merge_ref = format!("refs/heads/{}", target.branch);
+    let had_upstream = config_value(worktree, &format!("branch.{}.remote", target.branch)).as_deref() == Some(target.remote.as_str())
+        && config_value(worktree, &format!("branch.{}.merge", target.branch)).as_deref() == Some(merge_ref.as_str());
+    let refspec = format!("{merge_ref}:{merge_ref}");
+    let mut command = git_command(worktree);
+    command
+        .args(["-c", "core.askPass=", "push", "--porcelain", "-u", target.remote.as_str(), refspec.as_str()])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS");
+    let Some(output) = command_output_with_input(
+        &mut command,
+        None,
+        git_deadline_or(worktree, PUSH_DEADLINE),
+        MAX_GIT_OUTPUT_BYTES,
+    )?
+    else {
+        return Ok(Err(PushRefusal::TimedOut));
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return match classify_push_failure(&stdout, &stderr) {
+            Some(refusal) => Ok(Err(refusal)),
+            None => Err(BridgeError::Git(stderr.trim().into())),
+        };
+    }
+    let up_to_date = stdout.lines().any(|line| line.starts_with("=\t"));
+    Ok(Ok(PushOutcome { up_to_date, set_upstream: !had_upstream }))
 }
 
 #[cfg(test)]
@@ -3602,5 +4147,252 @@ mod tests {
             inspect_untracked_file(&repo, "huge.txt"),
             (MAX_UNTRACKED_INSPECT_BYTES as i64, false)
         );
+    }
+}
+
+#[cfg(test)]
+mod chat_commit_and_push_tests {
+    use super::*;
+    use std::process::Command as StdCommand;
+
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        let output = StdCommand::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// A checkout on `feat/x` with one commit, and a local bare `origin` whose
+    /// default branch is `main`. Nothing here touches the network.
+    fn checkout() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(fixture.path()).unwrap();
+        let repo = base.join("chat");
+        let remote = base.join("remote.git");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "bridge-test@example.invalid"]);
+        git(&repo, &["config", "user.name", "Bridge Test"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        git(&base, &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+        git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        git(&repo, &["remote", "set-head", "origin", "main"]);
+        git(&repo, &["checkout", "-q", "-b", "feat/x"]);
+        (fixture, repo, remote)
+    }
+
+    fn committed(result: Result<Result<CommitOutcome, CommitRefusal>, BridgeError>) -> CommitOutcome {
+        result.unwrap().unwrap()
+    }
+
+    fn refused(result: Result<Result<CommitOutcome, CommitRefusal>, BridgeError>) -> CommitRefusal {
+        result.unwrap().unwrap_err()
+    }
+
+    #[test]
+    fn committing_everything_stages_new_and_changed_files_and_keeps_the_message() {
+        let (_fixture, repo, _) = checkout();
+        std::fs::write(repo.join("a.txt"), "a\nb\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "one\ntwo\n").unwrap();
+        let message = "feat: add things\n\nBody with $(echo not run) and `ticks`.\n";
+        let outcome = committed(commit_checkout(&repo, message, None));
+        assert_eq!(outcome.branch, "feat/x");
+        assert_eq!(outcome.sha, git(&repo, &["rev-parse", "HEAD"]));
+        assert_eq!((outcome.files_changed, outcome.insertions, outcome.deletions), (2, 3, 0));
+        assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), message.trim_end());
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn committing_selected_paths_leaves_every_other_change_out() {
+        let (_fixture, repo, _) = checkout();
+        std::fs::create_dir(repo.join("dir")).unwrap();
+        std::fs::write(repo.join("dir/keep.txt"), "keep\n").unwrap();
+        std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        let outcome = committed(commit_checkout(&repo, "only one", Some(&["./dir/keep.txt".to_owned()])));
+        assert_eq!(outcome.files_changed, 1);
+        assert_eq!(git(&repo, &["show", "--name-only", "--format=", "HEAD"]), "dir/keep.txt");
+        let status = git(&repo, &["status", "--porcelain"]);
+        assert!(status.contains("M  a.txt") && status.contains("?? other.txt"), "{status}");
+    }
+
+    #[test]
+    fn an_empty_message_a_clean_tree_and_a_detached_head_are_refused() {
+        let (_fixture, repo, _) = checkout();
+        assert_eq!(refused(commit_checkout(&repo, "  \n\t", None)), CommitRefusal::EmptyMessage);
+        assert_eq!(refused(commit_checkout(&repo, "m", None)), CommitRefusal::NothingToCommit);
+        std::fs::write(repo.join("other.txt"), "x\n").unwrap();
+        assert_eq!(refused(commit_checkout(&repo, "m", Some(&["a.txt".to_owned()]))), CommitRefusal::NothingToCommit);
+        git(&repo, &["checkout", "-q", "--detach"]);
+        assert_eq!(refused(commit_checkout(&repo, "m", None)), CommitRefusal::DetachedHead);
+    }
+
+    #[test]
+    fn paths_outside_the_checkout_are_refused_before_anything_is_staged() {
+        let (fixture, repo, _) = checkout();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        let outside = fixture.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "s\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, repo.join("escape")).unwrap();
+        let absolute = repo.join("b.txt").to_string_lossy().into_owned();
+        for path in [absolute.as_str(), "../outside/secret.txt", "dir/../../x", ".git/config", "escape/secret.txt", ""] {
+            if path.starts_with("escape") && !cfg!(unix) {
+                continue;
+            }
+            assert_eq!(
+                refused(commit_checkout(&repo, "m", Some(&[path.to_owned()]))),
+                CommitRefusal::PathOutsideCheckout(path.to_owned()),
+                "{path}"
+            );
+        }
+        assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "", "nothing was staged");
+    }
+
+    #[test]
+    fn a_missing_identity_is_refused() {
+        let (_fixture, repo, _) = checkout();
+        // Empty local values override any global identity on the machine.
+        git(&repo, &["config", "user.name", ""]);
+        git(&repo, &["config", "user.email", ""]);
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        assert_eq!(refused(commit_checkout(&repo, "m", None)), CommitRefusal::IdentityMissing);
+        assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "1");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failing_hook_refuses_with_the_end_of_its_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_fixture, repo, _) = checkout();
+        let hooks = repo.join(git(&repo, &["rev-parse", "--git-path", "hooks"]));
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\ni=0\nwhile [ $i -lt 2000 ]; do echo \"noise line $i\"; i=$((i+1)); done\necho 'lint failed: missing semicolon' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        let CommitRefusal::HookFailed(output) = refused(commit_checkout(&repo, "m", None)) else {
+            panic!("expected a hook refusal");
+        };
+        assert!(output.len() <= HOOK_OUTPUT_LIMIT, "{}", output.len());
+        assert!(output.ends_with("lint failed: missing semicolon"), "{output}");
+        assert!(!output.contains("noise line 0\n"), "the start is cut");
+        assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "1");
+    }
+
+    fn planned(repo: &Path) -> PushPlan {
+        plan_push(repo).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_first_push_sets_the_upstream_and_a_second_is_already_up_to_date() {
+        let (_fixture, repo, remote) = checkout();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        committed(commit_checkout(&repo, "one", None));
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        committed(commit_checkout(&repo, "two", None));
+        let plan = planned(&repo);
+        assert_eq!(plan.target.remote, "origin");
+        assert_eq!(plan.target.branch, "feat/x");
+        assert_eq!(plan.commits_ahead, Some(2), "counted from origin's default branch");
+        let statement = describe_push(&plan);
+        assert!(statement.starts_with("Push 2 commits on `feat/x` (head "), "{statement}");
+        let shown = remote.to_string_lossy().trim_end_matches(".git").to_owned();
+        assert!(statement.ends_with(&format!("to `origin` at {shown}.")), "{statement}");
+        let pushed = push_target(&repo, &plan.target).unwrap().unwrap();
+        assert_eq!(pushed, PushOutcome { up_to_date: false, set_upstream: true });
+        assert_eq!(git(&remote, &["rev-parse", "refs/heads/feat/x"]), plan.target.head_sha);
+        assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "feat/x@{upstream}"]), "origin/feat/x");
+        let again = planned(&repo);
+        assert_eq!(again.commits_ahead, Some(0));
+        let pushed = push_target(&repo, &again.target).unwrap().unwrap();
+        assert_eq!(pushed, PushOutcome { up_to_date: true, set_upstream: false });
+    }
+
+    #[test]
+    fn a_diverged_remote_branch_is_a_non_fast_forward_refusal() {
+        let (fixture, repo, remote) = checkout();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        committed(commit_checkout(&repo, "mine", None));
+        let plan = planned(&repo);
+        push_target(&repo, &plan.target).unwrap().unwrap();
+        // Someone else pushes to the same branch from another clone.
+        let other = fixture.path().join("other");
+        git(fixture.path(), &["clone", "-q", "-b", "feat/x", remote.to_str().unwrap(), other.to_str().unwrap()]);
+        git(&other, &["config", "user.email", "o@example.invalid"]);
+        git(&other, &["config", "user.name", "O"]);
+        git(&other, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(other.join("theirs.txt"), "t\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "theirs"]);
+        git(&other, &["push", "-q", "origin", "feat/x"]);
+        git(&repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
+        let plan = planned(&repo);
+        let refusal = push_target(&repo, &plan.target).unwrap().unwrap_err();
+        assert!(matches!(refusal, PushRefusal::NonFastForward(_)), "{refusal:?}");
+        assert_ne!(git(&remote, &["rev-parse", "refs/heads/feat/x"]), plan.target.head_sha, "nothing was forced");
+    }
+
+    #[test]
+    fn no_remote_several_remotes_and_the_default_branch_are_refused() {
+        let (_fixture, repo, remote) = checkout();
+        git(&repo, &["remote", "rename", "origin", "upstream"]);
+        git(&repo, &["remote", "add", "fork", remote.to_str().unwrap()]);
+        assert_eq!(
+            plan_push(&repo).unwrap().unwrap_err(),
+            PushRefusal::AmbiguousRemote(vec!["fork".into(), "upstream".into()])
+        );
+        git(&repo, &["remote", "remove", "fork"]);
+        assert_eq!(planned(&repo).target.remote, "upstream", "the only remote");
+        git(&repo, &["checkout", "-q", "main"]);
+        assert_eq!(
+            plan_push(&repo).unwrap().unwrap_err(),
+            PushRefusal::DefaultBranch { remote: "upstream".into(), branch: "main".into() }
+        );
+        // When the remote's HEAD names another default, that one is refused and `main` is not.
+        git(&repo, &["checkout", "-q", "-b", "trunk"]);
+        git(&repo, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk"]);
+        assert!(matches!(plan_push(&repo).unwrap(), Err(PushRefusal::DefaultBranch { .. })));
+        git(&repo, &["checkout", "-q", "main"]);
+        assert!(plan_push(&repo).unwrap().is_ok());
+        git(&repo, &["remote", "remove", "upstream"]);
+        assert_eq!(plan_push(&repo).unwrap().unwrap_err(), PushRefusal::NoRemote);
+        git(&repo, &["checkout", "-q", "--detach"]);
+        assert_eq!(plan_push(&repo).unwrap().unwrap_err(), PushRefusal::DetachedHead);
+    }
+
+    #[test]
+    fn a_push_refuses_when_the_branch_head_or_remote_moved_after_planning() {
+        let (fixture, repo, _) = checkout();
+        let plan = planned(&repo);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        assert!(matches!(push_target(&repo, &plan.target).unwrap(), Err(PushRefusal::HeadMoved { .. })));
+        let plan = planned(&repo);
+        let elsewhere = fixture.path().join("elsewhere.git");
+        git(fixture.path(), &["init", "-q", "--bare", elsewhere.to_str().unwrap()]);
+        git(&repo, &["remote", "set-url", "origin", elsewhere.to_str().unwrap()]);
+        assert_eq!(
+            push_target(&repo, &plan.target).unwrap().unwrap_err(),
+            PushRefusal::RemoteChanged { remote: "origin".into() }
+        );
+        git(&repo, &["checkout", "-q", "-b", "feat/y"]);
+        assert!(matches!(push_target(&repo, &plan.target).unwrap(), Err(PushRefusal::BranchChanged { .. })));
+    }
+
+    #[test]
+    fn a_remote_url_is_shown_without_credentials() {
+        assert_eq!(display_remote_url("https://user:s3cret@github.com/owner/repo.git"), "github.com/owner/repo");
+        assert_eq!(display_remote_url("https://x-access-token:ghp_abc@github.com/owner/repo"), "github.com/owner/repo");
+        assert_eq!(display_remote_url("git@github.com:owner/repo.git"), "github.com/owner/repo");
+        assert_eq!(display_remote_url("ssh://git@example.com:22/owner/repo.git"), "example.com:22/owner/repo");
+        assert_eq!(display_remote_url("https://github.com/owner/repo?token=abc"), "github.com/owner/repo");
+        assert_eq!(display_remote_url("/srv/git/repo.git"), "/srv/git/repo");
     }
 }
