@@ -92,6 +92,35 @@ impl GithubRepository {
             format!("{}/{}/{}", self.host, self.owner, self.name)
         }
     }
+
+    /// `host/owner/name` whatever the host, so `gh` never resolves the
+    /// repository against `GH_HOST`.
+    pub fn qualified_selector(&self) -> String {
+        format!("{}/{}/{}", self.host, self.owner, self.name)
+    }
+}
+
+/// The repository a remote URL names when its host is GitHub itself
+/// (`github.com`, or `ssh.github.com` for SSH over port 443), with the host
+/// written `github.com`. Any other host, look-alikes included, is `None`.
+/// Bridge has no configured list of GitHub Enterprise hosts, so none is
+/// accepted here.
+pub(crate) fn github_dot_com_repository(url: &str) -> Option<GithubRepository> {
+    let repository = parse_remote_url(url)?;
+    let host = repository.host.to_ascii_lowercase();
+    (host == "github.com" || host == "ssh.github.com").then(|| GithubRepository { host: "github.com".into(), ..repository })
+}
+
+/// A branch name as one URL path segment: everything but unreserved
+/// characters is percent-encoded, `/` included.
+fn path_segment(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (byte as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +649,69 @@ pub struct PullRequestBrief {
 
 fn unknown_mergeability() -> Mergeability {
     Mergeability::Unknown
+}
+
+const OPEN_HEAD_FIELDS: &str = "number,title,url,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOpenPullRequest {
+    number: u64,
+    #[serde(default)]
+    title: String,
+    url: String,
+    #[serde(default)]
+    is_draft: bool,
+    head_ref_name: String,
+    #[serde(default)]
+    head_ref_oid: String,
+    #[serde(default)]
+    base_ref_name: String,
+    #[serde(default)]
+    is_cross_repository: bool,
+}
+
+/// An open pull request found for a head branch of the repository itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub is_draft: bool,
+    pub head_branch: String,
+    /// GitHub's head commit; empty when it did not say.
+    pub head_sha: String,
+    pub base: String,
+}
+
+/// A pull request's head commit and base as GitHub reports them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReadBack {
+    #[serde(rename = "headRefOid")]
+    pub head_sha: String,
+    #[serde(rename = "baseRefName")]
+    pub base: String,
+}
+
+/// What [`GithubSurface::create_pull_request`] opens.
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequestCreate<'a> {
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+}
+
+/// Why `gh pr create` did not open a pull request. The text is `gh`'s own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestCreateFailure {
+    /// It ran out of time and was stopped; whether GitHub opened one is unknown.
+    TimedOut,
+    NoCommits(String),
+    AlreadyExists(String),
+    Refused(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1900,6 +1992,174 @@ impl GithubSurface {
         self.resolve_repository_fresh(workspace)
     }
 
+    /// The open pull requests whose head is `branch` in `repository` itself,
+    /// oldest first, whatever their base. A pull request from a fork with the
+    /// same branch name is not one of them.
+    pub fn open_pull_requests_for_head(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        branch: &str,
+    ) -> Result<Vec<BranchPullRequest>, GithubSurfaceError> {
+        let bytes = self.run_gh_pinned(
+            workspace,
+            "pr list by head",
+            &[
+                "pr".into(),
+                "list".into(),
+                "--repo".into(),
+                repository.qualified_selector(),
+                format!("--head={branch}"),
+                "--state".into(),
+                "open".into(),
+                "--json".into(),
+                OPEN_HEAD_FIELDS.into(),
+                "--limit".into(),
+                "20".into(),
+            ],
+            false,
+        )?;
+        let found: Vec<RawOpenPullRequest> = parse_json("open pull requests", &bytes)?;
+        let mut own: Vec<BranchPullRequest> = found
+            .into_iter()
+            .filter(|pull| !pull.is_cross_repository && pull.head_ref_name == branch)
+            .map(|pull| BranchPullRequest {
+                number: pull.number,
+                title: pull.title,
+                url: pull.url,
+                is_draft: pull.is_draft,
+                head_branch: pull.head_ref_name,
+                head_sha: pull.head_ref_oid,
+                base: pull.base_ref_name,
+            })
+            .collect();
+        own.sort_by_key(|pull| pull.number);
+        Ok(own)
+    }
+
+    /// GitHub's head commit and base for pull request `number` in
+    /// `repository`, read with `gh pr view`.
+    pub fn pull_request_read_back(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        number: u64,
+    ) -> Result<PullRequestReadBack, GithubSurfaceError> {
+        let bytes = self.run_gh_pinned(
+            workspace,
+            "pr view",
+            &[
+                "pr".into(),
+                "view".into(),
+                number.to_string(),
+                "--repo".into(),
+                repository.qualified_selector(),
+                "--json".into(),
+                "headRefOid,baseRefName".into(),
+            ],
+            false,
+        )?;
+        parse_json("pull request head", &bytes)
+    }
+
+    /// The commit `branch` is at in `repository` on GitHub, read with
+    /// `gh api`, or `None` when GitHub has no such branch. GitHub answers this,
+    /// not the checkout's Git configuration.
+    pub fn branch_head(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        branch: &str,
+    ) -> Result<Option<String>, GithubSurfaceError> {
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Branch {
+            commit: Commit,
+        }
+        let args = [
+            "api".into(),
+            "--hostname".into(),
+            repository.host.clone(),
+            format!("repos/{}/{}/branches/{}", path_segment(&repository.owner), path_segment(&repository.name), path_segment(branch)),
+        ];
+        match self.run_gh_pinned(workspace, "branch head", &args, false) {
+            Ok(bytes) => {
+                let sha = parse_json::<Branch>("branch head", &bytes)?.commit.sha;
+                if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(GithubSurfaceError::CommandFailed { operation: "branch head", stderr: format!("GitHub answered {sha:?}, which is not a commit id") });
+                }
+                Ok(Some(sha))
+            }
+            Err(GithubSurfaceError::CommandFailed { stderr, .. }) if stderr.contains("HTTP 404") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The default branch of `repository` as GitHub names it, read with
+    /// `gh api repos/{owner}/{repo}`, or `None` when GitHub names none (an
+    /// empty repository). The caller checks the name before using it.
+    pub fn default_branch(&self, workspace: &Path, repository: &GithubRepository) -> Result<Option<String>, GithubSurfaceError> {
+        #[derive(Deserialize)]
+        struct Repository {
+            #[serde(default)]
+            default_branch: Option<String>,
+        }
+        let args = [
+            "api".into(),
+            "--hostname".into(),
+            repository.host.clone(),
+            format!("repos/{}/{}", path_segment(&repository.owner), path_segment(&repository.name)),
+        ];
+        let bytes = self.run_gh_pinned(workspace, "default branch", &args, false)?;
+        Ok(parse_json::<Repository>("default branch", &bytes)?.default_branch.filter(|name| !name.is_empty()))
+    }
+
+    /// `gh pr create` for a head branch of `repository` itself. The title is one
+    /// argument and the body goes on stdin; no shell is involved. Answers what
+    /// `gh` printed on success.
+    pub fn create_pull_request(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        request: &PullRequestCreate<'_>,
+    ) -> Result<Result<String, PullRequestCreateFailure>, GithubSurfaceError> {
+        let mut command = Command::new(self.require_binary()?);
+        command
+            .current_dir(workspace)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env_remove("GH_HOST")
+            .env_remove("GH_REPO")
+            .args(["pr", "create", "--repo"])
+            .arg(repository.qualified_selector())
+            .arg(format!("--head={}", request.head))
+            .arg(format!("--base={}", request.base))
+            .arg(format!("--title={}", request.title))
+            .args(["--body-file", "-"]);
+        if request.draft {
+            command.arg("--draft");
+        }
+        let Some(output) =
+            run_with_timeout_and_input(command, Some(request.body.as_bytes().to_vec()), self.command_timeout)?
+        else {
+            return Ok(Err(PullRequestCreateFailure::TimedOut));
+        };
+        if output.status.success() {
+            return Ok(Ok(String::from_utf8_lossy(&output.stdout).into_owned()));
+        }
+        let said = stderr_or_status(&output);
+        let lower = said.to_ascii_lowercase();
+        Ok(Err(if lower.contains("no commits between") {
+            PullRequestCreateFailure::NoCommits(said)
+        } else if lower.contains("already exists") {
+            PullRequestCreateFailure::AlreadyExists(said)
+        } else {
+            PullRequestCreateFailure::Refused(said)
+        }))
+    }
+
     /// [`Self::act`] for an approved action: the workspace must still resolve
     /// to the repository the approval named, or nothing runs.
     pub fn act_approved(
@@ -2395,6 +2655,35 @@ impl GithubSurface {
     ) -> Result<Vec<u8>, GithubSurfaceError> {
         let mut command = Command::new(self.require_binary()?);
         command.current_dir(workspace).args(args);
+        Self::finish_gh(command, operation, accept_nonzero_json, timeout)
+    }
+
+    /// [`Self::run_gh`] for a call that names its repository host-qualified:
+    /// `GH_HOST` and `GH_REPO` are removed from the child's environment so
+    /// nothing outside the arguments picks the repository.
+    fn run_gh_pinned(
+        &self,
+        workspace: &Path,
+        operation: &'static str,
+        args: &[String],
+        accept_nonzero_json: bool,
+    ) -> Result<Vec<u8>, GithubSurfaceError> {
+        let mut command = Command::new(self.require_binary()?);
+        command
+            .current_dir(workspace)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env_remove("GH_HOST")
+            .env_remove("GH_REPO")
+            .args(args);
+        Self::finish_gh(command, operation, accept_nonzero_json, self.command_timeout)
+    }
+
+    fn finish_gh(
+        command: Command,
+        operation: &'static str,
+        accept_nonzero_json: bool,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, GithubSurfaceError> {
         let Some(output) = run_with_timeout(command, timeout)? else {
             return Err(GithubSurfaceError::CommandFailed {
                 operation,
@@ -2528,6 +2817,12 @@ impl GithubSurface {
     pub(crate) fn discover_on_path(path: &Path) -> Self {
         let binary = which::which_in("gh", Some(std::ffi::OsString::from(path)), ".").ok();
         Self::from_binary(binary, DEFAULT_CACHE_TTL)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = timeout;
+        self
     }
 }
 
@@ -3586,15 +3881,31 @@ fn pr_list_args(repository: &GithubRepository, fields: &str, limit: &str) -> Vec
 /// Run a command to completion within `timeout`, capturing output. `Ok(None)`
 /// means the deadline expired and the child was killed. Readers drain the
 /// pipes on their own threads so a chatty child cannot deadlock the wait.
-fn run_with_timeout(mut command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
-    use std::io::Read;
+fn run_with_timeout(command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
+    run_with_timeout_and_input(command, None, timeout)
+}
+
+/// [`run_with_timeout`] with `input` written to the child's stdin from its own
+/// thread, then closed. Without input, stdin is null.
+fn run_with_timeout_and_input(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+    use std::io::{Read, Write};
     use std::process::Stdio;
     crate::runtime::assert_not_holding_db_for_process("gh");
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A child that never reads must not block the deadline below. A failed
+        // write means the child closed its input; its exit status and stderr
+        // say why, so the write error itself adds nothing.
+        std::thread::spawn(move || stdin.write_all(&input).unwrap_or_default());
+    }
     let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
     let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
     let stdout_reader = std::thread::spawn(move || {
@@ -3819,6 +4130,43 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, process::Command};
     use tempfile::TempDir;
+
+    #[test]
+    fn only_github_itself_names_a_repository_to_open_a_pull_request_in() {
+        let named = |url: &str| github_dot_com_repository(url).map(|repository| repository.qualified_selector());
+        for url in [
+            "git@github.com:o/r.git",
+            "https://github.com/o/r",
+            "ssh://git@github.com/o/r.git",
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "HTTPS://GitHub.COM/o/r.git",
+            "git@GITHUB.COM:o/r.git",
+        ] {
+            assert_eq!(named(url).as_deref(), Some("github.com/o/r"), "{url}");
+        }
+        for url in [
+            "https://evil.example/o/r",
+            "https://github.com.evil.example/o/r",
+            "git@github.com.evil.example:o/r.git",
+            "https://evil.example/github.com/o/r",
+            "https://github.com@evil.example/o/r",
+            "https://github.com:x@evil.example/o/r",
+            "https://github.com./o/r",
+            "https://notgithub.com/o/r",
+            "https://git.corp.example/o/r",
+            "/srv/git/r.git",
+            "file:///srv/git/r.git",
+        ] {
+            assert_eq!(named(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_branch_name_is_one_encoded_path_segment() {
+        assert_eq!(path_segment("feat/x y#1?"), "feat%2Fx%20y%231%3F");
+        assert_eq!(path_segment("release-1.2_rc~1"), "release-1.2_rc~1");
+        assert_eq!(path_segment("é"), "%C3%A9");
+    }
 
     fn fake_gh(authenticated: bool, default_repository: Option<&str>) -> TempDir {
         let directory = tempfile::tempdir().unwrap();

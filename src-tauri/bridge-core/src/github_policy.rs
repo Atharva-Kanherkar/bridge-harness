@@ -196,6 +196,48 @@ pub fn describe(action: &GithubAction, repository: &str) -> String {
     format!("{} on {repository}", summary(action))
 }
 
+/// What an open-pull-request approval fixes. `github/github_open_pull_request`
+/// runs only if every field is still what the person approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequestTarget {
+    /// Named by `push_url`; never resolved any other way.
+    pub repository: GithubRepository,
+    /// The remote the branch was pushed to, by the push rule.
+    pub remote: String,
+    /// That remote's one push URL, where the head commit was checked.
+    pub push_url: String,
+    pub head: String,
+    pub head_sha: String,
+    pub base: String,
+    pub title: String,
+    /// SHA-256 of the body, hex. The body itself is sent again at act.
+    pub body_sha256: String,
+    pub draft: bool,
+}
+
+/// SHA-256 of a pull request body, as an approval records it.
+pub fn body_digest(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(body.as_bytes()))
+}
+
+/// The host's own sentence for opening a pull request, e.g.
+/// ``Open a pull request in owner/repo: `feat/x` into `main` (head 1a2b3c4), titled "Add the thing".``
+pub fn describe_open_pull_request(
+    repository: &str,
+    head: &str,
+    head_sha: &str,
+    base: &str,
+    title: &str,
+    draft: bool,
+) -> String {
+    let short = head_sha.get(..7).unwrap_or(head_sha);
+    format!(
+        "Open a {}pull request in {repository}: `{head}` into `{base}` (head {short}), titled {title:?}.",
+        if draft { "draft " } else { "" },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +245,18 @@ mod tests {
 
     fn repository() -> GithubRepository {
         GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() }
+    }
+
+    #[test]
+    fn the_open_pull_request_statement_names_repository_branches_head_and_title() {
+        assert_eq!(
+            describe_open_pull_request("o/r", "feat/x", "1a2b3c4d5e6f", "main", "Add the thing", false),
+            "Open a pull request in o/r: `feat/x` into `main` (head 1a2b3c4), titled \"Add the thing\"."
+        );
+        assert_eq!(
+            describe_open_pull_request("ghe.example/o/r", "feat/x", "1a2b3c4d5e6f", "develop", "Say \"hi\"", true),
+            "Open a draft pull request in ghe.example/o/r: `feat/x` into `develop` (head 1a2b3c4), titled \"Say \\\"hi\\\"\"."
+        );
     }
 
     #[test]
