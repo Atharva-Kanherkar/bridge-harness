@@ -453,14 +453,9 @@ impl StoreIdentity {
         })
     }
 
-    /// Whether the regular file at `path` is this store.
+    /// Whether the regular file at `path` is this store. A symlink never is:
+    /// its own inode is read, not its target's. A folder cannot be read.
     fn matches(&self, path: &Path) -> bool {
-        let Ok(metadata) = std::fs::symlink_metadata(path) else {
-            return false;
-        };
-        if !metadata.is_file() || metadata.ino() != self.inode || metadata.len() != self.size {
-            return false;
-        }
         StoreIdentity::of(path).is_ok_and(|found| found == *self)
     }
 }
@@ -630,7 +625,9 @@ fn with_marker_heartbeat<T>(data_dir: &Path, interval: std::time::Duration, work
 /// hide newer work, so the person decides by hand.
 fn refuse_if_used_since(data_dir: &Path, marker: &Marker) -> Result<(), BridgeError> {
     let database = data_dir.join(DATABASE_FILE);
-    if !database.is_file() || marker.store.matches(&database) || !opens_cleanly(&database) {
+    // Only a store that opens can hold newer work; a missing file or a
+    // folder does not open either.
+    if marker.store.matches(&database) || !opens_cleanly(&database) {
         return Ok(());
     }
     let record = data_dir.join(RECOVERY_MARKER);
@@ -711,9 +708,10 @@ fn outcome(
 }
 
 fn require_lease(data_dir: &Path, lease: &DataDirLease) -> Result<(), BridgeError> {
-    let same_directory = |left: &Path, right: &Path| match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
+    // A path that cannot be resolved is not one this process can be shown
+    // to own, so it is refused.
+    let same_directory = |left: &Path, right: &Path| {
+        matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
     };
     let held_here = DataDirLease::current_holder(data_dir)
         .is_some_and(|holder| holder.pid == std::process::id());
@@ -870,9 +868,9 @@ fn check_marker(marker: &Marker) -> Result<(), String> {
 fn plain_name(name: &str) -> Result<(), String> {
     let mut components = Path::new(name).components();
     match (components.next(), components.next()) {
-        (Some(std::path::Component::Normal(only)), None) if only.to_str() == Some(name) && !name.contains('/') => {
-            Ok(())
-        }
+        // `components` drops a trailing `/` or `/.`, so the name itself must
+        // have no separator.
+        (Some(std::path::Component::Normal(_)), None) if !name.contains('/') => Ok(()),
         _ => Err(format!("{name:?} is not a plain file name")),
     }
 }
@@ -1124,10 +1122,9 @@ fn undo(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>) -> UndoReport {
 /// in, so there is never a moment without a `bridge.db`.
 fn put_store_back(data_dir: &Path, found: &Path, marker: &Marker, hooks: &Hooks<'_>, report: &mut UndoReport) {
     let database = data_dir.join(DATABASE_FILE);
-    let mut names = present_store_names(data_dir);
-    if !names.iter().any(|name| name == DATABASE_FILE) {
-        names.push(DATABASE_FILE.to_owned());
-    }
+    // `bridge.db` is among the names whenever it is there; when it is not,
+    // only side files are kept aside and the damaged store is renamed back.
+    let names = present_store_names(data_dir);
     let tail = match free_group_tail(data_dir, &names, &format!(".failed-recovery-{}", marker.stamp)) {
         Ok(tail) => tail,
         Err(error) => {
@@ -1760,6 +1757,36 @@ mod tests {
         }
     }
 
+    /// A draft record left by a process stopped while writing it is never
+    /// the record, and the next recovery removes it. Names that only look
+    /// alike, and a folder with a draft's name, stay.
+    #[test]
+    fn a_draft_record_left_by_a_stop_is_removed() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        let lease = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
+        healthy_store(data_dir);
+        let draft = format!(".{RECOVERY_MARKER}-20260101T000000000000Z.draft");
+        std::fs::write(data_dir.join(&draft), b"{\"half\":").unwrap();
+        let kept = [
+            format!(".{RECOVERY_MARKER}-20260101T000000000000Z.json"),
+            format!("{RECOVERY_MARKER}-20260101T000000000000Z.draft"),
+        ];
+        for name in &kept {
+            std::fs::write(data_dir.join(name), b"not a draft").unwrap();
+        }
+        let folder = format!(".{RECOVERY_MARKER}-folder.draft");
+        std::fs::create_dir(data_dir.join(&folder)).unwrap();
+
+        recover(data_dir, &lease, RecoveryChoice::StartFresh).unwrap();
+        let names = listing(data_dir);
+        assert!(!names.contains(&draft), "the draft is removed: {names:?}");
+        for name in kept.iter().chain([&folder]) {
+            assert!(names.contains(name), "{name} stays: {names:?}");
+        }
+        assert!(!interrupted_recovery(data_dir), "a draft never counts as the record");
+    }
+
     #[test]
     fn a_locked_store_is_not_recovered() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1778,6 +1805,38 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let data_dir = fixture.path();
+        let elsewhere = DataDirLease::acquire(other.path(), OwnerKind::Daemon).unwrap();
+        damaged_with_side_files(data_dir);
+        let before = listing(data_dir);
+        let error = recover(data_dir, &elsewhere, RecoveryChoice::StartFresh).unwrap_err();
+        assert!(error.to_string().contains("own the data directory"), "{error}");
+        assert_eq!(listing(data_dir), before);
+    }
+
+    /// The lease and the recovery may name the same directory by different
+    /// paths (a symlink, as `/var` is on macOS): that is still this
+    /// process's lease, and the recovery runs.
+    #[test]
+    fn the_lease_counts_for_the_same_directory_under_another_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path().join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        let link = fixture.path().join("data-link");
+        std::os::unix::fs::symlink(&data_dir, &link).unwrap();
+        let lease = DataDirLease::acquire(&data_dir, OwnerKind::Daemon).unwrap();
+        damaged_with_side_files(&data_dir);
+        let outcome = recover(&link, &lease, RecoveryChoice::StartFresh).unwrap();
+        assert!(matches!(outcome, RecoveryOutcome::Recovered { .. }), "{outcome:?}");
+    }
+
+    /// Owning the data directory is not enough: the lease handed in must be
+    /// that directory's, not another one this process also holds.
+    #[test]
+    fn a_lease_for_another_directory_is_refused_even_while_this_one_is_held() {
+        let fixture = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        let _held = DataDirLease::acquire(data_dir, OwnerKind::Daemon).unwrap();
         let elsewhere = DataDirLease::acquire(other.path(), OwnerKind::Daemon).unwrap();
         damaged_with_side_files(data_dir);
         let before = listing(data_dir);
@@ -2282,6 +2341,45 @@ mod tests {
         scene.assert_recovered(outcome, RecoveryChoice::RestoreSnapshot, "after a stop during a long open");
     }
 
+    /// Only a store that opens can hold newer work. A file at `bridge.db`
+    /// that does not open, written long after the record, is the attempt's
+    /// leftover as far as the undo is concerned: it is kept aside and the
+    /// recovery goes on.
+    #[test]
+    fn a_later_file_that_does_not_open_is_not_taken_for_newer_work() {
+        let scene = Scene::new();
+        stop_at(&scene, RecoveryChoice::StartFresh, Step::Finish);
+        let store = scene.dir().join(DATABASE_FILE);
+        std::fs::write(&store, noise(64 * 1024, 3)).unwrap();
+        let later = marker_time(scene.dir()) + std::time::Duration::from_secs(2 * 60 * 60);
+        std::fs::OpenOptions::new().write(true).open(&store).unwrap().set_modified(later).unwrap();
+        assert!(!opens_cleanly(&store), "precondition: the file does not open");
+
+        let outcome = recover(scene.dir(), &scene.lease, RecoveryChoice::StartFresh)
+            .unwrap_or_else(|error| panic!("a file that does not open was refused as newer work: {error}"));
+        scene.assert_recovered(outcome, RecoveryChoice::StartFresh, "a later file that does not open");
+    }
+
+    /// The allowance is inclusive: a store changed exactly one allowance after
+    /// the record is still the attempt's own write.
+    #[test]
+    fn a_write_at_the_edge_of_the_allowance_is_the_attempts_own() {
+        let scene = Scene::new();
+        stop_at(&scene, RecoveryChoice::StartFresh, Step::Finish);
+        let store = scene.dir().join(DATABASE_FILE);
+        let edge = marker_time(scene.dir()) + OWN_WRITE_ALLOWANCE;
+        for name in [DATABASE_FILE, "bridge.db-wal"] {
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(scene.dir().join(name)) {
+                file.set_modified(edge).unwrap();
+            }
+        }
+        assert_eq!(std::fs::metadata(&store).unwrap().modified().unwrap(), edge, "precondition");
+
+        let outcome = recover(scene.dir(), &scene.lease, RecoveryChoice::StartFresh)
+            .unwrap_or_else(|error| panic!("a write at the edge of the allowance was refused: {error}"));
+        scene.assert_recovered(outcome, RecoveryChoice::StartFresh, "a write at the edge of the allowance");
+    }
+
     /// A stop after the open, then a Bridge build that ignores the record
     /// uses the new store for days: the undo refuses and moves nothing.
     #[test]
@@ -2386,6 +2484,20 @@ mod tests {
                 vec![("/moves/0/from", "sessions.json".into()), ("/moves/0/to", "sessions.json.damaged-x".into())],
             ),
             ("climbing pending", vec![("/pending", climbing.clone())]),
+            // Each keeps the prefix its check wants, so only the plain-name
+            // check stands between it and a path outside the data directory.
+            (
+                "climbing to behind the right prefix",
+                vec![("/moves/0/to", format!("{{from}}.before-recovery-x/../../{outside_name}/victim"))],
+            ),
+            (
+                "a trailing dot behind the right prefix",
+                vec![("/moves/0/to", "{from}.before-recovery-x/.".into())],
+            ),
+            (
+                "climbing pending behind the right prefix",
+                vec![("/pending", format!(".bridge.db.restoring-x/../../{outside_name}/victim"))],
+            ),
             ("wrong pending prefix", vec![("/pending", "bridge.db".into())]),
             ("bad stamp", vec![("/stamp", "../x".into())]),
         ];
@@ -2394,7 +2506,9 @@ mod tests {
             stop_at(&scene, RecoveryChoice::RestoreSnapshot, Step::SetSnapshotsAside);
             let record_path = scene.dir().join(RECOVERY_MARKER);
             let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+            let from = record.pointer("/moves/0/from").and_then(|from| from.as_str()).unwrap().to_owned();
             for (pointer, value) in changes {
+                let value = value.replace("{from}", &from);
                 *record.pointer_mut(pointer).unwrap_or_else(|| panic!("{case}: {pointer}")) = value.into();
             }
             std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -2462,6 +2576,10 @@ mod tests {
         let renamed = fixture.path().join("renamed");
         std::fs::rename(&store, &renamed).unwrap();
         assert!(identity.matches(&renamed), "a rename keeps the identity");
+        let link = fixture.path().join("link");
+        std::os::unix::fs::symlink(&renamed, &link).unwrap();
+        assert!(!identity.matches(&link), "a symlink to the store is not the store");
+        assert!(!identity.matches(fixture.path()), "a folder is not the store");
         let copied = fixture.path().join("copied");
         std::fs::copy(&renamed, &copied).unwrap();
         assert!(!identity.matches(&copied), "a copy has a new inode");

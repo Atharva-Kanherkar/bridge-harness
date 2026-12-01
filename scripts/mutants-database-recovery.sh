@@ -35,6 +35,10 @@
 # in lib.rs (`select_host`, `start_host`, `start_daemon_host`,
 # `setup_embedded`, `start_embedded`, `show_startup_failure`, `run`). The
 # decisions they make are in small functions that are mutated.
+#
+# Reported missed but not a gap: on macOS the `#[cfg(not(target_os = "macos"))]`
+# `swap_names` stub is not compiled, so no test can see its mutant there; on
+# Linux every restore test runs through it.
 set -euo pipefail
 
 base="${1:-origin/main}"
