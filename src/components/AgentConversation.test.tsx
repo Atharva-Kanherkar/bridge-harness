@@ -997,6 +997,18 @@ describe("AgentConversation", () => {
     const plain = [...bare.querySelectorAll("span")].find(node => node.textContent?.startsWith("Worker finished"))!;
     expect(plain.className).toBe("min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis");
   });
+  it("hides the model tag by the row's own width, with or without facts", () => {
+    const rowOf = (html: string) => new DOMParser().parseFromString(html, "text/html");
+    const withModel = (child: string, runtimes: WorkerRuntimeRecord[], data: Record<string, unknown>) => rowOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, child, { model: "GPT Terra", effort: "medium", ...data })]} workerRuntimes={runtimes}/>));
+    const reported = reportedRuntime("w4d", { status: "completed", filesChanged: ["a.rs"], tests: [test("passed")] });
+    for (const doc of [withModel("w4d", [reported], {}), withModel("w4e", [], { status: undefined })]) {
+      const tag = [...doc.querySelectorAll("em")].find(node => node.textContent?.includes("GPT Terra"))!;
+      expect(tag.className).toContain("hidden");
+      expect(tag.className).toContain("sm:@sm:inline");
+      expect(tag.className.split(" ")).not.toContain("sm:inline");
+      expect(tag.closest("button")!.className.split(" ")).toContain("@container");
+    }
+  });
   it("names skipped checks separately and never counts them as passing", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];
     expect(wording([test("passed"), test("passed")])).toBe("completed · 2 checks passing");
