@@ -123,8 +123,8 @@ after the person agreed.
 17. A `gh pr create` that does not finish in time is `timed_out`, and the message
     says the pull request may have been opened and that preparing again is safe:
     the lookup in behaviour 12 links it instead of opening a second one.
-18. The two methods are additive at protocol 1.70 (`OPEN_PULL_REQUEST_MINOR`): a
-    1.69 client still pairs with a 1.70 daemon. Artifacts are regenerated, never
+18. The two methods are additive at protocol 1.71 (`OPEN_PULL_REQUEST_MINOR`): a
+    1.70 client still pairs with a 1.71 daemon. Artifacts are regenerated, never
     hand-edited.
 19. `bridged` dispatches both methods; the Tauri shell runs them on
     `spawn_blocking`; the bodies live in `bridge_core::api`.
@@ -259,8 +259,8 @@ Act only:
 - T2 `github_policy.rs`: the statement for a ready and a draft pull request.
 - T3 `session_prs.rs`: linking keeps an existing row's attribution and writes
   `bridgeOpened` for a created one.
-- T4 `bridge-protocol`: payload round trips, the drift test and the 1.70 handshake
-  test (a 1.69 client pairs).
+- T4 `bridge-protocol`: payload round trips, the drift test and the 1.71 handshake
+  test (a 1.70 client pairs).
 - T5 Vitest `src/api.test.ts`: mock prepare and open, single use, a different
   title is refused, wrong chat, expiry at two minutes, a second open answers
   `existing`, a worker and an unknown chat, `invalid_base`, `head_moved`,
