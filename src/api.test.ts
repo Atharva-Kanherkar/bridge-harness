@@ -416,3 +416,20 @@ describe("mock write approvals", () => {
     expect(again.message).toMatch(/^Declined:/);
   });
 });
+
+describe("mock chat commit and push", () => {
+  it("commits, then pushes once per approval and only for its own chat", async () => {
+    expect(await bridgeApi.commitSessionChanges("chat", "  ")).toMatchObject({ status: "refused", reason: "empty_message" });
+    const committed = await bridgeApi.commitSessionChanges("chat", "feat: work", ["src/a.ts"]);
+    expect(committed).toMatchObject({ status: "committed", filesChanged: 1 });
+    const prepared = await bridgeApi.preparePushSessionBranch("chat");
+    if (prepared.status !== "prepared" || committed.status !== "committed") throw new Error("expected a prepared push");
+    expect(prepared.headSha).toBe(committed.sha);
+    expect(prepared.statement).toContain(committed.sha.slice(0, 7));
+    expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "pushed", setUpstream: true });
+    expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "approval_unknown" });
+    const foreign = await bridgeApi.preparePushSessionBranch("chat");
+    if (foreign.status !== "prepared") throw new Error("expected a prepared push");
+    expect(await bridgeApi.pushSessionBranch("other", foreign.approvalId)).toMatchObject({ status: "refused", reason: "approval_wrong_session" });
+  });
+});
