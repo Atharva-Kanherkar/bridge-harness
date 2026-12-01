@@ -909,6 +909,51 @@ pub fn usage(
     Ok(total)
 }
 
+/// The inventory row for the checkout that holds `path`: the checkout at
+/// `path` itself, or the nearest one `path` sits inside. A start whose folder
+/// is gone reads its branch from here to name it in the refusal.
+pub fn record_containing(db: &Connection, path: &Path) -> Option<WorktreeRecord> {
+    // A row's path is the `canonical_key` from when it was registered; a gone
+    // folder's key depends on which of its parents still exist, so try both.
+    let keys = [nearest_key(path), canonical_key(path)];
+    records(db)
+        .ok()?
+        .into_iter()
+        .filter(|row| {
+            let root = row.path.trim_end_matches(std::path::MAIN_SEPARATOR);
+            keys.iter().any(|key| {
+                key == root
+                    || key
+                        .strip_prefix(root)
+                        .is_some_and(|rest| rest.starts_with(std::path::MAIN_SEPARATOR))
+            })
+        })
+        .max_by_key(|row| row.path.len())
+}
+
+/// [`canonical_key`] for a path whose folders may be gone: the deepest folder
+/// that still exists is resolved, and the missing rest is joined back on.
+fn nearest_key(path: &Path) -> String {
+    let mut existing = path;
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(existing) {
+            let mut key = resolved;
+            for part in missing.iter().rev() {
+                key.push(part);
+            }
+            return key.to_string_lossy().into_owned();
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 /// Recreate a checkout the sweep reclaimed, from the branch the inventory
 /// recorded. Returns whether a worktree was restored.
 ///
@@ -1971,6 +2016,38 @@ mod tests {
         assert_eq!(directory_size_until(root.path(), std::time::Instant::now()), (0, false));
         assert_eq!(directory_size(root.path()), (7, true));
         assert!(!directory_size(&root.path().join("missing")).1);
+    }
+
+    #[test]
+    fn the_checkout_holding_a_path_is_found_even_when_its_folders_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store::open(Path::new(":memory:")).unwrap();
+        let outer = dir.path().join("worktrees").join("task");
+        let inner = outer.join("vendor").join("nested");
+        std::fs::create_dir_all(&inner).unwrap();
+        for (path, branch) in [(&outer, "bridge/task"), (&inner, "bridge/nested")] {
+            register(
+                &db,
+                &NewWorktree {
+                    kind: KIND_DIRECT.into(),
+                    repo_root: dir.path().join("repo").to_string_lossy().into_owned(),
+                    path: path.to_string_lossy().into_owned(),
+                    branch: Some(branch.into()),
+                    owner_session_id: None,
+                    owner_workspace_id: None,
+                    base_commit: None,
+                },
+            )
+            .unwrap();
+        }
+        std::fs::remove_dir_all(dir.path().join("worktrees")).unwrap();
+        let branch_of = |path: &Path| record_containing(&db, path).and_then(|record| record.branch);
+
+        assert_eq!(branch_of(&outer).as_deref(), Some("bridge/task"));
+        assert_eq!(branch_of(&outer.join("src").join("lib")).as_deref(), Some("bridge/task"));
+        assert_eq!(branch_of(&inner.join("src")).as_deref(), Some("bridge/nested"), "the nearest checkout wins");
+        assert_eq!(branch_of(&dir.path().join("worktrees").join("task-other")), None, "a shared prefix is not a parent");
+        assert_eq!(branch_of(&dir.path().join("elsewhere")), None);
     }
 
     fn git_cmd(cwd: &Path, args: &[&str]) -> String {

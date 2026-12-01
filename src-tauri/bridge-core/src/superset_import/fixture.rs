@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 pub const CANARY: &str = "CANARY-superset-secret";
 pub const ORG: &str = "7f3c2b1a-4d5e-4f60-8a9b-0c1d2e3f4a5b";
 /// The rebuilt heads, oldest first.
-pub const HOST_HEADS: &[i64] = &[0, 6, 17, 20, 26, 33, 36, 38];
-pub const CHAT_HEADS: &[i64] = &[0, 1, 3, 4, 5];
+pub const HOST_HEADS: &[i64] = &[0, 6, 17, 20, 26, 33, 36, 38, 39];
+pub const CHAT_HEADS: &[i64] = &[0, 1, 3, 4, 5, 6];
 
 pub fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/import/superset")

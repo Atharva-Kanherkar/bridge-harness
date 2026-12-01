@@ -10,6 +10,13 @@
         "null"
       ]
     },
+    "method": {
+      "description": "For an agent installed from the ACP Registry, which of its terminal sign-in methods to run. Absent runs the first one it offers.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "provider": {
       "type": "string"
     }

@@ -47,6 +47,16 @@ to the executable, then the in-repo path.
 
 Always run `bun run build`, `bun run lint` and `bun run test` before opening or merging a PR; all three must be green.
 
+## Pre-PR testing: mutation testing first, then fuzzing, then PR
+
+**Do not rely on E2E tests alone.** E2E suites verify happy paths and wiring, not edge cases or weak assertions. Before opening a PR for code changes, run this sequence in order:
+
+1. **Mutation testing first.** Mutate the code you changed (e.g. `cargo mutants` on affected Rust crates in `src-tauri/`, and mutation testing / targeted fault injection on TypeScript and sidecar logic) against the test suite. Any surviving mutant signals a missing edge-case test, a weak assertion, or dead logic.
+2. **Fuzz those mutants.** Run coverage-guided fuzzing or property-based fuzzing against the mutated and surviving code paths — use the existing `cargo-fuzz` workspace in `src-tauri/bridge-core/fuzz/` (`cargo +nightly fuzz run <target>`) for Rust gates/parsers/state machines (adding or extending targets when introducing new parsing, policy, or persistence logic), and randomized/boundary fuzz inputs for TypeScript/sidecar boundaries. Turn every crash, invariant violation, or surviving-mutant witness into a deterministic regression test until all non-equivalent mutants are killed.
+3. **Then open the PR.** Only open and mark the PR ready for review once mutation testing, fuzzing, `bun run build`, `bun run lint`, and `bun run test` are green, and include the commands and results in the PR's `## Tests I ran` section.
+
+**Long-running CI and verification is expected and acceptable.** Mutation testing and fuzzing take longer than unit or E2E runs; do not skip or short-circuit them for speed — paying that cost before merge is what eliminates most bugs.
+
 ## Conventions
 
 - **Layout:** `App.tsx` owns app state and composes `BridgeSidebar`, the `ComposerPill`, `AgentConversation`, and dialogs. Prefer small, prop-driven presentational components in `src/components/`.

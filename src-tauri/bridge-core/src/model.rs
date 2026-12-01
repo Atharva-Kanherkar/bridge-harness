@@ -546,6 +546,11 @@ pub struct Session {
     /// while it still belongs to the stored title.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub title_ladder: Vec<String>,
+    /// Why a `stopped` chat stopped when nobody stopped it
+    /// (`session_interruption`). Served only while the chat is `stopped`;
+    /// `None` for a chat a person stopped, and for every other status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<crate::session_interruption::ServedStopReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

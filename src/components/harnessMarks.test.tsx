@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HarnessMark, harnessTintClass } from "./harnessMarks";
+import { afterEach } from "vitest";
+import { HarnessMark, RegistryLogo, countLogoColours, harnessTintClass } from "./harnessMarks";
+import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 
 const markup = (harness?: string | null, live = false) =>
@@ -101,5 +103,49 @@ describe("HarnessMark", () => {
     for (const harness of ["claude", "codex", "opencode", "cursor", "unknown"]) {
       expect(markup(harness)).toContain('aria-hidden="true"');
     }
+  });
+});
+
+describe("HarnessMark for agents from the ACP Registry", () => {
+  afterEach(resetRegistryAgents);
+  const icon = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+  const agent = (id: string, builtIn?: string) => ({
+    id, name: id, version: "1", description: "", authors: [], license: "MIT", distributions: [], icon, builtIn,
+  });
+
+  it("draws an installed registry agent's own logo, tinted to the ink", () => {
+    rememberRegistryAgents({ agents: [agent("gemini")] });
+    const html = markup("gemini");
+    expect(html).toContain(`href="${icon}"`);
+    expect(html).toContain("<feFlood");
+    expect(html).toContain('data-registry-icon="true"');
+  });
+
+  it("keeps the generic mark for an id with no logo, and the drawn mark for a built-in", () => {
+    expect(markup("amp-acp")).not.toContain("<image");
+    rememberRegistryAgents({ agents: [{ ...agent("claude-acp", "claude") }, agent("claude")] });
+    expect(markup("claude")).toContain("m4.7144 15.9555");
+    expect(markup("claude")).not.toContain("<image");
+  });
+
+  it("draws a catalog row's logo before the agent is installed", () => {
+    expect(renderToStaticMarkup(<RegistryLogo icon={icon} />)).toContain(`href="${icon}"`);
+    expect(renderToStaticMarkup(<RegistryLogo />)).not.toContain("<image");
+  });
+});
+
+describe("registry logo colours", () => {
+  const pixels = (...colours: Array<[number, number, number, number, number]>) => {
+    const data: number[] = [];
+    for (const [r, g, b, a, count] of colours) for (let index = 0; index < count; index += 1) data.push(r, g, b, a);
+    return new Uint8ClampedArray(data);
+  };
+
+  it("treats a one-ink glyph as tintable and a two-tone logo as its own colours", () => {
+    expect(countLogoColours(pixels([0, 0, 0, 255, 300], [0, 0, 0, 0, 700]))).toBe(1);
+    expect(countLogoColours(pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300], [0, 0, 0, 0, 100]))).toBe(2);
+    // Anti-aliased edges are a sliver of the logo and do not count as a colour.
+    expect(countLogoColours(pixels([0, 0, 0, 255, 500], [128, 128, 128, 255, 10]))).toBe(1);
+    expect(countLogoColours(pixels([0, 0, 0, 0, 100]))).toBe(0);
   });
 });

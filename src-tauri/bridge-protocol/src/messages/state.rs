@@ -207,6 +207,22 @@ pub struct Session {
     /// or its title changed since they were written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub title_ladder: Vec<String>,
+    /// Why a `stopped` chat stopped when nobody stopped it. Present only while
+    /// `status` is `stopped`; absent for a chat a person stopped. The status
+    /// itself stays `stopped`, so a client that ignores this field still shows
+    /// a stopped chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<SessionStopReason>,
+}
+
+/// Why a chat stopped without anyone stopping it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStopReason {
+    /// Bridge closed while the chat was working or waiting: the last turn did
+    /// not finish, and files it was changing may be half-written. Bridge
+    /// cannot tell a quit from a crash here.
+    Interrupted,
 }
 
 /// Mirrors `bridge_core::model::BridgeEvent` — the audit/event feed rows.
@@ -541,6 +557,7 @@ mod tests {
                 fork_parent_entry_id: None,
                 account: None,
                 title_ladder: Vec::new(),
+                stop_reason: None,
                 speed: None,
             }],
             events: vec![BridgeEvent {

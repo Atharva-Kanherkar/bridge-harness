@@ -15,6 +15,10 @@ pub struct StartProviderLoginParams {
     /// its folder itself, rather than accepting a client-supplied path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// For an agent installed from the ACP Registry, which of its terminal
+    /// sign-in methods to run. Absent runs the first one it offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }
 
 /// Abandon a provider's login flow. The vendor process is stopped so the next
@@ -51,6 +55,7 @@ mod tests {
         let params = StartProviderLoginParams {
             provider: "claude".into(),
             account: Some("personal".into()),
+            method: None,
         };
         assert_eq!(
             serde_json::to_value(&params).unwrap(),

@@ -14,12 +14,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The host database migrations Bridge reads: from 0000, checked up to
-/// 0038 (`superset-sh/superset@17bbe650`). A newer database is read while
+/// 0039 (`superset-sh/superset@bdaac9568`). A newer database is read while
 /// it has all of [`HOST_NEWEST_READS`].
-pub const HOST_MIGRATIONS: Versions = Versions { oldest: 1_773_188_543_980, newest_checked: 1_792_467_855_578 };
+pub const HOST_MIGRATIONS: Versions = Versions { oldest: 1_773_188_543_980, newest_checked: 1_795_979_765_080 };
 /// The chat database migrations Bridge reads: from 0000, checked up to
-/// 0005. A newer database is read while it has all of [`CHAT_NEWEST_READS`].
-pub const CHAT_MIGRATIONS: Versions = Versions { oldest: 1_785_962_456_515, newest_checked: 1_794_194_559_956 };
+/// 0006 (`superset-sh/superset@bdaac9568`). A newer database is read while
+/// it has all of [`CHAT_NEWEST_READS`].
+pub const CHAT_MIGRATIONS: Versions = Versions { oldest: 1_785_962_456_515, newest_checked: 1_795_620_142_681 };
 
 /// Every column Bridge reads from each database at its newest checked
 /// version. A newer database without one of them changed what Bridge reads,
