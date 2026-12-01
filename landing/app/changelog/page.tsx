@@ -14,7 +14,7 @@ export default function Changelog() {
       <main className="mx-auto max-w-3xl px-6 pb-24 pt-16">
         <h1 className="font-display text-5xl font-semibold tracking-[-0.03em] sm:text-6xl">Changelog</h1>
         <p className="mt-4 text-[15px] leading-7 text-muted-foreground">
-          What shipped in each Bridge release. Every build is Developer ID signed, notarized, and stapled.
+          What shipped in each Bridge release.
         </p>
 
         <div className="mt-16 flex flex-col gap-14">

@@ -1,13 +1,8 @@
 import { Check } from "lucide-react";
 import CornerTicks from "./CornerTicks";
-import { products, type CompareTable as Table } from "../content/compare";
+import { products, readsAsAbsence, type CompareTable as Table } from "../content/compare";
 
 const BRIDGE = 0;
-
-/** A cell that reads as an absence, so it can be dimmed rather than shouted. */
-function isAbsence(value: string) {
-  return /^(No|Not offered|Not published|Not applicable|Closed source|Limits apply)$/.test(value);
-}
 
 /** A cell that reads as a plain yes, so it can carry the mark instead of the word. */
 function isAffirmative(value: string) {
@@ -23,7 +18,7 @@ function Cell({ value, bridge }: { value: string; bridge: boolean }) {
       </span>
     );
   }
-  const tone = isAbsence(value) ? "text-faint" : bridge ? "text-foreground" : "text-muted-foreground";
+  const tone = readsAsAbsence(value) ? "text-faint" : bridge ? "text-foreground" : "text-muted-foreground";
   return <span className={tone}>{value}</span>;
 }
 
