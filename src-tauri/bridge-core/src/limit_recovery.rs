@@ -780,11 +780,13 @@ pub fn select_fallback(
 /// Verify that a manually configured backup target is currently eligible under
 /// live adapter availability, cooldowns, access policy, and routing constraints.
 pub fn check_explicit_target(
+    current: &Selection,
     target: &Selection,
     candidates: &[FallbackCandidate],
     constraints: &RoutingConstraints,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
+    let cross_harness = !target.harness.eq_ignore_ascii_case(&current.harness);
     if let Some(pin) = constraints
         .pinned_harness
         .as_deref()
@@ -832,7 +834,7 @@ pub fn check_explicit_target(
             candidate.label
         ));
     }
-    if candidate.cooled_down_until.is_some_and(|until| until > now) {
+    if cross_harness && candidate.cooled_down_until.is_some_and(|until| until > now) {
         return Err(format!(
             "Your backup harness {} is also at its usage limit right now. Wait for a limit to reset or switch models manually.",
             candidate.label
@@ -1045,7 +1047,7 @@ pub fn plan_with_fallback(
         if let Some(backup) = settings.backup.as_ref().map(Selection::from_target) {
             if !backup.same_model(current) {
                 if !candidates.is_empty() {
-                    if let Err(reason) = check_explicit_target(&backup, candidates, constraints, now) {
+                    if let Err(reason) = check_explicit_target(current, &backup, candidates, constraints, now) {
                         return Decision::Pause { reason };
                     }
                 }
@@ -1599,8 +1601,9 @@ pub fn start_limit_recovery_maintenance(core: std::sync::Arc<crate::runtime::Bri
             eprintln!("[limit-recovery] could not recover interrupted rows: {error}");
         }
         let mut power = PowerAssertion::default();
+        let mut last_wake = 0u64;
         while maintenance_pass(&core, &mut power) {
-            std::thread::sleep(tick_interval());
+            core.wait_limit_recovery_tick(&mut last_wake, tick_interval());
         }
     });
     if let Err(error) = spawned {

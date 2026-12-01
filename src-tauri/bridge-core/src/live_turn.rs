@@ -3268,6 +3268,7 @@ fn handle_agent_value_timed(
     let mut child_left_waiting: Option<&'static str> = None;
     let mut child_prompt_failed_proposal: Option<String> = None;
     let mut pending_telemetry: Vec<store::TelemetrySpan> = Vec::new();
+    let mut observed_root_limit: Option<provider_limit::ProviderLimit> = None;
     let mut turn_completed = false;
     let mut turn_failed = false;
     // The text of a provider error in this frame. An early compaction attempt
@@ -3844,20 +3845,12 @@ fn handle_agent_value_timed(
                             event.text.as_deref(),
                         );
                         // A root chat the person asked Bridge to carry past
-                        // a limit: schedule the resume or the switch. Only a
-                        // row is written here; the recovery loop acts later,
-                        // outside this lock.
+                        // a limit: defer scheduling until the DB lock drops so
+                        // adapter descriptors are read outside the lock and
+                        // `active_turn_id` is already cleared before waking the
+                        // recovery loop.
                         if let (Some(limit), 0) = (limit, own_depth) {
-                            if let Err(error) = crate::limit_recovery::observe(
-                                &db,
-                                session_id,
-                                limit.kind,
-                                &limit.signal,
-                                limit.reset_at,
-                                Utc::now(),
-                            ) {
-                                eprintln!("[limit-recovery] could not schedule {session_id}: {error}");
-                            }
+                            observed_root_limit = Some(limit);
                         }
                         if own_depth > 0 {
                             let lifecycle = store::worker_runtime(&db, session_id)
@@ -4421,6 +4414,29 @@ fn handle_agent_value_timed(
             },
             Utc::now(),
         );
+    }
+
+    if let Some(limit) = observed_root_limit {
+        let descriptors = state.adapter_registry.descriptors();
+        let decision = crate::limit_recovery::observe_with_descriptors(
+            &state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            &descriptors,
+            session_id,
+            limit.kind,
+            &limit.signal,
+            limit.reset_at,
+            Utc::now(),
+        );
+        match decision {
+            Ok(crate::limit_recovery::Decision::Schedule { switches_model: true, .. }) => {
+                state.wake_limit_recovery();
+            }
+            Ok(crate::limit_recovery::Decision::Pause { .. }) => {
+                state.events.publish(CoreEvent::StateChanged);
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("[limit-recovery] could not schedule {session_id}: {error}"),
+        }
     }
 
     if let Some(receipt) = early_receipt {
