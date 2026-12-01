@@ -1,5 +1,5 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, MessageSquarePlus, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, SquareTerminal, X } from "lucide-react";
 import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
@@ -46,6 +46,7 @@ import { CHECK_LABEL } from "../transcript/checks";
 import { FanOutCard } from "./FanOutCard";
 import { fanOutWorkers, groupFanOuts, isQuietWorkerRow, summarizeFanOut, type FanOuts, type WorkerLookup } from "./workerFanOut";
 import type { WorkerRuntimeRecord } from "../types";
+import { reportedResult, summarizeChecks } from "./WorkerControls";
 
 import { PromptMutationApprovalCard } from "./PromptMutationApprovalCard";
 import { QuestionCard, type ResolveQuestion } from "./QuestionCard";
@@ -936,13 +937,28 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.
   const fanOuts = useMemo(() => groupFanOuts(visibleItems), [visibleItems]);
+  // The newest result row of each worker: the only one the worker's latest
+  // reported result belongs to.
+  // Keyed by a string of the pairs, so a streamed token that changes no pair
+  // keeps the same map and the rows do not re-render.
+  const latestResultKey = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const row of visibleItems) {
+      if (row.type !== "delegation" || delegationFacet(row) !== "result") continue;
+      const child = delegationChildSessionId(row);
+      if (child) latest.set(child, row.key);
+    }
+    return JSON.stringify([...latest]);
+  }, [visibleItems]);
+  const latestResult = useMemo(() => new Map<string, string>(JSON.parse(latestResultKey) as [string, string][]), [latestResultKey]);
   const fanOutView = useMemo<FanOutView>(() => ({
     fanOuts,
+    latestResult,
     lookup: { sessions: workerSessions, runtimes: workerRuntimes },
     readOnly,
     onOpenAgents,
     onStopWorkers: readOnly || !onStopWorker ? undefined : ids => Promise.all(ids.map(id => onStopWorker(id))).then(() => undefined),
-  }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker]);
+  }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, latestResult]);
   // A thought the reader has hidden leaves no row at all once it settles:
   // drawing the empty wrapper would leave its 20px gap behind in the turn.
   // Streaming thoughts stay, because their pulsing row is the "still going"
@@ -2270,6 +2286,14 @@ function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve
   </div>;
 }
 
+const WRITE_MODE_WORDS: Record<string, string> = { readOnly: "read only", shared: "shared", isolated: "isolated", full: "full" };
+
+/// The write mode as a person reads it. A mode Bridge does not name is shown as
+/// it came rather than hidden.
+function approvalWriteMode(value: unknown): string {
+  return typeof value === "string" && value ? WRITE_MODE_WORDS[value] ?? value : "";
+}
+
 function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
@@ -2279,6 +2303,16 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
   const scope = Array.isArray(item.data.requestedOwnedPaths) ? item.data.requestedOwnedPaths.map(String) : [];
   // A worker that named no paths is unscoped, not scoped to nothing.
   const unscoped = item.data.approvalType === "delegation_path_scope" && scope.length === 0;
+  const writeMode = approvalWriteMode(item.data.writeMode);
+  const role = typeof item.data.role === "string" && item.data.role ? item.data.role.replaceAll("_", " ") : "";
+  // What accepting grants is a fact about the turn, so the sentence follows the
+  // card's state: offered while pending, reported once accepted, and silent on a
+  // declined or cancelled card, which grants nothing.
+  const grantState = pending ? "pending" : accepted ? "accepted" : "closed";
+  const grant = grantState === "closed" ? "" : grantState === "pending"
+    ? (unscoped ? "Lets workers delegated in this turn write with no path limit" : "Lets workers delegated in this turn write to these paths")
+    : (unscoped ? "Allowed workers delegated in this turn to write with no path limit" : "Allowed workers delegated in this turn to write to these paths");
+  const requestedBy = [role && `by ${/^[aeiou]/i.test(role) ? "an" : "a"} ${role} worker`, writeMode && (role ? writeMode : `with ${writeMode} write mode`)].filter(Boolean).join(", ");
   // The machine-readable routing reason and its remediation are persisted on the
   // approval entry. Showing them is what turns "allow this?" into a decision the
   // user can actually make.
@@ -2291,8 +2325,12 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
     {human.detail ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{human.detail}</p> : null}
     {item.data.objective ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{String(item.data.objective)}</p> : null}
     {(scope.length > 0 || unscoped) && <div className="mt-2 px-3.5 sm:px-4">
-      <small className="block text-muted-foreground text-caption font-medium">Write scope</small>
+      {/* The grant is the well's label, not a second headline under the card's
+          title: it says what the paths below are for. */}
+      <small className="block text-muted-foreground text-caption font-medium">{grant || "Write scope"}</small>
       <code className={`mt-1 ${WELL}`}>{unscoped ? "No path limit (the worker named none)" : scope.join("\n")}</code>
+      {grant && unscoped && <p className="mt-1.5 text-caption text-muted-foreground">Covers workers that name no paths. A worker that names paths gets its own request.</p>}
+      {(requestedBy || grant) && <p className={cn("text-caption text-muted-foreground", grant && unscoped ? "mt-0.5" : "mt-1.5")}>{requestedBy && `Requested ${requestedBy}.`}{requestedBy && grant ? " " : ""}{grant && "Applies to any worker in this turn, whatever its role or write mode."}</p>}
     </div>}
     {!remediation && item.text && <p className="mt-1.5 px-3.5 text-ui leading-relaxed text-muted-foreground sm:px-4">{item.text}</p>}
     {item.data.command ? <code className={`mt-2.5 mx-3.5 sm:mx-4 ${WELL}`}>{String(item.data.command)}</code> : null}
@@ -2387,6 +2425,8 @@ function StaleBaseCard({ item, onRefresh }: { item: ConversationItem; onRefresh?
 /// The fan-outs of one transcript and what their cards need from the host.
 type FanOutView = {
   fanOuts: FanOuts;
+  /** Worker session id to the key of its newest result row. */
+  latestResult: ReadonlyMap<string, string>;
   lookup: WorkerLookup;
   readOnly: boolean;
   onOpenAgents?: () => void;
@@ -2419,6 +2459,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
   // (a spawn becomes a result when the envelope lands), so the hook count must
   // not depend on which branch renders.
   const [open, setOpen] = useState(false);
+  const view = useContext(FanOutContext);
   const facet = delegationFacet(item);
   const childSessionId = delegationChildSessionId(item);
   if (facet === "steered") return <SteerChip item={item} onOpenSession={onOpenSession}/>;
@@ -2475,15 +2516,18 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       onRetryWorker={onRetryWorker}
     />;
   }
+  const runtime = isResult ? view?.lookup.runtimes?.find(candidate => candidate.sessionId === childSessionId) : undefined;
+  const facts = isResult ? resultRowFacts(item, runtime, view?.latestResult.get(childSessionId ?? "") === item.key) : undefined;
   // The worker itself lives in the dock's Agents pane, which opens on its own
   // when one starts. The transcript keeps one quiet line per worker and a way
   // back to that agent; its delegation's fan-out card is what counts them.
   return <div className={nested ? "min-w-0" : "my-3 min-w-0"}>
     <div className="flex min-w-0 items-center gap-1 -ml-2">
-      <RowButton tone="muted" className="flex-1" onClick={() => item.text && setOpen(value => !value)}>
+      <RowButton tone="muted" className="@container flex-1" onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
-        <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis">{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
-        {model && <em className="hidden flex-none font-mono text-caption text-muted-foreground not-italic border border-border rounded px-1.5 py-0.5 sm:inline">{model}{effort ? ` · ${effort}` : ""}</em>}
+        <span className={facts ? "min-w-0 shrink truncate" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
+        {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-[3ch] flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}
+        {model && <em className="hidden flex-none font-mono text-caption text-muted-foreground not-italic border border-border rounded px-1.5 py-0.5 sm:@sm:inline">{model}{effort ? ` · ${effort}` : ""}</em>}
         {item.text && <ChevronRight size={12} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />}
       </RowButton>
       {childSessionId && onOpenAgent && <Button
@@ -2495,6 +2539,34 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
     </div>
     {open && item.text && <div className="my-1 ml-[5px] min-w-0 pl-3.75 border-l border-border text-muted-foreground text-ui leading-relaxed"><Markdown text={item.text}/></div>}
   </div>;
+}
+
+/// The typed facts of a finished worker, on its transcript row: the status the
+/// result reported when it is not `completed`, how many files it changed and how its checks went. The
+/// status is on the row itself. The lists come from the worker's latest
+/// reported result, so they are attached only to the newest result row of that
+/// worker (`withLists`); an older row must not show another run's numbers.
+export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRecord | undefined, withLists: boolean): ReactNode {
+  const reported = withLists ? reportedResult(runtime?.resultStatus, runtime?.lastResult) : undefined;
+  const status = typeof item.data.status === "string" && item.data.status ? item.data.status : reported?.status;
+  const files = reported?.filesChanged.length ?? 0;
+  const tests = reported?.tests ?? [];
+  const checks = summarizeChecks(tests);
+  const parts: ReactNode[] = [];
+  // "Worker finished" already says completed; the word only took the room the
+  // files and checks need. Any other status is news and leads.
+  if (status && status !== "completed") parts.push(<span key="status" className={status === "failed" ? "text-destructive" : "text-warning"}>{status.replaceAll("_", " ")}</span>);
+  if (files > 0) parts.push(<span key="files">{files} file{files === 1 ? "" : "s"}</span>);
+  if (checks) parts.push(<span key="tests" className={checks.tone === "failing" ? "text-destructive" : undefined}>{checks.text}</span>);
+  if (parts.length === 0) return undefined;
+  return parts.flatMap((part, index) => index === 0 ? [part] : [" · ", part]);
+}
+
+/// The plain text of a node, for the tooltip that carries what truncation hides.
+function nodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? nodeText(node.props.children) : "";
 }
 
 /// Someone redirected a running worker. A quiet line, because the intervention

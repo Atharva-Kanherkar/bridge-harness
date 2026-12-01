@@ -8,7 +8,7 @@ import { bridgeApi } from "../api";
 import { AgentConversation } from "./AgentConversation";
 import { asWireKind } from "../transcript/wire";
 import { durableEntriesFrom, harnessStream } from "../transcript/golden";
-import type { AgentEvent, CompletionSummary, Session, SessionEntry } from "../types";
+import type { AgentEvent, CompletionSummary, Session, SessionEntry, WorkerRuntimeRecord } from "../types";
 
 const session: Session = { id: "s", workspaceId: "w", harness: "codex", label: "Orchestrator", status: "working", startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null, metricSource: "reported", model: "gpt-5.6-luna", restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" };
 const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => ({ id, sessionId: "s", sequence: id, protocolVersion: 1, kind: asWireKind(kind), itemId: null, role: null, status: null, title: null, text: null, data: {}, providerMeta: {}, createdAt: "now", ...overrides });
@@ -802,7 +802,9 @@ describe("AgentConversation", () => {
   it("shows the routing reason, remediation, and write scope on a delegation approval", () => {
     const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Render Mermaid inline",reason:"owned_path_provenance_required",remediation:"these write paths were proposed by the agent and were not explicitly authorized.",requestedOwnedPaths:["src/**","docs/**"]},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
-    expect(html).toContain("Write scope");
+    // A pending card labels its well with what accepting grants.
+    const well = new DOMParser().parseFromString(html, "text/html").querySelector("code")!;
+    expect(well.previousElementSibling?.textContent).toBe("Lets workers delegated in this turn write to these paths");
     expect(html).toContain("src/**");
     expect(html).toContain("docs/**");
     expect(html).toContain("owned_path_provenance_required");
@@ -822,8 +824,59 @@ describe("AgentConversation", () => {
   it("says an unscoped delegation approval has no path limit rather than showing an empty scope", () => {
     const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Review PR #7",reason:"owned_path_provenance_required",requestedOwnedPaths:[]},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
-    expect(html).toContain("Write scope");
+    expect(html).toContain("Lets workers delegated in this turn write with no path limit");
     expect(html).toContain("No path limit (the worker named none)");
+  });
+  it("states what a write-scope approval grants, with the write mode and role, and the paths when named", () => {
+    const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Render Mermaid inline",reason:"owned_path_provenance_required",requestedOwnedPaths:["src/components/**"],writeMode:"isolated",role:"implementation"},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
+    const text = new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
+    expect(text).toContain("Lets workers delegated in this turn write to these paths");
+    expect(text).toContain("src/components/**");
+    expect(text).toContain("Requested by an implementation worker, isolated.");
+    expect(text).toContain("Applies to any worker in this turn, whatever its role or write mode.");
+    expect(text).not.toContain("no path limit");
+    expect(html).toContain("Allow once");
+    expect(html).toContain("Decline");
+  });
+  it("says plainly that an unscoped write approval has no path limit, and says workers write anywhere in their worktree", () => {
+    const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Review the PR",requestedOwnedPaths:[],writeMode:"shared",role:"verification"},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
+    const text = new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
+    expect(text).toContain("Lets workers delegated in this turn write with no path limit");
+    expect(text).toContain("Covers workers that name no paths. A worker that names paths gets its own request.");
+    expect(text).toContain("No path limit (the worker named none)");
+    expect(text).not.toContain("write to these paths");
+    expect(text).toContain("Requested by a verification worker, shared.");
+  });
+  const approvalText = (status: string, paths: string[], extra: Record<string, unknown> = {}) => {
+    const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status,approvalType:"delegation_path_scope",title:"Approve delegation write scope",requestedOwnedPaths:paths,...extra},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
+    return new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
+  };
+  it("words the grant in the past tense once accepted, and keeps the no-path caveat", () => {
+    expect(approvalText("accept", ["src/**"])).toContain("Allowed workers delegated in this turn to write to these paths");
+    const open = approvalText("accept", []);
+    expect(open).toContain("Allowed workers delegated in this turn to write with no path limit");
+    expect(open).toContain("Covers workers that name no paths.");
+  });
+  it("states no grant on a declined or cancelled card", () => {
+    for (const status of ["decline", "cancel"]) {
+      for (const paths of [["src/**"], []]) {
+        const text = approvalText(status, paths, { role: "implementation", writeMode: "isolated" });
+        expect(text).not.toContain("Lets workers");
+        expect(text).not.toContain("Allowed workers");
+        expect(text).not.toContain("Covers workers");
+        expect(text).not.toContain("Applies to any worker");
+        expect(text).toContain("Requested by an implementation worker, isolated.");
+        expect(text).toContain("Write scope");
+      }
+    }
+  });
+  it("builds the request line from whichever of role and write mode the card carries", () => {
+    expect(approvalText("pending", ["src/**"], { role: "research" })).toContain("Requested by a research worker.");
+    expect(approvalText("pending", ["src/**"], { writeMode: "isolated" })).toContain("Requested with isolated write mode.");
+    expect(approvalText("pending", ["src/**"])).not.toContain("Requested");
   });
   it("mirrors a background worker's approval onto the parent instead of calling it a failure", () => {
     const blocked = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[
@@ -857,6 +910,25 @@ describe("AgentConversation", () => {
     ]}/>);
     expect(inert).not.toContain("Open worker to approve");
     expect(inert).toContain("Open the worker");
+  });
+  it("calls the open handler with the worker's id from the mirrored block's hop", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const blocked = event(1, "delegation.blocked", { role: "system", status: "waiting", title: "worker needs your approval", data: { childBlocked: true, childSessionId: "child-77", label: "Implementation · strong", command: "bun install" } });
+    const openSession = vi.fn();
+    try {
+      await act(async () => root.render(<AgentConversation session={session} onResolve={() => undefined} onOpenSession={openSession} events={[blocked]}/>));
+      const hop = [...host.querySelectorAll("button")].find(item => item.textContent?.includes("Open worker to approve"));
+      expect(hop).toBeTruthy();
+      expect([...host.querySelectorAll("button")].some(item => item.textContent?.trim() === "Allow once")).toBe(false);
+      await act(async () => hop!.click());
+      expect(openSession).toHaveBeenCalledWith("child-77");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
   it("surfaces conversation and file-state divergence", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} repositoryDivergence="diverged"/>);
@@ -916,6 +988,80 @@ describe("AgentConversation", () => {
     expect(html).toContain("reached its usage or rate limit rather than failing the task");
   });
 
+  const resultRow = (id: number, child: string, data: Record<string, unknown> = {}) => event(id, "delegation.result", {
+    itemId: `result-${id}`, role: "system", status: "completed", title: "Worker result", text: "Done.",
+    data: { childSessionId: child, delivered: true, status: "completed", ...data },
+  });
+  const reportedRuntime = (child: string, lastResult: Record<string, unknown>) => ({ sessionId: child, parentSessionId: "s", lifecycleState: "completed", resultStatus: "reported", lastResult } as unknown as WorkerRuntimeRecord);
+  const factsOf = (html: string) => [...new DOMParser().parseFromString(html, "text/html").querySelectorAll("[data-worker-result-facts]")].map(node => node.textContent);
+  const test = (status: string) => ({ command: `check-${status}`, status });
+  it("shows a finished worker's status, file count and checks on its row", () => {
+    const runtime = reportedRuntime("w4", { status: "completed", filesChanged: ["a.rs", "b.rs", "c.rs"], tests: [test("passed"), test("passed")] });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4")]} workerRuntimes={[runtime]}/>);
+    expect(factsOf(html)).toEqual(["3 files · 2 checks passing"]);
+  });
+  it("lets the facts give way before the label, and keeps the full facts as the title", () => {
+    const runtime = reportedRuntime("w4b", { status: "completed", filesChanged: ["a.rs", "b.rs", "c.rs"], tests: [test("passed"), test("passed"), test("skipped")] });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4b")]} workerRuntimes={[runtime]}/>);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const facts = doc.querySelector("[data-worker-result-facts]")!;
+    expect(facts.className).toContain("min-w-[3ch]");
+    expect(facts.className).toContain("flex-1");
+    expect(facts.className).toContain("truncate");
+    expect(facts.getAttribute("data-tip")).toBe("3 files · 2 checks passing · 1 skipped");
+    const label = [...facts.parentElement!.children].find(node => node.textContent?.startsWith("Worker finished"))!;
+    for (const name of ["min-w-0", "shrink", "truncate"]) expect(label.className).toContain(name);
+    expect(label.className).not.toContain("shrink-0");
+    const bare = new DOMParser().parseFromString(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4c", { status: undefined })]} workerRuntimes={[]}/>), "text/html");
+    const plain = [...bare.querySelectorAll("span")].find(node => node.textContent?.startsWith("Worker finished"))!;
+    expect(plain.className).toBe("min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis");
+  });
+  it("hides the model tag by the row's own width, with or without facts", () => {
+    const rowOf = (html: string) => new DOMParser().parseFromString(html, "text/html");
+    const withModel = (child: string, runtimes: WorkerRuntimeRecord[], data: Record<string, unknown>) => rowOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, child, { model: "GPT Terra", effort: "medium", ...data })]} workerRuntimes={runtimes}/>));
+    const reported = reportedRuntime("w4d", { status: "completed", filesChanged: ["a.rs"], tests: [test("passed")] });
+    for (const doc of [withModel("w4d", [reported], {}), withModel("w4e", [], { status: undefined })]) {
+      const tag = [...doc.querySelectorAll("em")].find(node => node.textContent?.includes("GPT Terra"))!;
+      expect(tag.className).toContain("hidden");
+      expect(tag.className).toContain("sm:@sm:inline");
+      expect(tag.className.split(" ")).not.toContain("sm:inline");
+      expect(tag.closest("button")!.className.split(" ")).toContain("@container");
+    }
+  });
+  it("names skipped checks separately and never counts them as passing", () => {
+    const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];
+    expect(wording([test("passed"), test("passed")])).toBe("2 checks passing");
+    expect(wording([test("passed"), test("passed"), test("skipped")])).toBe("2 checks passing · 1 skipped");
+    expect(wording([test("passed"), test("failed"), test("skipped")])).toBe("1 of 3 checks failing · 1 skipped");
+    expect(wording([test("skipped")])).toBe("1 check skipped");
+  });
+  it("shows a failed status on a finished worker's row", () => {
+    const failed = resultRow(26, "w7", { status: "failed", canRetry: false });
+    expect(factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[failed]}/>))).toEqual(["failed"]);
+  });
+  it("shows files and checks only on a worker's newest result row", () => {
+    const runtime = reportedRuntime("w8", { status: "completed", filesChanged: ["new.rs"], tests: [test("passed")] });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(27, "w8", { status: "failed" }), resultRow(28, "w8")]} workerRuntimes={[runtime]}/>);
+    expect(factsOf(html)).toEqual(["failed", "1 file · 1 check passing"]);
+  });
+  it("gives a resumed worker's two spawns one newest-row owner of the result lists", () => {
+    const spawn = (id: number) => event(id, "delegation.spawned", { itemId: `spawn-${id}`, role: "system", status: "working", title: "Delegated", text: "Objective", data: { childSessionId: "w9" } });
+    const runtime = reportedRuntime("w9", { status: "completed", filesChanged: ["b.rs"], tests: [test("passed")] });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[spawn(30), resultRow(31, "w9", { status: "failed" }), spawn(32), resultRow(33, "w9")]} workerRuntimes={[runtime]}/>);
+    expect(factsOf(html)).toEqual(["failed", "1 file · 1 check passing"]);
+  });
+  it("never counts an unknown status as passing, and says it", () => {
+    const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(34, "w10")]} workerRuntimes={[reportedRuntime("w10", { status: "completed", tests })]}/>))[0];
+    expect(wording([test("passed"), test("flaky")])).toBe("1 check passing · 1 unknown");
+    expect(wording([test("flaky")])).toBe("1 check unknown");
+    expect(wording([test("failed")])).toBe("1 of 1 check failing");
+    expect(wording([test("failed"), test("passed"), test("passed")])).toBe("1 of 3 checks failing");
+    expect(wording([])).toBeUndefined();
+  });
+  it("shows no facts on a completed worker's row when no result was reported, and a status that is news alone", () => {
+    expect(factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(24, "w5")]}/>))).toEqual([]);
+    expect(factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(24, "w5", { status: "needs_delegation" })]}/>))).toEqual(["needs delegation"]);
+  });
   it("leaves a successful worker result as the quiet row it was", () => {
     const done = event(22, "delegation.result", {
       itemId: "result-w3", role: "system", status: "completed", title: "Worker result",

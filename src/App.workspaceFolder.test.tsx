@@ -96,6 +96,34 @@ describe("new project folder flow (#351)", () => {
     expect(connect).toHaveBeenCalledOnce();
   });
 
+  it("brings an archived project back when its folder is added again", async () => {
+    const pick = async () => {
+      await openProjects();
+      await settle();
+      await act(async () => buttonByText("New project")!.click());
+      await settle();
+      await act(async () => buttonByText("Choose a folder")!.click());
+      await settle();
+    };
+    await pick();
+    const added = (await bridgeApi.state()).workspaces.find(item => item.path === "/Users/you/Developer/project")!;
+    expect(added).toBeTruthy();
+    await act(async () => { await bridgeApi.archiveProject(added.id); });
+    await settle();
+    expect((await bridgeApi.state()).workspaces.some(item => item.id === added.id)).toBe(false);
+    const create = vi.spyOn(bridgeApi, "createWorkspace");
+    const connect = vi.spyOn(bridgeApi, "connectWorkspaceFolder");
+    const restore = vi.spyOn(bridgeApi, "unarchiveProject");
+
+    await pick();
+
+    expect(restore).toHaveBeenCalledWith(added.id);
+    expect(create).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    expect((await bridgeApi.state()).workspaces.filter(item => item.path === "/Users/you/Developer/project")).toHaveLength(1);
+    expect(container.textContent).toContain("Project restored");
+  });
+
   it("opens a direct-chat draft when that project choice is selected", async () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChat");
     localStorage.setItem("bridge.chat.lastWorkspaceId", "demo-1");
