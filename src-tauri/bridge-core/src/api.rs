@@ -2543,6 +2543,178 @@ fn link_existing(
     }))
 }
 
+type ApprovedPullRequest = crate::github_policy::OpenPullRequestTarget;
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+/// The act's own fields against the approved ones.
+fn request_differs(request: &OpenPullRequestRequest<'_>, approved: &ApprovedPullRequest) -> Option<OpenRefusal> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    let (reason, what) = if request.title != approved.title {
+        (Reason::TitleChanged, "title")
+    } else if crate::github_policy::body_digest(request.body) != approved.body_sha256 {
+        (Reason::BodyChanged, "description")
+    } else if request.base != approved.base {
+        (Reason::BaseChanged, "branch to merge into")
+    } else if request.draft != approved.draft {
+        (Reason::DraftChanged, "draft setting")
+    } else {
+        return None;
+    };
+    Some(OpenRefusal::new(reason, format!("The {what} differs from the one you approved. Prepare the pull request again.")))
+}
+
+/// The chat's checkout against the approved branch and commit.
+fn checkout_differs(branch: Option<&(String, String)>, approved: &ApprovedPullRequest) -> Option<OpenRefusal> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    match branch {
+        Some((branch, sha)) if *branch == approved.head && *sha == approved.head_sha => None,
+        Some((branch, sha)) if *branch == approved.head => Some(OpenRefusal::new(
+            Reason::HeadMoved,
+            format!(
+                "`{}` moved from {} to {} after you approved the pull request.",
+                approved.head,
+                short_sha(&approved.head_sha),
+                short_sha(sha)
+            ),
+        )),
+        Some((branch, _)) => Some(OpenRefusal::new(
+            Reason::BranchChanged,
+            format!("The checkout moved from `{}` to `{branch}` after you approved the pull request.", approved.head),
+        )),
+        None => Some(OpenRefusal::new(
+            Reason::BranchChanged,
+            format!("The checkout left `{}` (detached HEAD) after you approved the pull request.", approved.head),
+        )),
+    }
+}
+
+/// The remote the branch pushes to now against the approved one.
+fn remote_differs(source: &PullRequestSource, approved: &ApprovedPullRequest) -> Option<OpenRefusal> {
+    use wire::OpenPullRequestRefusalReason as Reason;
+    if source.remote == approved.remote && source.push_url == approved.push_url {
+        return None;
+    }
+    if !same_repository(&source.repository, &approved.repository) {
+        return Some(OpenRefusal::new(
+            Reason::RepositoryChanged,
+            format!(
+                "The branch now pushes to {} instead of {}. Prepare the pull request again.",
+                source.repository.selector(),
+                approved.repository.selector()
+            ),
+        ));
+    }
+    // The transport stays in view: the same repository over SSH and over
+    // HTTPS would otherwise read the same. Credentials never do.
+    let address = |url: &str| match url.split_once("://") {
+        Some((scheme, _)) => format!("{scheme}://{}", git::display_remote_url(url)),
+        None => format!("{} over SSH", git::display_remote_url(url)),
+    };
+    let now = format!("`{}` at {}", source.remote, address(&source.push_url));
+    let then = format!("`{}` at {}", approved.remote, address(&approved.push_url));
+    Some(OpenRefusal::new(Reason::RemoteChanged, format!("The branch now pushes to {now} instead of {then}. Prepare the pull request again.")))
+}
+
+/// A create that GitHub refused, other than "already exists".
+fn create_refusal(failure: crate::github_surface::PullRequestCreateFailure, approved: &ApprovedPullRequest) -> OpenRefusal {
+    use crate::github_surface::PullRequestCreateFailure as Failure;
+    use wire::OpenPullRequestRefusalReason as Reason;
+    match failure {
+        Failure::TimedOut => OpenRefusal::new(
+            Reason::TimedOut,
+            "GitHub did not answer in time, so the pull request may have been opened. Preparing again is safe: Bridge links an open pull request for this branch instead of opening a second.",
+        ),
+        Failure::NoCommits(said) => OpenRefusal::new(
+            Reason::NothingToOpen,
+            format!("GitHub says `{}` has no commit that `{}` does not already have.", approved.head, approved.base),
+        )
+        .with_detail(said),
+        Failure::AlreadyExists(said) | Failure::Refused(said) => {
+            let message = crate::github_surface::GithubSurfaceError::CommandFailed { operation: "pr create", stderr: said.clone() }.user_message();
+            OpenRefusal::new(Reason::GithubRefused, message).with_detail(said)
+        }
+    }
+}
+
+/// The number and address of the pull request `gh pr create` printed, which
+/// must be in the approved repository.
+fn opened_in(printed: &str, repository: &crate::github_surface::GithubRepository) -> Result<(u64, String), OpenRefusal> {
+    use crate::session_prs::parse_pull_request_url;
+    let named = printed.lines().rev().map(str::trim).find_map(|line| parse_pull_request_url(line).map(|url| (line, url)));
+    match named {
+        Some((line, url))
+            if same_repository(
+                &crate::github_surface::GithubRepository { host: url.host.clone(), owner: url.owner.clone(), name: url.name.clone() },
+                repository,
+            ) =>
+        {
+            Ok((url.number, line.to_owned()))
+        }
+        Some((_, other)) => Err(OpenRefusal::new(
+            wire::OpenPullRequestRefusalReason::GithubRefused,
+            format!(
+                "GitHub answered with pull request #{} in {}/{}/{}, not in {}. Bridge linked nothing; check GitHub before preparing again.",
+                other.number,
+                other.host,
+                other.owner,
+                other.name,
+                repository.selector()
+            ),
+        )),
+        None => Err(OpenRefusal::new(
+            wire::OpenPullRequestRefusalReason::GithubRefused,
+            "GitHub did not name the pull request it opened. Check the branch on GitHub; preparing again links an open pull request instead of opening a second.",
+        )),
+    }
+}
+
+/// What GitHub reports for the pull request just opened, against what was
+/// approved: the read-back, the head commit to record (empty when
+/// unconfirmed), and any notice for the person.
+fn classify_read_back(
+    number: u64,
+    approved: &ApprovedPullRequest,
+    read: Result<crate::github_surface::PullRequestReadBack, crate::github_surface::GithubSurfaceError>,
+) -> (wire::OpenedPullRequestReadBack, String, Vec<String>) {
+    match read {
+        Ok(read) if !read.head_sha.is_empty() && read.head_sha == approved.head_sha && read.base == approved.base => {
+            let confirmed = wire::OpenedPullRequestReadBack::Confirmed { head_sha: read.head_sha.clone(), base: read.base };
+            (confirmed, read.head_sha, Vec::new())
+        }
+        Ok(read) if !read.head_sha.is_empty() => {
+            let notice = format!(
+                "GitHub opened pull request #{number}, but on GitHub it is `{}` at {} into `{}`, not the approved {} into `{}`. Review it on GitHub.",
+                approved.head,
+                short_sha(&read.head_sha),
+                read.base,
+                short_sha(&approved.head_sha),
+                approved.base
+            );
+            let differs = wire::OpenedPullRequestReadBack::Differs {
+                approved_head_sha: approved.head_sha.clone(),
+                github_head_sha: read.head_sha.clone(),
+                approved_base: approved.base.clone(),
+                github_base: read.base,
+            };
+            (differs, read.head_sha, vec![notice])
+        }
+        failed => {
+            let why = match failed {
+                Err(error) => error.user_message(),
+                Ok(_) => "GitHub did not report a head commit.".to_owned(),
+            };
+            let notice = format!(
+                "GitHub opened pull request #{number}, but Bridge could not read back its head commit, so it is not confirmed to be the approved {}. {why}",
+                short_sha(&approved.head_sha)
+            );
+            (wire::OpenedPullRequestReadBack::Unconfirmed { approved_head_sha: approved.head_sha.clone() }, String::new(), vec![notice])
+        }
+    }
+}
+
 /// Open the pull request prepared by [`prepare_open_pull_request`], once. The
 /// approval is spent before anything else is looked at. An open pull request
 /// already on the branch into the same base is linked instead of a second one
@@ -2554,7 +2726,7 @@ pub fn open_pull_request(
     request: &OpenPullRequestRequest<'_>,
 ) -> Result<wire::GithubOpenPullRequestResult, BridgeError> {
     use crate::approvals::ApprovalRefusal;
-    use crate::github_surface::{PullRequestBrief, PullRequestCreate, PullRequestCreateFailure, PullRequestState, Mergeability};
+    use crate::github_surface::{Mergeability, PullRequestBrief, PullRequestCreate, PullRequestCreateFailure, PullRequestState};
     use wire::OpenPullRequestRefusalReason as Reason;
     // Checked before the approval is spent and before any process: a worker
     // never opens a pull request from here, whatever id it holds.
@@ -2573,67 +2745,17 @@ pub fn open_pull_request(
             return Ok(OpenRefusal::new(Reason::ApprovalWrongSession, "That approval belongs to another chat.").open())
         }
     };
-    let changed = |reason, what: &str| {
-        OpenRefusal::new(reason, format!("The {what} differs from the one you approved. Prepare the pull request again.")).open()
-    };
-    if request.title != approved.title {
-        return Ok(changed(Reason::TitleChanged, "title"));
-    }
-    if crate::github_policy::body_digest(request.body) != approved.body_sha256 {
-        return Ok(changed(Reason::BodyChanged, "description"));
-    }
-    if request.base != approved.base {
-        return Ok(changed(Reason::BaseChanged, "branch to merge into"));
-    }
-    if request.draft != approved.draft {
-        return Ok(changed(Reason::DraftChanged, "draft setting"));
+    if let Some(refusal) = request_differs(request, &approved) {
+        return Ok(refusal.open());
     }
     let chat = open_step!(chat_head(core, session_id)?, open);
-    let head_sha = match &chat.branch {
-        Some((branch, sha)) if *branch == approved.head => sha.clone(),
-        Some((branch, _)) => {
-            return Ok(OpenRefusal::new(Reason::BranchChanged, format!("The checkout moved from `{}` to `{branch}` after you approved the pull request.", approved.head)).open())
-        }
-        None => {
-            return Ok(OpenRefusal::new(Reason::BranchChanged, format!("The checkout left `{}` (detached HEAD) after you approved the pull request.", approved.head)).open())
-        }
-    };
-    if head_sha != approved.head_sha {
-        return Ok(OpenRefusal::new(
-            Reason::HeadMoved,
-            format!(
-                "`{}` moved from {} to {} after you approved the pull request.",
-                approved.head,
-                approved.head_sha.get(..7).unwrap_or(&approved.head_sha),
-                head_sha.get(..7).unwrap_or(&head_sha)
-            ),
-        )
-        .open());
+    if let Some(refusal) = checkout_differs(chat.branch.as_ref(), &approved) {
+        return Ok(refusal.open());
     }
     open_step!(github_ready(core)?, open);
     let source = open_step!(pull_request_source(&chat.root, &approved.head)?, open);
-    if source.remote != approved.remote || source.push_url != approved.push_url {
-        // The transport stays in view: the same repository over SSH and over
-        // HTTPS would otherwise read the same. Credentials never do.
-        let address = |url: &str| match url.split_once("://") {
-            Some((scheme, _)) => format!("{scheme}://{}", git::display_remote_url(url)),
-            None => format!("{} over SSH", git::display_remote_url(url)),
-        };
-        let now = format!("`{}` at {}", source.remote, address(&source.push_url));
-        let then = format!("`{}` at {}", approved.remote, address(&approved.push_url));
-        return Ok(if same_repository(&source.repository, &approved.repository) {
-            OpenRefusal::new(Reason::RemoteChanged, format!("The branch now pushes to {now} instead of {then}. Prepare the pull request again."))
-        } else {
-            OpenRefusal::new(
-                Reason::RepositoryChanged,
-                format!(
-                    "The branch now pushes to {} instead of {}. Prepare the pull request again.",
-                    source.repository.selector(),
-                    approved.repository.selector()
-                ),
-            )
-        }
-        .open());
+    if let Some(refusal) = remote_differs(&source, &approved) {
+        return Ok(refusal.open());
     }
     open_step!(
         check_remote_for_pull_request(&chat.root, &source, &approved.head, &approved.head_sha, Some(&approved.base))?,
@@ -2679,18 +2801,6 @@ pub fn open_pull_request(
     };
     let printed = match core.github_surface.create_pull_request(&chat.root, &repository, &create) {
         Ok(Ok(printed)) => printed,
-        Ok(Err(PullRequestCreateFailure::TimedOut)) => {
-            return Ok(OpenRefusal::new(
-                Reason::TimedOut,
-                "GitHub did not answer in time, so the pull request may have been opened. Preparing again is safe: Bridge links an open pull request for this branch instead of opening a second.",
-            )
-            .open())
-        }
-        Ok(Err(PullRequestCreateFailure::NoCommits(said))) => {
-            return Ok(OpenRefusal::new(Reason::NothingToOpen, format!("GitHub says `{}` has no commit that `{}` does not already have.", approved.head, approved.base))
-                .with_detail(said)
-                .open())
-        }
         Ok(Err(PullRequestCreateFailure::AlreadyExists(said))) => {
             return match find() {
                 Ok(found) => Ok(link_existing(found, &approved.base, link_found)?.unwrap_or_else(|| {
@@ -2704,77 +2814,17 @@ pub fn open_pull_request(
                 Err(error) => Ok(lookup_refused(error)),
             }
         }
-        Ok(Err(PullRequestCreateFailure::Refused(said))) => {
-            let message = crate::github_surface::GithubSurfaceError::CommandFailed { operation: "pr create", stderr: said.clone() }.user_message();
-            return Ok(OpenRefusal::new(Reason::GithubRefused, message).with_detail(said).open());
-        }
+        Ok(Err(failure)) => return Ok(create_refusal(failure, &approved).open()),
         Err(error) => return Ok(lookup_refused(error)),
     };
-    let named = printed.lines().rev().find_map(crate::session_prs::parse_pull_request_url);
-    let Some(opened) = named.clone().filter(|url| {
-        same_repository(
-            &crate::github_surface::GithubRepository { host: url.host.clone(), owner: url.owner.clone(), name: url.name.clone() },
-            &repository,
-        )
-    }) else {
-        let message = match named {
-            Some(other) => format!(
-                "GitHub answered with pull request #{} in {}/{}/{}, not in {}. Bridge linked nothing; check GitHub before preparing again.",
-                other.number,
-                other.host,
-                other.owner,
-                other.name,
-                repository.selector()
-            ),
-            None => "GitHub did not name the pull request it opened. Check the branch on GitHub; preparing again links an open pull request instead of opening a second.".to_owned(),
-        };
-        return Ok(OpenRefusal::new(Reason::GithubRefused, message).with_detail(printed).open());
+    let (number, url) = match opened_in(&printed, &repository) {
+        Ok(opened) => opened,
+        Err(refusal) => return Ok(refusal.with_detail(printed).open()),
     };
-    let url = printed
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| crate::session_prs::parse_pull_request_url(line).is_some_and(|url| url.number == opened.number))
-        .unwrap_or_default()
-        .to_owned();
-    let number = opened.number;
-    let short = |sha: &str| sha.get(..7).unwrap_or(sha).to_owned();
     // GitHub's own head commit is what gets recorded, never the approved one
     // unconfirmed.
-    let (read_back, github_head_sha, mut notices) = match core.github_surface.pull_request_read_back(&chat.root, &repository, number) {
-        Ok(read) if !read.head_sha.is_empty() && read.head_sha == approved.head_sha && read.base == approved.base => {
-            let confirmed = wire::OpenedPullRequestReadBack::Confirmed { head_sha: read.head_sha.clone(), base: read.base };
-            (confirmed, read.head_sha, Vec::new())
-        }
-        Ok(read) if !read.head_sha.is_empty() => {
-            let notice = format!(
-                "GitHub opened pull request #{number}, but on GitHub it is `{}` at {} into `{}`, not the approved {} into `{}`. Review it on GitHub.",
-                approved.head,
-                short(&read.head_sha),
-                read.base,
-                short(&approved.head_sha),
-                approved.base
-            );
-            let differs = wire::OpenedPullRequestReadBack::Differs {
-                approved_head_sha: approved.head_sha.clone(),
-                github_head_sha: read.head_sha.clone(),
-                approved_base: approved.base.clone(),
-                github_base: read.base,
-            };
-            (differs, read.head_sha, vec![notice])
-        }
-        failed => {
-            let why = match failed {
-                Err(error) => error.user_message(),
-                Ok(_) => "GitHub did not report a head commit.".to_owned(),
-            };
-            let notice = format!(
-                "GitHub opened pull request #{number}, but Bridge could not read back its head commit, so it is not confirmed to be the approved {}. {why}",
-                short(&approved.head_sha)
-            );
-            (wire::OpenedPullRequestReadBack::Unconfirmed { approved_head_sha: approved.head_sha.clone() }, String::new(), vec![notice])
-        }
-    };
+    let (read_back, github_head_sha, mut notices) =
+        classify_read_back(number, &approved, core.github_surface.pull_request_read_back(&chat.root, &repository, number));
     let opened_brief = brief(number, approved.title.clone(), url, approved.draft, github_head_sha);
     let (view, recorded) = match crate::session_prs::link_opened(core, session_id, &chat.workspace_id, &chat.root, &opened_brief, true) {
         Ok(view) => (view, true),
@@ -11858,7 +11908,17 @@ exec git "${verb#git-}" "$root/hosts/$path"
         assert!(matches!(prepare_pr(core, "chat", "T", "", false, Some("main")), wire::GithubPrepareOpenPullRequestResult::Prepared { .. }));
         git(&p.f.repo, &["checkout", "-q", "--detach"]);
         assert_eq!(reason("chat", "T", "", Some("main")), "detached_head");
-        git(&p.f.repo, &["checkout", "-q", "feat/x"]);
+        assert_eq!(p.creates(), 0);
+        assert!(!p.log().contains("pr list"), "a refused prepare asks GitHub for nothing");
+    }
+
+    #[test]
+    fn each_remote_refusal_at_prepare_names_its_reason_and_issues_nothing() {
+        let p = pr_fixture();
+        let core = &p.f.core;
+        push_feature(&p.f);
+        let reason = |base: &str| refusal_reason(&prepare_pr(core, "chat", "T", "", false, Some(base)));
+        assert!(matches!(prepare_pr(core, "chat", "T", "", false, Some("main")), wire::GithubPrepareOpenPullRequestResult::Prepared { .. }));
         // A push address that names no GitHub repository is refused before the
         // remote is read: a missing folder would otherwise be unreachable.
         let nowhere = p.f.repo.with_file_name("nowhere.git");
@@ -11869,16 +11929,16 @@ exec git "${verb#git-}" "$root/hosts/$path"
         // Reads from one repository and pushes to another.
         git(&p.f.repo, &["remote", "set-url", "origin", "https://github.com/someone/fork.git"]);
         git(&p.f.repo, &["config", "remote.origin.pushurl", "git@github.com:o/r.git"]);
-        assert_eq!(reason("chat", "T", "", Some("main")), "repository_mismatch");
+        assert_eq!(reason("main"), "repository_mismatch");
         git(&p.f.repo, &["config", "--add", "remote.origin.pushurl", "git@github.com:o/r2.git"]);
-        assert_eq!(reason("chat", "T", "", Some("main")), "unsupported_remote");
+        assert_eq!(reason("main"), "unsupported_remote");
         git(&p.f.repo, &["config", "--unset-all", "remote.origin.pushurl"]);
         git(&p.f.repo, &["remote", "rename", "origin", "a"]);
         git(&p.f.repo, &["remote", "add", "b", "git@github.com:o/r.git"]);
-        assert_eq!(reason("chat", "T", "", Some("main")), "ambiguous_remote");
+        assert_eq!(reason("main"), "ambiguous_remote");
         git(&p.f.repo, &["remote", "remove", "a"]);
         git(&p.f.repo, &["remote", "remove", "b"]);
-        assert_eq!(reason("chat", "T", "", Some("main")), "no_remote");
+        assert_eq!(reason("main"), "no_remote");
         assert_eq!(p.creates(), 0);
         assert!(!p.log().contains("pr list"), "a refused prepare asks GitHub for nothing");
     }
