@@ -16,14 +16,8 @@ use std::{
 #[derive(Debug, Clone)]
 struct UserEnvironment {
     home: Option<PathBuf>,
-    /// `$NVM_DIR`, which replaces `~/.nvm` when set to an absolute path.
-    nvm_dir: Option<PathBuf>,
-    /// `$FNM_DIR`, searched before fnm's default locations when absolute.
-    fnm_dir: Option<PathBuf>,
-    /// `$NODENV_ROOT`, which replaces `~/.nodenv` when set to an absolute path.
-    nodenv_root: Option<PathBuf>,
-    /// Homebrew and system directories, searched after the home directories
-    /// and before the Node version managers. Fixed outside tests.
+    /// Homebrew and system directories, searched after the home directories.
+    /// Fixed outside tests.
     system_directories: Vec<PathBuf>,
 }
 
@@ -31,9 +25,6 @@ impl Default for UserEnvironment {
     fn default() -> Self {
         Self {
             home: None,
-            nvm_dir: None,
-            fnm_dir: None,
-            nodenv_root: None,
             system_directories: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from).to_vec(),
         }
     }
@@ -41,12 +32,8 @@ impl Default for UserEnvironment {
 
 impl UserEnvironment {
     fn from_process() -> Self {
-        let directory = |name: &str| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         Self {
-            home: directory("HOME"),
-            nvm_dir: directory("NVM_DIR"),
-            fnm_dir: directory("FNM_DIR"),
-            nodenv_root: directory("NODENV_ROOT"),
+            home: env::var_os("HOME").filter(|value| !value.is_empty()).map(PathBuf::from),
             ..Self::default()
         }
     }
@@ -61,12 +48,9 @@ impl UserEnvironment {
 }
 
 /// Install directories a desktop launch's `PATH` usually lacks: user package
-/// managers, Homebrew, the system, and then Node version managers.
-///
-/// The version managers come last so that nothing found before they were
-/// searched resolves differently: a Homebrew `node` keeps winning over an old
-/// nvm install when the login shell gives no `PATH`.
-fn fallback_directories(user: &UserEnvironment) -> Vec<PathBuf> {
+/// managers, Homebrew and the system. Child processes get these on their
+/// `PATH`.
+fn install_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     if let Some(home) = user.home.as_deref() {
         directories.extend([
@@ -82,46 +66,44 @@ fn fallback_directories(user: &UserEnvironment) -> Vec<PathBuf> {
         ]);
     }
     directories.extend(user.system_directories.iter().cloned());
+    directories
+}
+
+/// What [`resolve`] searches after the process `PATH`: the install
+/// directories, then the default locations of the Node version managers.
+///
+/// The version managers come last so that nothing found before they were
+/// searched resolves differently: a Homebrew `node` keeps winning over an old
+/// nvm install.
+fn known_directories(user: &UserEnvironment) -> Vec<PathBuf> {
+    let mut directories = install_directories(user);
     directories.extend(node_version_manager_directories(user));
     directories
 }
 
 /// nvm's per-version `bin` directories (newest first), fnm's install and
-/// default-alias directories, then nodenv's shims. An agent installed with
-/// `npm -g` lands in the active version's `bin`, which only the rc file puts
-/// on `PATH`. nvm's `default` alias is not read: the newest version wins.
+/// default-alias directories, then nodenv's shims, all at their default
+/// locations under the home directory. An agent installed with `npm -g` lands
+/// in the active version's `bin`, which only the rc file puts on `PATH`. nvm's
+/// `default` alias is not read: the newest version wins.
 ///
-/// nvm and fnm directories hold real executables. nodenv has a shim for every
-/// executable of every installed version, and a shim fails at run time when the
-/// selected version lacks that executable, so the shims come last and never
-/// shadow a copy that runs.
-///
-/// `NVM_DIR`, `FNM_DIR` and `NODENV_ROOT` count only when absolute: a relative
-/// one would resolve against whatever directory a lookup happens to run in. A
-/// relative value is treated as unset, so the default under the home directory
-/// is used.
+/// nodenv has a shim for every executable of every installed version, and a
+/// shim fails at run time when the selected version lacks that executable, so
+/// the shims come last and never shadow a copy that runs.
 fn node_version_manager_directories(user: &UserEnvironment) -> Vec<PathBuf> {
-    let absolute = |value: &Option<PathBuf>| value.clone().filter(|root| root.is_absolute());
-    let mut directories = Vec::new();
-    let nvm_root = absolute(&user.nvm_dir).or_else(|| user.home.as_ref().map(|home| home.join(".nvm")));
-    if let Some(root) = nvm_root {
-        directories.extend(nvm_version_directories(&root.join("versions/node")));
-    }
-    let mut fnm_roots = Vec::new();
-    fnm_roots.extend(absolute(&user.fnm_dir));
-    if let Some(home) = user.home.as_deref() {
-        fnm_roots.extend([
-            home.join(".fnm"),
-            home.join("Library/Application Support/fnm"),
-            home.join(".local/share/fnm"),
-        ]);
-    }
-    for root in fnm_roots {
+    let Some(home) = user.home.as_deref() else {
+        return Vec::new();
+    };
+    let mut directories = nvm_version_directories(&home.join(".nvm/versions/node"));
+    for root in [
+        home.join(".fnm"),
+        home.join("Library/Application Support/fnm"),
+        home.join(".local/share/fnm"),
+    ] {
         directories.push(root.join("aliases/default/bin"));
         directories.push(root);
     }
-    let nodenv_root = absolute(&user.nodenv_root).or_else(|| user.home.as_ref().map(|home| home.join(".nodenv")));
-    directories.extend(nodenv_root.map(|root| root.join("shims")));
+    directories.push(home.join(".nodenv/shims"));
     directories
 }
 
@@ -140,55 +122,19 @@ fn nvm_version_directories(versions: &Path) -> Vec<PathBuf> {
     names.into_iter().map(|name| versions.join(name).join("bin")).collect()
 }
 
-/// Order nvm directory names by version. A prerelease (`v22.0.0-rc.1`) sorts
-/// below its release, a name that is not a version (`system`) sorts below
-/// every version, and two such names fall back to text order.
+/// Order nvm directory names by version. Only a plain numeric version
+/// (`v22.1.0`) counts as one; anything else (`system`, a prerelease) sorts
+/// below every version, and two such names fall back to text order.
 fn compare_node_versions(left: &str, right: &str) -> Ordering {
-    fn parse(name: &str) -> Option<(Vec<u64>, Option<&str>)> {
+    fn parse(name: &str) -> Option<Vec<u64>> {
         let name = name.strip_prefix('v').unwrap_or(name);
-        let (core, prerelease) = match name.split_once('-') {
-            Some((core, prerelease)) => (core, Some(prerelease)),
-            None => (name, None),
-        };
-        let numbers = core.split('.').map(|part| part.parse::<u64>().ok()).collect::<Option<Vec<_>>>()?;
-        Some((numbers, prerelease))
+        name.split('.').map(|part| part.parse::<u64>().ok()).collect()
     }
     match (parse(left), parse(right)) {
-        (Some((left_numbers, left_pre)), Some((right_numbers, right_pre))) => {
-            left_numbers.cmp(&right_numbers).then_with(|| match (left_pre, right_pre) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(left_pre), Some(right_pre)) => compare_prereleases(left_pre, right_pre),
-            })
-        }
+        (Some(left), Some(right)) => left.cmp(&right),
         (Some(_), None) => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
         (None, None) => left.cmp(right),
-    }
-}
-
-/// Compare two prerelease tags part by part, as semver does: parts that are
-/// both numbers compare as numbers (`rc.9` below `rc.10`), a number sorts
-/// below a word, words compare as text, and a tag that runs out first is lower.
-fn compare_prereleases(left: &str, right: &str) -> Ordering {
-    let mut left_parts = left.split('.');
-    let mut right_parts = right.split('.');
-    loop {
-        let order = match (left_parts.next(), right_parts.next()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(left_part), Some(right_part)) => match (left_part.parse::<u64>(), right_part.parse::<u64>()) {
-                (Ok(left_number), Ok(right_number)) => left_number.cmp(&right_number),
-                (Ok(_), Err(_)) => Ordering::Less,
-                (Err(_), Ok(_)) => Ordering::Greater,
-                (Err(_), Err(_)) => left_part.cmp(right_part),
-            },
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
     }
 }
 
@@ -196,162 +142,156 @@ fn compare_prereleases(left: &str, right: &str) -> Ordering {
 /// `portable_pty::CommandBuilder` is not a `std::process::Command`, so login
 /// PTYs need this value directly to share normal adapters' reachability.
 pub(crate) fn hydrated_command_path() -> Option<OsString> {
+    hydrated_command_path_for(None)
+}
+
+/// [`hydrated_command_path`] for a child that runs `binary`: the directory the
+/// binary came from goes right after the process `PATH`, so a launcher's
+/// `#!/usr/bin/env node` finds the `node` installed next to it.
+///
+/// The login-shell directories are added only when a read has already
+/// finished. Building a child's `PATH` never starts one.
+fn hydrated_command_path_for(binary: Option<&Path>) -> Option<OsString> {
     hydrated_path_from(
         env::var_os("PATH").as_deref(),
-        &login_shell_directories(),
+        binary.and_then(binary_directory),
+        LOGIN_SHELL.finished(),
         &UserEnvironment::from_process(),
     )
 }
 
-/// The process `PATH`, then the login-shell `PATH`, then the known install
-/// directories, each directory once.
-fn hydrated_path_from(existing: Option<&OsStr>, login: &[PathBuf], user: &UserEnvironment) -> Option<OsString> {
+/// The directory of an absolute executable path; `None` for a bare name.
+fn binary_directory(binary: &Path) -> Option<&Path> {
+    binary.is_absolute().then(|| binary.parent()).flatten()
+}
+
+/// The process `PATH`, then the binary's directory, then the login-shell
+/// directories, then the install directories, each directory once.
+fn hydrated_path_from(
+    existing: Option<&OsStr>,
+    binary_directory: Option<&Path>,
+    login: &[PathBuf],
+    user: &UserEnvironment,
+) -> Option<OsString> {
     let mut directories = existing
         .map(env::split_paths)
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    directories.extend(binary_directory.map(Path::to_path_buf));
     directories.extend(login.iter().cloned());
-    directories.extend(fallback_directories(user));
+    directories.extend(install_directories(user));
     let mut seen = HashSet::new();
     directories.retain(|directory| seen.insert(directory.clone()));
     env::join_paths(directories).ok()
 }
 
 /// Give provider children the same executable reachability Bridge uses itself.
-/// Existing PATH order wins; standard GUI-missing locations are appended once.
+/// Existing PATH order wins; the directory of the program being run and the
+/// standard GUI-missing locations are appended once.
 pub fn hydrate_command_path(command: &mut Command) {
-    if let Some(path) = hydrated_command_path() {
+    let program = PathBuf::from(command.get_program());
+    if let Some(path) = hydrated_command_path_for(Some(&program)) {
         command.env("PATH", path);
     }
 }
 
 /// Resolve a CLI binary even when Bridge is launched as a macOS .app without a
-/// login-shell PATH: the process `PATH` first, then the person's login-shell
-/// `PATH`, then the known install directories.
+/// login-shell PATH: the process `PATH` first, then the known install
+/// directories, and only when neither has it, the person's login-shell `PATH`.
 pub fn resolve(name: &str) -> Option<PathBuf> {
     if let Ok(path) = which::which(name) {
         return Some(path);
     }
-    resolve_in(name, &login_shell_directories(), &UserEnvironment::from_process())
+    resolve_in(name, &UserEnvironment::from_process(), || LOGIN_SHELL.get_or_read(read_login_shell))
 }
 
 /// The part of [`resolve`] after the process `PATH`, with its inputs passed in.
-fn resolve_in(name: &str, login: &[PathBuf], user: &UserEnvironment) -> Option<PathBuf> {
-    login
+/// `login` is called only when no known directory has `name`.
+fn resolve_in<'a>(name: &str, user: &UserEnvironment, login: impl FnOnce() -> &'a [PathBuf]) -> Option<PathBuf> {
+    first_executable(&known_directories(user), name).or_else(|| first_executable(login(), name))
+}
+
+fn first_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
+    directories
         .iter()
-        .cloned()
-        .chain(fallback_directories(user))
         .map(|directory| directory.join(name))
         .find(|path| is_executable(path))
 }
 
-/// The login-shell `PATH` of this process's person, cached (see
-/// [`LoginShellCache`] for when a failed read is tried again).
+/// This process's login-shell `PATH`, read at most once.
+static LOGIN_SHELL: LoginShellRead = LoginShellRead::new();
+
+/// Read the login-shell `PATH` for this process.
 ///
 /// Only a macOS build reads it, and only when the process `PATH` holds nothing
 /// but system directories, which is what a Finder or launchd start hands over.
 /// A start from a terminal, `tauri dev`, `bridge exec` or a test harness already
 /// carries a `PATH` a shell built, so the read is skipped there and no rc file
 /// runs. bridge-core's own unit tests never read it.
-fn login_shell_directories() -> Vec<PathBuf> {
-    static CACHE: LoginShellCache = LoginShellCache::new();
-    CACHE.get_or_probe(std::time::Instant::now(), || {
-        #[cfg(all(target_os = "macos", not(test)))]
-        {
-            login_shell::probe_for_this_process(UserEnvironment::from_process().home.as_deref())
-        }
-        #[cfg(not(all(target_os = "macos", not(test))))]
-        {
-            LoginShellOutcome::Skipped(None)
-        }
-    })
+fn read_login_shell() -> LoginShellOutcome {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        login_shell::probe_for_this_process(UserEnvironment::from_process().home.as_deref())
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        LoginShellOutcome::Skipped(None)
+    }
 }
 
-/// What one attempt to read the login-shell `PATH` came to.
+/// What reading the login-shell `PATH` came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 enum LoginShellOutcome {
     /// The directories of the login shell's `PATH`.
     Found(Vec<PathBuf>),
-    /// Not attempted, and never will be in this process: the `PATH` is already
-    /// a shell's, or no allowed shell is known. The reason, when there is one,
-    /// becomes a diagnostics line.
+    /// Not attempted: the `PATH` is already a shell's, or no allowed shell is
+    /// known. The reason, when there is one, becomes a diagnostics line.
     Skipped(Option<String>),
     /// The shell ran and gave no `PATH`: it failed to start, timed out, or
-    /// printed no markers. Worth trying again later.
+    /// printed no markers.
     Failed(String),
 }
 
-/// Attempts at reading the login-shell `PATH` per process, and the least time
-/// between two of them.
-const LOGIN_SHELL_ATTEMPTS: u32 = 3;
-const LOGIN_SHELL_RETRY_FLOOR: std::time::Duration = std::time::Duration::from_secs(60);
-
-#[derive(Debug, Clone)]
-enum LoginShellState {
-    NotRead,
-    Retrying { failures: u32, last_attempt: std::time::Instant },
-    Settled(Vec<PathBuf>),
-}
-
-/// The login-shell directories for one process, with the probe and the clock
-/// passed in so tests use their own cache and never sleep.
+/// The login-shell directories of one process. The first lookup that misses
+/// every known directory reads them; whatever that read comes to, found,
+/// skipped or failed, is the answer until the process ends. Relaunching Bridge
+/// reads again.
 ///
-/// A success is kept for the life of the process, and so is a skip. A failure
-/// leaves one diagnostics line and an empty answer; a lookup at least
-/// [`LOGIN_SHELL_RETRY_FLOOR`] later tries again, up to
-/// [`LOGIN_SHELL_ATTEMPTS`] attempts, after which the answer stays empty.
-struct LoginShellCache {
-    state: Mutex<LoginShellState>,
+/// Lookups that arrive while that first read runs wait for it; once it has
+/// finished nothing waits. [`Self::finished`] never waits and never reads.
+struct LoginShellRead {
+    directories: OnceLock<Vec<PathBuf>>,
 }
 
-impl LoginShellCache {
+impl LoginShellRead {
     const fn new() -> Self {
-        Self { state: Mutex::new(LoginShellState::NotRead) }
+        Self { directories: OnceLock::new() }
     }
 
-    fn get_or_probe(&self, now: std::time::Instant, probe: impl FnOnce() -> LoginShellOutcome) -> Vec<PathBuf> {
-        // Held across the probe so concurrent lookups wait for one run instead
-        // of starting several shells.
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let failures = match &*state {
-            LoginShellState::Settled(directories) => return directories.clone(),
-            LoginShellState::Retrying { failures, last_attempt } => {
-                if now.saturating_duration_since(*last_attempt) < LOGIN_SHELL_RETRY_FLOOR {
-                    return Vec::new();
-                }
-                *failures
-            }
-            LoginShellState::NotRead => 0,
-        };
-        match probe() {
-            LoginShellOutcome::Found(directories) => {
-                *state = LoginShellState::Settled(directories.clone());
-                directories
-            }
-            LoginShellOutcome::Skipped(reason) => {
-                if let Some(reason) = reason {
-                    crate::diagnostics::record(&format!(
-                        "bridge: login shell PATH not read, using the known install directories: {reason}"
-                    ));
-                }
-                *state = LoginShellState::Settled(Vec::new());
+    fn get_or_read(&self, read: impl FnOnce() -> LoginShellOutcome) -> &[PathBuf] {
+        self.directories.get_or_init(|| match read() {
+            LoginShellOutcome::Found(directories) => directories,
+            LoginShellOutcome::Skipped(None) => Vec::new(),
+            LoginShellOutcome::Skipped(Some(reason)) => {
+                crate::diagnostics::record(&format!(
+                    "bridge: login shell PATH not read, using the known install directories: {reason}"
+                ));
                 Vec::new()
             }
             LoginShellOutcome::Failed(reason) => {
-                let failures = failures + 1;
                 crate::diagnostics::record(&format!(
-                    "bridge: login shell PATH unavailable (attempt {failures} of {LOGIN_SHELL_ATTEMPTS}), using the known install directories: {reason}"
+                    "bridge: login shell PATH unavailable until Bridge is relaunched, using the known install directories: {reason}"
                 ));
-                *state = if failures >= LOGIN_SHELL_ATTEMPTS {
-                    LoginShellState::Settled(Vec::new())
-                } else {
-                    LoginShellState::Retrying { failures, last_attempt: now }
-                };
                 Vec::new()
             }
-        }
+        })
+    }
+
+    /// The directories if a read has finished, otherwise none.
+    fn finished(&self) -> &[PathBuf] {
+        self.directories.get().map_or(&[], Vec::as_slice)
     }
 }
 
@@ -424,7 +364,7 @@ pub fn version_at(binary: &Path) -> Option<String> {
             return version;
         }
     }
-    let version = version_at_with_path(binary, hydrated_command_path());
+    let version = version_at_with_path(binary, hydrated_command_path_for(Some(binary)));
     if let Some(fingerprint) = fingerprint {
         version_probes().lock().unwrap().insert(
             binary.to_path_buf(),
@@ -500,6 +440,7 @@ mod tests {
         let existing = env::join_paths(["/custom/bin", "/usr/bin", "/path with spaces"]).unwrap();
         let hydrated = hydrated_path_from(
             Some(&existing),
+            None,
             &[],
             &UserEnvironment::with_home(Some(Path::new("/Users/test user"))),
         )
@@ -520,7 +461,7 @@ mod tests {
 
     #[test]
     fn hydrated_path_handles_a_minimal_gui_environment_without_home() {
-        let hydrated = hydrated_path_from(Some(OsStr::new("/bin")), &[], &UserEnvironment::default()).unwrap();
+        let hydrated = hydrated_path_from(Some(OsStr::new("/bin")), None, &[], &UserEnvironment::default()).unwrap();
         let directories = env::split_paths(&hydrated).collect::<Vec<_>>();
         assert_eq!(directories[0], PathBuf::from("/bin"));
         assert!(directories.contains(&PathBuf::from("/usr/local/bin")));
@@ -529,7 +470,7 @@ mod tests {
 
     #[test]
     fn fallbacks_include_common_user_package_manager_bins() {
-        let directories = fallback_directories(&UserEnvironment::with_home(Some(Path::new("/Users/test"))));
+        let directories = install_directories(&UserEnvironment::with_home(Some(Path::new("/Users/test"))));
         for expected in [
             "/Users/test/.bun/bin",
             "/Users/test/.volta/bin",
@@ -566,7 +507,7 @@ mod tests {
         assert_eq!(
             version_at_with_path(
                 &launcher,
-                hydrated_path_from(Some(sparse_path.as_os_str()), &[], &UserEnvironment::with_home(Some(home.path()))),
+                hydrated_path_from(Some(sparse_path.as_os_str()), None, &[], &UserEnvironment::with_home(Some(home.path()))),
             )
             .as_deref(),
             Some("codex-cli 1.2.3")
@@ -628,7 +569,7 @@ mod tests {
         permissions.set_mode(0o700);
         fs::set_permissions(&fixture, permissions).unwrap();
 
-        let path = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), &[], &UserEnvironment::with_home(Some(home.path()))).unwrap();
+        let path = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, &[], &UserEnvironment::with_home(Some(home.path()))).unwrap();
         let output = Command::new("bridge-path-probe")
             .env("PATH", path)
             .output()
@@ -664,56 +605,40 @@ mod tests {
         fs::set_permissions(path, permissions).unwrap();
     }
 
+    /// A login directory list for `resolve_in` that fails the test if read.
+    fn never_read<'a>() -> &'a [PathBuf] {
+        panic!("the login shell must not be read")
+    }
+
     #[test]
-    fn node_versions_compare_as_numbers() {
+    fn node_versions_compare_as_numbers_and_anything_else_sorts_last() {
         use std::cmp::Ordering::{Greater, Less};
         assert_eq!(compare_node_versions("v22.1.0", "v9.11.2"), Greater);
         assert_eq!(compare_node_versions("v18.20.4", "v18.3.0"), Greater);
         assert_eq!(compare_node_versions("v18.3.0", "v18.3.1"), Less);
         assert_eq!(compare_node_versions("v9.0.0", "system"), Greater, "a non-version sorts last");
+        assert_eq!(compare_node_versions("v9.0.0", "v23.0.0-rc.1"), Greater, "a prerelease is not a plain version");
     }
 
     #[test]
     fn nvm_versions_are_searched_newest_first() {
         let home = tempfile::tempdir().unwrap();
         let versions = home.path().join(".nvm/versions/node");
-        for version in ["v9.11.2", "v22.1.0", "v18.3.0", "v18.20.4"] {
+        for version in ["v9.11.2", "system", "v22.1.0", "v18.3.0", "v23.0.0-rc.1", "v18.20.4"] {
             fs::create_dir_all(versions.join(version).join("bin")).unwrap();
         }
         fs::write(versions.join("a-stray-file"), "").unwrap();
-        let directories = node_version_manager_directories(&UserEnvironment::with_home(Some(home.path())));
-        let nvm = directories.iter().filter(|directory| directory.starts_with(&versions)).cloned().collect::<Vec<_>>();
         assert_eq!(
-            nvm,
-            ["v22.1.0", "v18.20.4", "v18.3.0", "v9.11.2"].map(|version| versions.join(version).join("bin"))
+            nvm_version_directories(&versions),
+            ["v22.1.0", "v18.20.4", "v18.3.0", "v9.11.2", "v23.0.0-rc.1", "system"]
+                .map(|version| versions.join(version).join("bin"))
         );
     }
 
     #[test]
-    fn nvm_dir_replaces_the_default_nvm_location() {
-        let home = tempfile::tempdir().unwrap();
-        let custom = home.path().join("custom-nvm");
-        fs::create_dir_all(home.path().join(".nvm/versions/node/v20.0.0/bin")).unwrap();
-        fs::create_dir_all(custom.join("versions/node/v21.0.0/bin")).unwrap();
-        let user = UserEnvironment {
-            nvm_dir: Some(custom.clone()),
-            ..UserEnvironment::with_home(Some(home.path()))
-        };
-        let directories = fallback_directories(&user);
-        assert!(directories.contains(&custom.join("versions/node/v21.0.0/bin")));
-        assert!(!directories.contains(&home.path().join(".nvm/versions/node/v20.0.0/bin")));
-    }
-
-    #[test]
-    fn fallbacks_include_fnm_and_nodenv() {
-        let user = UserEnvironment {
-            fnm_dir: Some(PathBuf::from("/custom/fnm")),
-            ..UserEnvironment::with_home(Some(Path::new("/Users/test")))
-        };
-        let directories = fallback_directories(&user);
+    fn known_directories_include_the_default_fnm_and_nodenv_locations() {
+        let directories = known_directories(&UserEnvironment::with_home(Some(Path::new("/Users/test"))));
         for expected in [
-            "/custom/fnm",
-            "/custom/fnm/aliases/default/bin",
             "/Users/test/.fnm",
             "/Users/test/.fnm/aliases/default/bin",
             "/Users/test/Library/Application Support/fnm",
@@ -724,177 +649,6 @@ mod tests {
         ] {
             assert!(directories.contains(&PathBuf::from(expected)), "missing {expected}");
         }
-    }
-
-    #[test]
-    fn hydrated_path_puts_the_login_shell_between_the_process_path_and_the_known_directories() {
-        let login = [PathBuf::from("/login/nvm/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/Users/test/.local/bin")];
-        let hydrated = hydrated_path_from(
-            Some(OsStr::new("/usr/bin:/bin")),
-            &login,
-            &UserEnvironment::with_home(Some(Path::new("/Users/test"))),
-        )
-        .unwrap();
-        let directories = env::split_paths(&hydrated).collect::<Vec<_>>();
-        assert_eq!(
-            &directories[..4],
-            &[
-                PathBuf::from("/usr/bin"),
-                PathBuf::from("/bin"),
-                PathBuf::from("/login/nvm/bin"),
-                PathBuf::from("/Users/test/.local/bin"),
-            ]
-        );
-        let unique = directories.iter().collect::<HashSet<_>>();
-        assert_eq!(unique.len(), directories.len(), "a directory appears twice: {directories:?}");
-        assert!(directories.contains(&PathBuf::from("/opt/homebrew/bin")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_finds_a_binary_only_on_the_login_shell_path() {
-        let root = tempfile::tempdir().unwrap();
-        let login_bin = root.path().join("login-bin");
-        executable(&login_bin.join("bridge-login-only"));
-        let home = root.path().join("home");
-        let user = UserEnvironment::with_home(Some(&home));
-        assert_eq!(resolve_in("bridge-login-only", &[], &user), None);
-        assert_eq!(
-            resolve_in("bridge-login-only", std::slice::from_ref(&login_bin), &user),
-            Some(login_bin.join("bridge-login-only"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_finds_an_npm_global_under_the_newest_nvm_node() {
-        let home = tempfile::tempdir().unwrap();
-        let versions = home.path().join(".nvm/versions/node");
-        executable(&versions.join("v9.11.2/bin/bridge-nvm-agent"));
-        executable(&versions.join("v22.1.0/bin/bridge-nvm-agent"));
-        executable(&versions.join("v9.11.2/bin/bridge-old-only"));
-        let user = UserEnvironment::with_home(Some(home.path()));
-        assert_eq!(resolve_in("bridge-nvm-agent", &[], &user), Some(versions.join("v22.1.0/bin/bridge-nvm-agent")));
-        assert_eq!(resolve_in("bridge-old-only", &[], &user), Some(versions.join("v9.11.2/bin/bridge-old-only")));
-    }
-
-    /// A probe that counts its runs and answers `outcome`.
-    fn counting(runs: &std::cell::Cell<u32>, outcome: LoginShellOutcome) -> impl FnOnce() -> LoginShellOutcome + '_ {
-        move || {
-            runs.set(runs.get() + 1);
-            outcome
-        }
-    }
-
-    #[test]
-    fn a_login_shell_path_that_was_read_is_kept_for_the_process() {
-        let runs = std::cell::Cell::new(0);
-        let cache = LoginShellCache::new();
-        let start = std::time::Instant::now();
-        let login = vec![PathBuf::from("/login/bin")];
-        assert_eq!(cache.get_or_probe(start, counting(&runs, LoginShellOutcome::Found(login.clone()))), login);
-        let much_later = start + LOGIN_SHELL_RETRY_FLOOR * 10;
-        assert_eq!(cache.get_or_probe(much_later, counting(&runs, LoginShellOutcome::Failed("x".into()))), login);
-        assert_eq!(runs.get(), 1);
-    }
-
-    #[test]
-    fn a_failed_read_is_tried_again_only_after_the_floor() {
-        let runs = std::cell::Cell::new(0);
-        let cache = LoginShellCache::new();
-        let start = std::time::Instant::now();
-        assert!(cache.get_or_probe(start, counting(&runs, LoginShellOutcome::Failed("timed out".into()))).is_empty());
-        let too_soon = start + LOGIN_SHELL_RETRY_FLOOR - std::time::Duration::from_secs(1);
-        assert!(cache.get_or_probe(too_soon, counting(&runs, LoginShellOutcome::Found(vec![PathBuf::from("/x")]))).is_empty());
-        assert_eq!(runs.get(), 1, "no second run inside the floor");
-        let login = vec![PathBuf::from("/login/bin")];
-        let after = start + LOGIN_SHELL_RETRY_FLOOR;
-        assert_eq!(cache.get_or_probe(after, counting(&runs, LoginShellOutcome::Found(login.clone()))), login);
-        assert_eq!(runs.get(), 2);
-    }
-
-    #[test]
-    fn the_third_failed_read_is_final() {
-        let runs = std::cell::Cell::new(0);
-        let cache = LoginShellCache::new();
-        let mut now = std::time::Instant::now();
-        for _ in 0..LOGIN_SHELL_ATTEMPTS {
-            assert!(cache.get_or_probe(now, counting(&runs, LoginShellOutcome::Failed("no markers".into()))).is_empty());
-            now += LOGIN_SHELL_RETRY_FLOOR;
-        }
-        assert_eq!(runs.get(), LOGIN_SHELL_ATTEMPTS);
-        let found = LoginShellOutcome::Found(vec![PathBuf::from("/login/bin")]);
-        assert!(cache.get_or_probe(now + LOGIN_SHELL_RETRY_FLOOR * 10, counting(&runs, found)).is_empty());
-        assert_eq!(runs.get(), LOGIN_SHELL_ATTEMPTS, "no fourth run");
-    }
-
-    #[test]
-    fn a_skipped_read_is_never_tried_again() {
-        for reason in [None, Some("/bin/dash is not zsh, bash or fish".to_owned())] {
-            let runs = std::cell::Cell::new(0);
-            let cache = LoginShellCache::new();
-            let start = std::time::Instant::now();
-            assert!(cache.get_or_probe(start, counting(&runs, LoginShellOutcome::Skipped(reason))).is_empty());
-            let found = LoginShellOutcome::Found(vec![PathBuf::from("/login/bin")]);
-            assert!(cache.get_or_probe(start + LOGIN_SHELL_RETRY_FLOOR * 10, counting(&runs, found)).is_empty());
-            assert_eq!(runs.get(), 1);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn homebrew_keeps_winning_over_an_nvm_install_without_a_login_path() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let homebrew = root.path().join("opt/homebrew/bin");
-        executable(&home.join(".nvm/versions/node/v16.0.0/bin/node"));
-        executable(&homebrew.join("node"));
-        let user = UserEnvironment {
-            system_directories: vec![homebrew.clone(), root.path().join("usr/local/bin"), root.path().join("usr/bin")],
-            ..UserEnvironment::with_home(Some(&home))
-        };
-        assert_eq!(resolve_in("node", &[], &user), Some(homebrew.join("node")));
-        // The real list keeps the same order.
-        let directories = fallback_directories(&UserEnvironment::with_home(Some(&home)));
-        let position = |directory: &Path| directories.iter().position(|candidate| candidate == directory).unwrap();
-        let nvm = home.join(".nvm/versions/node/v16.0.0/bin");
-        for system in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-            assert!(position(Path::new(system)) < position(&nvm), "{system} must come before nvm");
-        }
-    }
-
-    #[test]
-    fn nvm_listing_puts_prereleases_below_releases_and_non_versions_last() {
-        let home = tempfile::tempdir().unwrap();
-        let versions = home.path().join(".nvm/versions/node");
-        for name in ["system", "v9.11.2", "v22.0.0-rc.1", "v22.0.0", "v18.20.4"] {
-            fs::create_dir_all(versions.join(name).join("bin")).unwrap();
-        }
-        assert_eq!(
-            nvm_version_directories(&versions),
-            ["v22.0.0", "v22.0.0-rc.1", "v18.20.4", "v9.11.2", "system"].map(|name| versions.join(name).join("bin"))
-        );
-    }
-
-    #[test]
-    fn relative_version_manager_roots_are_ignored() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        fs::create_dir_all(home.join(".nvm/versions/node/v22.1.0/bin")).unwrap();
-        let user = UserEnvironment {
-            nvm_dir: Some(PathBuf::from("relative/nvm")),
-            fnm_dir: Some(PathBuf::from("relative/fnm")),
-            nodenv_root: Some(PathBuf::from("relative/nodenv")),
-            ..UserEnvironment::with_home(Some(home))
-        };
-        let directories = fallback_directories(&user);
-        assert!(directories.iter().all(|directory| directory.is_absolute()), "{directories:?}");
-        assert!(
-            directories.contains(&home.join(".nvm/versions/node/v22.1.0/bin")),
-            "a relative NVM_DIR is treated as unset, so ~/.nvm is searched"
-        );
-        assert!(directories.contains(&home.join(".fnm")), "the default fnm root stays");
-        assert!(directories.contains(&home.join(".nodenv/shims")), "the default nodenv root stays");
     }
 
     #[test]
@@ -910,46 +664,182 @@ mod tests {
         assert_eq!(nodenv, directories.len() - 1, "nodenv's shims come last");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_login_shell_copy_wins_over_a_known_directory_copy() {
+    fn resolve_finds_an_npm_global_under_the_newest_nvm_node() {
         let home = tempfile::tempdir().unwrap();
-        let login = home.path().join("login/bin");
-        let known = home.path().join(".local/bin");
-        for directory in [&login, &known] {
-            fs::create_dir_all(directory).unwrap();
-            executable(&directory.join("agent-cli"));
+        let versions = home.path().join(".nvm/versions/node");
+        executable(&versions.join("v9.11.2/bin/bridge-nvm-agent"));
+        executable(&versions.join("v22.1.0/bin/bridge-nvm-agent"));
+        executable(&versions.join("v9.11.2/bin/bridge-old-only"));
+        let user = UserEnvironment::with_home(Some(home.path()));
+        assert_eq!(resolve_in("bridge-nvm-agent", &user, never_read), Some(versions.join("v22.1.0/bin/bridge-nvm-agent")));
+        assert_eq!(resolve_in("bridge-old-only", &user, never_read), Some(versions.join("v9.11.2/bin/bridge-old-only")));
+    }
+
+    /// The ordering the boot path depends on: a tool in a Homebrew-style known
+    /// directory (`gh`, `node`) is found there, ahead of an nvm copy and of a
+    /// login-shell copy, and no login shell is started to find it.
+    #[cfg(unix)]
+    #[test]
+    fn a_known_directory_wins_and_no_login_shell_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let homebrew = root.path().join("opt/homebrew/bin");
+        let login_bin = root.path().join("login-bin");
+        for directory in [&homebrew, &login_bin, &home.join(".nvm/versions/node/v16.0.0/bin")] {
+            executable(&directory.join("node"));
+        }
+        executable(&homebrew.join("gh"));
+        let user = UserEnvironment {
+            system_directories: vec![homebrew.clone(), root.path().join("usr/local/bin"), root.path().join("usr/bin")],
+            ..UserEnvironment::with_home(Some(&home))
+        };
+        let runs = std::sync::atomic::AtomicU32::new(0);
+        let read = LoginShellRead::new();
+        let login = || {
+            read.get_or_read(|| {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                LoginShellOutcome::Found(vec![login_bin.clone()])
+            })
+        };
+        assert_eq!(resolve_in("gh", &user, login), Some(homebrew.join("gh")));
+        assert_eq!(resolve_in("node", &user, login), Some(homebrew.join("node")));
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "a known directory had it, so no shell ran");
+        assert!(read.finished().is_empty());
+
+        // The real list keeps Homebrew and the system ahead of nvm.
+        let directories = known_directories(&UserEnvironment::with_home(Some(&home)));
+        let position = |directory: &Path| directories.iter().position(|candidate| candidate == directory).unwrap();
+        let nvm = home.join(".nvm/versions/node/v16.0.0/bin");
+        for system in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            assert!(position(Path::new(system)) < position(&nvm), "{system} must come before nvm");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_shell_is_read_only_when_no_known_directory_has_the_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let login_bin = root.path().join("login-bin");
+        executable(&login_bin.join("bridge-login-only"));
+        let user = UserEnvironment {
+            system_directories: Vec::new(),
+            ..UserEnvironment::with_home(Some(&root.path().join("home")))
+        };
+        let runs = std::sync::atomic::AtomicU32::new(0);
+        let read = LoginShellRead::new();
+        let login = || {
+            read.get_or_read(|| {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                LoginShellOutcome::Found(vec![login_bin.clone()])
+            })
+        };
+        assert_eq!(resolve_in("bridge-login-only", &user, login), Some(login_bin.join("bridge-login-only")));
+        assert_eq!(resolve_in("bridge-missing-everywhere", &user, login), None);
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A probe that counts its runs and answers `outcome`.
+    fn counting(runs: &std::sync::atomic::AtomicU32, outcome: LoginShellOutcome) -> impl FnOnce() -> LoginShellOutcome + '_ {
+        move || {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            outcome
+        }
+    }
+
+    #[test]
+    fn the_login_shell_is_read_once_per_process_whatever_the_first_read_came_to() {
+        let login = vec![PathBuf::from("/login/bin")];
+        for first in [
+            LoginShellOutcome::Found(login.clone()),
+            LoginShellOutcome::Failed("timed out".into()),
+            LoginShellOutcome::Skipped(None),
+            LoginShellOutcome::Skipped(Some("SHELL is not set".into())),
+        ] {
+            let runs = std::sync::atomic::AtomicU32::new(0);
+            let read = LoginShellRead::new();
+            let expected = match &first {
+                LoginShellOutcome::Found(directories) => directories.clone(),
+                _ => Vec::new(),
+            };
+            assert_eq!(read.get_or_read(counting(&runs, first)), expected);
+            let other = LoginShellOutcome::Found(vec![PathBuf::from("/second/bin")]);
+            assert_eq!(read.get_or_read(counting(&runs, other)), expected, "the first answer stays");
+            assert_eq!(read.finished(), expected);
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn lookups_racing_the_first_read_share_it() {
+        let runs = std::sync::atomic::AtomicU32::new(0);
+        let read = LoginShellRead::new();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let directories = read.get_or_read(|| {
+                        runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        LoginShellOutcome::Found(vec![PathBuf::from("/login/bin")])
+                    });
+                    assert_eq!(directories, [PathBuf::from("/login/bin")]);
+                });
+            }
+        });
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn building_a_child_path_never_starts_a_read() {
+        let read = LoginShellRead::new();
+        let user = UserEnvironment::with_home(Some(Path::new("/Users/test")));
+        // Before any read: the child PATH has no login directories, and
+        // building it left the read unstarted.
+        let before = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, read.finished(), &user).unwrap();
+        assert!(!env::split_paths(&before).any(|directory| directory == Path::new("/login/bin")));
+        assert!(read.directories.get().is_none(), "a child PATH started a read");
+
+        // After a read finished elsewhere, children get its directories.
+        read.get_or_read(|| LoginShellOutcome::Found(vec![PathBuf::from("/login/bin")]));
+        let after = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, read.finished(), &user).unwrap();
+        let directories = env::split_paths(&after).collect::<Vec<_>>();
+        assert_eq!(&directories[..3], &[PathBuf::from("/usr/bin"), PathBuf::from("/bin"), PathBuf::from("/login/bin")]);
+    }
+
+    #[test]
+    fn a_child_path_gets_the_binary_directory_and_no_other_version_manager_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let versions = home.path().join(".nvm/versions/node");
+        for version in ["v18.20.4", "v20.0.0", "v22.1.0"] {
+            fs::create_dir_all(versions.join(version).join("bin")).unwrap();
         }
         let user = UserEnvironment::with_home(Some(home.path()));
-        assert_eq!(resolve_in("agent-cli", std::slice::from_ref(&login), &user), Some(login.join("agent-cli")));
-        assert_eq!(resolve_in("agent-cli", &[], &user), Some(known.join("agent-cli")));
+        let agent_directory = versions.join("v20.0.0/bin");
+        let hydrated = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), Some(&agent_directory), &[], &user).unwrap();
+        let directories = env::split_paths(&hydrated).collect::<Vec<_>>();
+        assert_eq!(directories[2], agent_directory, "the binary's own directory follows the process PATH");
+        let managed = directories
+            .iter()
+            .filter(|directory| directory.starts_with(home.path().join(".nvm")) || directory.starts_with(home.path().join(".fnm")) || directory.ends_with(".nodenv/shims"))
+            .collect::<Vec<_>>();
+        assert_eq!(managed, [&agent_directory], "only the binary's own version manager directory is added");
+
+        let without = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, &[], &user).unwrap();
+        assert!(
+            !env::split_paths(&without).any(|directory| directory.starts_with(home.path().join(".nvm"))),
+            "without a binary no nvm directory is added"
+        );
     }
 
     #[test]
-    fn prerelease_numbers_compare_as_numbers() {
-        let mut names = vec!["v22.0.0-rc.9", "v22.0.0", "v22.0.0-rc.10", "v22.0.0-rc.2", "v22.0.0-rc", "v22.0.0-beta.1"];
-        names.sort_by(|left, right| compare_node_versions(right, left));
-        assert_eq!(names, ["v22.0.0", "v22.0.0-rc.10", "v22.0.0-rc.9", "v22.0.0-rc.2", "v22.0.0-rc", "v22.0.0-beta.1"]);
-        assert_eq!(compare_prereleases("1", "alpha"), Ordering::Less);
-    }
-
-    #[test]
-    fn an_absolute_nodenv_root_replaces_the_default_shims() {
-        let home = Path::new("/Users/test");
-        let custom = UserEnvironment {
-            nodenv_root: Some(PathBuf::from("/opt/nodenv")),
-            ..UserEnvironment::with_home(Some(home))
-        };
-        let directories = fallback_directories(&custom);
-        assert!(directories.contains(&PathBuf::from("/opt/nodenv/shims")));
-        assert!(!directories.contains(&home.join(".nodenv/shims")));
-
-        let relative = UserEnvironment {
-            nodenv_root: Some(PathBuf::from("relative/nodenv")),
-            ..UserEnvironment::with_home(Some(home))
-        };
-        let directories = fallback_directories(&relative);
-        assert!(directories.contains(&home.join(".nodenv/shims")));
-        assert!(!directories.iter().any(|directory| directory.starts_with("relative")));
+    fn only_an_absolute_program_adds_its_directory() {
+        assert_eq!(
+            binary_directory(Path::new("/Users/test/.nvm/versions/node/v22.1.0/bin/codex")),
+            Some(Path::new("/Users/test/.nvm/versions/node/v22.1.0/bin"))
+        );
+        assert_eq!(binary_directory(Path::new("codex")), None);
+        assert_eq!(binary_directory(Path::new("relative/bin/codex")), None);
     }
 
     #[test]
