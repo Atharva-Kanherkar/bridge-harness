@@ -123,8 +123,11 @@ Missing an agent? It simply shows as unavailable — Bridge still starts and eve
 
 1. **Download Bridge** from [the download page](https://bridge.agentclash.dev/download) or [GitHub Releases](https://github.com/Atharva-Kanherkar/bridge-harness/releases) — open the `.dmg`, drag **Bridge** into Applications, and launch it.
 2. **Pick your agents** — first launch shows what's already on your machine and installs or signs in to the rest.
-3. **Add a project** — pick a local Git repository.
-4. **Start working** — create a workspace, pick your agent and model, and send your first message.
+3. **Add a Git project** — choose a folder that is a Git repository. A plain folder opens too, but an isolated worktree needs a repository.
+4. **Describe a first task** — write it in the composer and send it. Your first chat runs in its own worktree, a separate checkout of your repository, so your own checkout is not touched.
+5. **Changes ready to review** — when a turn ends with file changes, its Review button opens them.
+
+After the agent setup, a short guide on the new-chat screen walks through steps 3 to 5 and ticks each one as it happens. Dismiss it at any time.
 
 Approvals, history, and usage tracking are on from the start.
 
