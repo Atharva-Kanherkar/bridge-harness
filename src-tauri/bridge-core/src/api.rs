@@ -2254,7 +2254,8 @@ pub fn unarchive_project(
 pub fn list_archived_projects(
     core: &Arc<BridgeCore>,
 ) -> Result<wire::ArchivedProjectsResult, BridgeError> {
-    crate::project_archive::list_archived_projects(&core.db.lock().unwrap())
+    let db = core.try_db()?;
+    crate::project_archive::list_archived_projects(&db)
 }
 
 // --- sessions ----------------------------------------------------------------

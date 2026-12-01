@@ -124,9 +124,7 @@ pub fn archive_project(
     workspace_id: &str,
 ) -> Result<wire::ArchiveProjectResult, BridgeError> {
     let archived_at: Option<String> = core
-        .db
-        .lock()
-        .unwrap()
+        .try_db()?
         .query_row(
             "SELECT archived_at FROM workspaces WHERE id=?1",
             [workspace_id],
@@ -143,7 +141,7 @@ pub fn archive_project(
         || core
             .runtimes
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&format!("terminal:{workspace_id}"))
     {
         return Err(BridgeError::Invalid(
@@ -169,7 +167,10 @@ fn archive_chats_then_mark(
     // under the lock and archived by the next pass; one that keeps arriving
     // means the person is racing the archive, and it stops there.
     for _ in 0..2 {
-        let chats = visible_chats(&core.db.lock().unwrap(), workspace_id)?;
+        let chats = {
+            let db = core.try_db()?;
+            visible_chats(&db, workspace_id)?
+        };
         for chat in &chats {
             let archived = crate::api::archive_chat_quietly(core, chat, Some(workspace_id))?;
             result.archived_chats += 1;
@@ -180,7 +181,7 @@ fn archive_chats_then_mark(
         }
         let operation = core.workspace_operation(workspace_id);
         let _operation = crate::runtime::lock_operation(&operation);
-        let db = core.db.lock().unwrap();
+        let db = core.try_db()?;
         if !visible_chats(&db, workspace_id)?.is_empty() {
             continue;
         }
@@ -212,7 +213,7 @@ pub fn unarchive_project(
     workspace_id: &str,
 ) -> Result<wire::UnarchiveProjectResult, BridgeError> {
     let restored = {
-        let db = core.db.lock().unwrap();
+        let db = core.try_db()?;
         let tx = db.unchecked_transaction()?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1)",
