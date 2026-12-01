@@ -2863,7 +2863,9 @@ fn a_chat_with_no_project_still_gets_its_folder_created() {
     let (_dir, core, calls) = fixture();
     let chat = core.create_chat_id(&Harness::Claude, None, None).unwrap();
     let scratch = core.chat_scratch_dir(&chat);
-    let _ = std::fs::remove_dir_all(&scratch);
+    if scratch.exists() {
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
     assert_eq!(launches(&core, &calls, &chat).len(), 1);
     assert!(scratch.is_dir());
 
