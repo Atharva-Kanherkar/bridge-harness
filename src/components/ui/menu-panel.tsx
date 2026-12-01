@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { Tip } from "@/components/ui/tooltip";
@@ -186,27 +186,34 @@ export function MenuItem({
   destructive?: boolean;
   disabled?: boolean;
 }) {
+  // A described row is named by its label and described by its secondary lines, so a
+  // screen reader announces the name first instead of reading the whole row as one name.
+  const labelId = useId();
+  const descriptionId = useId();
   return (
     <Tip label={hint} side="right">
     <button
       type="button"
       role={role}
       aria-label={ariaLabel}
+      aria-labelledby={description && !ariaLabel ? labelId : undefined}
+      aria-describedby={description ? descriptionId : undefined}
       aria-checked={role === "menuitem" ? undefined : !!checked}
       disabled={disabled}
       tabIndex={-1}
       onClick={onClick}
       className={cn(
-        "flex w-full gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
-        description ? "items-start py-1.5" : "h-7 items-center",
+        description
+          ? "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40"
+          : "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
         destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-accent",
       )}
     >
       {leading}
       {description
         ? <span className="min-w-0 flex-1">
-            <span className="block truncate">{label}</span>
-            <span className="mt-0.5 block text-caption text-muted-foreground">{description}</span>
+            <span id={labelId} className="block break-words">{label}</span>
+            <span id={descriptionId} className="mt-0.5 block text-caption text-muted-foreground">{description}</span>
           </span>
         : <span className="min-w-0 flex-1 truncate">{label}</span>}
       {trailing}
