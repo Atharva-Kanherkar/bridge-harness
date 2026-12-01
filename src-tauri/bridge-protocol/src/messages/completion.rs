@@ -202,6 +202,9 @@ pub enum VerifySessionChangesRefusal {
     /// No build or test command was found for the changed files, so a
     /// checks-only request would have nothing to run.
     NoChecksAvailable,
+    /// No remote default branch and no local `main` or `master`, so the
+    /// commits this branch adds cannot be told apart from its history.
+    NoBaseBranch,
 }
 
 /// The gate that was opened, or was already open for this tree, or a typed
@@ -358,6 +361,7 @@ mod tests {
             (VerifySessionChangesRefusal::NotTopLevel, "not_top_level"),
             (VerifySessionChangesRefusal::MixedAuthors, "mixed_authors"),
             (VerifySessionChangesRefusal::NoChecksAvailable, "no_checks_available"),
+            (VerifySessionChangesRefusal::NoBaseBranch, "no_base_branch"),
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
         }
