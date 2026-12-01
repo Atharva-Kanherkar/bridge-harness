@@ -3052,7 +3052,7 @@ fn a_hand_started_verifier_is_routed_after_its_gate_exists() {
     std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
     stage_high_risk_file(&repo);
     let outcome = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &verification_request(), false);
-    assert!(!matches!(outcome, WorkerLaunchOutcome::Failed), "another family can review");
+    assert!(!matches!(outcome, WorkerLaunchOutcome::Failed(_)), "another family can review");
     let implementer: Option<String> = core
         .db
         .lock()
@@ -3080,7 +3080,7 @@ fn a_low_risk_self_recorded_gate_still_routes_to_the_only_harness() {
     std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
     disable_harnesses(&core, &["claude", "opencode"]);
     let outcome = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &verification_request(), false);
-    assert!(!matches!(outcome, WorkerLaunchOutcome::Failed), "the only harness was refused");
+    assert!(!matches!(outcome, WorkerLaunchOutcome::Failed(_)), "the only harness was refused");
     assert!(!completion::open_gate_needs_other_family(&core.db.lock().unwrap(), "parent").unwrap());
     for exclusions in exclusions_of(&core, "codex") {
         assert!(
@@ -3103,7 +3103,7 @@ fn a_launch_that_fails_after_self_recording_closes_its_gate() {
     stage_high_risk_file(&repo);
     disable_harnesses(&core, &["claude", "opencode"]);
     let outcome = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &verification_request(), false);
-    assert!(matches!(outcome, WorkerLaunchOutcome::Failed), "no other family is enabled");
+    assert!(matches!(outcome, WorkerLaunchOutcome::Failed(_)), "no other family is enabled");
     let (status, escalation) = latest_gate(&core);
     assert_eq!(status, "failed");
     assert_eq!(escalation.as_deref(), Some(completion::VERIFIER_LAUNCH_ESCALATION));
@@ -3170,6 +3170,41 @@ fn verify_session_changes_closes_a_gate_whose_verifier_did_not_start() {
     let fresh = opened(crate::api::verify_session_changes(&core, "parent", false).unwrap());
     assert_ne!(fresh.attempt_id, failed.attempt_id);
     assert_eq!(fresh.verdict, completion::CompletionVerdict::Verifying);
+}
+
+/// The verifier was queued behind other work and failed when its turn came:
+/// the gate it was started for is closed with that launch's reason instead of
+/// reading "Verifying" forever, and the next request opens a fresh one.
+#[test]
+fn a_queued_verifier_that_fails_to_start_closes_its_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let gate = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        refused @ completion::SessionGate::Refused { .. } => panic!("{refused:?}"),
+    };
+    core.db.lock().unwrap().execute(
+        "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,expires_at,created_at,updated_at)
+         VALUES('q-verify','parent','w','turn-1',?1,'m','queued',?3,?2,?2)",
+        params![serde_json::to_string(&verification_request()).unwrap(), chrono::Utc::now().to_rfc3339(), (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()],
+    ).unwrap();
+    disable_harnesses(&core, &["claude", "opencode"]);
+    // The open gate holds the chat `waiting`, which pauses its queue as if
+    // for an approval; this case starts at the moment the row is dispatched.
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='idle' WHERE id='parent'", []).unwrap();
+    assert!(dispatch_one_queued_worker(&core, "w"), "the queued verifier is claimed");
+    let (status, escalation) = latest_gate(&core);
+    assert_eq!((status.as_str(), escalation.as_deref()), ("failed", Some(completion::VERIFIER_LAUNCH_ESCALATION)));
+    let closed = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(closed.attempt_id, gate.attempt_id);
+    let review = closed.checks.iter().find(|check| check.check_id == completion::VERIFY_REVIEW_CHECK).unwrap();
+    assert_eq!(review.status, completion::CheckStatus::Blocked);
+    assert!(review.detail.as_deref().unwrap().starts_with("The reviewer could not start: "), "{review:?}");
+
+    let fresh = completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap();
+    assert!(matches!(&fresh, completion::SessionGate::Opened { created: true, summary, .. } if summary.attempt_id != gate.attempt_id), "{fresh:?}");
 }
 
 /// A refusal is an answer, not an attempt: no router decision, no event.

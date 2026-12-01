@@ -4542,7 +4542,7 @@ fn resolve_legacy_approval(
                 core.events.publish(CoreEvent::StateChanged);
                 return Ok(());
             }
-            live_turn::WorkerLaunchOutcome::Failed => {
+            live_turn::WorkerLaunchOutcome::Failed(_) => {
                 let db = core.db.lock().unwrap();
                 live_turn::record_approved_launch_failure(
                     &db,
@@ -6337,11 +6337,9 @@ pub fn verify_session_changes(
         Some(base) => format!("The changes are the commits after {base} plus the working tree."),
         None => "The changes are the uncommitted edits in the working tree.".into(),
     });
-    let since = live_turn::last_event_sequence(core, session_id);
-    let outcome = live_turn::launch_worker_outcome(core, session_id, &turn_id, &request, true);
-    if matches!(outcome, live_turn::WorkerLaunchOutcome::Failed) {
-        live_turn::close_gate_after_failed_launch(core, session_id, &summary.attempt_id, since);
-    }
+    // A verifier that does not start closes this gate inside the launch, with
+    // the reason the launch returned.
+    live_turn::launch_worker_outcome(core, session_id, &turn_id, &request, true);
     let latest = completion::latest_summary(
         &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
         session_id,

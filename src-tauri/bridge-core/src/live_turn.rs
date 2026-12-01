@@ -5449,7 +5449,10 @@ pub enum WorkerLaunchOutcome {
     /// dispatcher can name the card that owns this work instead of treating the
     /// row as a terminal failure while the approval can still start it.
     AwaitingApproval { approval_id: String },
-    Failed,
+    /// No worker started, with the reason the launch reported. Carried in the
+    /// value so a gate closed after this launch names this launch's cause and
+    /// never one from a nested launch for another chat.
+    Failed(String),
 }
 
 const DIRECT_AGENT_TURN_PREFIX: &str = "direct-agent-";
@@ -5771,8 +5774,6 @@ pub fn launch_worker_outcome(
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
 ) -> WorkerLaunchOutcome {
-    let since = last_event_sequence(core, parent_session_id);
-    LAUNCH_FAILURE.with(|reason| reason.borrow_mut().take());
     let mut self_recorded = None;
     let outcome = launch_worker_with_gate(
         core,
@@ -5782,77 +5783,42 @@ pub fn launch_worker_outcome(
         queue_on_block,
         &mut self_recorded,
     );
-    // A gate this launch recorded from the orchestrator's own edits must not
-    // outlive a launch that then failed (a disabled harness, no route, a model
-    // that does not resolve): it would read "Verifying" until its deadline.
-    if let (WorkerLaunchOutcome::Failed, Some(attempt_id)) = (&outcome, self_recorded) {
-        close_gate_after_failed_launch(core, parent_session_id, &attempt_id, since);
+    if let WorkerLaunchOutcome::Failed(reason) = &outcome {
+        let reason = launch_failure_cause(reason);
+        let db = core.db.lock().unwrap();
+        match self_recorded {
+            // A gate this launch recorded from the orchestrator's own edits must
+            // not outlive a launch that then failed (a disabled harness, no
+            // route, a model that does not resolve): it would read "Verifying"
+            // until its deadline.
+            Some(attempt_id) => {
+                let _ = completion::close_gate_after_launch_failure(&db, parent_session_id, &attempt_id, &reason);
+            }
+            // A person's gate waiting on this verifier: one launched just now,
+            // or one queued earlier that found no route when it was dispatched.
+            None if directive.role == delegation::WorkerRole::Verification => {
+                let _ = completion::close_session_gate_without_reviewer(&db, parent_session_id, None, &reason);
+            }
+            None => {}
+        }
+        drop(db);
+        core.events.publish(CoreEvent::StateChanged);
     }
     outcome
 }
 
-thread_local! {
-    /// Why the launch running on this thread failed. Every failure path of
-    /// `launch_worker_outcome` runs on the caller's thread, so a gate closed
-    /// after it can name the cause even when the failure settled the reserved
-    /// worker rather than writing a rejection on the parent.
-    static LAUNCH_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-fn note_launch_failure(reason: &str) {
-    LAUNCH_FAILURE.with(|slot| *slot.borrow_mut() = Some(reason.to_owned()));
-}
-
-/// The newest event sequence on a chat, so a launch's own failure can be told
-/// apart from earlier ones.
-pub(crate) fn last_event_sequence(core: &Arc<BridgeCore>, session_id: &str) -> i64 {
-    core.db
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id=?1",
-            params![session_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0)
-}
-
-/// Close a verification gate whose verifier did not start, with the reason the
-/// launch reported to the chat after `since`.
-pub(crate) fn close_gate_after_failed_launch(
-    core: &Arc<BridgeCore>,
-    parent_session_id: &str,
-    attempt_id: &str,
-    since: i64,
-) {
-    use rusqlite::OptionalExtension;
-    {
-        let db = core.db.lock().unwrap();
-        // A launch refused before the worker existed leaves a rejection; a
-        // worker whose runtime would not start settles as a failed result
-        // whose summary reads "<label> could not start: <reason>".
-        let reason: Option<String> = db
-            .query_row(
-                "SELECT CASE kind WHEN 'delegation.rejected' THEN json_extract(payload,'$.data.reason') ELSE json_extract(payload,'$.text') END FROM session_entries WHERE session_id=?1 AND sequence>?2 AND (kind='delegation.rejected' OR (kind='delegation.result' AND json_extract(payload,'$.data.status')='failed')) ORDER BY sequence DESC LIMIT 1",
-                params![parent_session_id, since],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .flatten();
-        let noted = LAUNCH_FAILURE.with(|slot| slot.borrow().clone());
-        let reason = noted
-            .or(reason)
-            .map(|reason| match reason.split_once("could not start: ") {
-                Some((_, cause)) => cause.trim().to_owned(),
-                None => reason.trim().to_owned(),
-            })
-            .filter(|reason| !reason.is_empty())
-            .unwrap_or_else(|| "the verification agent did not start".into());
-        let _ = completion::close_gate_after_launch_failure(&db, parent_session_id, attempt_id, &reason);
+/// The cause a launch reported, as a gate's review check words it: a settled
+/// worker's "<label> could not start: <cause>" loses its prefix.
+fn launch_failure_cause(reason: &str) -> String {
+    let cause = match reason.split_once("could not start: ") {
+        Some((_, cause)) => cause.trim(),
+        None => reason.trim(),
+    };
+    if cause.is_empty() {
+        "the verification agent did not start".into()
+    } else {
+        cause.to_owned()
     }
-    core.events.publish(CoreEvent::StateChanged);
 }
 
 fn launch_worker_with_gate(
@@ -5916,24 +5882,22 @@ fn launch_worker_with_gate(
                         &reason,
                     );
                 }
-                report_worker_launch_failure(
+                return report_worker_launch_failure(
                     core,
                     parent_session_id,
                     "verification_target",
                     &reason,
                     !is_direct_agent_turn(turn_id),
                 );
-                return WorkerLaunchOutcome::Failed;
             }
             Err(error) => {
-                report_worker_launch_failure(
+                return report_worker_launch_failure(
                     core,
                     parent_session_id,
                     "verification_target",
                     &format!("Could not record or bind the implementation revision: {error}"),
                     !is_direct_agent_turn(turn_id),
                 );
-                return WorkerLaunchOutcome::Failed;
             }
         }
     }
@@ -5970,14 +5934,13 @@ fn launch_worker_with_gate(
                 &error.to_string(),
             );
             drop(db);
-            report_worker_launch_failure(
+            return report_worker_launch_failure(
                 core,
                 parent_session_id,
                 "routing",
                 &error.to_string(),
                 !is_direct_agent_turn(turn_id),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     let directive = &routed.request;
@@ -5993,14 +5956,13 @@ fn launch_worker_with_gate(
             &format!("{harness} is disabled in Settings"),
         );
         drop(db);
-        report_worker_launch_failure(
+        return report_worker_launch_failure(
             core,
             parent_session_id,
             "capability",
             &format!("{harness} is disabled in Settings"),
             !is_direct_agent_turn(turn_id),
         );
-        return WorkerLaunchOutcome::Failed;
     }
     let resolution = match state.adapter_registry.resolve_model(
         &harness,
@@ -6023,14 +5985,13 @@ fn launch_worker_with_gate(
                 &error.to_string(),
             );
             drop(db);
-            report_worker_launch_failure(
+            return report_worker_launch_failure(
                 core,
                 parent_session_id,
                 "model_resolution",
                 &error.to_string(),
                 !is_direct_agent_turn(turn_id),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     // Before the first write of a turn, say plainly that the change would land on
@@ -6098,7 +6059,7 @@ fn launch_worker_with_gate(
                 &routed.decision.id,
                 "policy_blocked",
             );
-            report_worker_launch_failure(
+            return report_worker_launch_failure(
                 core,
                 parent_session_id,
                 "policy",
@@ -6109,7 +6070,6 @@ fn launch_worker_with_gate(
                 ),
                 !is_direct_agent_turn(turn_id),
             );
-            return WorkerLaunchOutcome::Failed;
         }
         Err(error) => {
             let db = state.db.lock().unwrap();
@@ -6122,14 +6082,13 @@ fn launch_worker_with_gate(
                 &error.to_string(),
             );
             drop(db);
-            report_worker_launch_failure(
+            return report_worker_launch_failure(
                 core,
                 parent_session_id,
                 "policy",
                 &error.to_string(),
                 !is_direct_agent_turn(turn_id),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     if let Err(error) = learning_router::bind_worker(
@@ -6137,13 +6096,12 @@ fn launch_worker_with_gate(
         &routed.decision.id,
         &reservation.session_id,
     ) {
-        fail_reserved_worker(
+        return fail_reserved_worker(
             core,
             &reservation.session_id,
             &directive.label(),
             &format!("Could not bind learning-router outcome: {error}"),
         );
-        return WorkerLaunchOutcome::Failed;
     }
     let _ = learning_router::record_route_status(
         &state.db.lock().unwrap(),
@@ -6158,13 +6116,12 @@ fn launch_worker_with_gate(
             params![reservation.session_id, serialized, Utc::now().to_rfc3339()],
         ).map(|_| ()).map_err(BridgeError::from));
     if let Err(error) = completion_input {
-        fail_reserved_worker(
+        return fail_reserved_worker(
             core,
             &reservation.session_id,
             &directive.label(),
             &error.to_string(),
         );
-        return WorkerLaunchOutcome::Failed;
     }
     if directive.role == delegation::WorkerRole::Verification {
         let verification_path = completion::bind_verification_worker(
@@ -6195,26 +6152,24 @@ fn launch_worker_with_gate(
                     &reason,
                 );
                 drop(db);
-                abort_unbindable_verifier(
+                return abort_unbindable_verifier(
                     core,
                     &reservation,
                     parent_session_id,
                     "verification_target",
                     &reason,
                 );
-                return WorkerLaunchOutcome::Failed;
             }
             Err(error) => {
                 let reason =
                     format!("Could not bind verifier to the implementation revision: {error}");
-                abort_unbindable_verifier(
+                return abort_unbindable_verifier(
                     core,
                     &reservation,
                     parent_session_id,
                     "verification_target",
                     &reason,
                 );
-                return WorkerLaunchOutcome::Failed;
             }
         }
     }
@@ -6261,18 +6216,17 @@ fn launch_worker_with_gate(
                         &routed.decision.id,
                         "worktree_failed",
                     );
-                    fail_reserved_worker(
+                    return fail_reserved_worker(
                         core,
                         &reservation.session_id,
                         &directive.label(),
                         &format!("Could not prepare isolated worker worktree: {error}"),
                     );
-                    return WorkerLaunchOutcome::Failed;
                 }
                 let db = state.db.lock().unwrap();
                 if let Err(cleanup_error) = delete_reserved_worker(&db, &reservation.session_id) {
                     drop(db);
-                    fail_reserved_worker(
+                    return fail_reserved_worker(
                         core,
                         &reservation.session_id,
                         &directive.label(),
@@ -6280,7 +6234,6 @@ fn launch_worker_with_gate(
                             "Could not prepare isolated worker worktree ({error}) or clean up its reservation: {cleanup_error}"
                         ),
                     );
-                    return WorkerLaunchOutcome::Failed;
                 }
                 let queued = worker_pool::WorkerPool::enqueue(
                     &db,
@@ -6311,14 +6264,13 @@ fn launch_worker_with_gate(
                     core.events.publish(CoreEvent::StateChanged);
                     return WorkerLaunchOutcome::Queued(queue_id);
                 }
-                report_worker_launch_failure(
+                return report_worker_launch_failure(
                     core,
                     parent_session_id,
                     "worktree",
                     &format!("Could not prepare or queue isolated worker worktree: {error}"),
                     !is_direct_agent_turn(turn_id),
                 );
-                return WorkerLaunchOutcome::Failed;
             }
         }
     }
@@ -6368,13 +6320,12 @@ fn launch_worker_with_gate(
             result
         };
         if let Err(error) = binding {
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &directive.label(),
                 &format!("Could not bind the worker to a repository checkout: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     }
     let model = reservation.actual_model.clone();
@@ -6387,13 +6338,12 @@ fn launch_worker_with_gate(
     ) {
         Ok(evidence) => evidence,
         Err(error) => {
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &label,
                 &format!("Could not resolve worker evidence: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     let role = directive.role.as_str();
@@ -6409,13 +6359,12 @@ fn launch_worker_with_gate(
     let (configured_prompt, prompt_stack) = match prompt_inputs {
         Ok(inputs) => inputs,
         Err(error) => {
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &label,
                 &format!("Could not resolve worker prompt sections: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     let compiled_prompt = match compile_worker_prompt(
@@ -6428,13 +6377,12 @@ fn launch_worker_with_gate(
     ) {
         Ok(prompt) => prompt,
         Err(error) => {
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &label,
                 &format!("Could not compile worker prompt: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     let mut instructions = compiled_prompt.instructions().to_owned();
@@ -6536,13 +6484,12 @@ fn launch_worker_with_gate(
                         &state.db.lock().unwrap(),
                         &reservation.session_id,
                     );
-                    fail_reserved_worker(
+                    return fail_reserved_worker(
                         core,
                         &reservation.session_id,
                         &label,
                         &format!("Could not persist hot prompt compilation: {error}"),
                     );
-                    return WorkerLaunchOutcome::Failed;
                 }
             };
             let delivery = state
@@ -6574,7 +6521,7 @@ fn launch_worker_with_gate(
                 );
                 let _ = store::delete_prompt_compilation(&db, prompt_record_id);
                 drop(db);
-                fail_reserved_worker(
+                let failed = fail_reserved_worker(
                     core,
                     &reservation.session_id,
                     &label,
@@ -6587,7 +6534,7 @@ fn launch_worker_with_gate(
                     &reservation.session_id,
                     &error.to_string(),
                 );
-                return WorkerLaunchOutcome::Failed;
+                return failed;
             }
             let _ = learning_router::record_route_status(
                 &state.db.lock().unwrap(),
@@ -6610,7 +6557,7 @@ fn launch_worker_with_gate(
             &state.db.lock().unwrap(),
             &reservation.session_id,
         );
-        fail_reserved_worker(
+        let failed = fail_reserved_worker(
             core,
             &reservation.session_id,
             &label,
@@ -6623,7 +6570,7 @@ fn launch_worker_with_gate(
             &reservation.session_id,
             &error.to_string(),
         );
-        return WorkerLaunchOutcome::Failed;
+        return failed;
     }
 
     if reservation.reuse_existing
@@ -6669,13 +6616,12 @@ fn launch_worker_with_gate(
                     .insert(reservation.session_id.clone(), baseline);
             }
             Err(error) => {
-                fail_reserved_worker(
+                return fail_reserved_worker(
                     core,
                     &reservation.session_id,
                     &label,
                     &format!("Could not capture tracked-file baseline: {error}"),
                 );
-                return WorkerLaunchOutcome::Failed;
             }
         }
         match worker_sandbox::ReadOnlySandbox::create(
@@ -6732,13 +6678,12 @@ fn launch_worker_with_gate(
                                 .read_only_baselines
                                 .remove(&reservation.session_id);
                             sandbox.cleanup();
-                            fail_reserved_worker(
+                            return fail_reserved_worker(
                                 core,
                                 &reservation.session_id,
                                 &label,
                                 &format!("Could not project read-only capabilities: {error}"),
                             );
-                            return WorkerLaunchOutcome::Failed;
                         }
                     }
                 }
@@ -6781,13 +6726,12 @@ fn launch_worker_with_gate(
                     .unwrap()
                     .read_only_baselines
                     .remove(&reservation.session_id);
-                fail_reserved_worker(
+                return fail_reserved_worker(
                     core,
                     &reservation.session_id,
                     &label,
                     &format!("Could not establish read-only OS isolation: {error}"),
                 );
-                return WorkerLaunchOutcome::Failed;
             }
         }
     }
@@ -6807,13 +6751,12 @@ fn launch_worker_with_gate(
     let launch_plan = match launch_plan {
         Ok(plan) => plan,
         Err(error) => {
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &label,
                 &format!("Could not launch this worker: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     // Kept separate from `harness`: that stays the agent, which is what
@@ -6847,13 +6790,12 @@ fn launch_worker_with_gate(
             Some("compatible_cold_task"),
         ) {
             verify_read_only_worker(core, &reservation.session_id);
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &label,
                 &format!("Could not transition reused worker to resuming: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
         let provider_id: Option<String> = state
             .db
@@ -6987,13 +6929,12 @@ fn launch_worker_with_gate(
             if let Some(sandbox) = sandbox {
                 sandbox.cleanup();
             }
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &reservation.session_id,
                 &label,
                 &format!("Could not start provider process: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     };
     let session_id = reservation.session_id;
@@ -7023,13 +6964,12 @@ fn launch_worker_with_gate(
     ) {
         runtime.stop(adapters::ShutdownReason::Failed);
         verify_read_only_worker(core, &session_id);
-        fail_reserved_worker(
+        return fail_reserved_worker(
             core,
             &session_id,
             &label,
             &format!("Could not track provider process: {error}"),
         );
-        return WorkerLaunchOutcome::Failed;
     }
 
     let transition_result = match activation {
@@ -7062,13 +7002,12 @@ fn launch_worker_with_gate(
             &error.to_string(),
         );
         verify_read_only_worker(core, &session_id);
-        fail_reserved_worker(
+        return fail_reserved_worker(
             core,
             &session_id,
             &label,
             &format!("Could not transition worker to working: {error}"),
         );
-        return WorkerLaunchOutcome::Failed;
     }
     let (restoration_mode, resume_eligibility) = match activation {
         WorkerActivation::Fresh => (RestorationMode::Fresh, ResumeEligibility::Fresh),
@@ -7100,13 +7039,12 @@ fn launch_worker_with_gate(
             &session_id,
         );
         verify_read_only_worker(core, &session_id);
-        fail_reserved_worker(
+        return fail_reserved_worker(
             core,
             &session_id,
             &label,
             &format!("Could not persist worker restoration state: {error}"),
         );
-        return WorkerLaunchOutcome::Failed;
     }
     if let Err(error) = handoff::record_fidelity(
         &state.db.lock().unwrap(),
@@ -7119,13 +7057,12 @@ fn launch_worker_with_gate(
             &session_id,
         );
         verify_read_only_worker(core, &session_id);
-        fail_reserved_worker(
+        return fail_reserved_worker(
             core,
             &session_id,
             &label,
             &format!("Could not persist worker continuation fidelity: {error}"),
         );
-        return WorkerLaunchOutcome::Failed;
     }
     // The objective delivered below is this worker's first turn, so that is
     // what carries the frame.
@@ -7167,13 +7104,12 @@ fn launch_worker_with_gate(
                 &state.db.lock().unwrap(),
                 &session_id,
             );
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &session_id,
                 &label,
                 &format!("Could not persist prompt compilation: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
         let _ = db.execute(
             "UPDATE workspaces SET status='working' WHERE id=?1",
@@ -7266,13 +7202,12 @@ fn launch_worker_with_gate(
                 &session_id,
             );
             verify_read_only_worker(core, &session_id);
-            fail_reserved_worker(
+            return fail_reserved_worker(
                 core,
                 &session_id,
                 &label,
                 &format!("Could not activate reused worker: {error}"),
             );
-            return WorkerLaunchOutcome::Failed;
         }
     }
     state
@@ -7300,14 +7235,14 @@ fn launch_worker_with_gate(
             &state.db.lock().unwrap(),
             &session_id,
         );
-        fail_reserved_worker(
+        let failed = fail_reserved_worker(
             core,
             &session_id,
             &label,
             &format!("Could not deliver worker objective: {error}"),
         );
         verify_read_only_worker(core, &session_id);
-        return WorkerLaunchOutcome::Failed;
+        return failed;
     }
     core.events.publish(CoreEvent::StateChanged);
     let _ = learning_router::record_route_status(
@@ -8302,8 +8237,7 @@ fn report_worker_launch_failure(
     phase: &str,
     reason: &str,
     notify_provider: bool,
-) {
-    note_launch_failure(reason);
+) -> WorkerLaunchOutcome {
     let state = core.clone();
     let fleet = fleet_digest(&state.db.lock().unwrap(), parent_session_id);
     let routing_notice = serde_json::json!({
@@ -8343,6 +8277,7 @@ fn report_worker_launch_failure(
         core.events.publish(CoreEvent::Agent(stored));
     }
     core.events.publish(CoreEvent::StateChanged);
+    WorkerLaunchOutcome::Failed(reason.to_owned())
 }
 
 fn report_worker_launch_failure_for_child(
@@ -8437,12 +8372,18 @@ fn launch_worker(
         WorkerLaunchOutcome::Launched(session_id) => Some(session_id),
         WorkerLaunchOutcome::Queued(_)
         | WorkerLaunchOutcome::AwaitingApproval { .. }
-        | WorkerLaunchOutcome::Failed => None,
+        | WorkerLaunchOutcome::Failed(_) => None,
     }
 }
 
-fn fail_reserved_worker(core: &Arc<BridgeCore>, session_id: &str, label: &str, reason: &str) {
-    note_launch_failure(reason);
+/// Settle a reserved worker that never started as a failed result, and return
+/// the launch's outcome with the reason.
+fn fail_reserved_worker(core: &Arc<BridgeCore>, session_id: &str, label: &str, reason: &str) -> WorkerLaunchOutcome {
+    settle_unstarted_worker(core, session_id, label, reason);
+    WorkerLaunchOutcome::Failed(reason.to_owned())
+}
+
+fn settle_unstarted_worker(core: &Arc<BridgeCore>, session_id: &str, label: &str, reason: &str) {
     let state = core.clone();
     if prepare_worker_failure_settlement(&state.db.lock().unwrap(), session_id).is_err() {
         let parent_session_id = state
@@ -8524,7 +8465,7 @@ fn abort_unbindable_verifier(
     parent_session_id: &str,
     phase: &str,
     reason: &str,
-) {
+) -> WorkerLaunchOutcome {
     {
         let db = core.db.lock().unwrap();
         // A resumed warm worker is a session that already existed and did work;
@@ -8543,6 +8484,7 @@ fn abort_unbindable_verifier(
         phase,
         reason,
     );
+    WorkerLaunchOutcome::Failed(reason.to_owned())
 }
 
 fn delete_reserved_worker(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
@@ -9103,7 +9045,7 @@ fn fail_over_exhausted_worker(
     request.model = None;
     let turn_id = format!("failover-{}", Uuid::new_v4());
     match launch_worker_outcome(core, &parent, &turn_id, &request, true) {
-        WorkerLaunchOutcome::Failed => {
+        WorkerLaunchOutcome::Failed(_) => {
             let reason = match until {
                 Some(until) => format!(
                     "{exhausted} is out of quota until {until} and no other installed harness can take this objective"
@@ -9483,7 +9425,7 @@ pub fn retry_worker_task(
         )?;
     }
     match launch_worker_outcome(core, &parent, &turn_id, &request, true) {
-        WorkerLaunchOutcome::Failed => Err(BridgeError::Invalid(
+        WorkerLaunchOutcome::Failed(_) => Err(BridgeError::Invalid(
             "The retry could not be launched; the reason is on the conversation".into(),
         )),
         _ => {
@@ -11156,6 +11098,22 @@ fn prepare_worker_result_delivery(
         };
         {
             let db = state.db.lock().unwrap();
+            // A verifier that settled without a usable review (a crash, a
+            // usage limit no failover could route around) must not leave a
+            // person's gate reading "Verifying" for good.
+            if result.status != delegation::WorkerResultStatus::Completed {
+                let reason = result
+                    .risks
+                    .first()
+                    .filter(|risk| !risk.trim().is_empty())
+                    .unwrap_or(&result.summary);
+                let _ = completion::close_session_gate_without_reviewer(
+                    &db,
+                    &report.parent_session_id,
+                    Some(&child_session_id),
+                    &launch_failure_cause(reason),
+                );
+            }
             let _ = completion::reconcile_parent_readiness(&db, &report.parent_session_id);
         }
         let awaits_adoption = evidence_payload
@@ -11391,7 +11349,7 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
         // Every failed launch already told the orchestrator why, with the
         // specific reason. The row is closed as reported so the queue sweep
         // does not announce it a second time as a bare "worker launch failed".
-        WorkerLaunchOutcome::Failed => {
+        WorkerLaunchOutcome::Failed(_) => {
             drop(store::close_reported_worker_queue(&db, &queued.id, "launch failed; the orchestrator was told the reason at launch"));
         }
         // Still blocked (a writer conflict or no child worktree): back in line,
@@ -13026,7 +12984,7 @@ pub fn dispatch_agent_shortcut(
         WorkerLaunchOutcome::AwaitingApproval { .. } => {
             (wire::AgentShortcutDisposition::AwaitingApproval, None)
         }
-        WorkerLaunchOutcome::Failed => {
+        WorkerLaunchOutcome::Failed(_) => {
             return Err(BridgeError::Invalid(format!(
                 "{} could not be dispatched; the conversation contains the host-side reason",
                 configured_agent.name

@@ -1362,6 +1362,7 @@ fn verify_session_changes_results_mirror_core() {
         completion::VerifyRefusal::NoEligibleVerifier,
         completion::VerifyRefusal::MixedAuthors,
         completion::VerifyRefusal::NoChecksAvailable,
+        completion::VerifyRefusal::NoBaseBranch,
     ] {
         assert_mirrors::<wire::VerifySessionChangesResult>(
             &completion::VerifySessionChangesResult::refused(reason),
