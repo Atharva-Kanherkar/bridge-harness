@@ -3386,7 +3386,7 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         stop_reason: r
             .get::<_, Option<String>>(27)?
             .as_deref()
-            .and_then(crate::session_interruption::StopReason::from_storage),
+            .and_then(crate::session_interruption::ServedStopReason::from_storage),
     })
 }
 

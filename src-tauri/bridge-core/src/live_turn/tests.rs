@@ -1332,8 +1332,8 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
         db.execute_batch(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind)
                 VALUES('parent','w','claude','Parent','working','reported',0,'orchestrator');
-             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth,model,provider_session_id)
-                VALUES('worker','w','claude','Research','stopped','reported','parent',1,'standard','worker-thread');
+             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth,model,provider_session_id,stop_reason)
+                VALUES('worker','w','claude','Research','stopped','reported','parent',1,'standard','worker-thread','interrupted');
              INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,owned_paths,write_mode,lease_status,created_at,updated_at)
                 VALUES('worker','w','research','standard','research','[]','readOnly','checkpointed','now','now');
              INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at)
@@ -1350,6 +1350,9 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
         }
     }
     assert_eq!(verbs(&asked(&script)), [("resume", Some("worker-thread"))]);
+    // The worker had been cut off; launching it again clears that.
+    let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id='worker'", [], |row| row.get(0)).unwrap();
+    assert_eq!(reason, None, "a relaunched worker is no longer cut off");
     let seeded = seeds(&script);
     assert_eq!(seeded.len(), 1, "{seeded:?}");
     assert_eq!((seeded[0].0, seeded[0].1.as_str()), ("claude", "worker-thread"));
@@ -2845,6 +2848,68 @@ fn a_recorded_worktree_with_no_branch_of_its_own_names_the_workspace_branch() {
     assert!(matches!(&error, BridgeError::WorktreeMissing(missing) if missing.branch.as_deref() == Some("bridge/task")), "{error}");
     assert!(!gone.exists());
     assert!(calls.lock().unwrap().is_empty());
+}
+
+fn register_direct(core: &BridgeCore, repo_root: &Path, path: &Path, branch: &str, owner: &str) {
+    crate::worktree_registry::register(
+        &core.db.lock().unwrap(),
+        &crate::worktree_registry::NewWorktree {
+            kind: crate::worktree_registry::KIND_DIRECT.into(),
+            repo_root: repo_root.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            branch: Some(branch.into()),
+            owner_session_id: Some(owner.into()),
+            owner_workspace_id: None,
+            base_commit: None,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_chat_in_a_subfolder_of_a_gone_worktree_is_refused_and_nothing_is_created() {
+    let (dir, core, calls) = fixture();
+    // The worktree is registered while it exists, as Bridge does when it cuts one.
+    let worktree = dir.path().join("worktrees").join("nested-task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let inside = worktree.join("packages").join("api");
+    let chat = chat_in(&core, &inside, None);
+    register_direct(&core, &dir.path().join("missing-repo"), &worktree, "bridge/nested-task", &chat);
+    std::fs::remove_dir_all(&worktree).unwrap();
+
+    let error = start_chat(&core, chat).unwrap_err();
+    assert!(matches!(&error, BridgeError::WorktreeMissing(missing) if missing.branch.as_deref() == Some("bridge/nested-task")), "{error}");
+    assert!(!worktree.exists(), "neither the worktree nor its subfolders are rebuilt as empty folders");
+    assert!(calls.lock().unwrap().is_empty(), "the agent never started");
+}
+
+#[test]
+fn a_missing_subfolder_of_a_worktree_that_is_still_there_is_created() {
+    let (dir, core, calls) = fixture();
+    let worktree = dir.path().join("worktrees").join("live-task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let inside = worktree.join("packages").join("api");
+    let chat = chat_in(&core, &inside, None);
+    register_direct(&core, &dir.path().join("missing-repo"), &worktree, "bridge/live-task", &chat);
+
+    assert_eq!(launches(&core, &calls, &chat).len(), 1);
+    assert!(inside.is_dir());
+}
+
+#[test]
+fn a_cut_off_chat_that_starts_again_loses_its_reason() {
+    let (_dir, core, script) = live();
+    let chat = chat_on(&core, "codex", None);
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='stopped',stop_reason='interrupted' WHERE id=?1", [&chat]).unwrap();
+    let served = |core: &BridgeCore| {
+        store::state(&core.db.lock().unwrap()).unwrap().sessions.into_iter().find(|s| s.id == chat).unwrap().stop_reason
+    };
+    assert_eq!(served(&core), Some(crate::session_interruption::ServedStopReason::Interrupted));
+    start_chat(&core, chat.clone()).unwrap();
+    assert_eq!(verbs(&asked(&script)), [("start", None)]);
+    let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id=?1", [&chat], |row| row.get(0)).unwrap();
+    assert_eq!(reason, None, "the start itself clears the mark");
+    assert_eq!(served(&core), None);
 }
 
 #[test]

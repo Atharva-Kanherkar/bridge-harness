@@ -3903,7 +3903,7 @@ export interface SessionRecallHit {
 
 export type SessionStatus = "idle" | "starting" | "working" | "waiting" | "warm" | "checkpointing" | "ready" | "stopped" | "resuming" | "restored" | "failed" | "completed" | "cancelled";
 
-export type SessionStopReason = "interrupted" | "supervisor_restart_orphan";
+export type SessionStopReason = "interrupted";
 
 export type SkillAction = "install" | "rollback" | "uninstall";
 

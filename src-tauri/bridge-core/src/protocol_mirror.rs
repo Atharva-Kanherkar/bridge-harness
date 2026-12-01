@@ -387,19 +387,18 @@ fn effort_levels_share_their_wire_values() {
 }
 
 fn mirror_stop_reason(
-    reason: crate::session_interruption::StopReason,
+    reason: crate::session_interruption::ServedStopReason,
 ) -> wire::SessionStopReason {
-    use crate::session_interruption::StopReason;
+    use crate::session_interruption::ServedStopReason;
     match reason {
-        StopReason::Interrupted => wire::SessionStopReason::Interrupted,
-        StopReason::SupervisorRestartOrphan => wire::SessionStopReason::SupervisorRestartOrphan,
+        ServedStopReason::Interrupted => wire::SessionStopReason::Interrupted,
     }
 }
 
 #[test]
 fn stop_reasons_share_their_wire_values() {
-    use crate::session_interruption::StopReason;
-    for reason in [StopReason::Interrupted, StopReason::SupervisorRestartOrphan] {
+    use crate::session_interruption::ServedStopReason;
+    for reason in [ServedStopReason::Interrupted] {
         assert_same_wire_value(&reason, &mirror_stop_reason(reason));
         assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
     }
@@ -1141,7 +1140,7 @@ fn populated_session() -> model::Session {
         fork_parent_entry_id: Some("e-9".into()),
         account: Some("personal".into()),
         title_ladder: vec!["Tests".into(), "Fix tests".into(), "Fix the flaky auth tests".into()],
-        stop_reason: Some(crate::session_interruption::StopReason::Interrupted),
+        stop_reason: Some(crate::session_interruption::ServedStopReason::Interrupted),
         speed: Some("fast".into()),
     }
 }

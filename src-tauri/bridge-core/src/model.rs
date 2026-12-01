@@ -550,7 +550,7 @@ pub struct Session {
     /// (`session_interruption`). Served only while the chat is `stopped`;
     /// `None` for a chat a person stopped, and for every other status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_reason: Option<crate::session_interruption::StopReason>,
+    pub stop_reason: Option<crate::session_interruption::ServedStopReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

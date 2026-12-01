@@ -223,9 +223,6 @@ pub enum SessionStopReason {
     /// not finish, and files it was changing may be half-written. Bridge
     /// cannot tell a quit from a crash here.
     Interrupted,
-    /// A provider process Bridge was tracking outlived it and was ended when
-    /// Bridge started again.
-    SupervisorRestartOrphan,
 }
 
 /// Mirrors `bridge_core::model::BridgeEvent` — the audit/event feed rows.

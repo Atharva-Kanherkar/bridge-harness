@@ -1803,12 +1803,13 @@ impl LaunchTiming {
 /// The refusal of a generic chat launcher for a Bridge worker.
 const WORKER_START_REFUSAL: &str = "This is a worker; it resumes through its orchestrator, not from here.";
 
-/// What a start reports when the chat's folder is a worktree Bridge recorded,
-/// it is gone, and it was not restored. `None` for any other folder, which may
-/// be created as before: the chat's own scratch folder, or a folder Bridge never
-/// recorded as a worktree. A workspace row alone is not proof a worktree ever
-/// existed there. The branch comes from the worktree record, then from the
-/// chat's workspace.
+/// What a start reports when the chat's folder is, or sits inside, a worktree
+/// Bridge recorded, and that worktree is gone and was not restored. `None` for
+/// any other folder, which may be created as before: the chat's own scratch
+/// folder, a missing subfolder of a worktree that is still there, or a folder
+/// Bridge never recorded as a worktree. A workspace row alone is not proof a
+/// worktree ever existed there. The branch comes from the worktree record, then
+/// from the chat's workspace.
 fn missing_project_folder(
     core: &BridgeCore,
     session_id: &str,
@@ -1819,7 +1820,10 @@ fn missing_project_folder(
         return None;
     }
     let db = core.db.lock().unwrap();
-    let recorded = worktree_registry::record_at(&db, Path::new(cwd))?;
+    let recorded = worktree_registry::record_containing(&db, Path::new(cwd))?;
+    if Path::new(&recorded.path).is_dir() {
+        return None;
+    }
     let branch = recorded
         .branch
         .or_else(|| {
@@ -1914,8 +1918,14 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     };
     // A reclaimed worktree is restored from its recorded branch before the
     // directory is created, or `create_dir_all` would hand the provider an empty
-    // non-repository where its project used to be.
-    worktree_registry::restore_if_reclaimed(&state.db, Path::new(&cwd));
+    // non-repository where its project used to be. A chat in a subfolder
+    // restores the worktree that holds it.
+    let checkout = if Path::new(&cwd).is_dir() {
+        None
+    } else {
+        worktree_registry::record_containing(&state.db.lock().unwrap(), Path::new(&cwd)).map(|record| record.path)
+    };
+    worktree_registry::restore_if_reclaimed(&state.db, Path::new(checkout.as_deref().unwrap_or(&cwd)));
     // Still gone: only a chat with no project gets its folder created. Any
     // other chat is refused with the branch it was on, and nothing is created
     // or changed on disk or in its worktree row.
@@ -5093,7 +5103,7 @@ fn finish_orchestrator_shutdown(
         .ok();
     let _ = record_shutdown_reason(&db, session_id, reason);
     let _ = db.execute(
-        "UPDATE sessions SET status='stopped',ended_at=?2,active_turn_id=NULL WHERE id=?1",
+        "UPDATE sessions SET status='stopped',ended_at=?2,active_turn_id=NULL,stop_reason=NULL WHERE id=?1",
         params![session_id, Utc::now().to_rfc3339()],
     );
     if let Some(workspace_id) = workspace_id {
@@ -14468,7 +14478,7 @@ fn interrupt_parent_with_live_subagents(core: &Arc<BridgeCore>, session_id: &str
     };
     run_provider_request(request)?;
     let db=core.db.lock().unwrap();
-    db.execute("UPDATE sessions SET status='stopped',active_turn_id=NULL WHERE id=?1",[session_id])?;
+    db.execute("UPDATE sessions SET status='stopped',active_turn_id=NULL,stop_reason=NULL WHERE id=?1",[session_id])?;
     db.execute("UPDATE queued_session_input SET state='abandoned' WHERE session_id=?1 AND state='queued'",[session_id])?;
     core.events.publish(CoreEvent::StateChanged);
     Ok(true)
@@ -14517,7 +14527,7 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         if cause == TurnStop::User {
             transaction.execute("UPDATE queued_session_input SET state='abandoned' WHERE session_id=?1 AND state='queued'", [session_id])?;
         }
-        transaction.execute("UPDATE sessions SET status='stopped',active_turn_id=NULL,ended_at=?2 WHERE id=?1", params![session_id, Utc::now().to_rfc3339()])?;
+        transaction.execute("UPDATE sessions SET status='stopped',active_turn_id=NULL,ended_at=?2,stop_reason=NULL WHERE id=?1", params![session_id, Utc::now().to_rfc3339()])?;
         transaction.execute("UPDATE workspaces SET status=CASE WHEN EXISTS(SELECT 1 FROM sessions WHERE workspace_id=workspaces.id AND status IN ('working','waiting','checkpointing')) THEN 'working' ELSE 'stopped' END WHERE id=(SELECT workspace_id FROM sessions WHERE id=?1)", [session_id])?;
         session_supervisor::SessionSupervisor::clear_adapter_process_in_transaction(&transaction, session_id)?;
         let mut event = agent::NormalizedEvent::new("turn.completed");
@@ -14778,7 +14788,7 @@ pub fn stop_session(
         |r| r.get(0),
     )?;
     db.execute(
-        "UPDATE sessions SET status='stopped',ended_at=?2 WHERE id=?1",
+        "UPDATE sessions SET status='stopped',ended_at=?2,stop_reason=NULL WHERE id=?1",
         params![session_id, Utc::now().to_rfc3339()],
     )?;
     if let Some(workspace_id) = workspace_id {
@@ -18439,6 +18449,36 @@ mod submit_input_tests {
         let outcome = submit_input(&core, "chat".into(), "/clear".into()).unwrap();
         assert_eq!(outcome.disposition, wire::InputDisposition::StartedNewTurn);
         assert_eq!(session_status(&core), "idle");
+    }
+
+    #[test]
+    fn a_cut_off_chat_that_is_cleared_then_stopped_is_not_cut_off() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        attach(&core, false);
+        let reason = |core: &Arc<BridgeCore>| -> Option<String> {
+            core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id='chat'", [], |row| row.get(0)).unwrap()
+        };
+        let cut_off = |core: &Arc<BridgeCore>| {
+            core.db
+                .lock()
+                .unwrap()
+                .execute("UPDATE sessions SET status='stopped',stop_reason='interrupted' WHERE id='chat'", [])
+                .unwrap();
+        };
+        cut_off(&core);
+
+        submit_input(&core, "chat".into(), "/clear".into()).unwrap();
+        assert_eq!(session_status(&core), "idle");
+        assert_eq!(reason(&core), None, "a cleared chat is a fresh conversation");
+        cancel_visible_turn(&core, "chat").unwrap();
+        assert_eq!(session_status(&core), "stopped");
+        assert_eq!(reason(&core), None, "the person's Stop does not bring the mark back");
+
+        // A person's Stop on a chat that is still marked clears the mark too.
+        cut_off(&core);
+        cancel_visible_turn(&core, "chat").unwrap();
+        assert_eq!(session_status(&core), "stopped");
+        assert_eq!(reason(&core), None);
     }
 
     #[test]
