@@ -2325,11 +2325,12 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
     {human.detail ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{human.detail}</p> : null}
     {item.data.objective ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{String(item.data.objective)}</p> : null}
     {(scope.length > 0 || unscoped) && <div className="mt-2 px-3.5 sm:px-4">
-      {grant && <p className="text-ui font-medium text-foreground">{grant}</p>}
-      {grant && unscoped && <p className="mt-0.5 text-caption text-muted-foreground">Covers workers that name no paths. A worker that names paths gets its own request.</p>}
-      <small className="mt-1.5 block text-muted-foreground text-caption font-medium">Write scope</small>
+      {/* The grant is the well's label, not a second headline under the card's
+          title: it says what the paths below are for. */}
+      <small className="block text-muted-foreground text-caption font-medium">{grant || "Write scope"}</small>
       <code className={`mt-1 ${WELL}`}>{unscoped ? "No path limit (the worker named none)" : scope.join("\n")}</code>
-      {(requestedBy || grant) && <p className="mt-2 text-caption text-muted-foreground">{requestedBy && `Requested ${requestedBy}.`}{requestedBy && grant ? " " : ""}{grant && "Applies to any worker in this turn, whatever its role or write mode."}</p>}
+      {grant && unscoped && <p className="mt-1.5 text-caption text-muted-foreground">Covers workers that name no paths. A worker that names paths gets its own request.</p>}
+      {(requestedBy || grant) && <p className={cn("text-caption text-muted-foreground", grant && unscoped ? "mt-0.5" : "mt-1.5")}>{requestedBy && `Requested ${requestedBy}.`}{requestedBy && grant ? " " : ""}{grant && "Applies to any worker in this turn, whatever its role or write mode."}</p>}
     </div>}
     {!remediation && item.text && <p className="mt-1.5 px-3.5 text-ui leading-relaxed text-muted-foreground sm:px-4">{item.text}</p>}
     {item.data.command ? <code className={`mt-2.5 mx-3.5 sm:mx-4 ${WELL}`}>{String(item.data.command)}</code> : null}

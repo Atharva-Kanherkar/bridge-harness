@@ -802,7 +802,9 @@ describe("AgentConversation", () => {
   it("shows the routing reason, remediation, and write scope on a delegation approval", () => {
     const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Render Mermaid inline",reason:"owned_path_provenance_required",remediation:"these write paths were proposed by the agent and were not explicitly authorized.",requestedOwnedPaths:["src/**","docs/**"]},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
-    expect(html).toContain("Write scope");
+    // A pending card labels its well with what accepting grants.
+    const well = new DOMParser().parseFromString(html, "text/html").querySelector("code")!;
+    expect(well.previousElementSibling?.textContent).toBe("Lets workers delegated in this turn write to these paths");
     expect(html).toContain("src/**");
     expect(html).toContain("docs/**");
     expect(html).toContain("owned_path_provenance_required");
@@ -822,7 +824,7 @@ describe("AgentConversation", () => {
   it("says an unscoped delegation approval has no path limit rather than showing an empty scope", () => {
     const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Review PR #7",reason:"owned_path_provenance_required",requestedOwnedPaths:[]},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
-    expect(html).toContain("Write scope");
+    expect(html).toContain("Lets workers delegated in this turn write with no path limit");
     expect(html).toContain("No path limit (the worker named none)");
   });
   it("states what a write-scope approval grants, with the write mode and role, and the paths when named", () => {
@@ -867,6 +869,7 @@ describe("AgentConversation", () => {
         expect(text).not.toContain("Covers workers");
         expect(text).not.toContain("Applies to any worker");
         expect(text).toContain("Requested by an implementation worker, isolated.");
+        expect(text).toContain("Write scope");
       }
     }
   });
