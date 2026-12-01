@@ -72,6 +72,14 @@ function stateTone(status: ManagedAgentStatus): PillTone {
   return STATE_PILL[status.state]?.tone ?? "neutral";
 }
 
+/** The row's pill. An installation that reads as fine ("Working", "Ready")
+ *  while its adapter says it cannot start shows "Cannot start" instead, so the
+ *  pill and the reason under it agree. */
+function agentPill(status: ManagedAgentStatus, blocker: string | undefined): { label: string; tone: PillTone } {
+  if (blocker && stateTone(status) === "success") return { label: "Cannot start", tone: "warning" };
+  return { label: stateLabel(status), tone: stateTone(status) };
+}
+
 /** Source and version on one line, which is what a row has room for. */
 export function sourceLine(agent: ManagedAgentStatus): string {
   const source = agent.version ? `${SOURCE_LABEL[agent.backing]} · ${agent.version}` : SOURCE_LABEL[agent.backing];
@@ -262,6 +270,7 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
       {group.agents.map(agent => {
         const authState = agentAuthState(agent.agentId, adapters);
         const blocker = agentStartBlocker(agent.agentId, adapters);
+        const pill = agentPill(agent, isAbsent(agent) ? undefined : blocker);
         return <div key={agent.agentId} data-testid={`agent-card-${agent.agentId}`}>
         <SettingsRow
           lead={<HarnessMark harness={agent.agentId} size={14} />}
@@ -270,8 +279,8 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
           description={<span data-testid={`agent-source-${agent.agentId}`}>{sourceLine(agent)}</span>}
           onOpen={onOpen && (() => onOpen(agent.agentId))}
           control={<>
-            <StatusPill tone={stateTone(agent)}>
-              <span data-testid={`agent-state-${agent.agentId}`}>{stateLabel(agent)}</span>
+            <StatusPill tone={pill.tone}>
+              <span data-testid={`agent-state-${agent.agentId}`}>{pill.label}</span>
             </StatusPill>
             <RowAction agent={agent} state={state} />
             {!isAbsent(agent) && authState === "signed_in" && <span className="text-caption font-medium text-success" data-testid={`agent-auth-${agent.agentId}`}>Signed in</span>}
@@ -306,9 +315,10 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
   if (!agent) return null;
   const busy = state.busy[agentId];
   const running = agent.state === "running";
+  const pill = agentPill(agent, isAbsent(agent) ? undefined : blocker);
 
-  return <SettingsGroup label="Installation" note={<StatusPill tone={stateTone(agent)}>
-    <span data-testid={`agent-state-${agent.agentId}`}>{stateLabel(agent)}</span>
+  return <SettingsGroup label="Installation" note={<StatusPill tone={pill.tone}>
+    <span data-testid={`agent-state-${agent.agentId}`}>{pill.label}</span>
   </StatusPill>}>
     <SettingsRow
       lead={<HarnessMark harness={agent.agentId} size={14} />}
