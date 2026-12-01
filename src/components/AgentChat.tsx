@@ -146,15 +146,16 @@ function suggestedNextStep(result: ReportedResult): { headline: string; task?: s
 /// A list of short statements from the worker. No items, no heading. A long
 /// list folds like the files and checks lists do.
 const FOLD_AFTER = 5;
+const NOTE_LABEL = "block font-medium text-muted-foreground";
 function ResultList({ title, items }: { title: string; items: string[] }) {
   if (items.length === 0) return null;
-  const list = <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/85">{items.map((item, index) => <li key={`${index}:${item}`} className="break-words">{item}</li>)}</ul>;
-  if (items.length > FOLD_AFTER) return <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
-    <summary className="cursor-pointer font-medium text-foreground">{title} ({items.length})</summary>
+  const list = <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-foreground/85 marker:text-muted-foreground">{items.map((item, index) => <li key={`${index}:${item}`} className="break-words">{item}</li>)}</ul>;
+  if (items.length > FOLD_AFTER) return <details>
+    <summary className="cursor-pointer font-medium text-muted-foreground">{title} ({items.length})</summary>
     {list}
   </details>;
-  return <div className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
-    <b className="block font-medium text-foreground">{title}</b>
+  return <div>
+    <b className={NOTE_LABEL}>{title}</b>
     {list}
   </div>;
 }
@@ -166,6 +167,7 @@ function ResultCard({ result }: { result: ReportedResult }) {
   const tone = RESULT_TONE[result.status ?? ""] ?? { dot: "bg-warning", text: "text-warning" };
   const checks = summarizeChecks(result.tests);
   const nextStep = suggestedNextStep(result);
+  const hasNotes = result.risks.length > 0 || result.remainingWork.length > 0 || result.decisions.length > 0;
   return <section aria-label="Worker result" className="min-w-0 overflow-hidden rounded-panel border border-border bg-card">
     <header className="flex items-center gap-2 px-3.5 pb-2 pt-2.5">
       <span className={cn("size-[7px] flex-none rounded-full", tone.dot)} aria-hidden="true" />
@@ -173,13 +175,17 @@ function ResultCard({ result }: { result: ReportedResult }) {
       {result.status && <span className={cn("text-caption font-semibold", tone.text)}>{result.status.replaceAll("_", " ")}</span>}
     </header>
     {result.summary && <div className="border-t border-border px-3.5 py-2.5 text-meta leading-relaxed text-foreground/85"><Markdown text={result.summary} /></div>}
-    <ResultList title="Risks" items={result.risks} />
-    <ResultList title="Remaining work" items={result.remainingWork} />
-    <ResultList title="Decisions" items={result.decisions} />
-    {nextStep && <div className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
-      <b className="block font-medium text-foreground">Suggested next step</b>
-      {nextStep.headline && <p className="mt-1 break-words leading-relaxed text-foreground/85">{nextStep.headline}</p>}
-      {nextStep.task && <p className="mt-0.5 break-words leading-relaxed text-foreground/85">{nextStep.task}</p>}
+    {/* The worker's notes share one section: a rule under every short list
+        made the card read as a form. */}
+    {(hasNotes || nextStep) && <div className="space-y-2 border-t border-border px-3.5 py-2.5 text-caption leading-relaxed">
+      <ResultList title="Risks" items={result.risks} />
+      <ResultList title="Remaining work" items={result.remainingWork} />
+      <ResultList title="Decisions" items={result.decisions} />
+      {nextStep && <div>
+        <b className={NOTE_LABEL}>Suggested next step</b>
+        {nextStep.headline && <p className="mt-0.5 break-words text-foreground/85">{nextStep.headline}</p>}
+        {nextStep.task && <p className="mt-0.5 break-words text-foreground/85">{nextStep.task}</p>}
+      </div>}
     </div>}
     {result.filesChanged.length > 0 && <details className="border-t border-border px-3.5 py-2 text-caption text-muted-foreground">
       <summary className="cursor-pointer">{result.filesChanged.length} file{result.filesChanged.length === 1 ? "" : "s"} changed</summary>

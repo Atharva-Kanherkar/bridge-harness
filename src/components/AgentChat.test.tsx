@@ -131,6 +131,21 @@ describe("AgentChat", () => {
     expect(text.indexOf("Remaining work")).toBeLessThan(text.indexOf("Decisions"));
   });
 
+  it("keeps the worker's notes in one section under the summary, with no rule between them", async () => {
+    await mount({
+      session: worker({ status: "completed" }),
+      runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", risks: ["A risk."], remainingWork: ["Some work."], decisions: ["A choice."], suggestedNextAction: "finish" } }),
+    });
+    const card = container.querySelector('section[aria-label="Worker result"]')!;
+    const labels = [...card.querySelectorAll("b")].filter(node => ["Risks", "Remaining work", "Decisions", "Suggested next step"].includes(node.textContent ?? ""));
+    expect(labels).toHaveLength(4);
+    const section = labels[0]!.parentElement!.parentElement!;
+    for (const label of labels) {
+      expect(label.parentElement!.parentElement).toBe(section);
+      expect(label.parentElement!.className).not.toContain("border-t");
+    }
+  });
+
   it("draws no empty headings and no filler for a minimal result", async () => {
     await mount({
       session: worker({ status: "completed" }),
