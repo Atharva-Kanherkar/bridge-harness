@@ -190,9 +190,9 @@ pub enum StartupError {
     /// names the one-shot recovery flag.
     DatabaseDamaged { data_dir: PathBuf, error: bridge_core::BridgeError },
     /// A recovery asked for with `--recover-database` failed. A failure at
-    /// any step after its marker is written rolls back: the partial restored
-    /// copy is removed, whatever the attempt left under the store's names is
-    /// kept as `<name>.failed-recovery-<timestamp>`, and every moved file goes
+    /// any step after its marker is written rolls back: nothing is deleted,
+    /// the partial restored copy and whatever the attempt left under the
+    /// store's names are kept as `<name>.failed-recovery-<timestamp>`, and every moved file goes
     /// back under its original name, so the next start reports the damage
     /// again. If something cannot be put back, the marker stays and the next
     /// start reports damage too. The message names anything not put back.
@@ -301,14 +301,31 @@ fn recover_database(
     lease: &DataDirLease,
     choice: bridge_core::database_recovery::RecoveryChoice,
 ) -> Result<(), StartupError> {
-    use bridge_core::database_recovery::{recover, RecoveryOutcome};
-    match recover(data_dir, lease, choice).map_err(StartupError::Recovery)? {
-        RecoveryOutcome::NotDamaged => eprintln!(
-            "bridged: {} {}: the database opens, so nothing was moved",
+    use bridge_core::database_recovery::{recover, RecoveryOutcome, KEPT_LINE_PREFIX, RECOVERY_FINISHED_LINE};
+    let result = recover(data_dir, lease, choice);
+    // The launcher waits longer while a recovery runs; this line tells it the
+    // recovery is over, so the normal start deadline applies from here.
+    eprintln!("{RECOVERY_FINISHED_LINE}");
+    let outcome = result.map_err(StartupError::Recovery)?;
+    let kept = match &outcome {
+        RecoveryOutcome::NotDamaged { kept_from_stopped_attempt }
+        | RecoveryOutcome::Recovered { kept_from_stopped_attempt, .. } => kept_from_stopped_attempt,
+    };
+    for path in kept {
+        eprintln!("{KEPT_LINE_PREFIX}{}", path.display());
+    }
+    match outcome {
+        RecoveryOutcome::NotDamaged { kept_from_stopped_attempt } => eprintln!(
+            "bridged: {} {}: the database opens, so {}",
             bridge_core::database_recovery::RECOVERY_FLAG,
-            choice.as_str()
+            choice.as_str(),
+            if kept_from_stopped_attempt.is_empty() {
+                "nothing was moved"
+            } else {
+                "nothing else was moved after the stopped recovery was undone"
+            }
         ),
-        RecoveryOutcome::Recovered { moved_aside, set_aside, restored } => {
+        RecoveryOutcome::Recovered { moved_aside, set_aside, restored, .. } => {
             for path in &moved_aside {
                 eprintln!("bridged: moved the damaged file aside to {}", path.display());
             }
