@@ -170,6 +170,11 @@ describe("the guide's first step", () => {
     await addProject();
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.");
+    // One sentence in one flow element: the description is a flex column, so loose text and the name would stack.
+    const notice = guide()?.querySelector("[data-slot=alert-description]");
+    expect(notice?.childNodes).toHaveLength(1);
+    expect(notice?.children).toHaveLength(1);
+    expect(notice?.firstElementChild?.textContent).toBe("The folder project is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.");
     const name = [...guide()!.querySelectorAll("span")].find(span => span.textContent === "project");
     expect(name?.className).toContain("text-foreground");
     // The guide's own button is gone; the Projects list keeps the screen's one.
