@@ -5161,14 +5161,23 @@ const MOCK_FIRST_RUN_PATCH = "@@ -1,3 +1,5 @@\n # project\n-A small project.\n+A
 function mockFirstRunSessionChanges(sessionId: string, includePatches: boolean): SessionChangesResult {
   const recorded = mockState.agentEvents.filter(event => event.sessionId === sessionId && readWireKind(event.kind) === "file_change.completed");
   if (recorded.length === 0) return { available: false, unavailableReason: "no_turns", turns: 0, additions: 0, deletions: 0, changes: null };
-  const files = recorded.map(event => {
+  // One row per path, as the core reports a chat's changes: a file two turns
+  // touched is one file with both turns' counts.
+  const byPath = new Map<string, { additions: number; deletions: number; patches: string[] }>();
+  for (const event of recorded) {
     const data = event.data as { path?: string; additions?: number; deletions?: number; patch?: string };
-    return {
-      path: data.path ?? "README.md", previousPath: null, changeKind: "modified" as const,
-      additions: data.additions ?? 0, deletions: data.deletions ?? 0, patch: includePatches ? data.patch ?? "" : "",
-      patchTruncated: false, binary: false, importance: "medium" as const, labels: [], lowSignal: false,
-    };
-  });
+    const path = data.path ?? "README.md";
+    const entry = byPath.get(path) ?? { additions: 0, deletions: 0, patches: [] };
+    entry.additions += data.additions ?? 0;
+    entry.deletions += data.deletions ?? 0;
+    if (data.patch) entry.patches.push(data.patch);
+    byPath.set(path, entry);
+  }
+  const files = [...byPath].map(([path, entry]) => ({
+    path, previousPath: null, changeKind: "modified" as const,
+    additions: entry.additions, deletions: entry.deletions, patch: includePatches ? entry.patches.join("\n") : "",
+    patchTruncated: false, binary: false, importance: "medium" as const, labels: [], lowSignal: false,
+  }));
   return {
     available: true,
     turns: recorded.length,
