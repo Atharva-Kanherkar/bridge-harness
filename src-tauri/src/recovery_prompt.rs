@@ -244,7 +244,12 @@ static STATUS: AtomicU8 = AtomicU8::new(RecoveryStatus::Idle as u8);
 static STATUS_APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn current_status() -> RecoveryStatus {
-    match STATUS.load(Ordering::SeqCst) {
+    status_from(STATUS.load(Ordering::SeqCst))
+}
+
+/// The status `set_status` stored as `value`.
+fn status_from(value: u8) -> RecoveryStatus {
+    match value {
         1 => RecoveryStatus::Recovering,
         2 => RecoveryStatus::Slow,
         _ => RecoveryStatus::Idle,
@@ -280,6 +285,11 @@ fn not_ready_text(status: RecoveryStatus) -> &'static str {
 /// changes; the daemon log keeps its own line either way.
 pub(crate) fn set_status(status: RecoveryStatus) {
     STATUS.store(status as u8, Ordering::SeqCst);
+    show_status(status);
+}
+
+/// Show `status` in the main window's title, when there is a window.
+fn show_status(status: RecoveryStatus) {
     let Some(app) = STATUS_APP.get() else {
         return;
     };
@@ -296,12 +306,26 @@ pub(crate) fn set_status(status: RecoveryStatus) {
     }
 }
 
-/// The launcher's deadline passed while `bridged` recovers.
+/// The launcher's deadline passed while `bridged` recovers. One step, so a
+/// recovery that has just ended is never marked slow.
 pub(crate) fn report_still_recovering() {
-    if current_status() == RecoveryStatus::Recovering {
-        set_status(RecoveryStatus::Slow);
+    let slow = STATUS
+        .compare_exchange(
+            RecoveryStatus::Recovering as u8,
+            RecoveryStatus::Slow as u8,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_ok();
+    if slow {
+        show_status(RecoveryStatus::Slow);
     }
 }
+
+/// Held by the tests that set the shared status, so they do not see each
+/// other's values.
+#[cfg(test)]
+pub(crate) static STATUS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the recovery kept from undoing a stopped one, for a dialog after
 /// the window reloads. `None` when it kept nothing.
@@ -615,6 +639,35 @@ mod tests {
         assert_eq!(snapshot_date("not a date"), "not a date");
     }
 
+    /// Past the launcher's patience a running recovery is marked slow; a
+    /// status that is not "recovering" is left as it is.
+    #[test]
+    fn a_recovery_past_the_launchers_patience_is_marked_slow() {
+        let _lock = STATUS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        set_status(RecoveryStatus::Recovering);
+        report_still_recovering();
+        assert_eq!(current_status(), RecoveryStatus::Slow);
+        set_status(RecoveryStatus::Idle);
+        report_still_recovering();
+        assert_eq!(current_status(), RecoveryStatus::Idle, "no recovery runs, so none is slow");
+    }
+
+    #[test]
+    fn each_recovery_status_reads_back_as_itself() {
+        for status in [RecoveryStatus::Idle, RecoveryStatus::Recovering, RecoveryStatus::Slow] {
+            assert_eq!(status_from(status as u8), status);
+        }
+        assert_eq!(status_from(u8::MAX), RecoveryStatus::Idle, "an unknown value is idle");
+        // Other tests move the shared status, so only its shape is checked.
+        let refused = not_ready_message();
+        assert!(
+            [RecoveryStatus::Idle, RecoveryStatus::Recovering, RecoveryStatus::Slow]
+                .into_iter()
+                .any(|status| not_ready_text(status) == refused),
+            "{refused:?}"
+        );
+    }
+
     #[test]
     fn the_window_and_refused_invokes_say_a_recovery_is_running() {
         assert_eq!(window_title(RecoveryStatus::Idle), "Bridge");
@@ -632,11 +685,25 @@ mod tests {
         let earlier = format!("{}/data/old.failed-recovery-1\n", database_recovery::KEPT_LINE_PREFIX);
         std::fs::write(&log, &earlier).unwrap();
         let offset = log_length(&log);
+        assert_eq!(offset, earlier.len() as u64, "the offset is the log's length before this start");
+        assert_eq!(log_length(&fixture.path().join("missing.log")), 0, "no log yet: read from the start");
+        assert_eq!(log_since(&log, offset), "", "nothing written since: an earlier start's lines are not read");
         let now = format!("{}/data/bridge.db.failed-recovery-2\n", database_recovery::KEPT_LINE_PREFIX);
         let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
         std::io::Write::write_all(&mut file, now.as_bytes()).unwrap();
         let kept = database_recovery::kept_paths_in_log(&log_since(&log, offset));
         assert_eq!(kept, [PathBuf::from("/data/bridge.db.failed-recovery-2")]);
+        // A long boot log before the line (past 1 MiB) is still read through.
+        let filler = "bridged: booting\n".repeat(70_000);
+        std::io::Write::write_all(&mut file, filler.as_bytes()).unwrap();
+        let late = format!("{}/data/bridge.db-wal.failed-recovery-2\n", database_recovery::KEPT_LINE_PREFIX);
+        std::io::Write::write_all(&mut file, late.as_bytes()).unwrap();
+        assert_eq!(
+            database_recovery::kept_paths_in_log(&log_since(&log, offset)).last(),
+            Some(&PathBuf::from("/data/bridge.db-wal.failed-recovery-2")),
+            "a line after {} bytes of other output",
+            filler.len()
+        );
         // A log rotated since is read from its start.
         std::fs::write(&log, &now).unwrap();
         assert_eq!(database_recovery::kept_paths_in_log(&log_since(&log, 10_000)).len(), 1);

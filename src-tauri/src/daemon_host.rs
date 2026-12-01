@@ -1597,6 +1597,12 @@ mod tests {
 
     impl ForeignDaemon {
         fn start(build_id: Option<&str>, refuse_first: bool) -> Self {
+            Self::start_with(build_id, if refuse_first { "1" } else { "0" })
+        }
+
+        /// `refuse`: "1" refuses the first handshake as retryable, "always"
+        /// refuses every handshake as unauthorized, "0" refuses none.
+        fn start_with(build_id: Option<&str>, refuse: &str) -> Self {
             let fixture = tempfile::tempdir().unwrap();
             let data_dir = fixture.path().join("data");
             std::fs::create_dir_all(&data_dir).unwrap();
@@ -1619,10 +1625,7 @@ mod tests {
                 ])
                 .env("BRIDGE_FOREIGN_DAEMON_TEST_DIR", &data_dir)
                 .env("BRIDGE_FOREIGN_DAEMON_TEST_BUILD", build_id.unwrap_or(""))
-                .env(
-                    "BRIDGE_FOREIGN_DAEMON_TEST_REFUSE_FIRST",
-                    if refuse_first { "1" } else { "0" },
-                )
+                .env("BRIDGE_FOREIGN_DAEMON_TEST_REFUSE_FIRST", refuse)
                 .stdout(Stdio::null());
             let child = command.spawn().unwrap();
             let mut daemon = Self {
@@ -1704,6 +1707,24 @@ mod tests {
         daemon.assert_untouched();
     }
 
+    /// A running daemon that refuses this app for good is reported as it is:
+    /// no second daemon is started, and the owner keeps running.
+    #[test]
+    fn a_running_daemon_that_refuses_this_app_is_reported_and_left_running() {
+        let mut daemon = ForeignDaemon::start_with(Some("0000000000000000"), "always");
+        let mut launcher = daemon.launcher(false);
+        let error = match launcher.ensure_with_deadline(Duration::from_secs(2)) {
+            Ok(_) => panic!("a refusing daemon was attached to"),
+            Err(error) => error,
+        };
+        // Refused at the first attach, before any spawn: a second daemon
+        // would be refused too, with "the bridged daemon refused".
+        assert!(error.to_string().starts_with("a running bridged daemon refused this app"), "{error}");
+        assert!(matches!(error, LaunchError::Other(_)), "{error:?}");
+        drop(launcher);
+        daemon.assert_untouched();
+    }
+
     #[test]
     fn attaching_to_a_running_daemon_drops_a_pending_recovery_choice() {
         let mut daemon = ForeignDaemon::start(Some("0000000000000000"), false);
@@ -1737,6 +1758,19 @@ mod tests {
             Launcher::new(PathBuf::from("/data"), PathBuf::from("/extension"), None).recovery_patience,
             RECOVERY_DEADLINE
         );
+    }
+
+    /// Past its deadline, a recovering start is reported as slow and left
+    /// running; the report is made once, and any other start is stopped.
+    #[test]
+    fn a_recovering_start_past_its_deadline_is_reported_slow_and_kept() {
+        let mut launcher = Launcher::new(PathBuf::from("/data"), PathBuf::from("/extension"), None);
+        let mut reported = false;
+        assert!(launcher.past_deadline(true, Duration::from_secs(1), &mut reported).is_ok());
+        assert!(reported, "the slow recovery is reported");
+        assert!(launcher.past_deadline(true, Duration::from_secs(1), &mut reported).is_ok());
+        assert!(reported);
+        assert!(launcher.past_deadline(false, Duration::from_secs(1), &mut false).is_err());
     }
 
     /// A recovering daemon that outlives the deadline many times over is
@@ -1776,6 +1810,10 @@ mod tests {
     #[test]
     fn the_normal_deadline_applies_once_the_recovery_has_finished() {
         let _serial = tight_spawn_guard();
+        // The finished line sets the shared recovery status back to idle.
+        let _status = crate::recovery_prompt::STATUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fixture = tempfile::tempdir().unwrap();
         let binary = fixture.path().join("fake-bridged");
         std::fs::write(
@@ -1806,7 +1844,12 @@ mod tests {
             Err(other) => panic!("expected the normal deadline: {other:?}"),
             Ok(_) => panic!("the fake daemon cannot be attached to"),
         }
-        assert!(started.elapsed() < Duration::from_secs(20), "the recovery allowance still applied");
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(20), "the recovery allowance still applied");
+        assert!(
+            waited >= Duration::from_millis(800),
+            "the boot after the recovery got less than the normal deadline: {waited:?}"
+        );
     }
 
     #[test]
@@ -1853,8 +1896,9 @@ mod tests {
         std::fs::write(data_dir.join(bridge_client::TOKEN_FILE_NAME), "test-token").unwrap();
         let listener = UnixListener::bind(data_dir.join(bridge_client::SOCKET_FILE_NAME)).unwrap();
         let build_id = std::env::var("BRIDGE_FOREIGN_DAEMON_TEST_BUILD").unwrap();
-        let mut refuse_next =
-            std::env::var("BRIDGE_FOREIGN_DAEMON_TEST_REFUSE_FIRST").unwrap() == "1";
+        let refuse = std::env::var("BRIDGE_FOREIGN_DAEMON_TEST_REFUSE_FIRST").unwrap();
+        let mut refuse_next = refuse == "1";
+        let refuse_always = refuse == "always";
         let mut connections = Vec::new();
         std::fs::write(data_dir.join("ready"), b"ready").unwrap();
         for socket in listener.incoming() {
@@ -1865,7 +1909,12 @@ mod tests {
                 .unwrap();
             let request: bridge_protocol::RpcRequest = serde_json::from_str(&request).unwrap();
             assert_eq!(request.method, bridge_protocol::HANDSHAKE_METHOD);
-            let response = if refuse_next {
+            let response = if refuse_always {
+                bridge_protocol::RpcResponse::error(
+                    request.id,
+                    bridge_protocol::RpcError::new(ErrorCode::Unauthorized, "not this app"),
+                )
+            } else if refuse_next {
                 refuse_next = false;
                 bridge_protocol::RpcResponse::error(
                     request.id,
