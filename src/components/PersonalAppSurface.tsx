@@ -113,7 +113,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     // Before the list answers, nothing is known about the app: not deleted.
     if (!loaded) body = list.kind === "failed"
       ? <Notice role="alert" text={list.message} action={<Button size="sm" variant="outline" onClick={() => void retryApps()}><RotateCcw aria-hidden="true" />Try again</Button>} />
-      : <SkeletonRegion label="Loading your apps"><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion>;
+      : <SkeletonRegion label="Loading your apps"><Skeleton className="h-40 rounded-card" /></SkeletonRegion>;
     else if (unreadable.some(app => app.id === appId)) body = <Notice role="alert" text="Bridge can't read this app's stored version, so it can't open. You can delete it in the Store." />;
     else body = <Notice text="This app was deleted." />;
   }
@@ -125,7 +125,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   else if (failure) body = <Notice role="alert" text={failure.text} action={again} />;
   else if (!open) body = <SkeletonRegion label={`Opening ${entry.app.name}`}>
     <p aria-hidden="true" className="mb-3 text-xs text-muted-foreground">Opening {entry.app.name}…</p>
-    <Skeleton className="h-40 rounded-2xl" />
+    <Skeleton className="h-40 rounded-card" />
   </SkeletonRegion>;
   else body = <PersonalAppOpenCard key={open.openId} openId={open.openId} contentHash={open.contentHash} readOnly={false} />;
 
@@ -135,7 +135,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
 }
 
 function Notice({ text, action, role = "status" }: { text: string; action?: React.ReactNode; role?: "status" | "alert" }) {
-  return <div role={role} className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+  return <div role={role} className="flex flex-wrap items-center gap-3 rounded-card border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
     <span className="min-w-0 flex-1">{text}</span>{action && <span className="flex shrink-0 flex-wrap gap-2">{action}</span>}
   </div>;
 }

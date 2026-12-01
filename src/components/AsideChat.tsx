@@ -365,7 +365,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
           {composerError && <p className="mb-2 px-1 text-caption text-destructive">{composerError}</p>}
           <div className="relative">
             {mentionOpen && <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute inset-x-0 bottom-full mb-2 max-h-[min(320px,45vh)]" onActiveIndexChange={setMentionIndex} onPick={applyMention} />}
-            {slashOpen && <div id="aside-slash-listbox" role="listbox" className="u-glass-popover absolute inset-x-0 bottom-full z-20 mb-2 flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-2xl">
+            {slashOpen && <div id="aside-slash-listbox" role="listbox" className="u-glass-popover absolute inset-x-0 bottom-full z-20 mb-2 flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-float">
               <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground font-medium">
                 <span>Commands & skills</span>
                 <span className="normal-case tracking-normal text-muted-foreground">{slashMatches.length}</span>
@@ -414,7 +414,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   </>;
 
   if (docked) {
-    return <section aria-label={`${tag.charAt(0).toUpperCase() + tag.slice(1)} with ${harnessLabel(session.harness)}`} className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+    return <section aria-label={`${tag.charAt(0).toUpperCase() + tag.slice(1)} with ${harnessLabel(session.harness)}`} className="flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-border bg-card shadow-sm">
       {panel}
     </section>;
   }

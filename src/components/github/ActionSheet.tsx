@@ -167,7 +167,7 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="absolute bottom-2 left-2 right-2 rounded-2xl border border-border-card bg-popover p-4 shadow-xl"
+      className="absolute bottom-2 left-2 right-2 rounded-card border border-border-card bg-popover p-4 shadow-xl"
       initial={reduced ? { opacity: 0 } : { y: "calc(100% + 16px)" }}
       animate={
         reduced
@@ -180,7 +180,7 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
     >
       <span aria-hidden="true" className="mx-auto mb-3 block h-1 w-8 rounded-full bg-border-card" />
       {rise(0, "flex items-start gap-3", <>
-        <span className={cn("grid size-[34px] shrink-0 place-items-center rounded-xl", BADGE_TONE[tone])}>
+        <span className={cn("grid size-[34px] shrink-0 place-items-center rounded-panel", BADGE_TONE[tone])}>
           <Icon size={17} strokeWidth={1.7} aria-hidden="true" />
         </span>
         <span className="min-w-0">
@@ -192,7 +192,7 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
       {requiresBody && (readOnlyBody
         ? rise(1, "mt-3", <p
             aria-label="Comment body"
-            className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-card p-3 text-meta leading-relaxed text-foreground"
+            className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-panel border border-border bg-card p-3 text-meta leading-relaxed text-foreground"
           >{body}</p>)
         : rise(1, "mt-3", <Textarea
             value={body}

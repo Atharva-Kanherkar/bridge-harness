@@ -43,6 +43,11 @@ button, field, row or tooltip looks like.
 6. **Only classes Tailwind can generate.** A typo such as
    `transition-shadows` renders nothing and is an error.
    (`shadcn/no-unknown-classes`)
+7. **Round from the role radii.** Cards take `rounded-card`, panels
+   `rounded-panel` and small icon tiles `rounded-tile` (all in
+   `src/index.css`), not `rounded-xl` or `rounded-2xl`, which are the bubble,
+   dialog and composer steps. `Skeleton` accepts the three roles so a
+   placeholder keeps the shape of what it stands in for.
 7. **Static class strings on primitives**, so the linter can read them. Use
    `cn("a", cond && "b")`, not a template string. (`shadcn/require-static-classes`)
 8. **No inline `style` for a static value.** Inline style is for values

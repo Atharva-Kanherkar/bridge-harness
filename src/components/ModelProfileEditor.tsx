@@ -16,7 +16,7 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
   const orchestrators = profiles.filter(profile => isOrchestratorPurpose(profile.purpose));
   const workers = profiles.filter(profile => !isOrchestratorPurpose(profile.purpose));
   return <div className="@container/profiles space-y-6">
-    {adapters.filter(adapter => adapter.modelCatalog?.stale || adapter.modelCatalog?.lastError).map(adapter => <div key={adapter.id} className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-meta text-muted-foreground"><span className="font-medium text-foreground">{adapter.label} catalog:</span> {adapter.modelCatalog?.source === "last_known_good" ? "using last-known-good models" : "using curated fallback"}{adapter.modelCatalog?.lastError ? ` · ${adapter.modelCatalog.lastError}` : ""}</div>)}
+    {adapters.filter(adapter => adapter.modelCatalog?.stale || adapter.modelCatalog?.lastError).map(adapter => <div key={adapter.id} className="rounded-panel border border-warning/30 bg-warning/10 px-3 py-2 text-meta text-muted-foreground"><span className="font-medium text-foreground">{adapter.label} catalog:</span> {adapter.modelCatalog?.source === "last_known_good" ? "using last-known-good models" : "using curated fallback"}{adapter.modelCatalog?.lastError ? ` · ${adapter.modelCatalog.lastError}` : ""}</div>)}
 
     {/* Orchestrator: the model the user talks to. A direct choice from whatever
         the provider exposes — no fast/standard/strong tier in sight. */}
@@ -29,7 +29,7 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
         // A model with no advertised effort levels has no thinking knob (e.g.
         // Claude Haiku): show the levels it does advertise, or hide the control.
         const efforts = advertisedEfforts(selected?.model);
-        return <section key={profile.purpose} className="rounded-xl border border-border bg-card p-4">
+        return <section key={profile.purpose} className="rounded-panel border border-border bg-card p-4">
           <h4 className="mb-3 text-sm font-medium text-foreground">{profileLabels[profile.purpose]}</h4>
           <div className="grid gap-3 @min-[420px]/profiles:grid-cols-2">
             <label className="space-y-1.5 block text-meta font-medium text-muted-foreground">Model
@@ -51,7 +51,7 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
       </div>
       {workers.map(profile => {
       const selectionMode = profile.selectionMode ?? (profile.pinned ? "pinned" : "track_standard");
-      return <section key={profile.purpose} className="rounded-xl border border-border bg-card p-4">
+      return <section key={profile.purpose} className="rounded-panel border border-border bg-card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <div className="min-w-0"><h3 className="text-sm font-medium text-foreground">{profileLabels[profile.purpose]}</h3><p className="mt-0.5 text-meta text-muted-foreground">{["reviewer", "evaluator"].includes(profile.purpose) ? "Verification role with a specialized rubric" : "Canonical role profile"}</p></div>
         <label className="flex items-center gap-2 text-ui text-muted-foreground"><Checkbox checked={profile.learningEnabled} disabled={disabled || selectionMode === "pinned"} onCheckedChange={checked => update(profile.purpose, { learningEnabled: checked === true })} />Allow learning</label>
