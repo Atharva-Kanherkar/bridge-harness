@@ -75,24 +75,32 @@ const sentenceCase = (label: string) => label.charAt(0) + label.slice(1).toLower
 const STRIP_VISIBLE = 3;
 const NO_ENTRIES: WorkerEntry[] = [];
 const FULL_STRIP = "max-h-24 flex-wrap overflow-y-auto";
+// one bound for every strip: wide enough for a reason, short of stretching one entry across a huge tile.
+const ENTRY = "min-w-0 max-w-xl grow";
+const SHRINK_ROLE = "shrink-[1000]";
+const SHRINK_CHAT = "shrink-[100]";
+const SHRINK_REASON = "shrink";
 
 // workers, one row: it never grows past a row, so what sits below it keeps its
 // room. "+N more" opens the rest in a block that scrolls. An entry truncates, so
 // its tooltip and accessible name carry everything it says.
-function WorkerStrip({ entries, onJump, label = "Workers", className }: { entries: WorkerEntry[]; onJump: (sessionId: string) => void; label?: string; className?: string }) {
+function WorkerStrip({ entries, onJump, label = "Workers", showLabel = false, className }: { entries: WorkerEntry[]; onJump: (sessionId: string) => void; label?: string; showLabel?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
   if (!entries.length) return null;
   const shown = open ? entries : entries.slice(0, STRIP_VISIBLE);
   const hidden = entries.length - shown.length;
   return <div role="group" aria-label={label} data-worker-strip className={cn("flex shrink-0 gap-1 px-2 py-1", open ? FULL_STRIP : "items-center overflow-hidden", className)}>
+    {showLabel && <span aria-hidden="true" data-worker-strip-label className="shrink-0 self-center text-xs text-muted-foreground">{label}</span>}
+    {/* entries share the row up to one bound. Inside one, the role gives up width first, then the chat, then the
+        reason; the name and the status never shrink. The weights decide who yields, since each part may reach zero. */}
     {shown.map(({ session, status, name, role, reason, from, text }) => <Button key={session.id} variant="quiet" size="2xs" data-worker-entry={session.id} data-worker-tone={status.tone}
-      tooltip={text} aria-label={text} onClick={() => onJump(session.id)} className="min-w-0 max-w-64 shrink">
+      tooltip={text} aria-label={text} onClick={() => onJump(session.id)} className={ENTRY}>
       <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_INK[status.tone].dot)} />
-      {from && <span data-worker-from className="max-w-24 shrink-0 truncate text-muted-foreground">{from}</span>}
       <span className="shrink-0 font-medium text-foreground">{name}</span>
-      <span className="min-w-0 truncate text-muted-foreground">{role}</span>
+      <span data-worker-role className={cn("min-w-0 truncate text-muted-foreground", SHRINK_ROLE)}>{role}</span>
       <span className={cn("shrink-0", TONE_INK[status.tone].text)}>{sentenceCase(status.label)}</span>
-      {reason && <span data-worker-reason className="min-w-0 truncate font-mono text-micro text-muted-foreground">{reason}</span>}
+      {reason && <span data-worker-reason className={cn("min-w-0 truncate font-mono text-micro text-muted-foreground", SHRINK_REASON)}>{reason}</span>}
+      {from && <span data-worker-from className={cn("min-w-0 truncate text-muted-foreground", SHRINK_CHAT)}>in {from}</span>}
     </Button>)}
     {(hidden > 0 || open) && <Button variant="quiet" size="2xs" className="shrink-0" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Show fewer" : `+${hidden} more`}</Button>}
   </div>;
@@ -620,7 +628,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
           <span className="truncate">{name}</span><span className="font-mono text-micro text-muted-foreground">{count}</span>
         </Button>)}
       </div>}
-      {/* the same preference as Settings, Appearance; off by default so workers stay inside their orchestrator's tile. */}
+      {/* the same preference as the "Show worker chats in Mission Control" switch in Settings; off by default so workers stay inside their orchestrator's tile. */}
       {(hasBoard || hasActiveWorkers) && <Button variant="chip" size="2xs" aria-pressed={showWorkerChats} onClick={() => setShowWorkerChats(!showWorkerChats)}
         tooltip={showWorkerChats ? "Stop showing worker chats as their own tiles" : "Show worker chats as their own tiles"} className="shrink-0">
         <Users aria-hidden="true" /><span className="@max-[480px]:sr-only">Worker chats</span>
@@ -648,7 +656,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
       </>}
     </div>}
     {/* active workers whose chat has no tile or card: nothing else on the board shows them. */}
-    {hasBoard && <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers in other chats" className="border-b border-border bg-background" />}
+    {hasBoard && <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers in other chats" showLabel className="border-b border-border bg-background" />}
     <div className="flex min-h-0 min-w-0 flex-1 p-2">
       <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
         {hasBoard ? <>
@@ -663,7 +671,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
           <LayoutGrid size={28} strokeWidth={1.2} className="text-muted-foreground" aria-hidden="true" />
           {/* only the heading is announced; the strip's entries come and go too often to speak. */}
           <div role="status"><h2 className="text-lg font-medium">{offBoardEntries.length > 0 ? "Workers are running" : "Nothing running"}</h2></div>
-          <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers" className="max-w-full justify-center" />
+          <WorkerStrip entries={offBoardEntries} onJump={onFocusSession} label="Workers" showLabel className="max-w-full justify-center" />
         </div>}
       </div>
     </div>

@@ -18,6 +18,13 @@ files.
    topic, a status and, when the worker waits, the reason. Order: waiting, then
    attention or broken, then working, then the rest. At most 3 entries show;
    "+N more" opens the rest in a block that scrolls and "Show fewer" folds it back.
+   **Layout.** The visible entries share the strip's width: each may grow, up to
+   one bound (`max-w-xl`) used by both strips. Inside an entry the parts are in
+   the order name, role or topic, status, reason, then (board-level strip only)
+   "in <chat>". They give up width in this order: the role first (it may collapse
+   to nothing), then the chat, then the reason. The name and the status never
+   truncate. Classes: role `shrink-[1000]`, chat `shrink-[100]`, reason `shrink`,
+   name and status `shrink-0`.
 2. **One status rule.** The live session status decides whether an entry is
    working or waiting; the cached runtime only adds the waiting reason, and only
    when it says waiting too. Runtime warm, completed or checkpointing with a
@@ -35,10 +42,13 @@ files.
    shown.
 6. **Board-level strip.** An active worker whose chat has no tile and no queue card
    (a chat that is not running, or was closed) appears in one strip under the
-   toolbar, labelled "Workers in other chats"; on an empty board it sits under the
-   heading and is labelled "Workers". It is one list in one order, so a waiting
+   toolbar, labelled in view at the start of the row (small muted text that does
+   not shrink) "Workers in other chats"; on an empty board it sits under the
+   heading and the label reads "Workers". The group keeps one accessible name. It is one list in one order, so a waiting
    worker of one chat is not hidden behind another chat's running ones. Each entry
-   names its chat ("in Release prep"); a worker whose own chat is not in the session
+   names its chat last, in muted text ("in Release prep"), by the name the
+   sidebar shows (`chatName`; an untitled placeholder chat reads "New chat");
+   a worker whose own chat is not in the session
    list names none. Board membership and stage rules are unchanged. The empty
    state reads "Workers are running" when the strip has an entry, and "Nothing
    running" otherwise; only that heading is a live region. The forests of those
@@ -54,7 +64,7 @@ files.
    not counted.
 9. **Header control.** A "Worker chats" chip (`aria-pressed`) in the board toolbar
    reads and writes the existing preference (`bridge.missionControl.showWorkerChats`),
-   so it stays in step with Settings, Appearance. Default stays off. A pinned worker
+   so it stays in step with the "Show worker chats in Mission Control" switch in Settings. Default stays off. A pinned worker
    shows either way. The chip is present whenever the board has tiles or any worker
    chat is active.
 10. **Fork dialog.** Says forking copies the conversation only and does not roll

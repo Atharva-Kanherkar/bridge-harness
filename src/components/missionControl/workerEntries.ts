@@ -1,5 +1,6 @@
 import type { Session, WorkerRuntimeRecord } from "../../types";
 import { descendantIds, isActiveTone } from "../agentRows";
+import { chatName } from "../sidebarChats";
 import { agentName, agentRole, agentTopic } from "../agentIdentity";
 import { workerStatus, type WorkerStatus, type WorkerTone } from "../workerStatus";
 
@@ -116,7 +117,7 @@ export function offBoardWorkers(sessions: readonly Session[], runtimes: Readonly
   const entries: WorkerEntry[] = [];
   for (const [rootId, active] of activeWorkersByRoot(sessions, byId)) {
     const root = byId.get(rootId)!;
-    const label = root.title?.trim() || root.label;
+    const label = chatName(root);
     for (const session of active) {
       if (covered(session)) continue;
       const entry = buildEntry(session, runtimes.get(session.id), session.id === rootId ? undefined : label);

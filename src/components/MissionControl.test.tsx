@@ -840,7 +840,7 @@ describe("worker strip and the Worker chats control", () => {
       expect(tiles()).toEqual(["x"]);
       const strip = host.querySelector("[aria-label='Workers in other chats']")!;
       expect(strip.querySelector("[data-worker-entry='w']")).toBeTruthy();
-      expect(strip.querySelector("[data-worker-from]")?.textContent).toBe("Release prep");
+      expect(strip.querySelector("[data-worker-from]")?.textContent).toBe("in Release prep");
       expect(entry("w")!.getAttribute("aria-label")).toContain("in Release prep");
     });
 
@@ -867,7 +867,7 @@ describe("worker strip and the Worker chats control", () => {
       const strip = host.querySelector("[aria-label='Workers in other chats']")!;
       expect(strip.querySelectorAll("[data-worker-entry]")).toHaveLength(3);
       expect(strip.querySelector("[data-worker-entry]")!.getAttribute("data-worker-entry")).toBe("q");
-      expect(strip.querySelector("[data-worker-from]")?.textContent).toBe("Quiet chat");
+      expect(strip.querySelector("[data-worker-from]")?.textContent).toBe("in Quiet chat");
     });
 
     it("never lists a worker both in a tile's strip and in the board-level strip", async () => {
@@ -889,7 +889,40 @@ describe("worker strip and the Worker chats control", () => {
       await render({ sessions: [session("x", "working"), session("p", "working", { title: "Closed chat" }), session("pw", "working", { parentSessionId: "p" })] });
       await act(async () => host.querySelector<HTMLButtonElement>("[data-session-id='p'] button[aria-label='Close chat']")!.click());
       expect(tiles()).toEqual(["x"]);
-      expect(host.querySelector("[aria-label='Workers in other chats'] [data-worker-entry='pw'] [data-worker-from]")?.textContent).toBe("Closed chat");
+      expect(host.querySelector("[aria-label='Workers in other chats'] [data-worker-entry='pw'] [data-worker-from]")?.textContent).toBe("in Closed chat");
+    });
+
+    it("labels the board-level strip in view: 'Workers in other chats' with tiles, 'Workers' on an empty board", async () => {
+      await render({ sessions: [session("x", "working"), ...idle] });
+      expect(host.querySelector("[data-worker-strip-label]")?.textContent).toBe("Workers in other chats");
+      expect(host.querySelector("[data-session-id] [data-worker-strip-label]")).toBeNull();
+      await render({ sessions: idle });
+      expect(host.querySelector("[data-worker-strip-label]")?.textContent).toBe("Workers");
+      expect(host.querySelectorAll("[aria-label='Workers']")).toHaveLength(1);
+    });
+
+    it("puts the chat last in a board-level entry, named as the sidebar names it", async () => {
+      // an untitled chat born with the placeholder label reads "New chat" in the sidebar, never "Orchestrator".
+      await render({ sessions: [session("x", "working"), session("p", "ready", { label: "Orchestrator" }), session("w", "working", { parentSessionId: "p" })] });
+      const parts = [...entry("w")!.children].filter(part => part.tagName === "SPAN").map(part => part.textContent);
+      expect(parts.at(-1)).toBe("in New chat");
+      expect(parts.at(-2)).toBe("Working");
+      expect(entry("w")!.textContent).not.toContain("Orchestrator");
+      expect(entry("w")!.getAttribute("aria-label")).toMatch(/, working, in New chat$/);
+    });
+
+    it("lets the role give way first, then the chat, then the reason, and never the name or status", async () => {
+      withRuntimes({ ...waitingRuntime, sessionId: "w" });
+      await render({ sessions: [session("x", "working"), session("p", "ready", { title: "Release prep" }), session("w", "waiting", { parentSessionId: "p", title: "Port the grid" })] });
+      const part = (selector: string) => entry("w")!.querySelector(selector)!.className;
+      expect(part("[data-worker-role]")).toContain("shrink-[1000]");
+      expect(part("[data-worker-from]")).toContain("shrink-[100]");
+      expect(part("[data-worker-reason]")).toMatch(/\bshrink\b/);
+      expect(part("[data-worker-reason]")).not.toContain("shrink-[");
+      expect(entry("w")!.className).toContain("max-w-xl");
+      expect(entry("w")!.className).not.toContain("max-w-64");
+      const fixed = [...entry("w")!.children].filter(child => child.textContent === agentName("w") || child.textContent === "Needs you");
+      expect(fixed.map(child => child.className.includes("shrink-0"))).toEqual([true, true]);
     });
 
     it("announces only the heading on an empty board, with the strip outside the live region", async () => {
