@@ -135,7 +135,7 @@ after the person agreed.
     says the pull request may have been opened and that preparing again is safe:
     the lookup in behaviour 12 links it instead of opening a second one.
 18. The two methods are additive at protocol 1.72 (`OPEN_PULL_REQUEST_MINOR`):
-    `main` took 1.70 for archiving a project and another open branch holds 1.71.
+    `main` took 1.70 for project archiving and 1.71 for interrupted chat marks.
     A 1.70 or 1.71 client still pairs with a 1.72 daemon. Artifacts are
     regenerated, never hand-edited.
 19. `bridged` dispatches both methods; the Tauri shell runs them on
