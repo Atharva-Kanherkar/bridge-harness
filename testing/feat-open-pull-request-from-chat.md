@@ -36,15 +36,22 @@ after the person agreed.
    configured list of GitHub Enterprise hosts, so none is accepted. When the remote's fetch URL names another repository than its push
    URL, prepare refuses: a head in another repository (a fork) is out of scope.
 5. One `git ls-remote --symref -- <push URL> HEAD refs/heads/<head>` (no prompt,
-   15 s bound) checks the address can be reached and, when no base was given,
-   names the remote's default branch, which becomes the base. Nothing relies on
-   it for a commit: Git runs with the checkout's own configuration
+   15 s bound) only checks the address can be reached. Nothing relies on it for
+   a commit or a branch name: Git runs with the checkout's own configuration
    (`core.sshCommand`, `url.*.insteadOf`), which the agent working there can
    change. The head branch's commit and the base's existence and commit are read
    from GitHub through `gh`, the channel that opens the pull request:
    `gh api --hostname github.com repos/<owner>/<repo>/branches/<branch>`, the
    branch name percent-encoded as one path segment. GitHub's head must be the
-   checkout's head commit; a 404 is a missing branch.
+   checkout's head commit; a 404 is a missing branch, and the message says the
+   signed-in account may also be unable to see the repository. When no base was
+   given, the base is the `default_branch` of `gh api --hostname github.com
+   repos/<owner>/<repo>`, through the same pinned call.
+5a. Every base, named or GitHub's default, must be a branch name Git accepts,
+   must not start with `-`, and must hold no Unicode format character (category
+   Cf: bidirectional overrides and isolates, zero-width spaces and joiners);
+   otherwise `invalid_base`. A head branch name holding a format character is
+   `invalid_head`.
 6. When GitHub's base commit is present locally, `git rev-list --count <base>..HEAD`
    must be at least 1. When it is not present locally the check is left to GitHub
    (behaviour 16).
@@ -94,13 +101,17 @@ after the person agreed.
       recorded: false, notice, detail? }`: the notice says to check GitHub before
       preparing again. Neither answer reads as "not opened".
 13a. After a create, `gh pr view <n> --repo github.com/<owner>/<repo> --json
-    headRefOid,baseRefName` reads the pull request back. The answer is
-    `{ status: "created", pullRequest, readBack, recorded, notice? }`:
-    `readBack` is `confirmed` (GitHub's commit and base are the approved ones),
-    `differs` (both commits and both bases, and a `notice` naming them), or
-    `unconfirmed` (the read-back failed; a `notice` says the commit is not
-    confirmed). The row records GitHub's head commit, or none when unconfirmed;
-    never the approved commit unconfirmed.
+    headRefOid,baseRefName` reads the pull request back. When GitHub's head
+    commit or base is not the approved one (a push raced the create), the answer
+    is `{ status: "openedDiffers", url, repository, head, approvedHeadSha,
+    githubHeadSha, approvedBase, githubBase, recorded: false, notice }`: nothing
+    is linked, so no row says Bridge opened it, and the pull request is not
+    turned into a draft or edited; the notice says it may hold commits nobody
+    approved. Otherwise the answer is `{ status: "created", pullRequest,
+    readBack, recorded, notice? }`: `readBack` is `confirmed` (GitHub's commit
+    and base are the approved ones) or `unconfirmed` (the read-back failed; a
+    `notice` says the commit is not confirmed). The row records GitHub's head
+    commit, or none when unconfirmed; never the approved commit unconfirmed.
 13b. When the link cannot be written after GitHub opened the pull request, the
     answer is still `created`, with `recorded: false`, the pull request as
     Bridge knows it, and a `notice` that it was not recorded; the failure is
@@ -123,9 +134,10 @@ after the person agreed.
 17. A `gh pr create` that does not finish in time is `timed_out`, and the message
     says the pull request may have been opened and that preparing again is safe:
     the lookup in behaviour 12 links it instead of opening a second one.
-18. The two methods are additive at protocol 1.71 (`OPEN_PULL_REQUEST_MINOR`): a
-    1.70 client still pairs with a 1.71 daemon. Artifacts are regenerated, never
-    hand-edited.
+18. The two methods are additive at protocol 1.72 (`OPEN_PULL_REQUEST_MINOR`):
+    `main` took 1.70 for archiving a project and another open branch holds 1.71.
+    A 1.70 or 1.71 client still pairs with a 1.72 daemon. Artifacts are
+    regenerated, never hand-edited.
 19. `bridged` dispatches both methods; the Tauri shell runs them on
     `spawn_blocking`; the bodies live in `bridge_core::api`.
 20. `src/api.ts` binds both methods; in mock mode approvals are single-use, expire
@@ -135,7 +147,7 @@ after the person agreed.
     same base answers `existing`, one into another base is
     `already_open_into_another_base`. A created answer carries a confirmed
     `readBack` and `recorded: true`; the page address parameter
-    `?mockOpenPullRequest=differs|unconfirmed|openedUnconfirmed|openedElsewhere`
+    `?mockOpenPullRequest=unconfirmed|openedDiffers|openedUnconfirmed|openedElsewhere`
     makes the mock's creates answer that way instead. These are person-initiated host methods: no agent tool,
     MCP server or slash command exposes them.
 
@@ -155,7 +167,9 @@ Prepare and act:
 - R5 `title_too_long`: more than 256 characters. `invalid_title`: it contains a
   line break or another control character.
 - R6 `body_too_long`: more than 65,536 bytes.
-- R7 `invalid_base`: the base is not a valid branch name.
+- R7 `invalid_base`: the base, named or GitHub's default, is not a valid branch
+  name or holds a format character (behaviour 5a). `invalid_head`: the branch
+  name holds a format character.
 - R8 `github_unavailable`: `gh` is not installed or not signed in; `availability`
   carries the existing `GithubAvailability` value (`notInstalled`, or
   `notAuthenticated` with its remediation).
@@ -166,10 +180,11 @@ Prepare and act:
 - R11 `repository_mismatch`: the remote reads from one repository and pushes to
   another.
 - R12 `auth_failed`, `remote_unreachable`, `timed_out`: the remote could not be read.
-- R13 `branch_not_on_remote`: GitHub has no branch of that name. Push first.
+- R13 `branch_not_on_remote`: GitHub has no branch of that name, or the signed-in
+  account cannot see the repository. Push first.
 - R14 `remote_branch_not_at_head`: the branch on GitHub is not at the local head,
   whatever Git's own reading of the remote says. The message says to push first.
-- R15 `default_branch_unknown`: no base was given and the remote named no default.
+- R15 `default_branch_unknown`: no base was given and GitHub named no default.
 - R16 `base_missing`: GitHub has no branch of the base's name.
 - R17 `head_is_base`: the head branch is the base branch.
 - R18 `nothing_to_open`: the head has no commit the base lacks.
@@ -206,13 +221,17 @@ Act only:
   store. An act from the wrong chat spends the approval.
 - Only `github.com` is accepted; a GitHub Enterprise remote is `remote_not_github`.
 - Read-back (behaviour 13a) remains the defence for the race between the last
-  check on GitHub and the create: a push in that window is reported as `differs`.
+  check on GitHub and the create: a push in that window is `openedDiffers`, and
+  the pull request stays open on GitHub for the person to review or close.
+- A repository renamed or transferred on GitHub prints an address in the new
+  name, which reads as `openedElsewhere`: never linked, so it fails safe.
 - In a fork workflow the pull request opens inside the fork, against the fork's
   base, never upstream (`--head owner:branch` is not used).
 - One lock serialises opening across all chats.
 - Bridge runs `git ls-remote` with the checkout's own Git configuration, which the
   agent can write (the push path has the same property); nothing on this path
-  trusts it for a commit. A follow-up can run it without repository-local config.
+  trusts it for a commit or a branch name. The remote choice still reads that
+  configuration. A follow-up can run these without repository-local config.
 - A pull request Bridge opened in a timed-out create is labelled `manual` when
   preparing again links it (behaviour 14).
 - No reviewers, labels, assignees or milestones; no title or body written by a
@@ -243,7 +262,9 @@ Act only:
   refused at prepare and at act with no `gh pr` call; in a fork workflow
   (upstream `origin`, `pushRemote` another remote) the push remote names both
   the repository and the commit checked, the same remote `plan_push` picks; a remote URL, remote name, fetch URL or repository
-  changed between prepare and act; a read-back that differs and one that fails;
+  changed between prepare and act; a push that lands on GitHub during the create
+  is `openedDiffers` with no row linked, and so is a read-back naming another
+  base; a read-back that fails;
   an open pull request into another base, before the create and on the
   "already exists" second look; "already exists" with nothing found; a created
   URL in another repository is `openedElsewhere`; a create that names no pull
@@ -252,15 +273,20 @@ Act only:
   `gh` call, and an upper-case `GitHub.COM` is sent as `github.com`; with
   `GH_HOST` and `GH_REPO` set in the test's environment every `gh` call still
   receives `github.com/o/r` and neither variable; a checkout whose Git
-  configuration (`url.*.insteadOf`) reports the old head while GitHub has
-  another is refused at prepare and act before any `gh pr create`; two acts on two
+  configuration (`core.sshCommand`) reports the old head while GitHub has
+  another is refused at prepare and act before any `gh pr create`; the default
+  base is GitHub's `default_branch` even when `ls-remote` reports another, and
+  one that is `-x`, `bad..name` or holds U+202E or U+200B is `invalid_base`; a
+  named base and a head branch holding a format character are refused before
+  any `gh` call; the 404 message names the account's access; two acts on two
   approvals at once create one pull request; a link that cannot be written
   still answers `created` with `recorded: false`.
 - T2 `github_policy.rs`: the statement for a ready and a draft pull request.
 - T3 `session_prs.rs`: linking keeps an existing row's attribution and writes
   `bridgeOpened` for a created one.
-- T4 `bridge-protocol`: payload round trips, the drift test and the 1.71 handshake
-  test (a 1.70 client pairs).
+- T4 `bridge-protocol`: payload round trips (including `openedDiffers` and
+  `invalid_head`, and a read-back `differs` that no longer decodes), the drift
+  test and the 1.72 handshake test (1.70 and 1.71 clients pair).
 - T5 Vitest `src/api.test.ts`: mock prepare and open, single use, a different
   title is refused, wrong chat, expiry at two minutes, a second open answers
   `existing`, a worker and an unknown chat, `invalid_base`, `head_moved`,
