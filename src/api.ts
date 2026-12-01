@@ -665,6 +665,27 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
   ]
 };
 
+/**
+ * `?mockFirstRun` starts the browser mock as a new install: no projects,
+ * workspaces, chats or events, and model setup not done, so the setup wizard
+ * shows first and the first-run guide after it. Every folder connected then is
+ * a Git repository. With `?mockFirstRun=plain` the default demo folder is a
+ * plain folder and any other folder is a repository, so both paths can be seen.
+ * A turn in this scenario records one file change, and a chat's changes are
+ * only what its turns recorded.
+ */
+function mockFirstRunScenario(): "repository" | "plain" | null {
+  if (typeof location === "undefined") return null;
+  const params = new URLSearchParams(location.search);
+  if (!params.has("mockFirstRun")) return null;
+  return params.get("mockFirstRun") === "plain" ? "plain" : "repository";
+}
+/** The folder mock mode's folder picker answers with. */
+export const MOCK_DEMO_FOLDER = "/Users/you/Developer/project";
+/** A second demo folder, for "Choose another folder". */
+export const MOCK_OTHER_DEMO_FOLDER = "/Users/you/Developer/another-project";
+if (mockFirstRunScenario()) mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
+
 
 function agentEvent(id: number, sessionId: string, kind: string, fields: Partial<AgentEvent> = {}): AgentEvent {
   return { id, sessionId, sequence: id, protocolVersion: 1, kind: asWireKind(kind), itemId: null, role: null, status: null, title: null, text: null, data: {}, providerMeta: { adapter: "fake" }, createdAt: new Date().toISOString(), ...fields };
@@ -4377,6 +4398,16 @@ export const bridgeApi = {
   connectWorkspaceFolder: async (workspaceId: string, path: string): Promise<BridgeState> => {
     if (hasBackend()) return call("workspaces/connect_workspace_folder", { workspaceId, path });
     const workspace = mockState.workspaces.find(item => item.id === workspaceId); if (workspace) { workspace.path = path; workspace.branch = "main"; }
+    const firstRun = mockFirstRunScenario();
+    if (workspace && firstRun) {
+      // The core links a repository to a project and accepts a plain folder without one.
+      if (firstRun === "plain" && path === MOCK_DEMO_FOLDER) { workspace.projectId = null; workspace.branch = null; }
+      else {
+        const projectId = crypto.randomUUID();
+        mockState.projects.push({ id: projectId, name: path.split("/").filter(Boolean).pop() ?? "project", path, createdAt: new Date().toISOString() });
+        workspace.projectId = projectId;
+      }
+    }
     emitState(); return snapshot();
   },
   cloneWorkspaceRepo: async (url: string, destination?: string): Promise<BridgeState> => {
@@ -4418,6 +4449,7 @@ export const bridgeApi = {
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
     const assistantItemId = `assistant-${nextEventId}`;
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });
+    if (mockFirstRunScenario()) appendAgent(sessionId, "file_change.completed", { itemId: `edit-${nextEventId}`, status: "completed", title: "README.md", data: { path: "README.md", additions: 3, deletions: 1, durationMs: 300, patch: MOCK_FIRST_RUN_PATCH } });
     appendAgent(sessionId, "message.completed", { itemId: assistantItemId, role: "assistant", status: "completed", text: "I’ll handle that through the normalized adapter layer. The GUI remains provider-neutral, and no agent TUI is rendered." });
     session.status = "ready"; session.activeTurnId = null; emitState();
     // Core writes this row when a top-level chat's turn completes.
@@ -5204,7 +5236,41 @@ function mockWriteFile(path: string, content: string, baseSha256: string | null)
  * hide even without a daemon. */
 /** The browser build's chats: each owns a few of its folder's files, and the
  *  two demo workspaces' chats own different ones, so they can be told apart. */
+const MOCK_FIRST_RUN_PATCH = "@@ -1,3 +1,5 @@\n # project\n-A small project.\n+A small project.\n+\n+Run `make test` before you send a change.\n";
+
+/** A first-run chat's changes: only the file changes its turns recorded. */
+function mockFirstRunSessionChanges(sessionId: string, includePatches: boolean): SessionChangesResult {
+  const recorded = mockState.agentEvents.filter(event => event.sessionId === sessionId && readWireKind(event.kind) === "file_change.completed");
+  if (recorded.length === 0) return { available: false, unavailableReason: "no_turns", turns: 0, additions: 0, deletions: 0, changes: null };
+  // One row per path, as the core reports a chat's changes: a file two turns
+  // touched is one file with both turns' counts.
+  const byPath = new Map<string, { additions: number; deletions: number; patches: string[] }>();
+  for (const event of recorded) {
+    const data = event.data as { path?: string; additions?: number; deletions?: number; patch?: string };
+    const path = data.path ?? "README.md";
+    const entry = byPath.get(path) ?? { additions: 0, deletions: 0, patches: [] };
+    entry.additions += data.additions ?? 0;
+    entry.deletions += data.deletions ?? 0;
+    if (data.patch) entry.patches.push(data.patch);
+    byPath.set(path, entry);
+  }
+  const files = [...byPath].map(([path, entry]) => ({
+    path, previousPath: null, changeKind: "modified" as const,
+    additions: entry.additions, deletions: entry.deletions, patch: includePatches ? entry.patches.join("\n") : "",
+    patchTruncated: false, binary: false, importance: "medium" as const, labels: [], lowSignal: false,
+  }));
+  return {
+    available: true,
+    turns: recorded.length,
+    since: recorded[0].createdAt,
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    changes: { baseCommit: null, repositoryState: "normal", totalFiles: files.length, filesTruncated: false, files },
+  };
+}
+
 function mockSessionChanges(sessionId: string, includePatches: boolean): SessionChangesResult {
+  if (mockFirstRunScenario()) return mockFirstRunSessionChanges(sessionId, includePatches);
   const folder = mockWorkspaceChanges();
   const workspaceId = mockState.sessions.find(session => session.id === sessionId)?.workspaceId;
   const own = workspaceId === "demo-2"

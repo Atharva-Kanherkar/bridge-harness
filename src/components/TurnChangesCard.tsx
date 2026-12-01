@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { clsx } from "clsx";
 import { ChevronDown, FileCode2, FileDiff, Folder } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,13 @@ const SHOWN_FILES = 10;
 
 const MARK_TONE: Record<ChangeMark, string> = { A: "text-success", M: "text-info", D: "text-destructive" };
 const MARK_WORD: Record<ChangeMark, string> = { A: "added", M: "modified", D: "deleted" };
+
+/**
+ * The turn whose Review action the first-run guide points at, by its changes,
+ * and what pressing it also does. Null everywhere else, which leaves every
+ * card as it was.
+ */
+export const MarkedReview = createContext<{ changes: TurnChanges; onReview: () => void } | null>(null);
 
 /** `+12 −3`, green then red, in the mono figures every diffstat in Bridge uses. */
 function DiffCounts({ additions, deletions }: { additions: number; deletions: number }) {
@@ -50,6 +57,8 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
   const allOpen = expandable.length > 0 && expandable.every(file => openFiles.has(file.path));
   const count = changes.files.length;
   const chord = onReview ? changesChord() : null;
+  const mark = useContext(MarkedReview);
+  const marked = mark?.changes === changes;
   const hidden = showAll ? 0 : Math.max(0, count - SHOWN_FILES);
 
   // The first files in tree order, so a cut never leaves a folder half drawn
@@ -105,10 +114,11 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
           {allOpen ? "Collapse all" : "Expand all"}
         </Button>}
         {onReview && <Button
-          variant="outline"
+          variant={marked ? "default" : "outline"}
           size="xs"
           data-review-changes
-          onClick={onReview}
+          data-first-run-review={marked || undefined}
+          onClick={marked && mark ? () => { onReview(); mark.onReview(); } : onReview}
           tooltip={chord ? `Open the Changes pane  ${chord}` : "Open the Changes pane"}
         >
           Review

@@ -7,7 +7,7 @@ import { needsProviderSignIn, providerSignInForEvent, signInRetryPayload, userPr
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
@@ -19,7 +19,7 @@ import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, typ
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
 import { BUILT_IN_HARNESSES } from "./acpRegistry";
-import { backendMode, bridgeApi, watchDaemonConnection } from "./api";
+import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { pickPath } from "./pathPicker";
@@ -151,6 +151,8 @@ import { composerSlashMatches, composerSlashToken, insertComposerSlash } from ".
 import { reduceConversation, undeliveredPending, userTurnWatermark, type ConversationItem } from "./conversation";
 import { projectSessionConversationCached } from "./transcript/projectionCache";
 import { readAgentOnboardingComplete, shouldShowAgentOnboarding, writeAgentOnboardingComplete } from "./onboarding";
+import { FIRST_RUN_EXAMPLE_TASK, armFirstRun, firstRunChangesMeasured, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun, type FirstRunMark, type FirstRunProgress } from "./firstRun";
+import { FirstRunGuide } from "./components/FirstRunGuide";
 import { resolveAsideModel } from "./asideModel";
 import { parseSideChatCommand } from "./sideChat";
 import { parseFindCommand } from "./chatSearch";
@@ -456,9 +458,13 @@ function AppContent() {
   // when the forest has caught up with it.
   const [loginRetry, setLoginRetry] = useState<SignInRetry | null>(null);
   const [agentOnboardingComplete, setAgentOnboardingComplete] = useState(readAgentOnboardingComplete);
+  // The first-run guide opens only when the setup wizard finishes here, so
+  // someone who already had Bridge data never sees it.
+  const [firstRunMark, setFirstRunMark] = useState<FirstRunMark | null>(readFirstRun);
   const finishAgentOnboarding = useCallback((setup?: ModelSetupState) => {
     writeAgentOnboardingComplete();
     setAgentOnboardingComplete(true);
+    setFirstRunMark(armFirstRun());
     if (setup) acceptModelSetup(setup);
   }, [acceptModelSetup]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -1770,6 +1776,51 @@ function AppContent() {
   function setDraftToolSelection(toolSelection: ChatToolSelection | null) {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), toolSelection }));
   }
+  /** Point an open draft at another folder. An isolated worktree chosen for a
+   *  repository cannot follow it to a plain folder, where the core refuses it. */
+  function retargetNewChatDraft(workspaceId: string, workspaces: readonly Workspace[] = state.workspaces) {
+    const repository = !!workspaces.find(item => item.id === workspaceId)?.projectId;
+    setNewChatDraft(current => {
+      if (!current) return current;
+      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId };
+      const overrides = { ...current.overrides };
+      delete overrides.createWorktree;
+      return { ...current, workspaceId, overrides };
+    });
+  }
+
+  // The first-run guide. Every step is read from recorded state: a project,
+  // the first chat in it, and Bridge's own measure of that chat's changes.
+  const firstRunArmed = firstRunMark === "armed";
+  const firstRunChatSession = useMemo(() => firstRunArmed ? firstRunChat(state.workspaces, visibleSessions) : null, [firstRunArmed, state.workspaces, visibleSessions]);
+  const firstRunChatOpen = !!session && session.id === firstRunChatSession?.id;
+  const firstRunOnNewChat = firstRunArmed && !session && view === "workspace" && paradigm === "single";
+  // The open chat is already measured for its header badge; the new-chat
+  // screen measures the guide's chat itself, and only while that can still
+  // tick the last step: once changes are measured it stops, keeping the result.
+  const firstRunProbe = useChatChanges(firstRunChatSession?.id, firstRunOnNewChat && !!firstRunChatSession, 5000, firstRunChangesMeasured);
+  const firstRunReady = firstRunChangesReady(firstRunChatOpen ? chatChanges.result : firstRunProbe.result, firstRunChatSession);
+  const firstRun: FirstRunProgress | null = useMemo(() => firstRunArmed
+    ? firstRunProgress({ workspaces: state.workspaces, sessions: visibleSessions, selectedWorkspaceId: resolvedWelcomeWorkspaceId, changesReady: firstRunReady })
+    : null, [firstRunArmed, state.workspaces, visibleSessions, resolvedWelcomeWorkspaceId, firstRunReady]);
+  // While the guide is open and there is no first chat yet, every new draft on
+  // a repository starts with an isolated worktree selected, unless the person
+  // switched it off on a draft in this window. A draft that already carries a
+  // choice keeps it. Later chats keep the stored default, and the core still
+  // decides.
+  const firstRunIsolationOff = useRef(false);
+  const firstRunDraftRepository = !!state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId)?.projectId;
+  const firstRunDraftChoice = newChatDraft?.overrides?.createWorktree;
+  const firstRunNeedsIsolation = firstRunOnNewChat && !!firstRun && !firstRun.chat && firstRunDraftRepository;
+  useEffect(() => {
+    if (!firstRunNeedsIsolation || firstRunIsolationOff.current || firstRunDraftChoice !== undefined || !resolvedWelcomeWorkspaceId) return;
+    setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), overrides: { ...current?.overrides, createWorktree: true } }));
+  }, [firstRunNeedsIsolation, firstRunDraftChoice, resolvedWelcomeWorkspaceId]);
+  const closeFirstRun = useCallback((mark: "dismissed" | "done") => {
+    writeFirstRun(mark);
+    setFirstRunMark(mark);
+  }, []);
+  const finishFirstRunAtReview = useCallback(() => closeFirstRun("done"), [closeFirstRun]);
 
   // A review-comment jump from Pulls: the file lives in a worktree, so the
   // jump waits until a chat in that workspace is the one on screen, through a
@@ -3108,6 +3159,7 @@ function AppContent() {
       if (existing) {
         writeLastWorkspaceId(existing.id);
         setWelcomeWorkspaceId(existing.id);
+        retargetNewChatDraft(existing.id);
         setSelectedSessionId(undefined);
         setView("workspace");
         setParadigm("single");
@@ -3135,14 +3187,16 @@ function AppContent() {
       setState(next);
       writeLastWorkspaceId(created.id);
       setWelcomeWorkspaceId(created.id);
+      retargetNewChatDraft(created.id, next.workspaces);
       setSelectedSessionId(undefined);
       setView("workspace");
       setParadigm("single");
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
-  async function createWorkspaceFromFolder() {
-    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, "/Users/you/Developer/project"));
+  /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
+  async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
+    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
     if (value) await connectNewWorkspaceFolder(value);
   }
   function acceptOnboardedProject(next: BridgeState) {
@@ -4382,6 +4436,7 @@ function AppContent() {
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
                    onEditTurn={session.kind === "harness_subagent" ? undefined : editFailedTurn}
                    onReviewChanges={session.kind !== "harness_subagent" && hasRepo && workspace ? reviewTurnChanges : undefined}
+                   onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}
                   onOpenFile={hasRepo && workspace ? conversationOpenFile : undefined}
@@ -4682,7 +4737,7 @@ function AppContent() {
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
         branchError={branchWorkspaceId === welcomeWorkspace?.id ? branchError : null}
-        onSelectWorkspace={id => { writeLastWorkspaceId(id); setWelcomeWorkspaceId(id); setNewChatDraft(current => current ? { ...current, workspaceId: id } : current); }}
+        onSelectWorkspace={id => { writeLastWorkspaceId(id); setWelcomeWorkspaceId(id); retargetNewChatDraft(id); }}
         onRequestBranches={() => { if (welcomeWorkspace) void requestWorkspaceBranches(welcomeWorkspace.id); }}
         onSelectBranch={branch => { if (welcomeWorkspace) void switchWorkspaceBranch(welcomeWorkspace.id, branch); }}
         agents={configuredAgents}
@@ -4695,13 +4750,27 @@ function AppContent() {
         }}
         defaultsNotice={draftSettings.error ?? undefined}
         defaultsLoading={draftSettings.loading}
-        onToggleWorktree={() => patchDraft({createWorktree:!(draftSettings.settings?.createWorktree ?? false)})}
+        onToggleWorktree={() => {
+          const createWorktree = !(draftSettings.settings?.createWorktree ?? false);
+          // The guide's isolated default follows the person's own last choice.
+          if (firstRunArmed) firstRunIsolationOff.current = !createWorktree;
+          patchDraft({createWorktree});
+        }}
         onStartChat={(text, initialAttachments) => startChatOrShortcut(text, initialAttachments)}
         harnessShortcutFailure={harnessShortcutFailure}
         onDraftChange={() => setHarnessShortcutFailure(undefined)}
         onNewWorkspace={() => void createWorkspaceFromFolder()}
         onOpenAgents={() => setView("saved-setups")}
         onHealthChange={invalidateHealth}
+        firstRun={firstRun ? {
+          progress: firstRun,
+          plainFolder: !firstRun.chat && welcomeWorkspace?.path && !welcomeWorkspace.projectId ? welcomeWorkspace.title : null,
+          worktree: draftSettings.loading ? undefined : draftSettings.settings?.createWorktree,
+          onChooseAnotherFolder: () => void createWorkspaceFromFolder(MOCK_OTHER_DEMO_FOLDER),
+          onOpenChat: () => { if (firstRun.chat) openSession(firstRun.chat.id); },
+          onDismiss: () => closeFirstRun("dismissed"),
+          onClose: () => closeFirstRun("done"),
+        } : undefined}
       />}
     </main>
     </div>
@@ -4895,7 +4964,9 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+  /** The first-run guide, while it is open; the screen supplies the rest. */
+  firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
   agents: AgentDefinition[];
   selectedAgent: AgentDefinition | null;
@@ -4966,6 +5037,20 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
     setDraftValue(text);
   }, []);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // With no folder yet, the screen's one "Add project" is the guide's first step.
+  const guideAddProject = workspaces.length === 0;
+  const guidePlainFolder = firstRun?.plainFolder ?? null;
+  // When a guide button that started a folder pick is gone, its work is done
+  // and focus would fall to the page: it goes to the composer instead.
+  const guideAction = useRef<"add" | "another" | null>(null);
+  const focusComposer = () => requestAnimationFrame(() => inputRef.current?.focus());
+  useEffect(() => {
+    const pending = guideAction.current;
+    if ((pending === "add" && !guideAddProject) || (pending === "another" && !guidePlainFolder)) {
+      guideAction.current = null;
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [guideAddProject, guidePlainFolder]);
   const voice = useVoiceDictation({
     ownerKey: NEW_CHAT_VOICE_OWNER,
     provider: "local",
@@ -5051,6 +5136,20 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
         : greeting.headline}
     </h1>
+    {firstRun && <FirstRunGuide
+      {...firstRun}
+      // With no folder yet, the screen's one "Add project" is the guide's first step.
+      showAddProject={guideAddProject}
+      canUseExample={!draft.trim() && attachments.length === 0}
+      onAddProject={() => { guideAction.current = "add"; onNewWorkspace(); }}
+      onChooseAnotherFolder={() => { guideAction.current = "another"; firstRun.onChooseAnotherFolder(); }}
+      onUseExample={() => {
+        setDraft(FIRST_RUN_EXAMPLE_TASK);
+        focusComposer();
+      }}
+      onDismiss={() => { firstRun.onDismiss(); focusComposer(); }}
+      onClose={() => { firstRun.onClose(); focusComposer(); }}
+    />}
     <div className="relative">
     {slashOpen && <ComposerSlashMenu id="welcome-slash-listbox" commands={slashMatches} index={Math.min(slashIndex, slashMatches.length - 1)} onIndex={setSlashIndex} onSelect={applySlash} />}
     <ComposerPill
@@ -5137,7 +5236,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
     </div>
     </div>
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
-    {workspaces.length === 0 ? <div className="mt-6 flex justify-center">
+    {workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
       <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">
