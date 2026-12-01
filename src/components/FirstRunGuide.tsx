@@ -121,7 +121,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
       </ol>
       {plainFolder && <Alert variant="warning" className="mt-3">
         <CircleAlert aria-hidden="true" />
-        <AlertDescription>The folder <Name>{plainFolder}</Name> is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.</AlertDescription>
+        <AlertDescription><p>The folder <Name>{plainFolder}</Name> is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.</p></AlertDescription>
         <AlertAction><Button variant="outline" size="xs" onClick={onChooseAnotherFolder}>Choose another folder</Button></AlertAction>
       </Alert>}
     </Card>
