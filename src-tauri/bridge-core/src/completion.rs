@@ -6,7 +6,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::PoisonError;
 use uuid::Uuid;
@@ -800,13 +800,13 @@ pub fn reviewed(
     cross_family_checks: &HashSet<String>,
 ) -> bool {
     let implementer = implementer_family
-        .map(|family| family.trim().to_ascii_lowercase())
+        .map(normalize_family)
         .filter(|family| !family.is_empty());
     checks.iter().any(|check| {
         let Some(verifier) = check
             .verifier_family
             .as_deref()
-            .map(|family| family.trim().to_ascii_lowercase())
+            .map(normalize_family)
             .filter(|family| !family.is_empty())
         else {
             return false;
@@ -1660,6 +1660,7 @@ pub enum VerifyRefusal {
     NoEligibleVerifier,
     MixedAuthors,
     NoChecksAvailable,
+    NoBaseBranch,
 }
 
 impl VerifyRefusal {
@@ -1672,6 +1673,7 @@ impl VerifyRefusal {
             Self::NoEligibleVerifier => "Review needs an agent from another model family, and none is available. The build and test checks can run alone.",
             Self::MixedAuthors => "Agents from more than one model family changed this checkout, so no single reviewer from another family can be chosen yet. The build and test checks can run alone.",
             Self::NoChecksAvailable => "No build or test command was found for the changed files, so there are no checks to run without a review.",
+            Self::NoBaseBranch => "The base branch for this checkout could not be worked out: no remote default branch and no local main or master. Fetch the remote or set an upstream, then verify again.",
         }
     }
 }
@@ -1747,7 +1749,7 @@ fn inside_checkout(candidate: &Path, root: &Path) -> bool {
 }
 
 /// Who is on a chat's checkout: whether anything there is mid-turn, and every
-/// model family that changed it.
+/// model family that may have changed it since the base.
 struct CheckoutPeople {
     busy: bool,
     families: BTreeSet<String>,
@@ -1755,45 +1757,146 @@ struct CheckoutPeople {
 
 const RUNNING_STATUSES: [&str; 4] = ["starting", "working", "resuming", "checkpointing"];
 
-/// The chat, any session whose directory is this checkout or inside it, and the
-/// chat's implementation workers. A worker leased for any other role (a
-/// verifier, a researcher) reads the tree and never counts as an author.
+/// A harness id as compared everywhere a family is: trimmed, lowercase.
+fn normalize_family(family: &str) -> String {
+    family.trim().to_ascii_lowercase()
+}
+
+/// Whether a stored timestamp is at or after `since`. A timestamp that does
+/// not parse, or no `since` at all, counts: an unknown time may be recent.
+fn at_or_after(stamp: &str, since: Option<chrono::DateTime<Utc>>) -> bool {
+    let Some(since) = since else {
+        return true;
+    };
+    chrono::DateTime::parse_from_rfc3339(stamp).map_or(true, |at| at.with_timezone(&Utc) >= since)
+}
+
+/// What one session did since `since`: whether it ran a turn, and every family
+/// it ran on. Families come from its current harness, the harness each usage
+/// row recorded, and both sides of every recorded runtime change, so a chat
+/// that moved from one harness to another counts as both.
+fn session_history(
+    db: &Connection,
+    session_id: &str,
+    harness: &str,
+    since: Option<chrono::DateTime<Utc>>,
+) -> Result<(bool, BTreeSet<String>), BridgeError> {
+    let mut families = BTreeSet::new();
+    let mut add = |family: &str| {
+        let family = normalize_family(family);
+        if !family.is_empty() {
+            families.insert(family);
+        }
+    };
+    add(harness);
+    let mut active = false;
+    // A row without a harness still names one when a provider reported it
+    // (`provider.claude`); other sources (`reported`) name no family.
+    let mut usage = db.prepare(
+        "SELECT COALESCE(NULLIF(TRIM(harness),''),CASE WHEN source LIKE 'provider.%' THEN SUBSTR(source,10) END),created_at FROM usage_ledger WHERE session_id=?1",
+    )?;
+    for row in usage.query_map(params![session_id], |row| {
+        Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (family, at) = row?;
+        if at_or_after(&at, since) {
+            active = true;
+            if let Some(family) = family {
+                add(&family);
+            }
+        }
+    }
+    let mut entries = db.prepare(
+        "SELECT kind,json_extract(payload,'$.data.previousHarness'),json_extract(payload,'$.data.harness'),created_at FROM session_entries WHERE session_id=?1 AND kind IN ('turn.started','turn.completed','turn.failed','session.model_changed')",
+    )?;
+    for row in entries.query_map(params![session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })? {
+        let (kind, previous, next, at) = row?;
+        if !at_or_after(&at, since) {
+            continue;
+        }
+        if kind == "session.model_changed" {
+            for family in previous.iter().chain(next.iter()) {
+                add(family);
+            }
+        } else {
+            active = true;
+        }
+    }
+    Ok((active, families))
+}
+
+/// The sessions on a chat's checkout that may have written it since `since`
+/// (the base commit's time), and whether one of them is mid-turn.
+///
+/// Counted: the chat itself; every descendant worker at any depth; and every
+/// session whose directory is the checkout or inside it. Of those, a worker
+/// leased as a verifier or read-only never writes and is left out, and a
+/// session other than the chat counts only if it ran a turn at or after
+/// `since`. Archived and ended sessions are not skipped: their uncommitted
+/// edits may still be in the tree.
 fn checkout_people(
     db: &Connection,
     session_id: &str,
     roots: &[&Path],
+    since: Option<chrono::DateTime<Utc>>,
 ) -> Result<CheckoutPeople, BridgeError> {
     let mut statement = db.prepare(
-        "SELECT s.id,s.harness,COALESCE(s.cwd,w.path),s.status,s.active_turn_id IS NOT NULL,r.parent_session_id,l.role
+        "SELECT s.id,s.harness,COALESCE(s.cwd,w.path),s.status,s.active_turn_id IS NOT NULL,COALESCE(r.parent_session_id,s.parent_session_id),l.role,l.write_mode
          FROM sessions s
          LEFT JOIN workspaces w ON w.id=s.workspace_id
          LEFT JOIN worker_runtime r ON r.session_id=s.id
          LEFT JOIN worker_leases l ON l.session_id=s.id",
     )?;
-    type Row = (String, String, Option<String>, String, bool, Option<String>, Option<String>);
+    type Row = (String, String, Option<String>, String, bool, Option<String>, Option<String>, Option<String>);
     let rows = statement
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?))
         })?
         .collect::<Result<Vec<Row>, _>>()?;
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (id, _, _, _, _, parent, _, _) in &rows {
+        if let Some(parent) = parent.as_deref() {
+            children.entry(parent).or_default().push(id.as_str());
+        }
+    }
+    let mut descendants = HashSet::new();
+    let mut pending = vec![session_id];
+    while let Some(parent) = pending.pop() {
+        for child in children.get(parent).into_iter().flatten() {
+            if descendants.insert(*child) {
+                pending.push(child);
+            }
+        }
+    }
     let mut people = CheckoutPeople { busy: false, families: BTreeSet::new() };
-    for (id, harness, checkout, status, active_turn, parent, role) in rows {
-        let here = id == session_id
+    for (id, harness, checkout, status, active_turn, _, role, write_mode) in &rows {
+        let chat = id == session_id;
+        let here = chat
             || checkout
                 .as_deref()
                 .is_some_and(|checkout| roots.iter().any(|root| inside_checkout(Path::new(checkout), root)));
-        let implementer = role.as_deref().is_none_or(|role| role == "implementation");
+        // A worker with no lease row may have written: only a role or write
+        // mode known not to write leaves a session out.
+        let writes = role.as_deref() != Some("verification") && write_mode.as_deref() != Some("readOnly");
+        let running = *active_turn || RUNNING_STATUSES.contains(&status.as_str());
         // A verifier reading the tree is not writing it: the gate it reviews
         // must still be returned to a second request rather than refused.
-        if here && implementer && (active_turn || RUNNING_STATUSES.contains(&status.as_str())) {
+        if here && writes && running {
             people.busy = true;
         }
-        let own_worker = parent.as_deref() == Some(session_id) && role.as_deref() == Some("implementation");
-        if (here && implementer) || own_worker {
-            let family = harness.trim().to_ascii_lowercase();
-            if !family.is_empty() {
-                people.families.insert(family);
-            }
+        if !writes || !(here || descendants.contains(id.as_str())) {
+            continue;
+        }
+        let (active, families) = session_history(db, id, harness, since)?;
+        if chat || active || running {
+            people.families.extend(families);
         }
     }
     Ok(people)
@@ -1887,6 +1990,52 @@ fn session_gate_subject(
     Ok(Ok((workspace_id, path, worker.unwrap_or(harness))))
 }
 
+/// The default base a chat's change is measured from: whether one resolved,
+/// the merge base when the branch is ahead of it, and the time authors are
+/// counted from (that merge base's commit, or HEAD's for edits alone). No
+/// fetch: a person's click must not wait on the network.
+fn session_gate_base(path: &Path) -> Result<(bool, Option<String>, Option<chrono::DateTime<Utc>>), BridgeError> {
+    let divergence = crate::git::default_base_divergence(path);
+    let base_commit = match divergence.base_ref.as_deref() {
+        Some(base_ref) if divergence.ahead > 0 => Some(crate::git::merge_base(path, base_ref, "HEAD")?),
+        _ => None,
+    };
+    let since = crate::git::commit_time(path, base_commit.as_deref().unwrap_or("HEAD"));
+    Ok((divergence.base_ref.is_some(), base_commit, since))
+}
+
+/// Whether a plan runs a build command, and whether it runs a test command.
+fn plan_proves(plan: &EvalPlan) -> (bool, bool) {
+    plan.checks
+        .iter()
+        .filter_map(|check| check.command.as_deref())
+        .map(command_proves)
+        .fold((false, false), |(build, test), (b, t)| (build || b, test || t))
+}
+
+/// The latest gate on this same tree when it answers the request: still
+/// running, or verified. A full request is answered only by a gate that plans
+/// a review from another family.
+fn answering_gate(
+    db: &Connection,
+    session_id: &str,
+    path_text: &str,
+    stamp: &RepositoryStamp,
+    checks_only: bool,
+) -> Result<Option<CompletionSummary>, BridgeError> {
+    let latest = latest_attempt(db, session_id)?.filter(|attempt| attempt.path == path_text && &attempt.stamp == stamp);
+    let Some(attempt) = latest else {
+        return Ok(None);
+    };
+    let live = matches!(attempt.status.as_str(), "verifying" | "changes_requested");
+    if !(checks_only || attempt.plans_cross_family_review) || !(live || attempt.status == "verified") {
+        return Ok(None);
+    }
+    latest_summary(db, session_id)?
+        .ok_or_else(|| BridgeError::Invalid("completion gate disappeared".into()))
+        .map(Some)
+}
+
 /// Open a gate over a top-level chat's changes, measured from Git: the commits
 /// its branch has over the default branch (from their merge base) plus the
 /// working tree. The base is [`crate::git::default_base_divergence`]'s, which
@@ -1918,38 +2067,31 @@ pub fn open_session_gate(
     // every session at its root, and the reverse.
     let root = crate::git::checkout_root(&path);
     let roots = std::iter::once(path.as_path()).chain(root.as_deref()).collect::<Vec<_>>();
-    let people = checkout_people(&db.lock().unwrap_or_else(PoisonError::into_inner), session_id, &roots)?;
+    let (has_base, base_commit, since) = session_gate_base(&path)?;
+    let people = checkout_people(&db.lock().unwrap_or_else(PoisonError::into_inner), session_id, &roots, since)?;
     // Checks run against a tree still being written would stamp a moment, not
     // the finished change.
     if people.busy {
         return Ok(SessionGate::refused(VerifyRefusal::TurnRunning));
     }
-    // No fetch: a person's click must not wait on the network.
-    let divergence = crate::git::default_base_divergence(&path);
-    let base_commit = match divergence.base_ref.as_deref() {
-        Some(base_ref) if divergence.ahead > 0 => {
-            Some(crate::git::merge_base(&path, base_ref, "HEAD")?)
-        }
-        _ => None,
-    };
+    // Without a base, the commits this branch adds cannot be told from the
+    // ones it was built on, so "nothing changed" would be a guess.
+    if !has_base {
+        return Ok(SessionGate::refused(VerifyRefusal::NoBaseBranch));
+    }
     let evidence = crate::git::derive_repository_evidence(&path, base_commit.as_deref())?;
     if evidence.is_empty() {
         return Ok(SessionGate::refused(VerifyRefusal::NothingChanged));
     }
     let contract_id = Uuid::new_v4().to_string();
     let plan = session_gate_plan(&contract_id, &path, evidence.changed_paths(), checks_only);
-    let (builds, tests) = plan
-        .checks
-        .iter()
-        .filter_map(|check| check.command.as_deref())
-        .map(command_proves)
-        .fold((false, false), |(build, test), (b, t)| (build || b, test || t));
+    let (builds, tests) = plan_proves(&plan);
     if checks_only && !builds && !tests {
         return Ok(SessionGate::refused(VerifyRefusal::NoChecksAvailable));
     }
     let implementer = match people.families.len() {
         1 => people.families.iter().next().cloned().unwrap_or_default(),
-        _ => latest_implementer.trim().to_ascii_lowercase(),
+        _ => normalize_family(&latest_implementer),
     };
     let stamp = repository_stamp(&path)?;
     if stamp.head != evidence.head {
@@ -1960,19 +2102,8 @@ pub fn open_session_gate(
     if store::repository_path_for_session(&db, session_id)?.as_deref() != Some(path.as_path()) {
         return Err(BridgeError::Invalid("the chat's checkout changed while measuring it".into()));
     }
-    // The same tree already has a gate that answers this request: one still
-    // running, or one that verified it. A full request is answered only by a
-    // gate that plans a review from another family.
-    let latest = latest_attempt(&db, session_id)?
-        .filter(|attempt| attempt.path == path_text && attempt.stamp == stamp);
-    if let Some(attempt) = latest {
-        let live = matches!(attempt.status.as_str(), "verifying" | "changes_requested");
-        let answers = checks_only || attempt.plans_cross_family_review;
-        if answers && (live || attempt.status == "verified") {
-            let summary = latest_summary(&db, session_id)?
-                .ok_or_else(|| BridgeError::Invalid("completion gate disappeared".into()))?;
-            return Ok(SessionGate::Opened { summary, created: false, base_commit });
-        }
+    if let Some(summary) = answering_gate(&db, session_id, &path_text, &stamp, checks_only)? {
+        return Ok(SessionGate::Opened { summary, created: false, base_commit });
     }
     if !checks_only && people.families.len() > 1 {
         return Ok(SessionGate::Refused {
@@ -1983,16 +2114,10 @@ pub fn open_session_gate(
     if !checks_only && !verifier_available(&db, &implementer)? {
         return Ok(SessionGate::refused(VerifyRefusal::NoEligibleVerifier));
     }
-    let mut acceptance_criteria = Vec::new();
-    if builds {
-        acceptance_criteria.push(VERIFY_BUILD_CRITERION.to_owned());
-    }
-    if tests {
-        acceptance_criteria.push(VERIFY_TESTS_CRITERION.to_owned());
-    }
-    if !checks_only {
-        acceptance_criteria.push(VERIFY_REVIEW_CRITERION.to_owned());
-    }
+    let acceptance_criteria = [(builds, VERIFY_BUILD_CRITERION), (tests, VERIFY_TESTS_CRITERION), (!checks_only, VERIFY_REVIEW_CRITERION)]
+        .into_iter()
+        .filter_map(|(recorded, criterion)| recorded.then(|| criterion.to_owned()))
+        .collect();
     let contract = CompletionContract {
         id: contract_id,
         workspace_id,
@@ -2114,6 +2239,67 @@ pub fn close_gate_after_launch_failure(
     store::event(db, "completion", "completion.verifier_launch_failed", session_id, reason)?;
     reconcile_parent_readiness(db, session_id)?;
     latest_summary(db, session_id)
+}
+
+/// Close a person's gate whose reviewer is gone without reviewing: a verifier
+/// that failed to launch (now, or when its queued launch was dispatched), or
+/// one bound to this gate that settled without a result the gate could use
+/// (a crash, a usage limit with no failover). `failed_child` names that worker
+/// when there is one, and it must be bound to the chat's newest attempt.
+///
+/// Only a gate opened by "Verify these changes" is closed here: a delegated
+/// gate stays with its orchestrator, which may route another verifier. Nothing
+/// closes while another verifier for this chat is still live or queued, so a
+/// failover that relaunched the review keeps its gate. True when it closed.
+pub fn close_session_gate_without_reviewer(
+    db: &Connection,
+    session_id: &str,
+    failed_child: Option<&str>,
+    reason: &str,
+) -> Result<bool, BridgeError> {
+    let latest: Option<(String, String)> = db
+        .query_row(
+            "SELECT a.id,c.acceptance_criteria FROM eval_attempts a JOIN eval_plans p ON p.id=a.plan_id JOIN completion_contracts c ON c.id=p.contract_id WHERE a.session_id=?1 AND a.status IN ('verifying','changes_requested') ORDER BY a.started_at DESC,a.rowid DESC LIMIT 1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((attempt_id, criteria)) = latest else {
+        return Ok(false);
+    };
+    let person_started = serde_json::from_str::<Vec<String>>(&criteria)
+        .is_ok_and(|criteria| criteria.iter().any(|criterion| criterion == VERIFY_REVIEW_CRITERION));
+    let review_waiting: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM eval_check_runs WHERE attempt_id=?1 AND check_id=?2 AND status IN ('pending','running'))",
+        params![attempt_id, VERIFY_REVIEW_CHECK],
+        |row| row.get(0),
+    )?;
+    if !person_started || !review_waiting {
+        return Ok(false);
+    }
+    if let Some(child) = failed_child {
+        let bound: Option<Option<String>> = db
+            .query_row(
+                "SELECT i.verification_attempt_id FROM worker_leases l JOIN worker_completion_inputs i ON i.child_session_id=l.session_id WHERE l.session_id=?1 AND l.role='verification'",
+                params![child],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if bound.flatten().as_deref() != Some(attempt_id.as_str()) {
+            return Ok(false);
+        }
+    }
+    let another_live: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id WHERE r.parent_session_id=?1 AND l.role='verification' AND r.session_id IS NOT ?2 AND r.lifecycle_state NOT IN ('failed','completed','cancelled'))
+            OR EXISTS(SELECT 1 FROM worker_queue WHERE parent_session_id=?1 AND queue_status='queued' AND json_extract(request,'$.role')='verification')",
+        params![session_id, failed_child],
+        |row| row.get(0),
+    )?;
+    if another_live {
+        return Ok(false);
+    }
+    close_gate_after_launch_failure(db, session_id, &attempt_id, reason)?;
+    Ok(true)
 }
 
 fn settle_verification_result(
@@ -2573,17 +2759,18 @@ pub fn record_check(db: &Connection, attempt_id: &str, run: &CheckRun) -> Result
         )));
     }
     if run.status == CheckStatus::Passed && check.different_model_family {
+        // Compared exactly as `reviewed` compares them, so a family recorded
+        // with stray spaces or capitals cannot pass here and fail there.
         let verifier = run
             .verifier_family
             .as_deref()
-            .filter(|value| !value.trim().is_empty());
+            .map(normalize_family)
+            .filter(|value| !value.is_empty());
         let implementer = implementer_family
             .as_deref()
-            .filter(|value| !value.trim().is_empty());
-        if verifier.is_none()
-            || implementer.is_none()
-            || verifier.map(str::to_ascii_lowercase) == implementer.map(str::to_ascii_lowercase)
-        {
+            .map(normalize_family)
+            .filter(|value| !value.is_empty());
+        if verifier.is_none() || implementer.is_none() || verifier == implementer {
             return Err(BridgeError::Invalid(
                 "independent verifier evidence must come from a different model family".into(),
             ));
@@ -4556,6 +4743,36 @@ mod tests {
             std::fs::write(repo.join("index.js"), format!("console.log('{text}')\n")).unwrap();
         }
 
+        const LONG_AGO: &str = "2000-01-01T00:00:00+00:00";
+
+        fn now() -> String {
+            Utc::now().to_rfc3339()
+        }
+
+        /// A history entry for `session`: a turn, or a runtime change when
+        /// `kind` is `session.model_changed` and `change` names both harnesses.
+        fn entry(db: &crate::runtime::DbLock, session: &str, kind: &str, change: Option<(&str, &str)>, at: &str) {
+            let data = change.map_or(serde_json::json!({}), |(from, to)| serde_json::json!({"previousHarness": from, "harness": to}));
+            db.lock().unwrap().execute(
+                "INSERT INTO session_entries(id,session_id,sequence,kind,payload,created_at)
+                 VALUES(lower(hex(randomblob(8))),?1,(SELECT COALESCE(MAX(sequence),0)+1 FROM session_entries WHERE session_id=?1),?2,?3,?4)",
+                params![session, kind, serde_json::json!({"data": data}).to_string(), at],
+            ).unwrap();
+        }
+
+        fn turn(db: &crate::runtime::DbLock, session: &str, at: &str) {
+            entry(db, session, "turn.completed", None, at);
+        }
+
+        /// A usage row, the only trace some restarts leave of the harness a
+        /// turn ran on.
+        fn usage(db: &crate::runtime::DbLock, session: &str, harness: Option<&str>, source: &str, at: &str) {
+            db.lock().unwrap().execute(
+                "INSERT INTO usage_ledger(workspace_id,session_id,harness,source,created_at) VALUES('w',?1,?2,?3,?4)",
+                params![session, harness, source, at],
+            ).unwrap();
+        }
+
         fn open(db: &crate::runtime::DbLock, checks_only: bool, reviewer: bool) -> SessionGate {
             open_session_gate(db, "s", checks_only, |_, implementer| {
                 assert_eq!(implementer, "codex", "a chat with no worker is its own implementer");
@@ -4923,6 +5140,7 @@ mod tests {
                  INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at)
                     VALUES('child','w','implementation','standard','implementation','isolated','released','now','now');",
             ).unwrap();
+            turn(&db, "child", &now());
             let before = footprint(&db);
             let gate = open_session_gate(&db, "s", false, |_, _| panic!("the router must not be asked")).unwrap();
             let SessionGate::Refused { reason, message } = gate else { panic!("opened: {gate:?}") };
@@ -4943,7 +5161,89 @@ mod tests {
                 "INSERT INTO sessions(id,harness,label,status,metric_source,kind,cwd) VALUES('other','OpenCode','Other','idle','reported','direct',?1)",
                 params![repo.to_string_lossy()],
             ).unwrap();
+            // Only asked questions, long before the base: not an author.
+            turn(&db, "other", LONG_AGO);
+            let (summary, _, _) = opened(open(&db, false, true));
+            db.lock().unwrap().execute("UPDATE eval_attempts SET status='superseded' WHERE id=?1", params![summary.attempt_id]).unwrap();
+            // A turn since the base makes it one, archived or not.
+            db.lock().unwrap().execute("UPDATE sessions SET status='ended',archived_at=?1 WHERE id='other'", params![now()]).unwrap();
+            turn(&db, "other", &now());
             refuses(&db, false, true, VerifyRefusal::MixedAuthors);
+        }
+
+        /// A chat that ran on Claude and then moved to Codex was changed by
+        /// both, whether the move left a runtime-change entry or only the
+        /// harness on a usage row. A full request refuses rather than hand the
+        /// review to Claude, which wrote part of the change.
+        #[test]
+        fn a_chat_that_switched_harness_counts_every_family_it_ran_on() {
+            let (_fixture, repo, db) = checkout();
+            edit(&repo, "edited");
+            entry(&db, "s", "session.model_changed", Some(("claude", "codex")), &now());
+            refuses(&db, false, true, VerifyRefusal::MixedAuthors);
+            db.lock().unwrap().execute("DELETE FROM session_entries WHERE session_id='s'", []).unwrap();
+            usage(&db, "s", Some(" Claude "), "reported", &now());
+            refuses(&db, false, true, VerifyRefusal::MixedAuthors);
+            db.lock().unwrap().execute("DELETE FROM usage_ledger", []).unwrap();
+            usage(&db, "s", None, "provider.claude", &now());
+            refuses(&db, false, true, VerifyRefusal::MixedAuthors);
+            // A source that names no provider is not a family, and a switch
+            // made before the base changed nothing on this branch.
+            db.lock().unwrap().execute("DELETE FROM usage_ledger", []).unwrap();
+            usage(&db, "s", None, "reported", &now());
+            entry(&db, "s", "session.model_changed", Some(("claude", "codex")), LONG_AGO);
+            let (summary, created, _) = opened(open(&db, false, true));
+            assert!(created);
+            assert_eq!(summary.implementer_family.as_deref(), Some("codex"));
+        }
+
+        /// A worker started by a worker, in its own worktree and with no lease
+        /// row to say what it was for, still wrote this chat's change.
+        #[test]
+        fn a_worker_of_a_worker_with_no_known_role_counts_as_an_author() {
+            let (_fixture, repo, db) = checkout();
+            edit(&repo, "edited");
+            let elsewhere = tempfile::tempdir().unwrap();
+            db.lock().unwrap().execute_batch(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES('lead','w','codex','Lead','stopped','reported','direct');
+                 INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at)
+                    VALUES('lead','s','completed','planning','key','reported','now');
+                 INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at)
+                    VALUES('lead','w','planning','standard','planning','readOnly','released','now','now');",
+            ).unwrap();
+            db.lock().unwrap().execute(
+                "INSERT INTO sessions(id,harness,label,status,metric_source,kind,cwd,parent_session_id) VALUES('deep','claude','Deep','stopped','reported','direct',?1,'lead')",
+                params![elsewhere.path().to_string_lossy()],
+            ).unwrap();
+            turn(&db, "lead", &now());
+            // Idle since before the base, it changed nothing here.
+            turn(&db, "deep", LONG_AGO);
+            opened(open(&db, false, true));
+            db.lock().unwrap().execute("UPDATE eval_attempts SET status='superseded'", []).unwrap();
+            turn(&db, "deep", &now());
+            refuses(&db, false, true, VerifyRefusal::MixedAuthors);
+            // A read-only or verification lease is what leaves a worker out.
+            db.lock().unwrap().execute(
+                "INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at)
+                    VALUES('deep','w','verification','standard','verification','readOnly','released','now','now')",
+                [],
+            ).unwrap();
+            opened(open(&db, false, true));
+        }
+
+        /// Without a remote default branch or a local main or master, the
+        /// commits this branch adds cannot be told from its history, so the
+        /// answer is a refusal that says so, never "nothing changed".
+        #[test]
+        fn a_checkout_with_no_base_branch_refuses_with_that_reason() {
+            let (_fixture, repo, db) = checkout();
+            run(&repo, &["config", "init.defaultBranch", "no-such-branch"]);
+            run(&repo, &["branch", "-M", "feature"]);
+            refuses(&db, true, true, VerifyRefusal::NoBaseBranch);
+            edit(&repo, "edited");
+            refuses(&db, false, true, VerifyRefusal::NoBaseBranch);
+            run(&repo, &["branch", "main"]);
+            opened(open(&db, false, true));
         }
 
         #[test]
@@ -4974,6 +5274,56 @@ mod tests {
             let scratch = tempfile::tempdir().unwrap();
             wire_workspace_to(&db.lock().unwrap(), &scratch.path().to_string_lossy());
             refuses(&db, true, true, VerifyRefusal::NoProject);
+        }
+
+        /// A verifier bound to a person's gate settled without a result: the
+        /// gate closes as blocked with that reason once no other verifier for
+        /// the chat is still live, and never for a verifier bound elsewhere.
+        #[test]
+        fn a_bound_verifier_that_settles_failed_closes_the_gate() {
+            let (_fixture, repo, db) = checkout();
+            edit(&repo, "edited");
+            let (summary, _, _) = opened(open(&db, false, true));
+            let verifier = |id: &str, state: &str, bound: Option<&str>| {
+                let conn = db.lock().unwrap();
+                conn.execute(
+                    "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,parent_session_id) VALUES(?1,'w','claude','Reviewer','stopped','reported','direct','s')",
+                    params![id],
+                ).unwrap();
+                conn.execute(
+                    "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at) VALUES(?1,'s',?2,'verification','key','pending','now')",
+                    params![id, state],
+                ).unwrap();
+                conn.execute(
+                    "INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at) VALUES(?1,'w','verification','standard','verification','readOnly','released','now','now')",
+                    params![id],
+                ).unwrap();
+                if let Some(bound) = bound {
+                    conn.execute(
+                        "INSERT INTO worker_completion_inputs(child_session_id,request,updated_at,verification_attempt_id) VALUES(?1,'{}','now',?2)",
+                        params![id, bound],
+                    ).unwrap();
+                }
+            };
+            let close = |child: &str| close_session_gate_without_reviewer(&db.lock().unwrap(), "s", Some(child), "the reviewer hit its usage limit").unwrap();
+            verifier("stray", "failed", Some("another-attempt"));
+            assert!(!close("stray"), "a verifier bound to another gate closes nothing");
+            verifier("first", "failed", Some(&summary.attempt_id));
+            verifier("second", "working", Some(&summary.attempt_id));
+            assert!(!close("first"), "another verifier is still reviewing");
+            db.lock().unwrap().execute("UPDATE worker_runtime SET lifecycle_state='failed' WHERE session_id='second'", []).unwrap();
+            assert!(close("second"));
+            let (status, escalation): (String, Option<String>) = db.lock().unwrap().query_row(
+                "SELECT status,escalation FROM eval_attempts WHERE id=?1",
+                params![summary.attempt_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!((status.as_str(), escalation.as_deref()), ("failed", Some(VERIFIER_LAUNCH_ESCALATION)));
+            let closed = latest_summary(&db.lock().unwrap(), "s").unwrap().unwrap();
+            let review = closed.checks.iter().find(|check| check.check_id == VERIFY_REVIEW_CHECK).unwrap();
+            assert_eq!(review.status, CheckStatus::Blocked);
+            assert!(review.detail.as_deref().unwrap().contains("usage limit"), "{review:?}");
+            assert!(!close("second"), "closing is once");
         }
 
         /// A gate whose reviewer never started is closed with the reason on its
