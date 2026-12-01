@@ -513,7 +513,7 @@ describe("mock open pull request", () => {
       .toMatchObject({ status: "refused", reason: "head_moved" });
   });
 
-  it("answers differs, unconfirmed, openedUnconfirmed and openedElsewhere when the mock URL asks", async () => {
+  it("answers unconfirmed, openedDiffers, openedUnconfirmed and openedElsewhere when the mock URL asks", async () => {
     // A fresh mock each time: session-1 has no pull request open yet.
     const answer = async (outcome: string) => {
       vi.resetModules();
@@ -529,8 +529,10 @@ describe("mock open pull request", () => {
         vi.unstubAllGlobals();
       }
     };
-    const differs = await answer("differs");
-    expect(differs.result).toMatchObject({ status: "created", readBack: { status: "differs" }, recorded: true });
+    const differs = await answer("openedDiffers");
+    expect(differs.result).toMatchObject({ status: "openedDiffers", recorded: false, approvedBase: "main", githubBase: "main" });
+    if (differs.result.status !== "openedDiffers") throw new Error("expected openedDiffers");
+    expect(differs.result.githubHeadSha).not.toBe(differs.result.approvedHeadSha);
     const unconfirmed = await answer("unconfirmed");
     expect(unconfirmed.result).toMatchObject({ status: "created", readBack: { status: "unconfirmed" }, pullRequest: { headSha: "" } });
     const opened = await answer("openedUnconfirmed");
@@ -538,6 +540,7 @@ describe("mock open pull request", () => {
     const elsewhere = await answer("openedElsewhere");
     expect(elsewhere.result).toMatchObject({ status: "openedElsewhere", approvedRepository: "github.com/example/bridge" });
     expect(opened.linked).toBe(elsewhere.linked);
+    expect(differs.linked).toBe(elsewhere.linked);
   });
 
   it("refuses an approval once its two minutes are up", async () => {

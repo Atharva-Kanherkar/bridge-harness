@@ -5202,26 +5202,31 @@ const mockOpenPullRequest = (sessionId: string, approvalId: string, title: strin
       notice: `GitHub opened pull request #${number} in github.com/someone/else, not in the approved ${repository}. Bridge did not link it. Review or close it on GitHub before preparing again.`,
     };
   }
-  const githubHead = outcome === "differs" ? "0123456789abcdef0123456789abcdef01234567" : outcome === "unconfirmed" ? "" : approval.headSha;
+  const githubHead = outcome === "openedDiffers" ? "0123456789abcdef0123456789abcdef01234567" : outcome === "unconfirmed" ? "" : approval.headSha;
   const { pr } = mockChatPrEntry(number, title, false);
   const opened: SessionPullRequest = { ...pr, isDraft: draft, headBranch: MOCK_CHAT_BRANCH, headSha: githubHead, attribution: "bridgeOpened" };
+  if (outcome === "openedDiffers") {
+    // Open on GitHub, so preparing again finds it, but never linked as opened by Bridge.
+    mockOpenPullRequests.set(sessionId, open.set(base, { ...opened, attribution: "manual" }));
+    return {
+      status: "openedDiffers", url: opened.url, repository, head: MOCK_CHAT_BRANCH,
+      approvedHeadSha: approval.headSha, githubHeadSha: githubHead, approvedBase: base, githubBase: base, recorded: false,
+      notice: `GitHub opened pull request #${number}, but on GitHub it is \`${MOCK_CHAT_BRANCH}\` at ${githubHead.slice(0, 7)} into \`${base}\`, not the approved ${approval.headSha.slice(0, 7)} into \`${base}\`. The branch changed after Bridge checked it, so the pull request may hold commits you did not approve. Bridge did not link it. Review it on GitHub.`,
+    };
+  }
   mockOpenPullRequests.set(sessionId, open.set(base, opened));
   const readBack: Extract<GithubOpenPullRequestResult, { status: "created" }>["readBack"] =
-    outcome === "differs" ? { status: "differs", approvedHeadSha: approval.headSha, githubHeadSha: githubHead, approvedBase: base, githubBase: base }
-    : outcome === "unconfirmed" ? { status: "unconfirmed", approvedHeadSha: approval.headSha }
-    : { status: "confirmed", headSha: approval.headSha, base };
-  const notice = outcome === "differs"
-    ? `GitHub opened pull request #${number}, but on GitHub it is \`${MOCK_CHAT_BRANCH}\` at ${githubHead.slice(0, 7)} into \`${base}\`, not the approved ${approval.headSha.slice(0, 7)} into \`${base}\`. Review it on GitHub.`
-    : outcome === "unconfirmed"
-      ? `GitHub opened pull request #${number}, but Bridge could not read back its head commit, so it is not confirmed to be the approved ${approval.headSha.slice(0, 7)}.`
-      : undefined;
+    outcome === "unconfirmed" ? { status: "unconfirmed", approvedHeadSha: approval.headSha } : { status: "confirmed", headSha: approval.headSha, base };
+  const notice = outcome === "unconfirmed"
+    ? `GitHub opened pull request #${number}, but Bridge could not read back its head commit, so it is not confirmed to be the approved ${approval.headSha.slice(0, 7)}.`
+    : undefined;
   return { status: "created", pullRequest: link(opened), readBack, recorded: true, ...(notice ? { notice } : {}) };
 };
-/** `?mockOpenPullRequest=differs|unconfirmed|openedUnconfirmed|openedElsewhere` makes the mock's next creates answer that way. */
+/** `?mockOpenPullRequest=unconfirmed|openedDiffers|openedUnconfirmed|openedElsewhere` makes the mock's next creates answer that way. */
 const mockOpenPullRequestOutcome = () => {
   if (typeof location === "undefined") return "confirmed";
   const outcome = new URLSearchParams(location.search).get("mockOpenPullRequest");
-  return outcome === "differs" || outcome === "unconfirmed" || outcome === "openedUnconfirmed" || outcome === "openedElsewhere" ? outcome : "confirmed";
+  return outcome === "unconfirmed" || outcome === "openedDiffers" || outcome === "openedUnconfirmed" || outcome === "openedElsewhere" ? outcome : "confirmed";
 };
 const mockGithubAct = (action: GithubAction): GithubActResult => {
   if (action.kind === "comment" && action.target === "pullRequest") mockPostedComments.push(action.body);
