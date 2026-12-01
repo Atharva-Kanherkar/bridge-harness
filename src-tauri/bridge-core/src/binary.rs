@@ -20,6 +20,8 @@ struct UserEnvironment {
     nvm_dir: Option<PathBuf>,
     /// `$FNM_DIR`, searched before fnm's default locations.
     fnm_dir: Option<PathBuf>,
+    /// `$NODENV_ROOT`, which replaces `~/.nodenv` when set to an absolute path.
+    nodenv_root: Option<PathBuf>,
     /// Homebrew and system directories, searched after the home directories
     /// and before the Node version managers. Fixed outside tests.
     system_directories: Vec<PathBuf>,
@@ -31,6 +33,7 @@ impl Default for UserEnvironment {
             home: None,
             nvm_dir: None,
             fnm_dir: None,
+            nodenv_root: None,
             system_directories: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from).to_vec(),
         }
     }
@@ -43,6 +46,7 @@ impl UserEnvironment {
             home: directory("HOME"),
             nvm_dir: directory("NVM_DIR"),
             fnm_dir: directory("FNM_DIR"),
+            nodenv_root: directory("NODENV_ROOT"),
             ..Self::default()
         }
     }
@@ -88,7 +92,10 @@ fn fallback_directories(user: &UserEnvironment) -> Vec<PathBuf> {
 /// on `PATH`. nvm's `default` alias is not read: the newest version wins.
 fn node_version_manager_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     let mut directories = Vec::new();
-    directories.extend(user.home.as_ref().map(|home| home.join(".nodenv/shims")));
+    // A relative NODENV_ROOT would resolve against whatever directory a lookup
+    // runs in, so only an absolute one replaces the default.
+    let nodenv_root = user.nodenv_root.clone().filter(|root| root.is_absolute()).or_else(|| user.home.as_ref().map(|home| home.join(".nodenv")));
+    directories.extend(nodenv_root.map(|root| root.join("shims")));
     let nvm_root = user.nvm_dir.clone().or_else(|| user.home.as_ref().map(|home| home.join(".nvm")));
     if let Some(root) = nvm_root {
         directories.extend(nvm_version_directories(&root.join("versions/node")));
@@ -143,12 +150,36 @@ fn compare_node_versions(left: &str, right: &str) -> Ordering {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(left_pre), Some(right_pre)) => left_pre.cmp(right_pre),
+                (Some(left_pre), Some(right_pre)) => compare_prereleases(left_pre, right_pre),
             })
         }
         (Some(_), None) => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
         (None, None) => left.cmp(right),
+    }
+}
+
+/// Compare two prerelease tags part by part, as semver does: parts that are
+/// both numbers compare as numbers (`rc.9` below `rc.10`), a number sorts
+/// below a word, words compare as text, and a tag that runs out first is lower.
+fn compare_prereleases(left: &str, right: &str) -> Ordering {
+    let mut left_parts = left.split('.');
+    let mut right_parts = right.split('.');
+    loop {
+        let order = match (left_parts.next(), right_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left_part), Some(right_part)) => match (left_part.parse::<u64>(), right_part.parse::<u64>()) {
+                (Ok(left_number), Ok(right_number)) => left_number.cmp(&right_number),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => left_part.cmp(right_part),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
     }
 }
 
@@ -834,6 +865,34 @@ mod tests {
             nvm_version_directories(&versions),
             ["v22.0.0", "v22.0.0-rc.1", "v18.20.4", "v9.11.2", "system"].map(|name| versions.join(name).join("bin"))
         );
+    }
+
+    #[test]
+    fn prerelease_numbers_compare_as_numbers() {
+        let mut names = vec!["v22.0.0-rc.9", "v22.0.0", "v22.0.0-rc.10", "v22.0.0-rc.2", "v22.0.0-rc", "v22.0.0-beta.1"];
+        names.sort_by(|left, right| compare_node_versions(right, left));
+        assert_eq!(names, ["v22.0.0", "v22.0.0-rc.10", "v22.0.0-rc.9", "v22.0.0-rc.2", "v22.0.0-rc", "v22.0.0-beta.1"]);
+        assert_eq!(compare_prereleases("1", "alpha"), Ordering::Less);
+    }
+
+    #[test]
+    fn an_absolute_nodenv_root_replaces_the_default_shims() {
+        let home = Path::new("/Users/test");
+        let custom = UserEnvironment {
+            nodenv_root: Some(PathBuf::from("/opt/nodenv")),
+            ..UserEnvironment::with_home(Some(home))
+        };
+        let directories = fallback_directories(&custom);
+        assert!(directories.contains(&PathBuf::from("/opt/nodenv/shims")));
+        assert!(!directories.contains(&home.join(".nodenv/shims")));
+
+        let relative = UserEnvironment {
+            nodenv_root: Some(PathBuf::from("relative/nodenv")),
+            ..UserEnvironment::with_home(Some(home))
+        };
+        let directories = fallback_directories(&relative);
+        assert!(directories.contains(&home.join(".nodenv/shims")));
+        assert!(!directories.iter().any(|directory| directory.starts_with("relative")));
     }
 
     #[test]
