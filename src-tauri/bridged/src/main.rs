@@ -6,7 +6,13 @@
 //!         [--listen <ip:port> [--allowed-origin <origin>]... [--allow-remote-bind]]
 //!         [--credential-policy user-managed|api-key-only|enterprise-managed]
 //!         [--topology embedded|local-daemon|remote-runner]
+//!         [--recover-database restore-snapshot|start-fresh]
 //! ```
+//!
+//! `--recover-database` applies to this start only. Without it a damaged
+//! `bridge.db` makes the daemon exit with
+//! `bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`; it never
+//! restores or resets by itself.
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -36,7 +42,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (config, remote_config, deployment) = match parse_flags(std::env::args().skip(1)) {
+    let (config, remote_config, deployment, recovery) = match parse_flags(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {
             eprintln!("bridged: {message}");
@@ -45,7 +51,8 @@ fn main() -> ExitCode {
                  [--health-addr <ip:port>|none] [--browser-extension <path>] \
                  [--listen <ip:port> [--allowed-origin <origin>]... [--allow-remote-bind]] \
                  [--credential-policy user-managed|api-key-only|enterprise-managed] \
-                 [--topology embedded|local-daemon|remote-runner]"
+                 [--topology embedded|local-daemon|remote-runner] \
+                 [--recover-database restore-snapshot|start-fresh]"
             );
             return ExitCode::from(2);
         }
@@ -54,12 +61,13 @@ fn main() -> ExitCode {
     // Pinned before the runtime boots so no harness can start under another
     // policy, and reported on every `health/health`.
     bridge_core::credential_policy::configure(deployment);
-    let (daemon, listener) = match bridged::Daemon::start(config) {
+    let (daemon, listener) = match bridged::Daemon::start_with_recovery(config, recovery) {
         Ok(started) => started,
         Err(error) => {
             // Startup failures are always visible: print and exit non-zero.
+            // A damaged database has its own code (see `exit_code`).
             eprintln!("bridged: {error}");
-            return ExitCode::FAILURE;
+            return ExitCode::from(error.exit_code());
         }
     };
 
@@ -161,6 +169,7 @@ fn parse_flags(
         bridged::DaemonConfig,
         Option<bridged::RemoteConfig>,
         bridge_core::credential_policy::DeploymentInfo,
+        Option<bridge_core::database_recovery::RecoveryChoice>,
     ),
     String,
 > {
@@ -173,6 +182,7 @@ fn parse_flags(
     let mut allow_remote_bind = false;
     let mut credential_policy: Option<String> = None;
     let mut topology: Option<String> = None;
+    let mut recovery: Option<bridge_core::database_recovery::RecoveryChoice> = None;
     let mut args = args.peekable();
     while let Some(flag) = args.next() {
         let mut value = |flag: &str| {
@@ -191,6 +201,14 @@ fn parse_flags(
             "--allow-remote-bind" => allow_remote_bind = true,
             "--credential-policy" => credential_policy = Some(value("--credential-policy")?),
             "--topology" => topology = Some(value("--topology")?),
+            "--recover-database" => {
+                let choice = value("--recover-database")?;
+                recovery = Some(
+                    bridge_core::database_recovery::RecoveryChoice::parse(&choice).ok_or_else(|| {
+                        format!("--recover-database must be restore-snapshot or start-fresh, got {choice}")
+                    })?,
+                );
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -234,6 +252,7 @@ fn parse_flags(
         },
         remote,
         deployment,
+        recovery,
     ))
 }
 
@@ -310,6 +329,30 @@ fn default_data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<bridge_core::database_recovery::RecoveryChoice>, String> {
+        let mut all = vec!["--data-dir", "/tmp/bridge-flag-parse-test", "--health-addr", "none"];
+        all.extend_from_slice(args);
+        parse_flags(all.into_iter().map(str::to_owned)).map(|(_, _, _, recovery)| recovery)
+    }
+
+    #[test]
+    fn the_recovery_flag_takes_two_values_and_nothing_else() {
+        use bridge_core::database_recovery::RecoveryChoice;
+        assert_eq!(parse(&[]), Ok(None), "no flag, no recovery");
+        assert_eq!(
+            parse(&["--recover-database", "restore-snapshot"]),
+            Ok(Some(RecoveryChoice::RestoreSnapshot))
+        );
+        assert_eq!(
+            parse(&["--recover-database", "start-fresh"]),
+            Ok(Some(RecoveryChoice::StartFresh))
+        );
+        let refused = parse(&["--recover-database", "reset"]).unwrap_err();
+        assert!(refused.contains("restore-snapshot or start-fresh"), "{refused}");
+        let missing = parse(&["--recover-database"]).unwrap_err();
+        assert!(missing.contains("requires a value"), "{missing}");
+    }
 
     #[test]
     fn the_keychain_helper_refuses_the_bridge_account_item() {
