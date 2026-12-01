@@ -97,9 +97,17 @@ describe("agentUnavailableKind", () => {
     expect(agentCannotStart(adapter({ available: true, authState: "signed_in" }))).toBe(false);
   });
 
-  it("falls back to cannot start for an agent that sends a kind and to not ready for one that never does", () => {
+  it("with no kind (a daemon older than the field), falls back to cannot start for Codex, Claude Code and OpenCode and to not ready for the rest", () => {
     for (const id of ["codex", "claude", "opencode"]) expect(agentUnavailableKind(adapter({ id })), id).toBe("cannot_start");
     for (const id of ["cursor", "grok", "pi"]) expect(agentUnavailableKind(adapter({ id })), id).toBe("not_ready");
+  });
+
+  it("with no kind, reads OpenCode's two readiness sentences as not ready, and only those", () => {
+    for (const { key, reason, text } of reasons.filter(({ reason }) => reason.agent === "opencode")) {
+      expect(agentUnavailableKind(adapter({ unavailableReason: text })), key).toBe(reason.kind);
+    }
+    // The fixed sentences only count for OpenCode.
+    expect(agentUnavailableKind(adapter({ id: "codex", unavailableReason: "OpenCode has not finished starting" }))).toBe("cannot_start");
   });
 });
 

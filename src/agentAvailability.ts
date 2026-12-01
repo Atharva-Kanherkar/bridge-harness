@@ -1,22 +1,37 @@
 import type { AdapterDescriptor, UnavailableKind } from "./types";
 
 /**
- * The agents whose adapters send `unavailableKind` with every reason. Others
- * (Cursor, Grok, Pi) report sign-in and availability together and send no
- * kind.
+ * Every adapter sends `unavailableKind` with its reason, so a reason without
+ * one comes from a daemon older than the field. For that daemon these agents
+ * read as "cannot start" (the safer answer for their version, Node.js and
+ * executable reasons); every other agent keeps the reading it had before the
+ * field, "not ready", where its sign-in state decides.
  */
-const KIND_REPORTING_AGENTS = new Set(["codex", "claude", "opencode"]);
+const LEGACY_CANNOT_START_AGENTS = new Set(["codex", "claude", "opencode"]);
+
+/**
+ * Legacy fallback for a daemon older than `unavailableKind`; it can go at the
+ * next protocol bump. OpenCode's two fixed readiness sentences are the only
+ * reasons from Codex, Claude Code or OpenCode that signing in may repair, so
+ * a signed-out OpenCode keeps its Sign in button there.
+ */
+const LEGACY_OPENCODE_NOT_READY = new Set([
+  "OpenCode has no connected provider models selected",
+  "OpenCode has not finished starting",
+]);
+
+type KindFields = "id" | "available" | "unavailableKind" | "unavailableReason";
 
 /**
  * Which kind of problem an unavailable agent has, or undefined when it is
- * available. The descriptor says so itself. Without the field, an agent that
- * normally sends one is talking through an older daemon, and "cannot start"
- * is the safer reading; any other agent keeps its old reading, "not ready",
- * where its sign-in state decides.
+ * available. The descriptor says so itself; without the field, the legacy
+ * fallback above decides.
  */
-export function agentUnavailableKind(adapter: Pick<AdapterDescriptor, "id" | "available" | "unavailableKind"> | undefined): UnavailableKind | undefined {
+export function agentUnavailableKind(adapter: Pick<AdapterDescriptor, KindFields> | undefined): UnavailableKind | undefined {
   if (!adapter || adapter.available) return undefined;
-  return adapter.unavailableKind ?? (KIND_REPORTING_AGENTS.has(adapter.id) ? "cannot_start" : "not_ready");
+  if (adapter.unavailableKind) return adapter.unavailableKind;
+  if (adapter.id === "opencode" && LEGACY_OPENCODE_NOT_READY.has(adapter.unavailableReason ?? "")) return "not_ready";
+  return LEGACY_CANNOT_START_AGENTS.has(adapter.id) ? "cannot_start" : "not_ready";
 }
 
 /**
@@ -24,7 +39,7 @@ export function agentUnavailableKind(adapter: Pick<AdapterDescriptor, "id" | "av
  * ready while already signed in. The screen says why and offers the repair
  * instead of Sign in.
  */
-export function agentCannotStart(adapter: Pick<AdapterDescriptor, "id" | "available" | "unavailableKind" | "authState"> | undefined): boolean {
+export function agentCannotStart(adapter: Pick<AdapterDescriptor, KindFields | "authState"> | undefined): boolean {
   const kind = agentUnavailableKind(adapter);
   return kind === "cannot_start" || (kind === "not_ready" && adapter?.authState === "signed_in");
 }

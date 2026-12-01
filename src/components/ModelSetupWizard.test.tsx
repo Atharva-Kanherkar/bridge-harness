@@ -307,14 +307,29 @@ describe("first-run choose and connect", () => {
     expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
     expect(card.textContent).toContain("cannot start yet");
   });
-  // A daemon from before the kind sends none: an agent that would send one
-  // reads as unable to start, the safer answer; Cursor and Grok, which never
-  // send one, keep Sign in while signed out.
+  // The kind decides, not the English: a sentence no pattern knows, sent as
+  // cannot_start, takes Sign in away from a signed-out OpenCode.
+  it("a signed-out OpenCode with an unknown sentence sent as cannot_start offers no sign-in", async () => {
+    const text = "OpenCode stopped for a reason no screen has seen before.";
+    agents = [installed, openCodeAgent];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_out", unavailableReason: text, unavailableKind: "cannot_start" }];
+    await render(); await select("OpenCode"); await click("Continue");
+    const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
+    expect(card.textContent).toContain("cannot start yet");
+  });
+  // A daemon from before the kind sends none (legacy fallback): Codex, Claude
+  // Code and OpenCode read as unable to start, the safer answer, except
+  // OpenCode's two readiness sentences, which keep Sign in; Cursor and Grok
+  // keep Sign in while signed out.
   it.each([
-    { id: "opencode", label: "OpenCode", text: "OpenCode has no connected provider models selected", signIn: false },
+    { id: "opencode", label: "OpenCode", text: "OpenCode has no connected provider models selected", signIn: true },
+    { id: "opencode", label: "OpenCode", text: "OpenCode has not finished starting", signIn: true },
+    { id: "opencode", label: "OpenCode", text: "OpenCode 1.17.0 is incompatible with Bridge. Upgrade to OpenCode 1.18.3 or newer.", signIn: false },
     { id: "codex", label: "Codex", text: "Codex binary is not installed", signIn: false },
     { id: "cursor", label: "Cursor", text: "Cursor is not signed in; run cursor-agent login", signIn: true },
-  ])("with no kind on the wire, a signed-out $label offers sign-in: $signIn", async ({ id, label, text, signIn }) => {
+  ])("with no kind on the wire, a signed-out $label saying $text offers sign-in: $signIn", async ({ id, label, text, signIn }) => {
     agents = [{ ...installed, agentId: id, label }];
     adapters = [{ ...codex, id, label, available: false, authState: "signed_out", unavailableReason: text, models: [] }];
     vi.spyOn(bridgeApi, "prepareAgentSetup").mockImplementation(async () => adapters[0]);
