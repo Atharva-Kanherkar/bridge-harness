@@ -41,5 +41,6 @@ export function DaemonConnectionBanner({ className }: { className?: string }) {
 
 function UnauthorizedCopy() {
   const [before, after] = UNAUTHORIZED_COPY.split("bun run web:link");
-  return <>{before}<code className="font-mono text-code-ink">bun run web:link</code>{after}</>;
+  // The description stacks its children, so the sentence has to be one child.
+  return <p>{before}<code className="font-mono text-code-ink">bun run web:link</code>{after}</p>;
 }

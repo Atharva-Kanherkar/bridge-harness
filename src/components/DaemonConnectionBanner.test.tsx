@@ -64,7 +64,12 @@ describe("DaemonConnectionBanner", () => {
     const view = await mount();
     await act(async () => reportWebDaemonStatus({ state: "refused", message: "no", cause: "unauthorized" }));
     expect(region(view.container).textContent).toBe(UNAUTHORIZED_COPY);
-    expect(region(view.container).querySelector("code")?.textContent).toBe("bun run web:link");
+    const code = region(view.container).querySelector("code")!;
+    expect(code.textContent).toBe("bun run web:link");
+    // The description stacks its children, so the sentence must be one child.
+    expect(code.parentElement?.tagName).toBe("P");
+    expect(code.parentElement?.textContent).toBe(UNAUTHORIZED_COPY);
+    expect(code.parentElement?.parentElement?.children).toHaveLength(1);
     await view.unmount();
   });
 
