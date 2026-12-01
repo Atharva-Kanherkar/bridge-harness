@@ -4347,7 +4347,7 @@ export const bridgeApi = {
     if (session?.activeTurnId) throw new Error("Wait for the current response before switching models");
     if (session && ["direct", "orchestrator"].includes(session.kind ?? "")) {
       const nextAccount = account === undefined ? (session.harness === harness ? session.account ?? null : null) : normalizeAccount(harness, account);
-      session.harness = harness; session.model = model; session.account = nextAccount; if (effort) session.effort = effort; if (speed !== undefined) session.speed = speed; session.status = "idle"; session.providerSessionId = null; session.restorationMode = "fresh";
+      session.harness = harness; session.model = model; session.account = nextAccount; if (effort) session.effort = effort; if (speed !== undefined) session.speed = speed; session.status = "idle"; session.stopReason = null; session.providerSessionId = null; session.restorationMode = "fresh";
     }
     emitState(); return snapshot();
   },
@@ -4401,7 +4401,7 @@ export const bridgeApi = {
   },
   stopSession: async (sessionId: string): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/stop_session", { sessionId });
-    const session = mockState.sessions.find(item => item.id === sessionId); if (session) { session.status = "stopped"; session.endedAt = new Date().toISOString(); session.activeTurnId = null; }
+    const session = mockState.sessions.find(item => item.id === sessionId); if (session) { session.status = "stopped"; session.stopReason = null; session.endedAt = new Date().toISOString(); session.activeTurnId = null; }
     emitState(); return snapshot();
   },
   recordClientLatency: (sessionId: string, flow: "new_chat" | "send", steps: { name: string; atMs: number }[]): Promise<void> => hasBackend()
