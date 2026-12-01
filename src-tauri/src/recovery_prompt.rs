@@ -14,7 +14,7 @@
 //! holds. Nothing here touches the database files itself.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bridge_core::database_recovery::{self, RecoveryChoice};
@@ -110,11 +110,17 @@ fn ask(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, found
 /// "Bridge could not start" dialog.
 fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, choice: RecoveryChoice) {
     let worker_app = app.clone();
+    if STATUS_APP.set(app.clone()).is_err() {
+        eprintln!("bridge: a recovery status window was already registered");
+    }
+    set_status(RecoveryStatus::Recovering);
     let spawned = std::thread::Builder::new()
         .name("database-recovery".into())
         .spawn(move || {
-            let mode = match recover_and_start(&worker_app, start, choice) {
-                Ok(Some(mode)) => mode,
+            let started = recover_and_start(&worker_app, start, choice);
+            set_status(RecoveryStatus::Idle);
+            let (mode, kept) = match started {
+                Ok(Some(started)) => started,
                 // Quit was asked for while the recovery ran; it has finished.
                 Ok(None) => {
                     worker_app.exit(0);
@@ -122,9 +128,17 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
                 }
                 Err(message) => {
                     crate::diagnostics::record(&message);
-                    HostMode::Failed(message)
+                    (HostMode::Failed(message), Vec::new())
                 }
             };
+            if !kept.is_empty() {
+                let names: Vec<String> = kept.iter().map(|path| path.display().to_string()).collect();
+                crate::diagnostics::record(&format!(
+                    "database recovery kept from the stopped attempt: {}",
+                    names.join(", ")
+                ));
+            }
+            let kept_note = kept_message(&kept);
             let failed = match &mode {
                 HostMode::Failed(message) => Some(message.clone()),
                 _ => None,
@@ -143,6 +157,14 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
                             eprintln!("bridge: could not reload the main window ({error})");
                         }
                     }
+                    if let Some(note) = kept_note {
+                        handle
+                            .dialog()
+                            .message(note)
+                            .title("Bridge kept files from a stopped recovery")
+                            .kind(MessageDialogKind::Info)
+                            .show(|_| {});
+                    }
                 }
             });
             if let Err(error) = shown {
@@ -154,30 +176,166 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
     }
 }
 
+/// The started host and what the recovery kept from undoing a stopped one.
 /// `None` when the app was asked to quit while an in-process recovery ran:
 /// the recovery has finished (or rolled back) and the app should now quit.
-fn recover_and_start(app: &AppHandle, start: DamagedStart, choice: RecoveryChoice) -> Result<Option<HostMode>, String> {
+fn recover_and_start(
+    app: &AppHandle,
+    start: DamagedStart,
+    choice: RecoveryChoice,
+) -> Result<Option<(HostMode, Vec<PathBuf>)>, String> {
     let DamagedStart { data, extension_path, recover_with, .. } = start;
     match recover_with {
-        RecoveryHost::Daemon => crate::start_daemon_host(app.clone(), data, extension_path, Some(choice))
-            .map(|runtime| Some(HostMode::Daemon(runtime)))
-            .map_err(|error| format!("Bridge could not start: {error}")),
+        RecoveryHost::Daemon => {
+            // bridged names what it kept in its log; read only what this
+            // start writes.
+            let log = data.join(crate::daemon_host::DAEMON_LOG_FILE);
+            let offset = log_length(&log);
+            let runtime = crate::start_daemon_host(app.clone(), data, extension_path, Some(choice))
+                .map_err(|error| format!("Bridge could not start: {error}"))?;
+            let kept = database_recovery::kept_paths_in_log(&log_since(&log, offset));
+            Ok(Some((HostMode::Daemon(runtime), kept)))
+        }
         RecoveryHost::Embedded(lease) => {
             let recovered = {
                 let _held = EMBEDDED_RECOVERY.hold();
-                database_recovery::recover(&data, &lease, choice)
+                // A panic must not skip a quit held off meanwhile.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    database_recovery::recover(&data, &lease, choice)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(bridge_core::BridgeError::Invalid(
+                        "the recovery stopped unexpectedly; its record stays, so the next start asks again".into(),
+                    ))
+                })
             };
             if EMBEDDED_RECOVERY.take_quit_request() {
                 return Ok(None);
             }
-            recovered.map_err(|error| format!("Bridge could not start: database recovery failed: {error}"))?;
+            let kept = match recovered
+                .map_err(|error| format!("Bridge could not start: database recovery failed: {error}"))?
+            {
+                database_recovery::RecoveryOutcome::NotDamaged { kept_from_stopped_attempt }
+                | database_recovery::RecoveryOutcome::Recovered { kept_from_stopped_attempt, .. } => {
+                    kept_from_stopped_attempt
+                }
+            };
             match crate::start_embedded(app, data, extension_path, lease) {
-                Ok(()) => Ok(Some(HostMode::Embedded)),
+                Ok(()) => Ok(Some((HostMode::Embedded, kept))),
                 Err(crate::HostStartError::Damaged { detail, .. }) => Err(format!("Bridge could not start: {detail}")),
                 Err(crate::HostStartError::Other(error)) => Err(format!("Bridge could not start: {error}")),
             }
         }
     }
+}
+
+/// Where a running recovery stands, for the window title and for invokes
+/// refused while the host is not up yet. The window has no other startup
+/// status to show it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryStatus {
+    Idle = 0,
+    Recovering = 1,
+    /// Past the launcher's patience: still running, never stopped.
+    Slow = 2,
+}
+
+static STATUS: AtomicU8 = AtomicU8::new(RecoveryStatus::Idle as u8);
+static STATUS_APP: OnceLock<AppHandle> = OnceLock::new();
+
+fn current_status() -> RecoveryStatus {
+    match STATUS.load(Ordering::SeqCst) {
+        1 => RecoveryStatus::Recovering,
+        2 => RecoveryStatus::Slow,
+        _ => RecoveryStatus::Idle,
+    }
+}
+
+/// The main window's title for `status`.
+fn window_title(status: RecoveryStatus) -> &'static str {
+    match status {
+        RecoveryStatus::Idle => "Bridge",
+        RecoveryStatus::Recovering => "Bridge (recovering the database)",
+        RecoveryStatus::Slow => "Bridge (still recovering the database; a large history can take a while)",
+    }
+}
+
+/// What an invoke that arrives before the host is up is told.
+pub(crate) fn not_ready_message() -> &'static str {
+    not_ready_text(current_status())
+}
+
+fn not_ready_text(status: RecoveryStatus) -> &'static str {
+    match status {
+        RecoveryStatus::Idle => "Bridge is still starting",
+        RecoveryStatus::Recovering => "Bridge is recovering its database and will be ready when that finishes",
+        RecoveryStatus::Slow => {
+            "Bridge is still recovering its database; a large history can take a while. It is not stopped midway"
+        }
+    }
+}
+
+/// Record `status` and show it in the main window's title. Without a window
+/// (tests, or before `spawn_recovery` registered the app) only the status
+/// changes; the daemon log keeps its own line either way.
+pub(crate) fn set_status(status: RecoveryStatus) {
+    STATUS.store(status as u8, Ordering::SeqCst);
+    let Some(app) = STATUS_APP.get() else {
+        return;
+    };
+    let handle = app.clone();
+    let shown = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            if let Err(error) = window.set_title(window_title(status)) {
+                eprintln!("bridge: could not show the recovery status ({error})");
+            }
+        }
+    });
+    if let Err(error) = shown {
+        eprintln!("bridge: could not show the recovery status ({error})");
+    }
+}
+
+/// The launcher's deadline passed while `bridged` recovers.
+pub(crate) fn report_still_recovering() {
+    if current_status() == RecoveryStatus::Recovering {
+        set_status(RecoveryStatus::Slow);
+    }
+}
+
+/// What the recovery kept from undoing a stopped one, for a dialog after
+/// the window reloads. `None` when it kept nothing.
+fn kept_message(kept: &[PathBuf]) -> Option<String> {
+    if kept.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = kept.iter().map(|path| format!("  {}", path.display())).collect();
+    Some(format!(
+        "The database was recovered. An earlier recovery had stopped midway; it was undone first, and \
+         what it had made was kept rather than deleted:\n\n{}\n\nThe data directory guide (\"If recovery \
+         is stopped midway\") says what these files are and when they can be removed.",
+        names.join("\n")
+    ))
+}
+
+/// The log's length now, so the lines a recovering daemon writes can be read
+/// from there.
+fn log_length(log: &Path) -> u64 {
+    std::fs::metadata(log).map(|metadata| metadata.len()).unwrap_or(0)
+}
+
+/// The log from `offset` on (from its start when it was rotated since).
+fn log_since(log: &Path, offset: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(log) else {
+        return String::new();
+    };
+    let start = if log_length(log) < offset { 0 } else { offset };
+    let mut contents = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.take(4 * 1024 * 1024).read_to_end(&mut contents).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&contents).into_owned()
 }
 
 /// Holds off quitting while the embedded host recovers in this process. A
@@ -421,5 +579,37 @@ mod tests {
         let date = snapshot_date("2026-03-03T09:15:00Z");
         assert!(date.contains("2026"), "{date}");
         assert_eq!(snapshot_date("not a date"), "not a date");
+    }
+
+    #[test]
+    fn the_window_and_refused_invokes_say_a_recovery_is_running() {
+        assert_eq!(window_title(RecoveryStatus::Idle), "Bridge");
+        assert!(window_title(RecoveryStatus::Recovering).contains("recovering the database"));
+        assert!(window_title(RecoveryStatus::Slow).contains("still recovering"));
+        assert_eq!(not_ready_text(RecoveryStatus::Idle), "Bridge is still starting");
+        assert!(not_ready_text(RecoveryStatus::Recovering).contains("recovering its database"));
+        assert!(not_ready_text(RecoveryStatus::Slow).contains("not stopped midway"));
+    }
+
+    #[test]
+    fn what_a_recovery_kept_is_read_from_this_start_and_shown() {
+        let fixture = tempfile::tempdir().unwrap();
+        let log = fixture.path().join("bridged.log");
+        let earlier = format!("{}/data/old.failed-recovery-1\n", database_recovery::KEPT_LINE_PREFIX);
+        std::fs::write(&log, &earlier).unwrap();
+        let offset = log_length(&log);
+        let now = format!("{}/data/bridge.db.failed-recovery-2\n", database_recovery::KEPT_LINE_PREFIX);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut file, now.as_bytes()).unwrap();
+        let kept = database_recovery::kept_paths_in_log(&log_since(&log, offset));
+        assert_eq!(kept, [PathBuf::from("/data/bridge.db.failed-recovery-2")]);
+        // A log rotated since is read from its start.
+        std::fs::write(&log, &now).unwrap();
+        assert_eq!(database_recovery::kept_paths_in_log(&log_since(&log, 10_000)).len(), 1);
+
+        assert_eq!(kept_message(&[]), None);
+        let message = kept_message(&kept).unwrap();
+        assert!(message.contains("/data/bridge.db.failed-recovery-2"), "{message}");
+        assert!(message.contains("kept rather than deleted"), "{message}");
     }
 }

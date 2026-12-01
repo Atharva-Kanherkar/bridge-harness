@@ -77,9 +77,10 @@ const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 /// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
 /// When a start that recovers a damaged database is reported as slow. A
-/// restore copies and checks a whole store, so such a start never has a
-/// deadline: the launcher says it is taking long and keeps waiting for the
-/// daemon to finish or exit. Stopping it would cut a recovery off midway.
+/// restore copies and checks a whole store, so the recovery itself is not
+/// stopped at a deadline: past this the launcher says it is taking long and
+/// keeps waiting. Once bridged logs that its recovery finished, the normal
+/// [`START_DEADLINE`] applies to the boot that follows.
 const RECOVERY_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 /// What the startup loop does once its deadline has passed.
@@ -114,7 +115,7 @@ const CHILD_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 const CHILD_CLEAN_EXIT_MARKER: &str = "bridge: bridged process exited cleanly";
 
 /// Where a spawned daemon's stdout/stderr goes, inside the data directory.
-const DAEMON_LOG_FILE: &str = "bridged.log";
+pub(crate) const DAEMON_LOG_FILE: &str = "bridged.log";
 const MAX_DAEMON_LOG_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Which host the desktop runs, from `BRIDGE_DESKTOP_HOST`.
@@ -565,6 +566,10 @@ pub struct Launcher {
     /// When a recovering start is reported as slow ([`RECOVERY_DEADLINE`];
     /// tests shorten it).
     recovery_patience: Duration,
+    /// The log's length when a recovering daemon was spawned: its
+    /// [`bridge_core::database_recovery::RECOVERY_FINISHED_LINE`] is looked
+    /// for from here.
+    recovery_log_start: Option<u64>,
 }
 
 impl Launcher {
@@ -576,7 +581,26 @@ impl Launcher {
             child: None,
             recovery: None,
             recovery_patience: RECOVERY_DEADLINE,
+            recovery_log_start: None,
         }
+    }
+
+    /// Whether the recovering daemon has said its recovery is over. Its log
+    /// is read from where that spawn began writing.
+    fn recovery_finished(&self) -> bool {
+        let Some(start) = self.recovery_log_start else {
+            return false;
+        };
+        let Ok(mut file) = std::fs::File::open(self.log_path()) else {
+            return false;
+        };
+        let mut contents = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err()
+            || file.take(MAX_DAEMON_LOG_BYTES).read_to_end(&mut contents).is_err()
+        {
+            return false;
+        }
+        bridge_core::database_recovery::recovery_finished_in_log(&String::from_utf8_lossy(&contents))
     }
 
     /// Recover a damaged database on the next daemon start (one start only).
@@ -647,20 +671,29 @@ impl Launcher {
         };
         let already_running = matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)));
         // A spawn that carries a recovery choice is never stopped at a
-        // deadline: see RECOVERY_DEADLINE.
-        let recovering = self.recovery.is_some();
-        let start_deadline = if recovering { self.recovery_patience } else { start_deadline };
+        // deadline while it recovers: see RECOVERY_DEADLINE. Once bridged
+        // says the recovery is over, the normal deadline applies to the
+        // boot that follows.
+        let normal_deadline = start_deadline;
+        let mut recovering = self.recovery.is_some();
+        let mut start_deadline = if recovering { self.recovery_patience } else { start_deadline };
         let mut reported_slow = false;
         if !already_running && !retrying_live_daemon {
             self.spawn(binary.as_deref().expect("binary checked above"))?;
         }
-        let deadline = Instant::now() + start_deadline;
+        let mut deadline = Instant::now() + start_deadline;
         loop {
             if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
                 self.terminate_child();
                 return Err(LaunchError::Other("daemon startup cancelled".into()));
             }
             std::thread::sleep(Duration::from_millis(200));
+            if recovering && self.recovery_finished() {
+                recovering = false;
+                start_deadline = normal_deadline;
+                deadline = Instant::now() + start_deadline;
+                crate::recovery_prompt::set_status(crate::recovery_prompt::RecoveryStatus::Idle);
+            }
             match self.attach() {
                 Ok(clients) => {
                     self.recovery = None;
@@ -722,6 +755,7 @@ impl Launcher {
             AtDeadline::KeepWaiting => {
                 if !*reported_slow {
                     *reported_slow = true;
+                    crate::recovery_prompt::report_still_recovering();
                     eprintln!(
                         "bridge: bridged is still recovering the database after {start_deadline:?}; \
                          waiting for it to finish rather than stopping it midway"
@@ -808,6 +842,10 @@ impl Launcher {
         let log_err = log
             .try_clone()
             .map_err(|error| format!("could not open the daemon log: {error}"))?;
+        self.recovery_log_start = self
+            .recovery
+            .as_ref()
+            .map(|_| log.metadata().map(|metadata| metadata.len()).unwrap_or(0));
         let child = daemon_command(binary, &self.data_dir, &self.browser_extension, self.recovery.take())
             .process_group(0)
             .stdin(Stdio::null())
@@ -1682,6 +1720,14 @@ mod tests {
         daemon.assert_untouched();
     }
 
+    /// Tests whose fake daemon must start within a short deadline take this,
+    /// so another such test's spawns do not delay theirs past it.
+    static TIGHT_SPAWN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn tight_spawn_guard() -> std::sync::MutexGuard<'static, ()> {
+        TIGHT_SPAWN_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     #[test]
     fn a_start_that_recovers_is_never_stopped_at_the_deadline() {
         assert_eq!(at_deadline(false), AtDeadline::Terminate);
@@ -1722,6 +1768,61 @@ mod tests {
             Ok(_) => panic!("the fake daemon cannot be attached to"),
         }
         assert!(finished.exists(), "the daemon was stopped before it finished");
+    }
+
+    /// The long allowance covers the recovery only. Once bridged writes that
+    /// its recovery finished, a boot that then hangs meets the normal
+    /// deadline and is stopped.
+    #[test]
+    fn the_normal_deadline_applies_once_the_recovery_has_finished() {
+        let _serial = tight_spawn_guard();
+        let fixture = tempfile::tempdir().unwrap();
+        let binary = fixture.path().join("fake-bridged");
+        std::fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\necho '{}' >&2\nexec sleep 30\n",
+                bridge_core::database_recovery::RECOVERY_FINISHED_LINE
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let data = fixture.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // A finished line from an earlier start must not count.
+        std::fs::write(
+            data.join(DAEMON_LOG_FILE),
+            format!("{}\n", bridge_core::database_recovery::RECOVERY_FINISHED_LINE),
+        )
+        .unwrap();
+        let mut launcher = Launcher::new(data, fixture.path().join("extension"), Some(binary))
+            .with_recovery(bridge_core::database_recovery::RecoveryChoice::StartFresh);
+        launcher.recovery_patience = Duration::from_secs(120);
+        let started = Instant::now();
+        match launcher.ensure_with_deadline(Duration::from_millis(800)) {
+            Err(LaunchError::Other(message)) => {
+                assert!(message.contains("did not become reachable"), "{message}")
+            }
+            Err(other) => panic!("expected the normal deadline: {other:?}"),
+            Ok(_) => panic!("the fake daemon cannot be attached to"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the recovery allowance still applied");
+    }
+
+    #[test]
+    fn an_older_finished_line_in_the_log_is_not_read_as_this_recovery() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data = fixture.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let line = format!("{}\n", bridge_core::database_recovery::RECOVERY_FINISHED_LINE);
+        std::fs::write(data.join(DAEMON_LOG_FILE), &line).unwrap();
+        let mut launcher = Launcher::new(data.clone(), fixture.path().join("extension"), None);
+        assert!(!launcher.recovery_finished(), "no recovering spawn yet");
+        launcher.recovery_log_start = Some(line.len() as u64);
+        assert!(!launcher.recovery_finished(), "the earlier line is before this start");
+        let mut log = std::fs::OpenOptions::new().append(true).open(data.join(DAEMON_LOG_FILE)).unwrap();
+        std::io::Write::write_all(&mut log, line.as_bytes()).unwrap();
+        assert!(launcher.recovery_finished());
     }
 
     #[test]
@@ -1865,6 +1966,7 @@ mod tests {
 
     #[test]
     fn a_disappeared_shutting_down_daemon_allows_replacement_spawn() {
+        let _serial = tight_spawn_guard();
         let fixture = tempfile::tempdir().unwrap();
         let data_dir = fixture.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();

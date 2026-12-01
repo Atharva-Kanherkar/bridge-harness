@@ -4751,7 +4751,7 @@ pub fn run() -> i32 {
                 // Invokes cannot arrive before setup finishes; refuse rather
                 // than panic if that assumption ever breaks.
                 None => {
-                    invoke.resolver.reject("Bridge is still starting");
+                    invoke.resolver.reject(recovery_prompt::not_ready_message());
                     true
                 }
             }
