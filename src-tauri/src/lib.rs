@@ -3713,6 +3713,39 @@ async fn session_changes(
     .await
 }
 
+#[tauri::command]
+async fn commit_session_changes(
+    session_id: String,
+    message: String,
+    paths: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::CommitSessionChangesResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Commit chat changes", move || {
+        api::commit_session_changes(&core, &session_id, &message, paths.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn prepare_push_session_branch(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::PreparePushSessionBranchResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Prepare chat branch push", move || api::prepare_push_session_branch(&core, &session_id)).await
+}
+
+#[tauri::command]
+async fn push_session_branch(
+    session_id: String,
+    approval_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::PushSessionBranchResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Push chat branch", move || api::push_session_branch(&core, &session_id, &approval_id)).await
+}
+
 /// Which runtime host this app process runs behind, decided once in setup.
 /// The invoke handler reads it on every command: embedded commands run the
 /// `bridge_core::api` bodies in-process; daemon mode proxies the same wire
@@ -4556,7 +4589,10 @@ pub fn run() -> i32 {
             checkout_workspace_branch,
             archive_workspace,
             workspace_changes,
-            session_changes
+            session_changes,
+            commit_session_changes,
+            prepare_push_session_branch,
+            push_session_branch
         ]);
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {

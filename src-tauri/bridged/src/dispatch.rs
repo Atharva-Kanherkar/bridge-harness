@@ -348,6 +348,18 @@ pub fn dispatch(
             let p: wire::SessionChangesParams = decode(method, params)?;
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
         }
+        MethodName::CommitSessionChanges => {
+            let p: wire::CommitSessionChangesParams = decode(method, params)?;
+            reply(api::commit_session_changes(core, &p.session_id, &p.message, p.paths.as_deref()))
+        }
+        MethodName::PreparePushSessionBranch => {
+            let p: wire::PreparePushSessionBranchParams = decode(method, params)?;
+            reply(api::prepare_push_session_branch(core, &p.session_id))
+        }
+        MethodName::PushSessionBranch => {
+            let p: wire::PushSessionBranchParams = decode(method, params)?;
+            reply(api::push_session_branch(core, &p.session_id, &p.approval_id))
+        }
 
         MethodName::GetSession => {
             let p: wire::GetSessionParams = decode(method, params)?;

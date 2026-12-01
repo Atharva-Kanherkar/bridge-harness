@@ -463,6 +463,8 @@ pub struct BridgeCore {
     pub skill_consents: Arc<Mutex<HashMap<String, skill_marketplace::SkillConsent>>>,
     /// Prepared GitHub writes awaiting `github/github_act`; see `github_policy`.
     pub github_approvals: Arc<crate::github_policy::GithubApprovals>,
+    /// Prepared pushes awaiting `workspaces/push_session_branch`; see `approvals`.
+    pub push_approvals: Arc<crate::approvals::ApprovalStore<crate::git::PushTarget>>,
     pub credential_broker: Arc<credential_broker::CredentialBroker>,
     /// Which sessions are owed the session-context frame — the capability
     /// contract and the memory packet — and which provider thread already
@@ -792,6 +794,7 @@ impl BridgeCore {
             skill_store: scratch.join("skills"),
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
             github_approvals: Arc::default(),
+            push_approvals: Arc::default(),
             credential_broker: Arc::new(credential_broker::CredentialBroker::new().unwrap()),
             browser_bridge: browser_bridge::BrowserBridgeSupervisor::dormant(
                 scratch.join("no-extension"),
@@ -978,6 +981,7 @@ impl BridgeCore {
             skill_store: config.data_dir.join("skills"),
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
             github_approvals: Arc::default(),
+            push_approvals: Arc::default(),
             credential_broker,
             browser_bridge,
             #[cfg(target_os = "macos")]
