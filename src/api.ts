@@ -5097,20 +5097,36 @@ const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessi
 const MOCK_CHAT_BRANCH = "feat/mock-chat";
 type MockPullRequestApproval = { sessionId: string; expiresAt: number; title: string; body: string; draft: boolean; base: string; headSha: string };
 const mockPullRequestApprovals = new Map<string, MockPullRequestApproval>();
-/** Open pull requests by head branch, so a second open links the first. */
-const mockOpenPullRequests = new Map<string, SessionPullRequest>();
+/** Open pull requests by chat (each mock chat has its own branch) and base, so a second open into the same base links the first. */
+const mockOpenPullRequests = new Map<string, Map<string, SessionPullRequest>>();
 let mockNextPullRequest = 420;
 const isControl = (character: string) => {
   const code = character.codePointAt(0) ?? 0;
   return code < 0x20 || (code >= 0x7f && code < 0xa0);
 };
+/** Close enough to `git check-ref-format` for the mock, and never an option. */
+const mockValidBranchName = (name: string) =>
+  name.length > 0 && !name.startsWith("-") && !name.startsWith("/") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".")
+  && !name.includes("..") && !name.includes("//") && !name.includes("@{") && ![...name].some(character => isControl(character) || " ~^:?*[\\".includes(character));
+/** The refusal a worker or an unknown chat gets before anything else, if any. */
+const mockOpenPullRequestCheckout = (sessionId: string): { reason: "worker_checkout" | "no_checkout"; message: string } | null => {
+  const session = mockState.sessions.find(item => item.id === sessionId);
+  if (!session) return { reason: "no_checkout", message: "This chat has no Git checkout in a workspace to open a pull request from." };
+  if (session.kind === "worker" || session.parentSessionId) {
+    return { reason: "worker_checkout", message: "This is a worker's checkout. Its work reaches GitHub through the chat that adopts it." };
+  }
+  return null;
+};
 const mockPrepareOpenPullRequest = (sessionId: string, title: string, body: string, draft: boolean, base?: string): GithubPrepareOpenPullRequestResult => {
   const refused = (reason: Extract<GithubPrepareOpenPullRequestResult, { status: "refused" }>["reason"], message: string): GithubPrepareOpenPullRequestResult =>
     ({ status: "refused", reason, message });
+  const checkout = mockOpenPullRequestCheckout(sessionId);
+  if (checkout) return refused(checkout.reason, checkout.message);
   if (!title.trim()) return refused("empty_title", "A pull request needs a title.");
   if ([...title].length > 256) return refused("title_too_long", "The title is longer than 256 characters.");
   if ([...title].some(isControl)) return refused("invalid_title", "The title must be one line without control characters.");
   if (new TextEncoder().encode(body).length > 65_536) return refused("body_too_long", "The description is larger than 64 KiB.");
+  if (base !== undefined && !mockValidBranchName(base)) return refused("invalid_base", `${JSON.stringify(base)} is not a branch name.`);
   const target = base ?? "main";
   if (target === MOCK_CHAT_BRANCH) return refused("head_is_base", `\`${MOCK_CHAT_BRANCH}\` is the branch to merge into. Move the work to its own branch first.`);
   const approvalId = crypto.randomUUID();
@@ -5129,8 +5145,11 @@ const mockPrepareOpenPullRequest = (sessionId: string, title: string, body: stri
   };
 };
 const mockOpenPullRequest = (sessionId: string, approvalId: string, title: string, body: string, draft: boolean, base: string): GithubOpenPullRequestResult => {
-  const refused = (reason: Extract<GithubOpenPullRequestResult, { status: "refused" }>["reason"], message: string): GithubOpenPullRequestResult =>
-    ({ status: "refused", reason, message });
+  const refused = (reason: Extract<GithubOpenPullRequestResult, { status: "refused" }>["reason"], message: string, detail?: string): GithubOpenPullRequestResult =>
+    ({ status: "refused", reason, message, ...(detail ? { detail } : {}) });
+  // A worker is refused before the approval is spent, as in the host.
+  const checkout = mockOpenPullRequestCheckout(sessionId);
+  if (checkout?.reason === "worker_checkout") return refused(checkout.reason, checkout.message);
   const approval = mockPullRequestApprovals.get(approvalId);
   mockPullRequestApprovals.delete(approvalId);
   if (!approval) return refused("approval_unknown", "That approval is unknown or was already used. Prepare the pull request again.");
@@ -5141,20 +5160,37 @@ const mockOpenPullRequest = (sessionId: string, approvalId: string, title: strin
   if (approval.body !== body) return refused("body_changed", `The description ${changed}`);
   if (approval.base !== base) return refused("base_changed", `The branch to merge into ${changed}`);
   if (approval.draft !== draft) return refused("draft_changed", `The draft setting ${changed}`);
-  if (approval.headSha !== mockChatHead) return refused("head_moved", `\`${MOCK_CHAT_BRANCH}\` moved after you approved the pull request.`);
+  if (checkout) return refused(checkout.reason, checkout.message);
+  // A commit after the approval moves the mock chat's head.
+  if (approval.headSha !== mockChatHead) {
+    return refused("head_moved", `\`${MOCK_CHAT_BRANCH}\` moved from ${approval.headSha.slice(0, 7)} to ${mockChatHead.slice(0, 7)} after you approved the pull request.`);
+  }
   const link = (pullRequest: SessionPullRequest) => {
     const entry = { pr: pullRequest, startedAt: Date.now(), failing: false };
     mockChatPrs.set(sessionId, [entry, ...(mockChatPrs.get(sessionId) ?? []).filter(existing => existing.pr.number !== pullRequest.number)]);
     for (const listener of sessionPrListeners) listener({ sessionId });
     return mockChatPrView(entry);
   };
-  const existing = mockOpenPullRequests.get(MOCK_CHAT_BRANCH);
-  if (existing) return { status: "existing", pullRequest: link(existing) };
+  const open = mockOpenPullRequests.get(sessionId) ?? new Map<string, SessionPullRequest>();
+  const existing = open.get(base);
+  if (existing) {
+    // Linked as found by hand unless this chat already had it.
+    const known = mockChatPrs.get(sessionId)?.find(entry => entry.pr.number === existing.number);
+    return { status: "existing", pullRequest: link({ ...existing, attribution: known?.pr.attribution ?? "manual" }) };
+  }
+  const [otherBase, other] = [...open.entries()][0] ?? [];
+  if (other) {
+    return refused(
+      "already_open_into_another_base",
+      `Pull request #${other.number} for this branch is already open into \`${otherBase}\`, not \`${base}\`. Bridge linked nothing and opened nothing.`,
+      other.url,
+    );
+  }
   const number = mockNextPullRequest++;
   const { pr } = mockChatPrEntry(number, title, false);
   const opened: SessionPullRequest = { ...pr, isDraft: draft, headBranch: MOCK_CHAT_BRANCH, headSha: approval.headSha, attribution: "bridgeOpened" };
-  mockOpenPullRequests.set(MOCK_CHAT_BRANCH, opened);
-  return { status: "created", pullRequest: link(opened) };
+  mockOpenPullRequests.set(sessionId, open.set(base, opened));
+  return { status: "created", pullRequest: link(opened), readBack: { status: "confirmed", headSha: approval.headSha, base }, recorded: true };
 };
 const mockGithubAct = (action: GithubAction): GithubActResult => {
   if (action.kind === "comment" && action.target === "pullRequest") mockPostedComments.push(action.body);
