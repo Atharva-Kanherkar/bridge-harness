@@ -13,7 +13,8 @@
 - One counting rule for the parent's "Worker finished" row and the worker pane's result card: passing is exactly "passed", failing "failed", skipped "skipped"; any other status is unknown and never passing. Wordings: "1 check passing", "2 checks passing · 1 skipped", "1 of 1 check failing", "1 of 3 checks failing", "N unknown" appended when present. In the worker pane a skipped or unknown check gets a neutral icon, not the green one.
 - Files and checks on a "Worker finished" row come from the runtime's latest result and attach only to the newest result row of that worker; older rows show the status alone.
 - A finished worker that reported a result and recorded no message shows its result card in the Agents pane, in the transcript's own column (same width and side padding as the rows, top-aligned, scrolling when taller than the pane). It does not end on "No messages recorded". An active worker keeps the starting skeleton, and a finished worker with no result keeps "No messages recorded".
-- On the "Worker finished" row the label never truncates and the facts text gives way first (`min-w-0 flex-1 truncate`); the full facts text is the facts element's tooltip. The model label keeps its size.
+- On the "Worker finished" row the facts text gives way first (`min-w-[3ch] flex-1 truncate`, so an ellipsis always shows); the label (`min-w-0 shrink truncate`) is cut only when the row cannot hold the label, a three-character facts stub and the model tag, so nothing overflows. The full facts text is the facts element's tooltip. The model label keeps its size. A row without facts keeps its old label classes.
+- In the result card's checks list a cut command carries a tooltip with the full command.
 - A failed or unreadable result keeps its existing failure row. The mirrored approval block on the parent chat is unchanged.
 
 ## Known limits

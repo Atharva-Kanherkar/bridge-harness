@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { Check, Minus, X } from "lucide-react";
+import { Tip } from "./ui/tooltip";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { bridgeApi } from "../api";
 import { usePolledSessionForest } from "../forest";
@@ -188,7 +189,7 @@ function ResultCard({ result }: { result: ReportedResult }) {
       <summary className={cn("cursor-pointer", checks.tone === "failing" ? "text-destructive" : checks.tone === "passing" ? "text-success" : "text-muted-foreground")}>{checks.text}</summary>
       <ul className="mt-1.5 space-y-0.5">{result.tests.map((test, index) => <li key={`${index}:${test.command}`} className="flex items-center gap-1.5 font-mono text-foreground/80">
         {test.status === "failed" ? <X size={11} className="shrink-0 text-destructive" aria-hidden="true" /> : test.status === "passed" ? <Check size={11} className="shrink-0 text-success" aria-hidden="true" /> : <Minus size={11} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
-        <span className="min-w-0 truncate">{test.command}</span>
+        <Tip label={test.command}><span className="min-w-0 truncate">{test.command}</span></Tip>
       </li>)}</ul>
     </details>}
   </section>;

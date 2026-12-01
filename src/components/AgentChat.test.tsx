@@ -158,6 +158,12 @@ describe("AgentChat", () => {
     expect(text).toContain("Finish");
   });
 
+  it("gives each check command a tooltip with the full command", async () => {
+    const command = "bunx vitest run src/components/ComposerPill.test.tsx --reporter=verbose";
+    await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", tests: [{ command, status: "passed" }] } }) });
+    expect(container.querySelector('section[aria-label="Worker result"] li span[data-tip]')!.getAttribute("data-tip")).toBe(command);
+  });
+
   it("words a skipped check neutrally and gives it no green icon", async () => {
     await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done.", tests: [{ command: "bun test", status: "passed" }, { command: "slow suite", status: "skipped" }, { command: "odd", status: "weird" }] } }) });
     const card = container.querySelector('section[aria-label="Worker result"]')!;

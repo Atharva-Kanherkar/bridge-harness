@@ -986,12 +986,16 @@ describe("AgentConversation", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4b")]} workerRuntimes={[runtime]}/>);
     const doc = new DOMParser().parseFromString(html, "text/html");
     const facts = doc.querySelector("[data-worker-result-facts]")!;
-    expect(facts.className).toContain("min-w-0");
+    expect(facts.className).toContain("min-w-[3ch]");
+    expect(facts.className).toContain("flex-1");
     expect(facts.className).toContain("truncate");
     expect(facts.getAttribute("data-tip")).toBe("completed · 3 files · 2 checks passing · 1 skipped");
     const label = [...facts.parentElement!.children].find(node => node.textContent?.startsWith("Worker finished"))!;
-    expect(label.className).toContain("shrink-0");
-    expect(label.className).not.toContain("text-ellipsis");
+    for (const name of ["min-w-0", "shrink", "truncate"]) expect(label.className).toContain(name);
+    expect(label.className).not.toContain("shrink-0");
+    const bare = new DOMParser().parseFromString(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4c", { status: undefined })]} workerRuntimes={[]}/>), "text/html");
+    const plain = [...bare.querySelectorAll("span")].find(node => node.textContent?.startsWith("Worker finished"))!;
+    expect(plain.className).toBe("min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis");
   });
   it("names skipped checks separately and never counts them as passing", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];

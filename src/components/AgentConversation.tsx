@@ -2520,8 +2520,8 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
     <div className="flex min-w-0 items-center gap-1 -ml-2">
       <RowButton tone="muted" className="flex-1" onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
-        <span className={facts ? "shrink-0 whitespace-nowrap" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
-        {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-0 flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}
+        <span className={facts ? "min-w-0 shrink truncate" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
+        {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-[3ch] flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}
         {model && <em className="hidden flex-none font-mono text-caption text-muted-foreground not-italic border border-border rounded px-1.5 py-0.5 sm:inline">{model}{effort ? ` · ${effort}` : ""}</em>}
         {item.text && <ChevronRight size={12} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />}
       </RowButton>
@@ -2541,13 +2541,6 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
 /// status is on the row itself. The lists come from the worker's latest
 /// reported result, so they are attached only to the newest result row of that
 /// worker (`withLists`); an older row must not show another run's numbers.
-/// The plain text of a node, for a title that carries what truncation hides.
-function nodeText(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(nodeText).join("");
-  return isValidElement<{ children?: ReactNode }>(node) ? nodeText(node.props.children) : "";
-}
-
 export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRecord | undefined, withLists: boolean): ReactNode {
   const reported = withLists ? reportedResult(runtime?.resultStatus, runtime?.lastResult) : undefined;
   const status = typeof item.data.status === "string" && item.data.status ? item.data.status : reported?.status;
@@ -2560,6 +2553,13 @@ export function resultRowFacts(item: ConversationItem, runtime: WorkerRuntimeRec
   if (checks) parts.push(<span key="tests" className={checks.tone === "failing" ? "text-destructive" : undefined}>{checks.text}</span>);
   if (parts.length === 0) return undefined;
   return parts.flatMap((part, index) => index === 0 ? [part] : [" · ", part]);
+}
+
+/// The plain text of a node, for the tooltip that carries what truncation hides.
+function nodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? nodeText(node.props.children) : "";
 }
 
 /// Someone redirected a running worker. A quiet line, because the intervention
