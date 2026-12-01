@@ -176,6 +176,14 @@
         "repository": {
           "$ref": "#/definitions/RepositoryStamp"
         },
+        "reviewed": {
+          "default": null,
+          "description": "True when a check that is not a shell or system check passed with a recorded verifier family: someone other than a script read the change. A `verified` verdict without it means the checks passed and no review ran. Derived when the summary is read. Absent from hosts before 1.68.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "totalRequired": {
           "$ref": "#/definitions/JsSafeU64"
         },
