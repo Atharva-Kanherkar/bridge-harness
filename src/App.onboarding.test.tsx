@@ -53,6 +53,9 @@ describe("fresh-install agent onboarding", () => {
     const region = container.querySelector('[role="status"]');
     expect(region).not.toBeNull();
     expect(region?.closest(".fixed")?.className).toContain("pointer-events-none");
+    // Order matters: the setup screen's <main> and the banner wrapper are both z-50, and the later sibling paints on top.
+    const main = container.querySelector("main")!;
+    expect(main.compareDocumentPosition(region!.closest(".fixed")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).not.toContain(sentence);
 
     await act(async () => reportDaemonCallFailure("The Bridge daemon is not reachable; still reconnecting"));

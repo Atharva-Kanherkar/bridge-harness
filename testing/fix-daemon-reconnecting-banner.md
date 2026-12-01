@@ -26,7 +26,7 @@ Review amendments:
 | B9 | Which errors raise it | Only the host's two strings (anywhere in the text, any case). "Broken pipe (os error 32)", "Structured adapter session is not running" and "docker daemon is not running" change nothing. |
 | B10 | Screen readers | A `role="status"` region is always mounted; the Alert inside has no role. After a banner, "Reconnected to Bridge's background service." sits in the region for about four seconds, and its timer is cleared on unmount. |
 | B11 | Refusals | Unauthorized and incompatible protocol each have their own sentence. A later `reconnecting` does not replace a refusal; only `attached` clears it. |
-| B12 | Where it shows | The watcher starts once from `AppContent`. The banner shows on the main view, in settings, and on the loading, startup-error and agent setup screens. |
+| B12 | Where it shows | The watcher starts once from `AppContent`. The banner shows on the main view, in settings, and on the loading, startup-error and agent setup screens. On the setup screen it is visible above the screen, not only present in the page: its wrapper follows the setup screen's own root in document order, because both are z-50. |
 | B13 | Ordering and isolation | A failure from a call that began before a newer success is ignored. A throwing subscriber cannot reject an answered call. `stop()` clears the interval and listeners; the web and mock paths create no timer. |
 
 ## Unit Tests
