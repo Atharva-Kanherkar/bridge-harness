@@ -10,6 +10,7 @@ const MODES: ReadonlyArray<{ value: LimitRecoveryMode; label: string; descriptio
   { value: "off", label: "Off", description: "The chat stops and waits for you." },
   { value: "resume", label: "Resume", description: "Bridge waits for the reset time the provider gives, then continues the chat on the same model and effort." },
   { value: "backup", label: "Backup model", description: "Bridge switches the chat to your backup model right away and continues. If the backup runs out too, it resumes when the backup's limit resets." },
+  { value: "failover", label: "Auto failover", description: "Bridge picks an eligible alternate harness that fits your routing settings, switches the chat right away, and continues. If none is eligible, it pauses and explains what to do." },
 ];
 
 const STORABLE_EFFORTS = ["low", "medium", "high", "xhigh"] as const satisfies readonly Effort[];
@@ -68,6 +69,13 @@ export function LimitRecoverySection({ adapters }: { adapters: AdapterDescriptor
     <SettingsRow label="Action" description={mode.description} saved={saved && draft.mode !== "backup"} control={
       <Segmented label="When a usage limit stops a chat" disabled={busy} value={draft.mode} options={MODES.map(option => ({ value: option.value, label: option.label }))} onChange={value => void commit({ ...draft, mode: value })} />
     } />
+    {draft.mode === "failover" && <SettingsRow label="Preferred fallback" description={draft.backup ? "Tried first when eligible; Bridge falls back to other eligible harnesses automatically." : "Optional. Leave on Automatic to let Bridge choose from your eligible harnesses."} saved={saved} control={
+      <Select label="Preferred fallback" disabled={busy} width="w-64" value={backupValue} options={[{ value: "", label: "Automatic (routing order)" }, ...modelOptions]} onChange={value => {
+        if (!value) { void commit({ ...draft, backup: null }); return; }
+        const picked = JSON.parse(value) as { harness: string; model: string | null };
+        void commit({ ...draft, backup: { harness: picked.harness, model: picked.model, effort: null } });
+      }} />
+    } />}
     {draft.mode === "backup" && <>
       <SettingsRow label="Backup model" description={draft.backup ? "The chat continues on this model until you switch it back." : "Choose a backup model to turn this on."} saved={saved} control={
         <Select label="Backup model" disabled={busy} width="w-64" placeholder="Choose a model" value={backupValue} options={modelOptions} onChange={value => {

@@ -41,3 +41,48 @@ it("explains failures without offering actions, and hides finished rows", () => 
   for (const state of ["done", "cancelled", "expired"] as const) expect(limitRecoveryNotice(view({ state }), adapters, now)).toBeNull();
   expect(limitRecoveryNotice(null, adapters, now)).toBeNull();
 });
+
+it("surfaces failover completion and clean pause notices with source and fallback", () => {
+  const catalog = [
+    { id: "claude", label: "Claude", models: [{ id: "opus", label: "Opus" }] },
+    { id: "codex", label: "Codex", models: [{ id: "gpt-5.5", label: "GPT-5.5" }] },
+  ] as unknown as AdapterDescriptor[];
+  const pendingFailover = limitRecoveryNotice(
+    view({ mode: "failover", state: "pending", switchesModel: true, from: { harness: "claude", model: "opus", effort: null }, target: { harness: "codex", model: "gpt-5.5", effort: null } }),
+    catalog,
+    now,
+  )!;
+  expect(pendingFailover).toEqual({
+    tone: "waiting",
+    actionable: true,
+    text: "Claude hit its usage limit. Failing over to Codex · GPT-5.5…",
+  });
+  const switched = limitRecoveryNotice(
+    view({ mode: "failover", state: "done", signal: "usageLimitExceeded", switchesModel: true, attempts: 1, from: { harness: "claude", model: "opus", effort: null }, target: { harness: "codex", model: "gpt-5.5", effort: null } }),
+    catalog,
+    now,
+  )!;
+  expect(switched).toEqual({
+    tone: "switched",
+    actionable: false,
+    text: "Claude hit its usage limit (usageLimitExceeded). Switched to Codex · GPT-5.5 and continued.",
+  });
+  // Once the user sends a follow-up turn, attempts resets to 0 and the notice hides.
+  expect(
+    limitRecoveryNotice(
+      view({ mode: "failover", state: "done", switchesModel: true, attempts: 0, from: { harness: "claude", model: "opus", effort: null }, target: { harness: "codex", model: "gpt-5.5", effort: null } }),
+      catalog,
+      now,
+    ),
+  ).toBeNull();
+  const paused = limitRecoveryNotice(
+    view({ mode: "failover", state: "paused", switchesModel: false, from: { harness: "claude", model: "opus", effort: null }, outcome: "Workspace routing is pinned to claude." }),
+    catalog,
+    now,
+  )!;
+  expect(paused).toEqual({
+    tone: "problem",
+    actionable: false,
+    text: "Claude hit its usage limit and failover paused. Workspace routing is pinned to claude.",
+  });
+});

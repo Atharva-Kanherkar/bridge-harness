@@ -60,3 +60,36 @@ it("reports a failed resume and lets a problem be dismissed", async () => {
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click(); });
   expect(host.innerHTML).toBe("");
 });
+
+it("shows and dismisses both completed failover and clean pause banners", async () => {
+  const switched: LimitRecoveryView = {
+    ...pending,
+    mode: "failover",
+    state: "done",
+    switchesModel: true,
+    from: { harness: "claude", model: "opus", effort: null },
+    target: { harness: "codex", model: "gpt-5.5", effort: null },
+    attempts: 1,
+    updatedAt: "2026-11-15T10:01:00Z",
+  };
+  vi.spyOn(bridgeApi, "limitRecoveryStatus").mockResolvedValue({ recovery: switched });
+  await act(async () => { root.render(<LimitRecoveryBanner sessionId="s" sessionStatus="working" adapters={[]} />); });
+  expect(host.querySelector('[data-limit-recovery="done"]')?.textContent).toContain("claude hit its usage limit. Switched to codex · gpt-5.5 and continued.");
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click(); });
+  expect(host.innerHTML).toBe("");
+
+  const paused: LimitRecoveryView = {
+    ...pending,
+    mode: "failover",
+    state: "paused",
+    switchesModel: false,
+    from: { harness: "claude", model: "opus", effort: null },
+    outcome: "No alternate harness is installed and enabled.",
+    updatedAt: "2026-11-15T10:02:00Z",
+  };
+  vi.spyOn(bridgeApi, "limitRecoveryStatus").mockResolvedValue({ recovery: paused });
+  await act(async () => { root.render(<LimitRecoveryBanner sessionId="s" sessionStatus="failed" adapters={[]} />); });
+  expect(host.querySelector('[data-limit-recovery="paused"]')?.textContent).toContain("failover paused. No alternate harness is installed and enabled.");
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click(); });
+  expect(host.innerHTML).toBe("");
+});

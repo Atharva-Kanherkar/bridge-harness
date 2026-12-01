@@ -93,3 +93,24 @@ it("shows a refused save and keeps the stored backup visible when the catalog dr
   await press("When a usage limit stops a chat", "Resume");
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("refresh models");
 });
+
+it("saves auto failover immediately and supports an optional preferred fallback", async () => {
+  await mount({ mode: "off", backup: null });
+  const save = vi.spyOn(bridgeApi, "saveLimitRecoverySettings").mockImplementation(async settings => settings);
+  await press("When a usage limit stops a chat", "Auto failover");
+  expect(save).toHaveBeenCalledWith({ mode: "failover", backup: null });
+  expect(host.textContent).toContain("picks an eligible alternate harness");
+  expect(await options("Preferred fallback")).toEqual([
+    "Automatic (routing order)",
+    "Claude · Opus",
+    "Claude · Sonnet",
+    "Codex · GPT-5.5",
+  ]);
+  await choose("Preferred fallback", "Codex · GPT-5.5");
+  expect(save).toHaveBeenLastCalledWith({
+    mode: "failover",
+    backup: { harness: "codex", model: "gpt-5.5", effort: null },
+  });
+  await choose("Preferred fallback", "Automatic (routing order)");
+  expect(save).toHaveBeenLastCalledWith({ mode: "failover", backup: null });
+});
