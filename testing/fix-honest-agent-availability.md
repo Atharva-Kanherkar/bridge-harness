@@ -23,12 +23,15 @@ An agent's descriptor can say `available: true` while the agent cannot start. Cl
 | D11 | Mock mode: `?mockAgents=<state>[,onboarding]` puts the mock health into `claude-no-node`, `claude-old-node`, `codex-old` or `codex-unreadable`; `onboarding` empties the demo projects so the setup wizard shows. The code is one block in `src/api.ts`. | Needed for the browser check and screenshots. |
 | D12 | Saving a default or restarting a chat on an agent that cannot start fails with the adapter's sentence (`chat_defaults::validate_model`). A disabled agent still says `<label> is disabled`, which wins when both hold. | A restart said only "Codex is unavailable" and lost the Update Codex action. |
 | D13 | A slash command resolves against the chat's own agent even when that agent cannot start. When the command it picks belongs to the chat's own agent and that agent is unavailable, the resolve fails with the agent's sentence: no switch, nothing saved. A command only another agent offers still switches the chat, as before. | Bridge moved a Codex chat to Claude Code without saying why when Codex was too old. |
+| D15 | Only a start blocker hides Sign in. OpenCode's "no connected provider models selected" and "has not finished starting" are readiness reasons: a signed-out OpenCode with one of them still offers Sign in. `agentStartBlockerSentence` in `src/errors.ts` is the one list of start blockers. | A signed-out OpenCode has no models yet, so signing in is the repair. |
+| D16 | `binary::version_at` bounds `--version` at ten seconds through `git::command_output_deadline`; a probe that times out reads as "could not read its version". Codex's and OpenCode's `refresh_availability` drop failed probes from the memo (`binary::forget_failed_versions`), so "Check again" reads them again. The `node` probe runs outside the memo lock. | A hung binary must not hold the descriptor, and Check again must mean it. |
+| D17 | Settings, Coding agents shows a "Cannot start" warning pill instead of "Working" for an installed agent whose adapter is unavailable with a reason. The sign-in pill is unchanged. | "Working" beside a reason saying it cannot start contradicts itself. |
 | D14 | Wording: the usage card and the workflow editor say "unavailable" where they only know a boolean, and show the adapter's sentence where they have the descriptor. "Not installed" stays only where the code knows that. The model picker and Settings, Coding agents show the sentence under an agent that cannot start. | "Not installed" was wrong for an installed Codex that is too old. |
 
 ## Known limits
 
-- `binary::version_at` has no timeout, so a Codex or OpenCode `--version` that hangs still holds the descriptor.
-- A version probe that failed once is remembered until the file changes or Bridge restarts; "Check again" does not retry it.
+- A Bridge-managed agent whose `--version` cannot be read still shows its install receipt's version in Settings and the wizard subtitle, beside the "could not read its version" sentence.
+- The Codex sentence quotes the version as the binary prints it, so it can read `Codex codex-cli 0.147.0 is incompatible`.
 - A disabled agent is left out of slash command resolution as before, so a command on a chat whose agent is disabled in Settings can still move the chat.
 - A supported or unsupported managed Codex always wins over a copy on `PATH`, as before; the descriptor reports the managed one.
 - The SDK package version is still read from its manifest. An unreadable manifest does not make Claude unavailable; the version falls back to `Agent SDK (Node <version>)`, as before.
@@ -49,6 +52,12 @@ An agent's descriptor can say `available: true` while the agent cannot start. Cl
 - Vitest: `?mockAgents=` puts the mock health into each state, and `onboarding` empties the demo projects.
 - Rust (`chat_defaults::tests`): a saved default and a restart on an unavailable Codex both fail with the Codex version sentence; a disabled agent says disabled.
 - Rust (`api::tests`): an old Codex chat and a command both agents offer fails with the version sentence and no switch; a command only Claude Code offers still switches; a healthy Codex keeps its own command.
+- Rust (`binary::tests`): a failed probe runs again after `forget_failed_versions` and a good one stays cached; a probe that hangs is unreadable at its deadline.
+- Rust (`adapters::tests`): "Check again" through `refresh_model_catalogs` reads a failed OpenCode version again.
+- Vitest: `agentStartBlockerSentence` counts every fixture sentence but OpenCode's two readiness ones, and no Cursor or Grok sentence; the wizard offers Sign in to a signed-out OpenCode with a readiness reason and not with a start blocker.
+- Vitest: Settings, Coding agents says "Cannot start", never "Working", for a ready or external install whose adapter cannot start, and keeps "Signed in".
+- Vitest: the model picker renders an unavailable agent's group with its reason line, with and without models, and no `title` attribute.
+- Vitest: a mock state whose version could not be read drops the installed version too.
 - Vitest: Settings, Coding agents shows the sentence in the list and the detail page; the usage card says the sentence, or "unavailable", never "not installed"; the workflow editor says "unavailable".
 
 ## Manual

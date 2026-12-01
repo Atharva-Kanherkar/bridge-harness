@@ -1443,12 +1443,20 @@ fn node_version(node: &Path) -> Option<String> {
 
 pub(crate) fn node_version_with(memo: &Mutex<Option<NodeProbe>>, node: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
     let fingerprint = file_fingerprint(node)?;
-    let mut memo = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(cached) = memo.as_ref().filter(|cached| cached.node == node && cached.fingerprint == fingerprint) {
-        return cached.version.clone();
+    let cached = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|cached| cached.node == node && cached.fingerprint == fingerprint)
+        .map(|cached| cached.version.clone());
+    if let Some(version) = cached {
+        return version;
     }
+    // The probe can take up to its deadline; other descriptor builds must not
+    // wait on the lock meanwhile.
     let version = probe(node);
-    *memo = Some(NodeProbe { node: node.to_path_buf(), fingerprint, version: version.clone() });
+    *memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(NodeProbe { node: node.to_path_buf(), fingerprint, version: version.clone() });
     version
 }
 

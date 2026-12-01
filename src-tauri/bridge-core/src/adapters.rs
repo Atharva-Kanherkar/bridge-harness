@@ -1668,6 +1668,11 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    /// "Check again" lands here: the descriptor reads the executable's version
+    /// through the memo, so a probe that failed before is run again.
+    fn refresh_availability(&self) {
+        crate::binary::forget_failed_versions();
+    }
     fn descriptor(&self) -> AdapterDescriptor {
         let catalog = self.catalog.read().unwrap().clone();
         let resolved_catalog = self.model_catalog.read().unwrap().clone();
@@ -2031,6 +2036,9 @@ impl HarnessAdapter for CodexAdapter {
         }
     }
     fn refresh_availability(&self) {
+        // "Check again" lands here: a `--version` that failed before is read
+        // again rather than served from the memo.
+        crate::binary::forget_failed_versions();
         if self.refreshing.swap(true, Ordering::AcqRel) { return; }
         let refreshing = self.refreshing.clone();
         let models = self.models.clone();
@@ -2705,6 +2713,38 @@ mod tests {
         }
         fn supports_native_resume(&self) -> bool { true }
         fn normalize(&self, _value: &Value) -> Vec<agent::NormalizedEvent> { vec![] }
+    }
+
+    /// "Check again" reaches every adapter through `refresh_model_catalogs`,
+    /// and for OpenCode that reads a failed `--version` again.
+    #[cfg(unix)]
+    #[test]
+    fn check_again_reads_a_failed_opencode_version_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let executable = dir.path().join("opencode");
+        // The executable's file never changes; what it prints does.
+        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        let settings = opencode_adapter::OpenCodeSettings {
+            executable_path: Some(executable.to_string_lossy().into_owned()),
+            visible_models: vec![],
+        };
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(OpenCodeAdapter::new(settings, None, None))).unwrap();
+        let reason = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap().unavailable_reason;
+
+        let unreadable = opencode_adapter::unreadable_version_message(&executable);
+        assert_eq!(reason(&registry).as_deref(), Some(unreadable.as_str()));
+        std::fs::write(&answer, "1.0.0\n").unwrap();
+        registry.refresh_model_catalogs();
+        assert_eq!(
+            reason(&registry).as_deref(),
+            Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()),
+        );
     }
 
     #[test]
