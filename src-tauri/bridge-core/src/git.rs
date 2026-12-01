@@ -2743,6 +2743,9 @@ pub struct PushTarget {
     pub remote: String,
     /// The remote's only push URL as configured. Compared, never shown.
     pub remote_url: String,
+    /// The branch pulls from another remote and pushes here by
+    /// `pushRemote` or `remote.pushDefault`: its upstream is left alone.
+    pub keep_upstream: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2907,7 +2910,7 @@ pub fn display_remote_url(url: &str) -> String {
 
 /// Every push URL of `remote`, in Git's order.
 fn remote_push_urls(worktree: &Path, remote: &str) -> Vec<String> {
-    run(worktree, ["remote", "get-url", "--push", "--all", remote])
+    run(worktree, ["remote", "get-url", "--push", "--all", "--", remote])
         .map(|urls| urls.lines().map(str::trim).filter(|url| !url.is_empty()).map(str::to_owned).collect())
         .unwrap_or_default()
 }
@@ -2946,7 +2949,7 @@ fn no_prompt_git(worktree: &Path) -> Command {
 /// `Ok(None)`: it answered but named none.
 fn ask_remote_default_branch(worktree: &Path, remote: &str) -> Result<Result<Option<String>, PushRefusal>, BridgeError> {
     let mut command = no_prompt_git(worktree);
-    command.args(["ls-remote", "--symref", remote, "HEAD"]);
+    command.args(["ls-remote", "--symref", "--", remote, "HEAD"]);
     let Some(output) = command_output_with_input(
         &mut command,
         None,
@@ -2999,7 +3002,15 @@ pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, Bridg
         return Ok(Err(PushRefusal::NoRemote));
     }
     let upstream_remote = config_value(worktree, &format!("branch.{branch}.remote"));
-    let remote = match upstream_remote.clone().filter(|remote| remotes.contains(remote)) {
+    // Where a plain `git push` of this branch goes, in Git's own order. In a
+    // fork workflow the upstream remote is the repository pulled from, not the
+    // one the person pushes to.
+    let push_remote = config_value(worktree, &format!("branch.{branch}.pushRemote"))
+        .or_else(|| config_value(worktree, "remote.pushDefault"))
+        .or_else(|| upstream_remote.clone());
+    let configured = push_remote.filter(|remote| remotes.contains(remote));
+    let keep_upstream = matches!((&configured, &upstream_remote), (Some(push), Some(pull)) if push != pull);
+    let remote = match configured {
         Some(remote) => remote,
         None if remotes.iter().any(|remote| remote == "origin") => "origin".to_owned(),
         None if remotes.len() == 1 => remotes[0].clone(),
@@ -3030,7 +3041,7 @@ pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, Bridg
     }
     let merge_ref = format!("refs/heads/{branch}");
     let previous_upstream = match (upstream_remote, config_value(worktree, &format!("branch.{branch}.merge"))) {
-        (Some(old_remote), Some(old_merge)) if old_remote != remote || old_merge != merge_ref => {
+        (Some(old_remote), Some(old_merge)) if !keep_upstream && (old_remote != remote || old_merge != merge_ref) => {
             Some(upstream_name(&old_remote, &old_merge))
         }
         _ => None,
@@ -3049,7 +3060,7 @@ pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, Bridg
     });
     Ok(Ok(PushPlan {
         display_url: display_remote_url(&remote_url),
-        target: PushTarget { branch, head_sha, remote, remote_url },
+        target: PushTarget { branch, head_sha, remote, remote_url, keep_upstream },
         commits_ahead,
         previous_upstream,
     }))
@@ -3172,6 +3183,8 @@ fn send_push(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome,
         "--porcelain",
         "--no-follow-tags",
         "--recurse-submodules=no",
+        // A remote may be named like an option (`--force`); it is never read as one.
+        "--",
         target.remote.as_str(),
         refspec.as_str(),
     ]);
@@ -3193,7 +3206,7 @@ fn send_push(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome,
         return Err(BridgeError::Git(strip_credentials(&tail_text(stderr.as_bytes(), HOOK_OUTPUT_LIMIT))));
     }
     let up_to_date = stdout.lines().any(|line| line.starts_with("=\t"));
-    let set_upstream = !had_upstream && record_upstream(worktree, &target.remote, &target.branch);
+    let set_upstream = !target.keep_upstream && !had_upstream && record_upstream(worktree, &target.remote, &target.branch);
     Ok(Ok(PushOutcome { up_to_date, set_upstream }))
 }
 
@@ -5030,6 +5043,41 @@ mod chat_commit_and_push_tests {
         assert_eq!(plan_refusal(&repo), PushRefusal::NoRemote);
         git(&repo, &["checkout", "-q", "--detach"]);
         assert_eq!(plan_refusal(&repo), PushRefusal::DetachedHead);
+    }
+
+    #[test]
+    fn the_push_remote_git_itself_would_use_is_chosen_over_the_upstream_remote() {
+        let (fixture, repo, remote) = checkout();
+        let fork = fixture.path().canonicalize().unwrap().join("fork.git");
+        git(&repo, &["init", "-q", "--bare", "-b", "main", fork.to_str().unwrap()]);
+        git(&repo, &["remote", "add", "fork", fork.to_str().unwrap()]);
+        git(&repo, &["update-ref", "refs/remotes/fork/main", "main"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/main"]);
+        git(&repo, &["config", "branch.feat/x.remote", "origin"]);
+        git(&repo, &["config", "branch.feat/x.merge", "refs/heads/feat/x"]);
+        assert_eq!(planned(&repo).target.remote, "origin", "no push remote: the upstream remote");
+        git(&repo, &["config", "remote.pushDefault", "fork"]);
+        assert_eq!(planned(&repo).target.remote, "fork");
+        git(&repo, &["config", "branch.feat/x.pushRemote", "origin"]);
+        assert_eq!(planned(&repo).target.remote, "origin", "the branch's own push remote wins");
+        git(&repo, &["config", "branch.feat/x.pushRemote", "fork"]);
+        let plan = planned(&repo);
+        assert!(plan.previous_upstream.is_none(), "the upstream is not replaced");
+        let pushed = push_target(&repo, &plan.target).unwrap().unwrap();
+        assert!(!pushed.set_upstream);
+        assert!(has_object(&fork, &plan.target.head_sha));
+        assert!(git(&remote, &["branch", "--list", "feat/x"]).is_empty(), "nothing reached the upstream remote");
+        assert_eq!(git(&repo, &["config", "branch.feat/x.remote"]).trim(), "origin", "pulls still come from the upstream remote");
+    }
+
+    #[test]
+    fn a_remote_named_like_an_option_is_pushed_to_as_a_remote() {
+        let (_fixture, repo, remote) = checkout();
+        git(&repo, &["remote", "rename", "--", "origin", "--force"]);
+        let plan = planned(&repo);
+        assert_eq!(plan.target.remote, "--force");
+        assert!(push_target(&repo, &plan.target).unwrap().is_ok());
+        assert!(!git(&remote, &["branch", "--list", "feat/x"]).is_empty());
     }
 
     #[test]

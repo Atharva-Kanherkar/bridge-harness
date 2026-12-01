@@ -37,7 +37,9 @@ person agreed.
 6. A successful commit answers `{ status: "committed", sha, branch, filesChanged,
    insertions, deletions }`, counted from the new commit.
 7. `workspaces/prepare_push_session_branch { sessionId }` chooses the remote: the
-   branch's upstream remote, else `origin`, else the only remote.
+   one a plain `git push` would use (`branch.<b>.pushRemote`, else
+   `remote.pushDefault`, else the branch's upstream remote), else `origin`, else
+   the only remote.
 7a. The remote must have exactly one push URL (`git remote get-url --push --all`)
    and must not be a mirror (`remote.<name>.mirror`).
 7b. `main` and `master` are always refused. So is the remote's default branch: from
@@ -153,8 +155,6 @@ All three methods:
   a held index lock and signing are ruled out; any other non-zero exit is a Git error.
 - An approval proves that a client holding the daemon token called prepare, the
   same property as the GitHub action approval.
-- `branch.<b>.pushRemote` and `remote.pushDefault` are not consulted; the statement
-  names the remote that will be used.
 - A protected branch other than the default is only known when the server rejects
   the push (`remote_rejected`).
 - SSH transports may still consult the person's SSH agent; Bridge does not override
