@@ -32,6 +32,8 @@ const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
 const OUTPUT_CAP: usize = 1024 * 1024;
 /// How long background jobs an rc file started get to finish after SIGHUP.
 const HANGUP_GRACE: Duration = Duration::from_millis(200);
+/// How long a shell that printed its `PATH` gets to finish exiting by itself.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
 const PATH_START: &[u8] = b"__BRIDGE_LOGIN_PATH_START__";
 const PATH_END: &[u8] = b"__BRIDGE_LOGIN_PATH_END__";
 // Each marker is printed as two halves, so the whole marker never appears in
@@ -259,7 +261,11 @@ pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(remaining) {
             Ok(chunk) => match scanner.push(&chunk) {
-                Scan::Found(value) => break LoginShellOutcome::Found(absolute_directories(&value)),
+                Scan::Found(value) => {
+                    let directories = absolute_directories(OsStr::from_bytes(&value));
+                    await_own_exit(&receiver, deadline);
+                    break LoginShellOutcome::Found(directories);
+                }
                 Scan::Full => {
                     break LoginShellOutcome::Failed(format!(
                         "{} printed more than {OUTPUT_CAP} bytes without a PATH",
@@ -276,9 +282,29 @@ pub(super) fn login_shell_path(run: &LoginShellRun<'_>) -> LoginShellOutcome {
             }
         }
     };
+    // Nothing queues in memory while the group is being ended, even from a
+    // shell that ignores SIGHUP and keeps printing.
+    drop(receiver);
     // Nothing the run started may outlive it, whether it finished or not.
     end_process_group(&mut child);
     outcome
+}
+
+/// After the end marker the shell still runs the rest of its normal exit
+/// (logout files, exit traps, history save). Give it until its output closes,
+/// which happens when it exits, bounded by [`EXIT_GRACE`] and by what is left
+/// of the timeout, before the group is ended. The exit is observed through the
+/// pipe, not by reaping: the shell must stay unreaped until the group has been
+/// signalled, so its pid cannot be reused. A background job that still holds
+/// the pipe simply runs into the bound.
+fn await_own_exit(receiver: &mpsc::Receiver<Vec<u8>>, deadline: Instant) {
+    let until = deadline.min(Instant::now() + EXIT_GRACE);
+    loop {
+        match receiver.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 /// Hang up the shell's whole process group, give it [`HANGUP_GRACE`] so a
@@ -319,8 +345,8 @@ fn spawn_retrying_busy_text(command: &mut Command) -> std::io::Result<Child> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Scan {
-    /// The text between the markers.
-    Found(String),
+    /// The bytes between the markers, without surrounding line breaks.
+    Found(Vec<u8>),
     /// No complete marker pair yet.
     Pending,
     /// [`OUTPUT_CAP`] bytes arrived without a marker pair; nothing more is read.
@@ -348,8 +374,7 @@ impl MarkerScanner {
         if let Some(start) = self.value_start {
             let from = previous.saturating_sub(PATH_END.len() - 1).max(start);
             if let Some(at) = find(&self.output[from..], PATH_END) {
-                let value = String::from_utf8_lossy(&self.output[start..from + at]);
-                return Scan::Found(value.trim_matches(['\r', '\n']).to_owned());
+                return Scan::Found(trim_line_breaks(&self.output[start..from + at]).to_vec());
             }
         }
         if self.output.len() >= OUTPUT_CAP {
@@ -360,14 +385,23 @@ impl MarkerScanner {
     }
 }
 
+/// `bytes` without leading or trailing `\r` and `\n`.
+fn trim_line_breaks(bytes: &[u8]) -> &[u8] {
+    let is_break = |byte: &u8| *byte == b'\r' || *byte == b'\n';
+    let start = bytes.iter().position(|byte| !is_break(byte)).unwrap_or(bytes.len());
+    let end = bytes.iter().rposition(|byte| !is_break(byte)).map_or(start, |at| at + 1);
+    &bytes[start..end]
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
 /// The absolute directories of a colon-joined `PATH`, each once. Relative
 /// entries such as `.` are dropped: they would resolve against whatever
-/// directory a lookup happens to run in.
-fn absolute_directories(value: &str) -> Vec<PathBuf> {
+/// directory a lookup happens to run in. Entries are kept as bytes, so a
+/// directory whose name is not UTF-8 stays the same directory.
+fn absolute_directories(value: &OsStr) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     env::split_paths(value)
         .filter(|directory| directory.is_absolute())
@@ -506,14 +540,14 @@ mod tests {
         let mut scanner = MarkerScanner::default();
         assert_eq!(scanner.push(b"Last login: today\nwelcome banner\n\n__BRIDGE_LOGIN_PA"), Scan::Pending);
         assert_eq!(scanner.push(b"TH_START__\n/a/bin:/b/bin\n__BRIDGE_LOGIN"), Scan::Pending, "a marker split across pieces");
-        assert_eq!(scanner.push(b"_PATH_END__\nlogout noise\n"), Scan::Found("/a/bin:/b/bin".into()));
+        assert_eq!(scanner.push(b"_PATH_END__\nlogout noise\n"), Scan::Found(b"/a/bin:/b/bin".to_vec()));
 
         let mut no_start = MarkerScanner::default();
         assert_eq!(no_start.push(b"/a/bin\n__BRIDGE_LOGIN_PATH_END__\n"), Scan::Pending, "no start marker");
         let mut whole = MarkerScanner::default();
         assert_eq!(
             whole.push(b"noise __BRIDGE_LOGIN_PATH_START__\r\n/a/bin\r\n__BRIDGE_LOGIN_PATH_END__"),
-            Scan::Found("/a/bin".into())
+            Scan::Found(b"/a/bin".to_vec())
         );
     }
 
@@ -539,7 +573,7 @@ mod tests {
     #[test]
     fn only_absolute_directories_are_kept_once() {
         assert_eq!(
-            absolute_directories("/a/bin::.:relative/bin:/b/bin:/a/bin"),
+            absolute_directories(OsStr::new("/a/bin::.:relative/bin:/b/bin:/a/bin")),
             [PathBuf::from("/a/bin"), PathBuf::from("/b/bin")]
         );
     }
@@ -664,6 +698,83 @@ mod tests {
         let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
         assert!(!directories.is_empty());
         assert_gone(home.path(), "job.pid");
+    }
+
+    #[test]
+    fn the_shell_finishes_its_own_exit_after_printing_the_path() {
+        let home = tempfile::tempdir().unwrap();
+        // A logout step that takes about 100 ms to finish writing its file.
+        let shell = fake_shell(
+            home.path(),
+            "zsh",
+            &format!(
+                "'{}' -c \"$2\"\nprintf started > \"$HOME/logout\"\nsleep 0.1\nprintf ' and finished' >> \"$HOME/logout\"",
+                bash().display()
+            ),
+        );
+        found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        assert_eq!(fs::read_to_string(home.path().join("logout")).unwrap(), "started and finished");
+    }
+
+    #[test]
+    fn a_shell_that_never_exits_after_the_path_is_ended_within_the_bound() {
+        let home = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            home.path(),
+            "zsh",
+            &format!("{}\n'{}' -c \"$2\"\nwhile :; do sleep 1; done", record_pid("$$", "shell.pid"), bash().display()),
+        );
+        let started = Instant::now();
+        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        let elapsed = started.elapsed();
+        assert!(!directories.is_empty());
+        // The exit wait is bounded well below the 20-second timeout.
+        assert!(elapsed < Duration::from_secs(8), "the read waited too long for the shell to exit: {elapsed:?}");
+        assert_gone(home.path(), "shell.pid");
+    }
+
+    #[test]
+    fn a_directory_whose_name_is_not_utf8_comes_back_intact() {
+        let home = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            home.path(),
+            "zsh",
+            &format!("PATH=\"$(printf '/opt/caf\\351/bin'):/usr/bin:/bin\"\nexport PATH\n'{}' -c \"$2\"", bash().display()),
+        );
+        let directories = found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        assert_eq!(
+            directories,
+            [PathBuf::from(OsStr::from_bytes(b"/opt/caf\xe9/bin")), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+        );
+    }
+
+    #[test]
+    fn standard_input_is_closed() {
+        let home = tempfile::tempdir().unwrap();
+        // An rc file that reads standard input gets end of file at once instead
+        // of waiting for a line that never comes.
+        let shell = fake_shell(
+            home.path(),
+            "zsh",
+            &format!("read line\nprintf '%s' \"$?\" > \"$HOME/read-status\"\n'{}' -c \"$2\"", bash().display()),
+        );
+        let started = Instant::now();
+        found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        assert!(started.elapsed() < Duration::from_secs(10), "the shell waited on standard input");
+        assert_ne!(fs::read_to_string(home.path().join("read-status")).unwrap(), "0", "read got a line");
+    }
+
+    #[test]
+    fn the_shell_runs_from_the_home_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            home.path(),
+            "zsh",
+            &format!("pwd -P > \"$HOME/cwd\"\n'{}' -c \"$2\"", bash().display()),
+        );
+        found(login_shell_path(&run(&shell, &listed(&shell), home.path(), Duration::from_secs(20))));
+        let recorded = fs::read_to_string(home.path().join("cwd")).unwrap();
+        assert_eq!(Path::new(recorded.trim_end()), home.path().canonicalize().unwrap());
     }
 
     #[test]
