@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { bridgeApi } from "../api";
@@ -56,13 +56,14 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
   const resultStatus = runtime?.resultStatus;
   // Stable across stream frames, so the conversation's memo is not defeated by
   // a card that has not changed.
-  const trailing = useMemo(() => {
-    const result = reportedResult(resultStatus, lastResult);
-    return result ? <ResultCard result={result} /> : null;
-  }, [lastResult, resultStatus]);
+  const result = useMemo(() => reportedResult(resultStatus, lastResult), [lastResult, resultStatus]);
+  const trailing = useMemo(() => result ? <ResultCard result={result} /> : null, [result]);
+  // A finished worker that reported and recorded no message would otherwise end
+  // on "No messages recorded", and the conversation draws `empty` instead of
+  // `trailing`. Its result is the thing to show.
   const empty = useMemo(
-    () => active ? <AgentStarting name={agentName(session.id)} /> : <AgentSilent />,
-    [active, session.id],
+    () => active ? <AgentStarting name={agentName(session.id)} /> : result ? <AgentResultOnly><ResultCard result={result} /></AgentResultOnly> : <AgentSilent />,
+    [active, result, session.id],
   );
   // A worker's approval card is resolvable right here: it is the one place the
   // person is looking while the worker waits on them.
@@ -101,6 +102,14 @@ function AgentStarting({ name }: { name: string }) {
     <SkeletonText lines={3} />
     <SkeletonText lines={2} index={1} className="w-4/5" />
   </SkeletonRegion>;
+}
+
+/// A finished worker's result when it recorded no message: the card, in the
+/// transcript's own column, scrolling if it is taller than the pane.
+function AgentResultOnly({ children }: { children: ReactNode }) {
+  return <div className="absolute inset-0 overflow-y-auto overscroll-y-none px-3 pb-6 pt-3">
+    <div className="mx-auto w-full min-w-0 max-w-conversation">{children}</div>
+  </div>;
 }
 
 /// A worker that ended without a single message.

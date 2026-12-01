@@ -234,6 +234,26 @@ describe("AgentChat", () => {
       expect(container.querySelector('textarea[aria-label="Steer this worker…"]')).toBeNull();
     });
 
+    it("shows the result card, not 'No messages recorded', for a finished worker that reported and recorded no message", async () => {
+      await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Footer hints follow the turn state." } }) });
+      expect(container.querySelector('section[aria-label="Worker result"]')!.textContent).toContain("Footer hints follow the turn state.");
+      expect(container.textContent).not.toContain("No messages recorded");
+      expect(container.textContent).not.toContain("is starting");
+    });
+
+    it("draws that card in the transcript's column and lets it scroll", async () => {
+      await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done." } }) });
+      const column = container.querySelector('section[aria-label="Worker result"]')!.parentElement!;
+      expect(column.className).toContain("max-w-conversation");
+      expect(column.parentElement!.className).toContain("overflow-y-auto");
+    });
+
+    it("shows the starting skeleton and no card while a worker is still active", async () => {
+      await mount({ session: worker({ status: "starting" }), runtime: runtime({ lifecycleState: "starting" }) });
+      expect(container.querySelector('section[aria-label="Worker result"]')).toBeNull();
+      expect(container.querySelector('[role="status"][aria-label$="is starting"]')).not.toBeNull();
+    });
+
     it("notes a worker that ended without a word instead of greeting", async () => {
       await mount({ session: worker({ status: "failed" }), runtime: runtime({ lifecycleState: "failed" }) });
       expect(container.textContent).toContain("No messages recorded");

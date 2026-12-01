@@ -981,6 +981,18 @@ describe("AgentConversation", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4")]} workerRuntimes={[runtime]}/>);
     expect(factsOf(html)).toEqual(["completed · 3 files · 2 checks passing"]);
   });
+  it("lets the facts give way before the label, and keeps the full facts as the title", () => {
+    const runtime = reportedRuntime("w4b", { status: "completed", filesChanged: ["a.rs", "b.rs", "c.rs"], tests: [test("passed"), test("passed"), test("skipped")] });
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4b")]} workerRuntimes={[runtime]}/>);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const facts = doc.querySelector("[data-worker-result-facts]")!;
+    expect(facts.className).toContain("min-w-0");
+    expect(facts.className).toContain("truncate");
+    expect(facts.getAttribute("data-tip")).toBe("completed · 3 files · 2 checks passing · 1 skipped");
+    const label = [...facts.parentElement!.children].find(node => node.textContent?.startsWith("Worker finished"))!;
+    expect(label.className).toContain("shrink-0");
+    expect(label.className).not.toContain("text-ellipsis");
+  });
   it("names skipped checks separately and never counts them as passing", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];
     expect(wording([test("passed"), test("passed")])).toBe("completed · 2 checks passing");

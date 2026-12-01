@@ -12,12 +12,16 @@
 - "Suggested next step": a `finish` action shows "Finish" alone. Any other action shows only when the result carries a suggested role or task, because a bare action is the host's default, not the worker's suggestion.
 - One counting rule for the parent's "Worker finished" row and the worker pane's result card: passing is exactly "passed", failing "failed", skipped "skipped"; any other status is unknown and never passing. Wordings: "1 check passing", "2 checks passing · 1 skipped", "1 of 1 check failing", "1 of 3 checks failing", "N unknown" appended when present. In the worker pane a skipped or unknown check gets a neutral icon, not the green one.
 - Files and checks on a "Worker finished" row come from the runtime's latest result and attach only to the newest result row of that worker; older rows show the status alone.
+- A finished worker that reported a result and recorded no message shows its result card in the Agents pane, in the transcript's own column (same width and side padding as the rows, top-aligned, scrolling when taller than the pane). It does not end on "No messages recorded". An active worker keeps the starting skeleton, and a finished worker with no result keeps "No messages recorded".
+- On the "Worker finished" row the label never truncates and the facts text gives way first (`min-w-0 flex-1 truncate`); the full facts text is the facts element's tooltip. The model label keeps its size.
 - A failed or unreadable result keeps its existing failure row. The mirrored approval block on the parent chat is unchanged.
 
 ## Known limits
 - The runtime's latest result carries neither the result row's evidence id nor a time of its own (`updatedAt` moves on any runtime change), so a row cannot be matched to it exactly. After forking or rewinding the parent to a point before a worker's newer result, the older row can show the newer run's counts.
 
+- A worker's own session view (the "Open session" route) is a different component from the Agents pane, and it passes no result card. A finished worker with a reported result and no message still shows the new-chat greeting there.
+
 ## Not in this slice
 - Answering a worker's approval from the parent chat: the mirror event carries no request id, so an inline answer cannot be bound to the exact request shown.
 
-Verification: component cases in `AgentChat`, `AgentConversation`, `FanOutCard` and `WorkerControls` tests for a full, a minimal and a failed result; the card copy by state and with and without a path limit; the request line; the check wordings and unknown status; the newest-row rule including a resumed worker; blank and folded list items; the hop calling its open handler.
+Verification: component cases in `AgentChat`, `AgentConversation`, `FanOutCard` and `WorkerControls` tests for a full, a minimal and a failed result; the card copy by state and with and without a path limit; the request line; the check wordings and unknown status; the newest-row rule including a resumed worker; blank and folded list items; the hop calling its open handler. The result card as the only content of an ended worker's pane, the starting skeleton and the silent state; the row's label, facts and tooltip classes.
