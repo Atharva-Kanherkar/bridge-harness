@@ -267,7 +267,7 @@ function OpenOnGithub({ url, what, className }: { url: string; what: string; cla
 /** Centered empty/availability state — the pane never renders blank. */
 function PaneNotice({ icon: Icon, title, children }: { icon: typeof GitPullRequest; title: string; children?: React.ReactNode }) {
   return <div className="animate-page-mount flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
-    <span className="grid size-12 place-items-center rounded-2xl border border-border bg-card text-muted-foreground shadow-xs"><Icon size={19} strokeWidth={1.6} aria-hidden="true" /></span>
+    <span className="grid size-12 place-items-center rounded-card border border-border bg-card text-muted-foreground shadow-xs"><Icon size={19} strokeWidth={1.6} aria-hidden="true" /></span>
     <p className="mt-2 font-display text-body font-semibold text-foreground">{title}</p>
     <div className="max-w-[26rem] text-meta leading-relaxed text-muted-foreground">{children}</div>
   </div>;
@@ -648,7 +648,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   // is a narrow rail and keeps the stacked dock shape.
   const wide = page && !inDetail;
   const pullList = visiblePrs && <div className={cn("min-h-0 flex-1 overflow-y-auto", wide ? "px-5 py-4" : "px-3 py-3 sm:px-4")}>
-    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+    <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">
       {wide && <div aria-hidden="true" className={cn("grid items-center gap-4 bg-muted/40 px-4 py-2", PR_GRID, SECTION_LABEL)}>
         <span className="pl-7">Pull request</span><span>Checks</span><span>Review</span><span>Author</span>
       </div>}
@@ -1122,7 +1122,7 @@ function CommitList({ commits, prUrl }: { commits: GithubPullRequestResult["pull
 
 function IssueList({ issues, wide, active, onOpen }: { issues: GithubIssuesResult["issues"]; wide: boolean; active?: number; onOpen: (number: number) => void }) {
   return <div className={cn("min-h-0 flex-1 overflow-y-auto", wide ? "px-5 py-4" : "px-3 py-3 sm:px-4")}>
-    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+    <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">
       {issues.map((issue, index) => <div
         key={issue.number}
         className={cn("github-row-enter group relative flex items-start transition-colors hover:bg-accent/50", active === issue.number && "bg-accent/60")}
@@ -1153,7 +1153,7 @@ function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) 
     ["Open pull requests", String(overview.openPullRequests), GitPullRequest],
   ] as const;
   return <div className="animate-page-mount @container min-h-0 flex-1 overflow-y-auto px-4 py-4 @3xl:px-5">
-    <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+    <div className="rounded-panel border border-border bg-card p-5 shadow-xs">
       <div className="flex items-start gap-3">
         <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-card"><FolderGit2 size={16} aria-hidden="true" /></span>
         <div className="min-w-0 flex-1">
@@ -1488,7 +1488,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   const submit = async (action: GithubAction) => {
     setBusy(true); setActionError(undefined);
     try {
-      const outcome = await bridgeApi.githubAct(workspaceId, action, true);
+      const outcome = await bridgeApi.githubAct(workspaceId, action);
       closeOverlays();
       if (!outcome.executed) { setActionError(friendlyError(outcome.message, "GitHub refused the change.")); return; }
       onActed();
@@ -1502,7 +1502,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   // The reason for a refusal goes back to the control that asked.
   const write = useCallback(async (action: GithubAction): Promise<string | undefined> => {
     try {
-      const outcome = await bridgeApi.githubAct(workspaceId, action, true);
+      const outcome = await bridgeApi.githubAct(workspaceId, action);
       if (!outcome.executed) return friendlyError(outcome.message, "GitHub refused the change.");
       onActed();
       return undefined;
@@ -1566,7 +1566,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         subject: merge.strategy === "rebase" ? undefined : merge.subject.trim() || undefined,
         body: undefined,
         deleteBranch: merge.deleteBranch || undefined,
-      }, true);
+      });
       if (!outcome.executed) { dispatchMerge({ type: "fail", message: friendlyError(outcome.message, "GitHub refused the merge.") }); return; }
       dispatchMerge({ type: "succeed" });
       onActed();
@@ -1972,7 +1972,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
   const submit = async (action: GithubAction) => {
     setBusy(true); setActionError(undefined);
     try {
-      const outcome = await bridgeApi.githubAct(workspaceId, action, true);
+      const outcome = await bridgeApi.githubAct(workspaceId, action);
       if (!outcome.executed) { setActionError(friendlyError(outcome.message, "GitHub refused the change.")); return; }
       setPending(undefined); setLabelsOpen(false); onActed();
     } catch (value) {
@@ -2042,7 +2042,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
               disabled={busy}
               onSubmit={async body => {
                 try {
-                  const outcome = await bridgeApi.githubAct(workspaceId, { kind: "comment", target: "issue", number, body }, true);
+                  const outcome = await bridgeApi.githubAct(workspaceId, { kind: "comment", target: "issue", number, body });
                   if (!outcome.executed) return friendlyError(outcome.message, "GitHub refused the comment.");
                   onActed();
                   return undefined;

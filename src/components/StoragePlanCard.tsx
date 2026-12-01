@@ -47,7 +47,7 @@ export function StoragePlanCard({ body }: { body: string }) {
   const [working, setWorking] = useState(false);
 
   if (!plan) {
-    return <SkeletonRegion label="Drafting a cleanup plan" className="my-3"><Skeleton className="h-24 rounded-xl" /></SkeletonRegion>;
+    return <SkeletonRegion label="Drafting a cleanup plan" className="my-3"><Skeleton className="h-24 rounded-panel" /></SkeletonRegion>;
   }
   const trashed = host?.trashed ?? new Set<string>();
   const live = plan.items.filter(item => !trashed.has(item.path));
@@ -70,7 +70,7 @@ export function StoragePlanCard({ body }: { body: string }) {
   };
   const pendingCommands = plan.commands.filter(command => !approved.has(command.run));
 
-  return <section aria-label={`Plan: ${plan.title}`} className="my-3 overflow-hidden rounded-xl border border-border bg-card text-ui">
+  return <section aria-label={`Plan: ${plan.title}`} className="my-3 overflow-hidden rounded-panel border border-border bg-card text-ui">
     <header className="flex items-baseline gap-3 border-b border-border px-4 py-3">
       <h4 className="min-w-0 flex-1 truncate font-medium text-foreground">{plan.title}</h4>
       {planBytes > 0 && <span className="shrink-0 font-display text-lg font-semibold tabular-nums text-foreground">{diskBytes(planBytes)}</span>}

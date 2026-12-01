@@ -1891,6 +1891,44 @@ impl GithubSurface {
     pub fn act(&self, workspace: &Path, action: &GithubAction) -> Result<String, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository_fresh(workspace)?;
+        self.act_in(workspace, repository, action)
+    }
+
+    /// The repository a write would target right now, resolved fresh from the
+    /// workspace's Git configuration. `github_policy` binds an approval to it.
+    pub fn approval_repository(&self, workspace: &Path) -> Result<GithubRepository, GithubSurfaceError> {
+        self.resolve_repository_fresh(workspace)
+    }
+
+    /// [`Self::act`] for an approved action: the workspace must still resolve
+    /// to the repository the approval named, or nothing runs.
+    pub fn act_approved(
+        &self,
+        workspace: &Path,
+        action: &GithubAction,
+        approved: &GithubRepository,
+    ) -> Result<String, GithubSurfaceError> {
+        self.require_binary()?;
+        let repository = self.resolve_repository_fresh(workspace)?;
+        if repository != *approved {
+            return Err(GithubSurfaceError::CommandFailed {
+                operation: "approved action",
+                stderr: format!(
+                    "the workspace now points at {} instead of {}; review the action again",
+                    repository.selector(),
+                    approved.selector()
+                ),
+            });
+        }
+        self.act_in(workspace, repository, action)
+    }
+
+    fn act_in(
+        &self,
+        workspace: &Path,
+        repository: GithubRepository,
+        action: &GithubAction,
+    ) -> Result<String, GithubSurfaceError> {
         let selector = repository.selector();
         let result = match action {
             GithubAction::Merge {
@@ -2227,19 +2265,15 @@ impl GithubSurface {
 
     /// Outgoing names an explicit repository and pins its host in the approval.
     /// The same request builder handles comments from the GitHub pane.
+    ///
+    /// Callable only after Outgoing's own approval: `outgoing::send` holds the
+    /// approved, digest-checked record and is the gate for this write.
     pub fn post_outgoing(
         &self,
         host: &str,
         repo: &str,
         action: &GithubAction,
-        confirmed: bool,
     ) -> Result<(crate::outgoing::send::Receipt, Option<String>), GithubSurfaceError> {
-        if !crate::github_policy::authorize(confirmed).is_approved() {
-            return Err(GithubSurfaceError::CommandFailed {
-                operation: "post comment",
-                stderr: "the action was denied".into(),
-            });
-        }
         if !crate::outgoing::valid_repo(repo)
             || host.is_empty()
             || !host
@@ -4754,21 +4788,18 @@ mod tests {
         let fake = fake_gh(true, None);
         let surface = GithubSurface::discover_on_path(fake.path());
         let action = GithubAction::Comment { target: GithubTarget::Issue, number: 17, body: "literal `body` with $(text)\nand a newline".into() };
-        let before = invocations(&fake);
-        assert!(surface.post_outgoing("github.com", "explicit/repository", &action, false).is_err());
-        assert_eq!(before, invocations(&fake), "denial performs no subprocess");
         fs::write(fake.path().join("comment-response.json"), r#"{"id":42,"html_url":"https://github.com/explicit/repository/issues/17#issuecomment-42"}"#).unwrap();
-        let (receipt, _) = surface.post_outgoing("github.com", "explicit/repository", &action, true).unwrap();
+        let (receipt, _) = surface.post_outgoing("github.com", "explicit/repository", &action).unwrap();
         assert_eq!(receipt.remote_ref, "42");
         assert!(invocations(&fake).contains("api --hostname github.com --method POST repos/explicit/repository/issues/17/comments -f body=literal `body` with $(text)"));
         fs::write(fake.path().join("comment-response.json"), r#"{"id":42,"html_url":"https://github.com/other/repository/issues/17#issuecomment-42"}"#).unwrap();
-        assert_eq!(surface.post_outgoing("github.com", "explicit/repository", &action, true).unwrap().0.remote_ref, "42");
+        assert_eq!(surface.post_outgoing("github.com", "explicit/repository", &action).unwrap().0.remote_ref, "42");
         fs::write(fake.path().join("comment-response.json"), "{}").unwrap();
-        assert!(surface.post_outgoing("github.com", "explicit/repository", &action, true).is_err());
-        assert!(surface.post_outgoing("github.com", "../repository", &action, true).is_err());
+        assert!(surface.post_outgoing("github.com", "explicit/repository", &action).is_err());
+        assert!(surface.post_outgoing("github.com", "../repository", &action).is_err());
         let reply = GithubAction::Reply { number: 17, comment_id: 8, body: "reply".into() };
         fs::write(fake.path().join("comment-response.json"), r#"{"id":43,"html_url":"https://github.com/explicit/repository/pull/17#discussion_r43"}"#).unwrap();
-        assert_eq!(surface.post_outgoing("github.com", "explicit/repository", &reply, true).unwrap().0.remote_ref, "43");
+        assert_eq!(surface.post_outgoing("github.com", "explicit/repository", &reply).unwrap().0.remote_ref, "43");
         assert!(invocations(&fake).contains("repos/explicit/repository/pulls/17/comments/8/replies -f body=reply"));
     }
 
@@ -4779,18 +4810,18 @@ mod tests {
         let action = GithubAction::Comment { target: GithubTarget::Issue, number: 17, body: "once".into() };
         let redirected = "https://github.com/transferred/renamed/issues/19#issuecomment-42";
         fs::write(fake.path().join("comment-response.json"), serde_json::json!({"id":42,"html_url":redirected}).to_string()).unwrap();
-        let (receipt, warning) = surface.post_outgoing("github.com", "explicit/repository", &action, true).unwrap();
+        let (receipt, warning) = surface.post_outgoing("github.com", "explicit/repository", &action).unwrap();
         assert_eq!(receipt.permalink, redirected);
         assert!(warning.is_none());
         for response in [r#"{"id":42}"#, r#"{"id":42,"html_url":"https://evil.test/x"}"#] {
             fs::write(fake.path().join("comment-response.json"), response).unwrap();
-            let (receipt, warning) = surface.post_outgoing("github.com", "explicit/repository", &action, true).unwrap();
+            let (receipt, warning) = surface.post_outgoing("github.com", "explicit/repository", &action).unwrap();
             assert_eq!(receipt.remote_ref, "42");
             assert_eq!(receipt.permalink, "https://github.com/explicit/repository/issues/17#issuecomment-42");
             assert!(warning.unwrap().contains("Comment sent"));
         }
         fs::write(fake.path().join("comment-response.json"), r#"{"id":43,"html_url":"https://github.enterprise.test/corp/api/issues/17#issuecomment-43"}"#).unwrap();
-        let (receipt, _) = surface.post_outgoing("github.enterprise.test", "corp/api", &action, true).unwrap();
+        let (receipt, _) = surface.post_outgoing("github.enterprise.test", "corp/api", &action).unwrap();
         assert!(receipt.permalink.starts_with("https://github.enterprise.test/"));
         assert!(invocations(&fake).contains("api --hostname github.enterprise.test --method POST repos/corp/api/issues/17/comments"));
     }
@@ -4802,7 +4833,7 @@ mod tests {
         surface.command_timeout = Duration::from_millis(50);
         fs::write(fake.path().join("hang"), "").unwrap();
         let action = GithubAction::Comment { target: GithubTarget::Issue, number: 17, body: "once".into() };
-        let error = surface.post_outgoing("github.com", "explicit/repository", &action, true).unwrap_err();
+        let error = surface.post_outgoing("github.com", "explicit/repository", &action).unwrap_err();
         assert!(error.to_string().contains("timed out"));
         assert_eq!(invocation_count(&fake, "api --hostname"), 1);
     }

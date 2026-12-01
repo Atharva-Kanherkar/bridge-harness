@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../content/seo";
 import CompareTable from "../components/CompareTable";
 import DownloadButtons from "../components/DownloadButtons";
 import SectionHeader from "../components/SectionHeader";
@@ -7,11 +8,7 @@ import SiteHeader from "../components/SiteHeader";
 import { comparedOn, edges, scope, tables } from "../content/compare";
 import { issuesUrl, repoUrl } from "../content/site";
 
-export const metadata: Metadata = {
-  title: "Compare",
-  description:
-    "Bridge next to Conductor, Orca, Superset, and T3 Code. MIT licensed, with a policy engine, cross-family verification, and history you own.",
-};
+export const metadata: Metadata = pageMetadata("/compare");
 
 export default function Compare() {
   return (

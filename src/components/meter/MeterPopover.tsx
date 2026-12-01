@@ -34,7 +34,7 @@ export function MeterPopover({ usage, registry, refreshing, onRefresh, onClose, 
   // The meter is its own menu-bar window, so the card fills that window rather
   // than floating inside the app. Nothing sits behind it to be made inert,
   // which is why there is no `aria-modal` here.
-  return <div ref={dialogRef} role="dialog" aria-label="Usage meter" tabIndex={-1} className="u-glass-popover flex h-dvh w-full flex-col overflow-hidden rounded-2xl outline-none">
+  return <div ref={dialogRef} role="dialog" aria-label="Usage meter" tabIndex={-1} className="u-glass-popover flex h-dvh w-full flex-col overflow-hidden rounded-float outline-none">
     <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
       <Gauge size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <h2 className="font-display text-sm font-semibold text-foreground">Meter</h2>

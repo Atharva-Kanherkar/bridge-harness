@@ -103,9 +103,13 @@ pub fn dispatch(
             let p: wire::ConnectorRefreshParams = decode(method, params)?;
             reply(api::connector_refresh(core, &p.family))
         }
+        MethodName::GithubPrepareAct => {
+            let p: wire::GithubPrepareActParams = decode(method, params)?;
+            reply(api::github_prepare_act(core, &p.workspace_id, p.action))
+        }
         MethodName::GithubAct => {
             let p: wire::GithubActParams = decode(method, params)?;
-            reply(api::github_act(core, &p.workspace_id, p.action, p.confirmed))
+            reply(api::github_act(core, &p.workspace_id, &p.approval_id))
         }
         MethodName::GithubReview => {
             let p: wire::GithubReviewParams = decode(method, params)?;
@@ -343,6 +347,18 @@ pub fn dispatch(
         MethodName::SessionChanges => {
             let p: wire::SessionChangesParams = decode(method, params)?;
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
+        }
+        MethodName::CommitSessionChanges => {
+            let p: wire::CommitSessionChangesParams = decode(method, params)?;
+            reply(api::commit_session_changes(core, &p.session_id, &p.message, p.paths.as_deref()))
+        }
+        MethodName::PreparePushSessionBranch => {
+            let p: wire::PreparePushSessionBranchParams = decode(method, params)?;
+            reply(api::prepare_push_session_branch(core, &p.session_id))
+        }
+        MethodName::PushSessionBranch => {
+            let p: wire::PushSessionBranchParams = decode(method, params)?;
+            reply(api::push_session_branch(core, &p.session_id, &p.approval_id))
         }
 
         MethodName::GetSession => {

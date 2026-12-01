@@ -37,7 +37,7 @@ export function ConnectorApprovalSheet({ effect, detail, busy, onApprove, onDeny
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }
-    }} className="u-glass-popover connector-approval-in m-2.5 w-[calc(100%-1.25rem)] rounded-xl border border-border p-3.5 shadow-2xl">
+    }} className="u-glass-popover connector-approval-in m-2.5 w-[calc(100%-1.25rem)] rounded-float border border-border p-3.5 shadow-2xl">
       <div className="flex items-center gap-2 text-ui font-semibold text-foreground">
         <Send size={14} aria-hidden="true" className="shrink-0" />Send this?
       </div>

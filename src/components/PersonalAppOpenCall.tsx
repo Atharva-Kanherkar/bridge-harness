@@ -108,8 +108,8 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   };
 
   if (!app) return error
-    ? <div ref={ref} role="alert" className="rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
-    : <div ref={ref}><SkeletonRegion label="Loading app"><Skeleton className="h-40 rounded-2xl" /></SkeletonRegion></div>;
+    ? <div ref={ref} role="alert" className="rounded-card border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
+    : <div ref={ref}><SkeletonRegion label="Loading app"><Skeleton className="h-40 rounded-card" /></SkeletonRegion></div>;
 
   // A write never runs on its first call: core offers it, the sheet shows the
   // offer, and only Send runs it. Core keeps one offer per open, so the card
@@ -167,7 +167,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
     held.reject(new Error(WRITE_DECLINED));
   };
 
-  return <div ref={ref} data-personal-app-state="open" className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card text-foreground">
+  return <div ref={ref} data-personal-app-state="open" className="min-w-0 overflow-hidden rounded-card border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{app.name}</div><div className="truncate text-xs text-muted-foreground">{[app.server, `via ${connectionLabel(app.harness)}`, ...connectionExtras(app)].join(" · ")}</div></div>

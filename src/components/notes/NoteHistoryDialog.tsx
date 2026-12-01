@@ -96,7 +96,7 @@ export function NoteHistoryDialog({ page, open, chatTitle, onClose, onRestore }:
               ? <p className="m-0 text-ui text-muted-foreground">This is the page as it is now.</p>
               : <>
                 <p className="m-0 mb-3 text-meta text-muted-foreground">Restoring brings back the marked + lines and removes the − lines. Status, project and tags stay as they are.</p>
-                <ol aria-label="Changes" className="m-0 list-none overflow-hidden rounded-xl p-0 font-mono text-meta leading-6 ring-1 ring-border">
+                <ol aria-label="Changes" className="m-0 list-none overflow-hidden rounded-panel p-0 font-mono text-meta leading-6 ring-1 ring-border">
                   {rows.map((row, index) => <li key={index} data-diff={row.kind} className={clsx("flex gap-3 whitespace-pre-wrap px-3", row.kind === "added" && "bg-success/10", row.kind === "removed" && "bg-destructive/10 text-muted-foreground line-through decoration-destructive/40")}>
                     <span aria-hidden="true" className="w-3 shrink-0 select-none text-faint">{row.kind === "added" ? "+" : row.kind === "removed" ? "−" : ""}</span>
                     <span className="min-w-0 flex-1">{row.text || " "}</span>

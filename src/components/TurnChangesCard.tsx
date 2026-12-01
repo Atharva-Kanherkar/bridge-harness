@@ -85,7 +85,7 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
     setShowAll(true);
   };
 
-  return <section data-turn-changes aria-label={`${count} ${count === 1 ? "file" : "files"} changed in this turn`} className={clsx("min-w-0 overflow-hidden rounded-xl border border-border bg-card", className)}>
+  return <section data-turn-changes aria-label={`${count} ${count === 1 ? "file" : "files"} changed in this turn`} className={clsx("min-w-0 overflow-hidden rounded-panel border border-border bg-card", className)}>
     {/* Wraps: in a narrow conversation the count and the two actions do not
         fit one row, and without it Review was pushed out of the card. */}
     <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3.5 py-2">

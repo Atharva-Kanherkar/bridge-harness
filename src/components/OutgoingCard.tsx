@@ -56,7 +56,7 @@ function Finding({ finding }: { finding: OutgoingLintFinding }) {
 
 function Placeholder() {
   return (
-    <div data-outgoing-state="drafting" className="rounded-2xl border border-border">
+    <div data-outgoing-state="drafting" className="rounded-card border border-border">
       <SkeletonRegion label="Drafting a message" className="flex flex-col gap-3 px-4 py-3">
         <Skeleton className="h-3 w-1/3" />
         <SkeletonText lines={3} />
@@ -127,7 +127,7 @@ function Attachment({ draftId, index, attachment, readOnly, canRemove, busy, onR
     }
   };
   return (
-    <li data-outgoing-attachment={attachment.name} className="flex w-36 flex-col overflow-hidden rounded-xl border border-border bg-background/60">
+    <li data-outgoing-attachment={attachment.name} className="flex w-36 flex-col overflow-hidden rounded-panel border border-border bg-background/60">
       <div className="relative grid h-24 shrink-0 place-items-center overflow-hidden bg-muted/40">
         {src
           ? <img src={src} alt={attachment.name} className="absolute inset-0 size-full object-cover" />
@@ -231,7 +231,7 @@ export function OutgoingDraft({ draft, readOnly = false, onChange }: {
     <section
       data-outgoing-state={draft.state}
       aria-label={`Drafted message for ${draft.label}`}
-      className="relative overflow-hidden rounded-2xl border border-border-card bg-card shadow-float"
+      className="relative overflow-hidden rounded-card border border-border-card bg-card shadow-float"
     >
       <div hidden={!!currentApproval && !readOnly} className="px-4 pb-3.5 pt-3.5 sm:px-5">
         <p className="flex flex-wrap items-center gap-1.5 text-caption font-medium text-muted-foreground">
@@ -261,11 +261,11 @@ export function OutgoingDraft({ draft, readOnly = false, onChange }: {
           // Markdown destinations (Slack through its connector, GitHub) are
           // previewed formatted; pasted mrkdwn and plain text as typed.
           draft.format === "slackMarkdown" || draft.format === "github" ? (
-            <div data-outgoing-preview className="mt-3 max-h-96 overflow-auto rounded-xl bg-background/60 px-3 py-2.5 text-ui leading-relaxed text-foreground">
+            <div data-outgoing-preview className="mt-3 max-h-96 overflow-auto rounded-panel bg-background/60 px-3 py-2.5 text-ui leading-relaxed text-foreground">
               <Markdown text={draft.rendered} richFences={false} />
             </div>
           ) : (
-            <div data-outgoing-preview className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-background/60 px-3 py-2.5 text-ui leading-relaxed text-foreground">
+            <div data-outgoing-preview className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-panel bg-background/60 px-3 py-2.5 text-ui leading-relaxed text-foreground">
               {draft.rendered}
             </div>
           )

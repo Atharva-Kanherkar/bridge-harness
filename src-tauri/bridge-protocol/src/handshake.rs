@@ -293,15 +293,35 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// Additive: a 1.66 client still pairs with a 1.67 daemon; a 1.66 daemon
 /// refuses a 1.67 client, which needs the new session read methods.
 ///
-/// **1.68 marks interrupted chats**: `Session.stopReason` (optional, present
+/// **1.68 makes the GitHub write gate server-issued**: a client calls
+/// `github/github_prepare_act { workspaceId, action }` for a single-use
+/// approval, then `github/github_act { workspaceId, approvalId }`. The
+/// caller-supplied `confirmed` flag and the action on `github_act` are gone.
+/// An older client still pairs: its `github_act` body carries `confirmed`
+/// and no `approvalId`, so every GitHub write it sends is refused at decode
+/// and nothing else it does is affected. A 1.67 daemon refuses a 1.68 client,
+/// which needs `github_prepare_act`.
+///
+/// **1.69 lets a person commit and push a chat's checkout**:
+/// `workspaces/commit_session_changes`, then
+/// `workspaces/prepare_push_session_branch` for a single-use approval and
+/// `workspaces/push_session_branch { sessionId, approvalId }`. Additive: a
+/// 1.68 client still pairs with a 1.69 daemon; a 1.68 daemon refuses a 1.69
+/// client, which needs the new methods. See [`SESSION_PUSH_MINOR`].
+///
+/// **1.70 marks interrupted chats**: `Session.stopReason` (optional, present
 /// only while `status` is `stopped`) says a chat stopped because Bridge closed
-/// while it was working, and error code 1007 `worktree_missing` refuses a turn
-/// whose worktree is gone and could not be restored from its branch. Additive:
-/// a 1.67 client still pairs and shows the chat as stopped.
+/// before its last turn finished, and error code 1007 `worktree_missing`
+/// refuses a turn whose worktree is gone and could not be restored from its
+/// branch. Additive: a 1.69 client still pairs and shows the chat as stopped.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 68,
+    minor: 70,
 };
+
+/// The first minor with the chat commit and push methods. Not a
+/// minimum-client boundary: the methods are additive, so older clients pair.
+pub const SESSION_PUSH_MINOR: u32 = 69;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -742,18 +762,46 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_chat_marks_are_additive_over_1_67() {
+    fn server_issued_github_approvals_keep_older_clients_paired() {
         let before = ProtocolVersion { major: 1, minor: 67 };
-        let marked = ProtocolVersion { major: 1, minor: 68 };
+        let approvals = ProtocolVersion { major: 1, minor: 68 };
+        assert!(
+            approvals.accepts(before),
+            "a 1.67 client keeps its session; only its GitHub writes are refused, at decode"
+        );
+        assert!(!before.accepts(approvals), "a 1.68 client needs github/github_prepare_act");
+        assert!(approvals.accepts(approvals));
+    }
+
+    #[test]
+    fn chat_commit_and_push_methods_are_additive_for_1_68_clients() {
+        let before = ProtocolVersion { major: 1, minor: 68 };
+        let push = ProtocolVersion { major: 1, minor: SESSION_PUSH_MINOR };
+        assert!(push.accepts(before), "a 1.68 client never calls the commit or push methods");
+        assert!(!before.accepts(push), "a 1.69 client needs workspaces/push_session_branch");
+        assert!(
+            push.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "a 1.67 client still pairs; its GitHub writes are refused at decode"
+        );
+    }
+
+    #[test]
+    fn interrupted_chat_marks_are_additive_over_1_69() {
+        let before = ProtocolVersion { major: 1, minor: SESSION_PUSH_MINOR };
+        let marked = ProtocolVersion { major: 1, minor: 70 };
         assert_eq!(PROTOCOL_VERSION, marked);
         assert!(
             marked.accepts(before),
-            "a 1.67 client ignores Session.stopReason and shows the chat as stopped"
+            "a 1.69 client ignores Session.stopReason and shows the chat as stopped"
         );
         assert!(marked.accepts(marked));
         assert!(
+            marked.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "1.70 keeps the 1.67 client paired, as 1.69 did"
+        );
+        assert!(
             !marked.accepts(ProtocolVersion { major: 1, minor: 64 }),
-            "1.68 preserves the 1.65 multi-step workflow boundary"
+            "1.70 preserves the 1.65 multi-step workflow boundary"
         );
     }
 

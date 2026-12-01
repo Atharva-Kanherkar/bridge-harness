@@ -324,7 +324,7 @@ export function PromptStudio() {
     >
       {errorRow}
 
-      {warnings.length > 0 && <div role="status" className="rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-meta leading-relaxed text-warning">
+      {warnings.length > 0 && <div role="status" className="rounded-panel border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-meta leading-relaxed text-warning">
         {warnings.map(warning => <p key={warning.marker}>{warning.message}</p>)}
       </div>}
 
