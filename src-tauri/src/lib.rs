@@ -1379,6 +1379,20 @@ async fn get_session_forest(
 }
 
 #[tauri::command]
+async fn get_earlier_entries(
+    session_id: String,
+    before_entry_id: String,
+    limit: Option<u32>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::model::EarlierSessionEntries, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Earlier history", move || {
+        api::get_earlier_entries(&core, &session_id, &before_entry_id, limit)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_session_forest_digest(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -4568,6 +4582,7 @@ pub fn run() -> i32 {
             list_sessions,
             get_session_forest,
             get_session_forest_digest,
+            get_earlier_entries,
             get_context_breakdown,
             get_context_breakdown_digest,
             get_context_windows,

@@ -619,6 +619,24 @@ impl BridgeCore {
         session_forest_page_with_repository_state(&db, session_id, repository_state, entry_limit)
     }
 
+    /// The page of the chat just older than `before_entry_id`, on that
+    /// entry's own branch. `limit` defaults to 400 and is clamped to 1..=1500.
+    pub fn earlier_session_entries(
+        &self,
+        session_id: &str,
+        before_entry_id: &str,
+        limit: Option<u32>,
+    ) -> Result<crate::model::EarlierSessionEntries, BridgeError> {
+        let limit = limit.map_or(store::EARLIER_PAGE_DEFAULT_ENTRIES, |limit| limit as usize);
+        let db = self.db.lock().unwrap();
+        let page = store::session_entries_before(&db, session_id, before_entry_id, limit)?;
+        Ok(crate::model::EarlierSessionEntries {
+            entries: page.entries,
+            has_more: page.has_more,
+            trimmed_payloads: page.trimmed_payloads,
+        })
+    }
+
     /// Resolve the orchestrator selection and workspace facts for a new
     /// session; validates isolation requirements when `isolated` is set.
     pub fn plan_workspace_session(

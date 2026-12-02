@@ -129,6 +129,34 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
     assert_eq!(client.forest(json!({"sessionId": "long", "limit": 0}))["entryWindow"]["returned"], json!(1));
     assert_eq!(client.forest(json!({"sessionId": "long", "limit": 50_000}))["entryWindow"]["returned"], json!(1500));
 
+    // Past the window: page back from its oldest entry until the root, with
+    // no gap and no overlap, and the reads never move the digest either.
+    let before_paging = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
+    let mut held = sequences(&full);
+    let mut oldest = full["entries"][0]["id"].as_str().unwrap().to_owned();
+    loop {
+        let reply = client.call("sessions/get_earlier_entries", json!({"sessionId": "long", "beforeEntryId": oldest}));
+        assert!(reply.get("error").is_none(), "{reply}");
+        let page = &reply["result"];
+        let paged = sequences(page);
+        assert_eq!(paged.len(), 400.min(held[0] as usize - 1), "the default page is 400 entries");
+        assert_eq!(*paged.last().unwrap(), held[0] - 1, "the page ends at the parent of the entry asked about");
+        held.splice(0..0, paged);
+        oldest = page["entries"][0]["id"].as_str().unwrap().to_owned();
+        if page["hasMore"] == json!(false) {
+            break;
+        }
+    }
+    assert_eq!(held, (1..=newest).collect::<Vec<_>>());
+    let past_root = client.call("sessions/get_earlier_entries", json!({"sessionId": "long", "beforeEntryId": oldest}));
+    assert_eq!(past_root["result"], json!({"entries": [], "hasMore": false, "trimmedPayloads": 0}));
+    let unknown = client.call("sessions/get_earlier_entries", json!({"sessionId": "long", "beforeEntryId": oldest, "cursor": 1}));
+    assert!(unknown.get("error").is_some(), "unknown params are refused: {unknown}");
+    assert_eq!(
+        client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}))["result"],
+        before_paging["result"],
+    );
+
     // Reading never moves the digest: a reopen can trust a cached snapshot.
     let digest = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     let again = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));

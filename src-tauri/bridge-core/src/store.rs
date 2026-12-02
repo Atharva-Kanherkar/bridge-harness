@@ -4369,17 +4369,27 @@ fn trim_snapshot_strings_at_key(value: &mut serde_json::Value, key: Option<&str>
 ///
 /// Shared verbatim by the count and the page so the two can never disagree
 /// about which entries the window is a window onto.
-macro_rules! active_branch_walk {
-    () => {
-        "WITH RECURSIVE active_branch(id,parent_entry_id,sequence) AS (
+macro_rules! branch_walk {
+    ($anchor:literal) => {
+        concat!(
+            "WITH RECURSIVE active_branch(id,parent_entry_id,sequence) AS (
          SELECT id,parent_entry_id,sequence FROM session_entries
          WHERE session_id=?1
-           AND id=(SELECT active_entry_id FROM session_heads WHERE session_id=?1)
+           AND id=",
+            $anchor,
+            "
          UNION
          SELECT parent.id,parent.parent_entry_id,parent.sequence
          FROM session_entries parent
          JOIN active_branch child ON parent.id=child.parent_entry_id
          WHERE parent.session_id=?1"
+        )
+    };
+}
+
+macro_rules! active_branch_walk {
+    () => {
+        branch_walk!("(SELECT active_entry_id FROM session_heads WHERE session_id=?1)")
     };
 }
 
@@ -4394,6 +4404,23 @@ const ACTIVE_BRANCH_CTE: &str = concat!(active_branch_walk!(), "\n     )");
 /// once for the count and once for the page, to return 1,500 of them.
 const BOUNDED_ACTIVE_BRANCH_CTE: &str = concat!(active_branch_walk!(), "\n         LIMIT ?2\n     )");
 
+/// The `?2` entries just before `?3` on its own branch: the walk starts at
+/// `?3`'s parent, so it pages back through exactly the ancestry the client
+/// already holds the newer end of, and a sibling branch can never slip in.
+const BOUNDED_EARLIER_BRANCH_CTE: &str = concat!(
+    branch_walk!("(SELECT parent_entry_id FROM session_entries WHERE session_id=?1 AND id=?3)"),
+    "\n         LIMIT ?2\n     )"
+);
+
+/// Where a bounded window starts walking toward the root.
+#[derive(Debug, Clone, Copy)]
+enum WindowAnchor<'a> {
+    /// The session head: the newest entries of the active branch.
+    Head,
+    /// The parent of this entry: the page just older than it.
+    Before(&'a str),
+}
+
 /// One read of the window at a given per-string ceiling, oldest-first.
 ///
 /// `usize::MAX` means "do not trim", and is measured against the stored bytes
@@ -4404,6 +4431,7 @@ const BOUNDED_ACTIVE_BRANCH_CTE: &str = concat!(active_branch_walk!(), "\n      
 fn read_session_entry_window(
     db: &Connection,
     session_id: &str,
+    anchor: WindowAnchor<'_>,
     limit: usize,
     cap: usize,
     budget: usize,
@@ -4411,15 +4439,19 @@ fn read_session_entry_window(
     let mut trimmed_payloads = 0i64;
     let mut bytes = 0usize;
     let mut over_budget = false;
+    let walk = match anchor {
+        WindowAnchor::Head => BOUNDED_ACTIVE_BRANCH_CTE,
+        WindowAnchor::Before(_) => BOUNDED_EARLIER_BRANCH_CTE,
+    };
     let sql = format!(
-        "{BOUNDED_ACTIVE_BRANCH_CTE}
+        "{walk}
          SELECT entry.id,entry.session_id,entry.parent_entry_id,entry.sequence,entry.semantic_schema_version,entry.kind,entry.payload,entry.provider_event_id,entry.context_visibility,entry.token_estimate,entry.created_at
          FROM active_branch branch
          JOIN session_entries entry ON entry.id=branch.id
          WHERE entry.session_id=?1
          ORDER BY branch.sequence DESC LIMIT ?2"
     );
-    let mut entries = query_with_params(db, &sql, params![session_id, limit as i64], |row| {
+    let read_row = |row: &rusqlite::Row<'_>| {
         let mut payload = serde_json::Value::Null;
         if !over_budget {
             let raw: String = row.get(6).unwrap_or_default();
@@ -4451,7 +4483,13 @@ fn read_session_entry_window(
             token_estimate: row.get(9)?,
             created_at: row.get(10)?,
         })
-    })?;
+    };
+    let mut entries = match anchor {
+        WindowAnchor::Head => query_with_params(db, &sql, params![session_id, limit as i64], read_row)?,
+        WindowAnchor::Before(entry_id) => {
+            query_with_params(db, &sql, params![session_id, limit as i64, entry_id], read_row)?
+        }
+    };
     if over_budget {
         return Ok(None);
     }
@@ -4482,31 +4520,81 @@ pub fn session_entry_window_with_budget(
     limit: usize,
     entry_budget: usize,
 ) -> Result<SessionEntryWindow, BridgeError> {
-    let window = |cap, budget| read_session_entry_window(db, session_id, limit, cap, budget);
-    let assemble = |(entries, trimmed_payloads): (Vec<SessionEntry>, i64)| {
-        Ok::<_, BridgeError>(SessionEntryWindow {
-            total: active_branch_total(db, session_id, entries.len(), limit)?,
-            entries,
-            trimmed_payloads,
-        })
-    };
+    let (entries, trimmed_payloads) =
+        read_within_budget(db, session_id, WindowAnchor::Head, limit, entry_budget)?;
+    Ok(SessionEntryWindow {
+        total: active_branch_total(db, session_id, entries.len(), limit)?,
+        entries,
+        trimmed_payloads,
+    })
+}
 
+/// One bounded window, untrimmed when it fits `entry_budget` and otherwise
+/// walked down [`SNAPSHOT_STRING_CAPS`] until it does.
+fn read_within_budget(
+    db: &Connection,
+    session_id: &str,
+    anchor: WindowAnchor<'_>,
+    limit: usize,
+    entry_budget: usize,
+) -> Result<(Vec<SessionEntry>, i64), BridgeError> {
+    let window = |cap, budget| read_session_entry_window(db, session_id, anchor, limit, cap, budget);
     // Untrimmed first. Nearly every session fits, and one that fits must reach
     // the UI byte-identical to what is stored.
     if let Some(read) = window(usize::MAX, entry_budget)? {
-        return assemble(read);
+        return Ok(read);
     }
     let (floor, rungs) = SNAPSHOT_STRING_CAPS
         .split_last()
         .expect("the cap ladder is never empty");
     for &cap in rungs {
         if let Some(read) = window(cap, entry_budget)? {
-            return assemble(read);
+            return Ok(read);
         }
     }
     // The floor is forced: a session too large even at the tightest rung still
     // has to render, and that rung is what every session used to get.
-    assemble(window(*floor, usize::MAX)?.expect("an unbounded budget always fits"))
+    Ok(window(*floor, usize::MAX)?.expect("an unbounded budget always fits"))
+}
+
+/// The most entries one earlier page carries, and the default when the caller
+/// names none. A page is fetched while the reader scrolls toward it, so it is
+/// sized to arrive in one short read rather than to fill the snapshot frame.
+pub const EARLIER_PAGE_MAX_ENTRIES: usize = bridge_protocol::messages::MAX_EARLIER_ENTRIES_LIMIT as usize;
+pub const EARLIER_PAGE_DEFAULT_ENTRIES: usize = bridge_protocol::messages::DEFAULT_EARLIER_ENTRIES_LIMIT as usize;
+
+/// A page of a branch older than an entry the client already holds.
+#[derive(Debug, Clone)]
+pub struct EarlierEntries {
+    /// Oldest first, ending at the parent of the entry asked about.
+    pub entries: Vec<SessionEntry>,
+    /// Whether the oldest entry returned still has a parent: one more page.
+    pub has_more: bool,
+    pub trimmed_payloads: i64,
+}
+
+/// Up to `limit` ancestors of `before_entry_id`, oldest first, read under the
+/// same payload budget and trim ladder as the snapshot window.
+///
+/// The snapshot carries only the newest [`SNAPSHOT_ENTRY_WINDOW`] entries of
+/// the active branch; this is how a reader scrolls past them. An entry that is
+/// not in the session, or is a root, has nothing before it.
+pub fn session_entries_before(
+    db: &Connection,
+    session_id: &str,
+    before_entry_id: &str,
+    limit: usize,
+) -> Result<EarlierEntries, BridgeError> {
+    let limit = limit.clamp(1, EARLIER_PAGE_MAX_ENTRIES);
+    let (entries, trimmed_payloads) = read_within_budget(
+        db,
+        session_id,
+        WindowAnchor::Before(before_entry_id),
+        limit,
+        SNAPSHOT_PAYLOAD_BUDGET_BYTES,
+    )?;
+    let has_more = entries.first().is_some_and(|oldest| oldest.parent_entry_id.is_some());
+    Ok(EarlierEntries { entries, has_more, trimmed_payloads })
 }
 
 /// The length of the active branch, given a bounded walk that returned
@@ -8809,6 +8897,146 @@ mod tests {
     /// The ladder must stop at the loosest rung that fits rather than dropping
     /// straight to the floor: a session over budget still deserves as much of
     /// its text as one frame can carry.
+    fn chain(db: &Connection, parent: Option<&str>, count: usize, label: &str) -> Vec<SessionEntry> {
+        let mut parent = parent.map(str::to_owned);
+        (0..count)
+            .map(|index| {
+                let entry = append_session_entry(
+                    db,
+                    "s",
+                    parent.as_deref(),
+                    "assistant.message",
+                    &json!({"text": format!("{label} {index}")}),
+                    None,
+                    "eligible",
+                    Some(1),
+                )
+                .unwrap();
+                parent = Some(entry.id.clone());
+                entry
+            })
+            .collect()
+    }
+
+    fn texts(entries: &[SessionEntry]) -> Vec<String> {
+        entries.iter().map(|entry| entry.payload["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn earlier_pages_walk_back_from_the_window_to_the_root_without_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let all = chain(&db, None, 10, "entry");
+
+        let window = session_entry_window(&db, "s", 4).unwrap();
+        assert_eq!(texts(&window.entries), ["entry 6", "entry 7", "entry 8", "entry 9"]);
+
+        let first = session_entries_before(&db, "s", &window.entries[0].id, 4).unwrap();
+        assert_eq!(texts(&first.entries), ["entry 2", "entry 3", "entry 4", "entry 5"]);
+        assert!(first.has_more, "entry 2 still has a parent");
+        assert_eq!(first.trimmed_payloads, 0);
+        assert_eq!(
+            first.entries.last().unwrap().id,
+            window.entries[0].parent_entry_id.clone().unwrap(),
+            "the page ends exactly at the parent of the entry asked about",
+        );
+
+        let second = session_entries_before(&db, "s", &first.entries[0].id, 4).unwrap();
+        assert_eq!(texts(&second.entries), ["entry 0", "entry 1"]);
+        assert!(!second.has_more, "the root has no parent");
+
+        let past_root = session_entries_before(&db, "s", &all[0].id, 4).unwrap();
+        assert!(past_root.entries.is_empty());
+        assert!(!past_root.has_more);
+    }
+
+    #[test]
+    fn earlier_pages_follow_the_entry_asked_about_not_a_sibling_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let trunk = chain(&db, None, 3, "trunk");
+        let active = chain(&db, Some(&trunk[2].id), 3, "active");
+        // Newer by sequence, interleaved with nothing the active branch holds.
+        let sibling = chain(&db, Some(&trunk[1].id), 5, "sibling");
+        db.execute(
+            "UPDATE session_heads SET active_entry_id=?1 WHERE session_id='s'",
+            params![active[2].id],
+        )
+        .unwrap();
+
+        let page = session_entries_before(&db, "s", &active[2].id, 10).unwrap();
+        assert_eq!(texts(&page.entries), ["trunk 0", "trunk 1", "trunk 2", "active 0", "active 1"]);
+        assert!(!page.has_more);
+
+        let from_sibling = session_entries_before(&db, "s", &sibling[4].id, 3).unwrap();
+        assert_eq!(texts(&from_sibling.entries), ["sibling 1", "sibling 2", "sibling 3"]);
+        assert!(from_sibling.has_more, "sibling 1 sits on the trunk");
+    }
+
+    #[test]
+    fn earlier_pages_return_nothing_for_an_entry_outside_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let entries = chain(&db, None, 3, "entry");
+
+        let unknown = session_entries_before(&db, "s", "no-such-entry", 10).unwrap();
+        assert!(unknown.entries.is_empty());
+        assert!(!unknown.has_more);
+        let other_session = session_entries_before(&db, "other", &entries[2].id, 10).unwrap();
+        assert!(other_session.entries.is_empty(), "an entry id never pages another chat");
+    }
+
+    #[test]
+    fn earlier_page_size_is_clamped_to_one_through_the_maximum() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let entries = chain(&db, None, 4, "entry");
+
+        let zero = session_entries_before(&db, "s", &entries[3].id, 0).unwrap();
+        assert_eq!(texts(&zero.entries), ["entry 2"], "zero asks for the smallest page, not none");
+        assert!(zero.has_more);
+        let huge = session_entries_before(&db, "s", &entries[3].id, usize::MAX).unwrap();
+        assert_eq!(huge.entries.len(), 3);
+        assert!(!huge.has_more);
+    }
+
+    #[test]
+    fn earlier_pages_trim_under_the_same_budget_as_the_snapshot() {
+        const STRING_BYTES: usize = 80 * 1024;
+        const ENTRIES: i64 = 351;
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let fat = "x".repeat(STRING_BYTES);
+        let transaction = db.unchecked_transaction().unwrap();
+        for index in 0..ENTRIES {
+            transaction
+                .execute(
+                    "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,semantic_schema_version,kind,payload,context_visibility,token_estimate,created_at)
+                     VALUES(?1,'s',?2,?3,1,'assistant.message',?4,'eligible',1,'now')",
+                    params![
+                        format!("e-{index}"),
+                        (index > 0).then(|| format!("e-{}", index - 1)),
+                        index + 1,
+                        json!({"text": fat}).to_string(),
+                    ],
+                )
+                .unwrap();
+        }
+        transaction.commit().unwrap();
+
+        let page = session_entries_before(&db, "s", &format!("e-{}", ENTRIES - 1), EARLIER_PAGE_MAX_ENTRIES).unwrap();
+        assert_eq!(page.entries.len() as i64, ENTRIES - 1);
+        assert_eq!(page.trimmed_payloads, ENTRIES - 1, "an over-budget page walks the trim ladder");
+        assert!(serde_json::to_vec(&page.entries).unwrap().len() <= SNAPSHOT_PAYLOAD_BUDGET_BYTES);
+        assert_eq!(page.entries[0].id, "e-0");
+        assert!(!page.has_more);
+    }
+
     #[test]
     fn the_snapshot_window_trims_no_harder_than_the_budget_requires() {
         const STRING_BYTES: usize = 80 * 1024;

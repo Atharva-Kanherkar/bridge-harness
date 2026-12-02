@@ -3100,6 +3100,17 @@ pub fn get_session_forest(
     )
 }
 
+/// The page of a chat just older than an entry the client holds. A snapshot
+/// carries the newest 1,500 entries; this is how a reader scrolls past them.
+pub fn get_earlier_entries(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    before_entry_id: &str,
+    limit: Option<u32>,
+) -> Result<crate::model::EarlierSessionEntries, BridgeError> {
+    core.earlier_session_entries(session_id, before_entry_id, limit)
+}
+
 /// Replay durable session events after a cursor — the recovery half of the
 /// notify-then-replay event contract.
 pub fn replay_session_events(
