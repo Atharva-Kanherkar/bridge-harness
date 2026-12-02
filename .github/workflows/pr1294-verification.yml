@@ -30,6 +30,17 @@ jobs:
         with:
           workspaces: src-tauri
           key: pr1294-verification
+      - name: Capture pull request form
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" playwright
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install chromium --with-deps
+          bun run dev --host 127.0.0.1 > "$RUNNER_TEMP/vite.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:1420/ > /dev/null && break; sleep 1; done
+          node scripts/pr1294-screenshot.cjs "$RUNNER_TEMP/browser/node_modules/playwright" "$RUNNER_TEMP/pr1294-interaction.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr1294-interaction
+          path: ${{ runner.temp }}/pr1294-interaction.png
       - name: Install mutation runner
         run: cargo install cargo-mutants --version 27.1.0 --locked
       - name: Mutate checkout evidence
