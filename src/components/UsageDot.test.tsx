@@ -118,6 +118,21 @@ describe("UsageDot", () => {
     expect(html).toContain("Refresh usage");
   });
 
+  it.each([
+    ["codex", "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."],
+    ["claude", "Claude Code needs Node.js 18 or newer. No node was found on PATH."],
+    ["opencode", "Bridge found OpenCode at /opt/bin/opencode but could not read its version."],
+  ])("shows %s's runtime repair before sign-in advice", (provider, reason) => {
+    const adapters = [{ id: provider, label: provider, available: false, authState: "signed_out", capabilities: [], unavailableReason: reason, models: [] }] as never;
+    for (const error of [null, "Sign in to read usage."]) {
+      const html = renderToStaticMarkup(<UsageDot overviews={overviews(snapshot(provider, [], { error }))} adapters={adapters} nowMs={NOW_MS} />);
+      expect(html).toContain(reason);
+      expect(html).toContain("Unavailable");
+      expect(html).not.toContain(">Sign in<");
+      expect(html).not.toContain("Sign in to read usage.");
+    }
+  });
+
   it("says why an installed agent cannot run instead of calling it not installed", () => {
     const codex = snapshot("codex", []);
     const reason = "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";

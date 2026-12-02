@@ -65,6 +65,7 @@ pub(crate) mod tests {
     }
 
     /// A shell script that prints `stdout` and exits with `code`.
+    #[cfg(unix)]
     pub(crate) fn script(directory: &Path, name: &str, stdout: &str, code: i32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = directory.join(name);
@@ -110,6 +111,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn codex_availability_by_state() {
         struct Case {
             name: &'static str,
@@ -150,6 +152,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn claude_availability_by_state() {
         use crate::claude_adapter::{availability_from, probe_node_version, SIDECAR_MISSING};
         struct Case {
@@ -212,6 +215,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn opencode_availability_by_state() {
         use crate::adapters::opencode_availability;
         use crate::opencode_adapter::{choose_executable, runtime_availability_of};
@@ -306,10 +310,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_node_memo_reads_once_and_again_after_it_is_dropped() {
         let temp = tempfile::tempdir().unwrap();
         let node = script(temp.path(), "node", "v20.0.0", 0);
-        let memo = std::sync::Mutex::new(None);
+        let memo = crate::binary::VersionCache::default();
         let runs = std::cell::Cell::new(0);
         let probe = |_: &Path| {
             runs.set(runs.get() + 1);
@@ -318,7 +323,7 @@ pub(crate) mod tests {
         assert_eq!(crate::claude_adapter::node_version_with(&memo, &node, probe).as_deref(), Some("v20.0.0"));
         assert_eq!(crate::claude_adapter::node_version_with(&memo, &node, probe).as_deref(), Some("v20.0.0"));
         assert_eq!(runs.get(), 1, "a repeat check starts no process");
-        *memo.lock().unwrap() = None;
+        memo.clear();
         crate::claude_adapter::node_version_with(&memo, &node, probe);
         assert_eq!(runs.get(), 2, "a dropped memo reads the version again");
         // A replaced `node` is read again without a refresh.

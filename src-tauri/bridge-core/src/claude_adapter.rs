@@ -1415,55 +1415,22 @@ fn node_major(version: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// One remembered `node --version`, valid while the file is unchanged and
-/// until Claude's availability is refreshed.
-pub(crate) struct NodeProbe {
-    node: PathBuf,
-    fingerprint: (u64, Option<std::time::SystemTime>),
-    version: Option<String>,
+fn node_probe() -> &'static binary::VersionCache {
+    static PROBE: std::sync::OnceLock<binary::VersionCache> = std::sync::OnceLock::new();
+    PROBE.get_or_init(binary::VersionCache::default)
 }
 
-fn node_probe() -> &'static Mutex<Option<NodeProbe>> {
-    static PROBE: std::sync::OnceLock<Mutex<Option<NodeProbe>>> = std::sync::OnceLock::new();
-    PROBE.get_or_init(|| Mutex::new(None))
-}
-
-fn file_fingerprint(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()))
-}
-
-/// `node --version`, memoized so building a descriptor does not start a
-/// process each time. The memo is keyed by path and file fingerprint, and
-/// [`forget_node_version`] drops it: a version-manager shim changes version
-/// without its own file changing.
 fn node_version(node: &Path) -> Option<String> {
     node_version_with(node_probe(), node, probe_node_version)
 }
 
-pub(crate) fn node_version_with(memo: &Mutex<Option<NodeProbe>>, node: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
-    let fingerprint = file_fingerprint(node)?;
-    let cached = memo
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .filter(|cached| cached.node == node && cached.fingerprint == fingerprint)
-        .map(|cached| cached.version.clone());
-    if let Some(version) = cached {
-        return version;
-    }
-    // The probe can take up to its deadline; other descriptor builds must not
-    // wait on the lock meanwhile.
-    let version = probe(node);
-    *memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(NodeProbe { node: node.to_path_buf(), fingerprint, version: version.clone() });
-    version
+pub(crate) fn node_version_with(memo: &binary::VersionCache, node: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
+    memo.read_with(node, probe)
 }
 
-/// Read `node --version` again on the next check. Called when Claude's
-/// availability is refreshed ("Check again" in setup reaches it).
+/// Invalidate even an in-flight probe when setup asks to check Node again.
 pub(crate) fn forget_node_version() {
-    *node_probe().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    node_probe().clear();
 }
 
 /// Run `<node> --version`, bounded at ten seconds.

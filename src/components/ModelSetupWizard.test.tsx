@@ -278,6 +278,23 @@ describe("first-run choose and connect", () => {
     expect(card.textContent?.includes("cannot start yet")).toBe(!signIn);
     expect([...card.querySelectorAll("button")].some(item => item.textContent === "Check again")).toBe(true);
   });
+  it("updates the managed Codex that Bridge will launch instead of an external copy", async () => {
+    const managedCodex: ManagedAgentStatus = { ...installed, backing: "managed", state: "ready", version: "0.150.0", pinnedVersion: "0.153.4", updateAvailable: true };
+    agents = [managedCodex];
+    adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];
+    const externalUpdate = vi.fn();
+    const install = vi.spyOn(bridgeApi, "installManagedAgent").mockImplementation(async () => {
+      agents = [{ ...managedCodex, version: "0.153.4", updateAvailable: false }];
+      adapters = [codex];
+      return { agentId: "codex", kind: "install", outcome: "installed", status: agents[0] };
+    });
+    await render({ onUpdateCodex: externalUpdate }); await select("Codex"); await click("Continue");
+    await click("Update Codex");
+    expect(install).toHaveBeenCalledWith("codex");
+    expect(externalUpdate).not.toHaveBeenCalled();
+    expect(button("Start using Bridge").disabled).toBe(false);
+  });
+
   it("Check again turns a fixed agent ready", async () => {
     agents = [installed];
     adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];

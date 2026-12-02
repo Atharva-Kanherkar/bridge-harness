@@ -24,7 +24,7 @@ An agent's descriptor can say `available: true` while the agent cannot start. Cl
 | D12 | Saving a default or restarting a chat on an agent that cannot start fails with the adapter's sentence (`chat_defaults::validate_model`). A disabled agent still says `<label> is disabled`, which wins when both hold. | A restart said only "Codex is unavailable" and lost the Update Codex action. |
 | D13 | A slash command resolves against the chat's own agent even when that agent cannot start, so a command it offers resolves to it with no switch. The resolver does not refuse: a live chat runs the command, and a chat that needs a start gets the agent's sentence from the start gate. A command only another agent offers still switches the chat, as before. | Bridge moved a Codex chat to Claude Code without saying why when Codex was too old. |
 | D15 | Only a start blocker hides Sign in. OpenCode's "no connected provider models selected" and "has not finished starting" are readiness reasons: a signed-out OpenCode with one of them still offers Sign in. `agentStartBlockerSentence` in `src/errors.ts` is the one list of start blockers. | A signed-out OpenCode has no models yet, so signing in is the repair. |
-| D16 | `binary::version_at` bounds `--version` at ten seconds through `git::command_output_deadline`; a probe that times out reads as "could not read its version". Codex's and OpenCode's `refresh_availability` drop failed probes from the memo (`binary::forget_failed_versions`), so "Check again" reads them again. The `node` probe runs outside the memo lock. | A hung binary must not hold the descriptor, and Check again must mean it. |
+| D16 | `binary::version_at` bounds `--version` at ten seconds through `git::command_output_deadline`; a probe that times out reads as "could not read its version". Codex's and OpenCode's `refresh_availability` invalidate the selected executable's probe, so "Check again" reads them again. The `node` probe runs outside the memo lock. | A hung binary must not hold the descriptor, and Check again must mean it. |
 | D17 | Settings, Coding agents shows a "Cannot start" warning pill instead of "Working" for an installed agent whose adapter is unavailable with a reason. The sign-in pill is unchanged. | "Working" beside a reason saying it cannot start contradicts itself. |
 | D14 | Wording: the usage card and the workflow editor say "unavailable" where they only know a boolean, and show the adapter's sentence where they have the descriptor. "Not installed" stays only where the code knows that. The model picker and Settings, Coding agents show the sentence under an agent that cannot start. | "Not installed" was wrong for an installed Codex that is too old. |
 
@@ -53,7 +53,7 @@ An agent's descriptor can say `available: true` while the agent cannot start. Cl
 - Vitest: `?mockAgents=` puts the mock health into each state, and `onboarding` empties the demo projects.
 - Rust (`chat_defaults::tests`): a saved default and a restart on an unavailable Codex both fail with the Codex version sentence; a disabled agent says disabled.
 - Rust (`api::tests`): an old Codex chat and a command both agents offer resolves to Codex with no switch and no error; a live chat whose Codex turned unavailable still resolves to Codex; a command only Claude Code offers still switches; a healthy Codex keeps its own command.
-- Rust (`binary::tests`): a failed probe runs again after `forget_failed_versions` and a good one stays cached; a probe that hangs is unreadable at its deadline.
+- Rust (`binary::tests`): explicit refresh rechecks both failed and successful versions behind an unchanged launcher; a probe that hangs is unreadable at its deadline.
 - Rust (`adapters::tests`): "Check again" through `refresh_model_catalogs` reads a failed OpenCode version again.
 - Vitest: `agentStartBlockerSentence` counts every fixture sentence but OpenCode's two readiness ones, and no Cursor or Grok sentence; the wizard offers Sign in to a signed-out OpenCode with a readiness reason and not with a start blocker.
 - Vitest: Settings, Coding agents says "Cannot start", never "Working", for a ready or external install whose adapter cannot start, and keeps "Signed in".
@@ -64,3 +64,20 @@ An agent's descriptor can say `available: true` while the agent cannot start. Cl
 ## Manual
 
 `bun run dev`, open `http://127.0.0.1:1420/?mockAgents=claude-no-node,onboarding` in a fresh browser profile (a finished onboarding is remembered in local storage), choose Claude Code, Continue. The card says `Claude Code needs Node.js 18 or newer. No node was found on PATH.` with no Sign in button.
+
+## Review regressions
+
+- Explicit Check again invalidates the selected Codex/OpenCode executable even if its previous version read succeeded. Shims and launchers can switch runtimes without changing their own file. Other executable caches stay warm.
+- Node and agent probes share a generation-aware cache. A probe begun before invalidation cannot overwrite a newer cached result; the cache lock is never held while a child runs.
+- OpenCode reports the current executable version, including no version when it disappears, instead of the last catalog's version.
+- OpenCode Check again retries catalog discovery in the background, coalesces concurrent refreshes, and notifies the UI on every completion. Old start errors clear during retry; transient failures retain a usable catalog.
+- Shell fixture tests are Unix-only; fixture sentence tests remain portable.
+- Refreshing a different executable preserves both completed and in-flight observations. A replaced file gets a new probe generation so the previous payload cannot overwrite it.
+- A late OpenCode discovery success or failure cannot overwrite a newer provider catalog.
+- Onboarding updates a managed Codex through `installManagedAgent`, then refreshes readiness. External Codex keeps the existing installer dialog. `updates the managed Codex that Bridge will launch instead of an external copy` fails on the old handler and verifies the managed repair reaches ready.
+
+Regression tests: `check_again_observes_upgrades_behind_an_unchanged_launcher`, `opencode_descriptor_reports_the_launching_runtime_not_the_cached_catalog`, `opencode_catalog_refresh_recovers_and_notifies_after_a_failed_start`, `late_opencode_discovery_cannot_overwrite_a_newer_provider_catalog`, `a_probe_started_before_refresh_cannot_repopulate_the_cache`, `refreshing_another_executable_keeps_an_inflight_probe_cached`, and `a_replaced_file_keeps_the_newer_probe_when_an_old_probe_finishes`.
+
+Browser evidence in `testing/agent-availability-review/`: the managed Codex update and usage-card recovery advice before and after, in dark and light themes. Captures use a fresh Chromium context and mock installation responses. Before captures restore the original update callback in the served module; after captures exercise the managed install callback and readiness refresh. No installer runs on the host.
+
+The usage card prioritizes a known runtime blocker over sign-in status or a usage reader's sign-in error. Signed-out agents with readiness reasons still offer Sign in. `shows %s's runtime repair before sign-in advice` covers Codex, Claude, and OpenCode with and without a conflicting usage error.
