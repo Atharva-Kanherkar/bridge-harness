@@ -1559,6 +1559,21 @@ async fn set_sync_collection(collection: String, enabled: bool, state: State<'_,
 #[tauri::command]
 async fn run_sync_now(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::run_sync_now(state.inner()) }
 #[tauri::command]
+async fn list_sync_devices(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncDevices, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List sync devices", move || api::list_sync_devices(&core)).await
+}
+#[tauri::command]
+async fn revoke_sync_device(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncDevices, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Revoke sync device", move || api::revoke_sync_device(&core, &bridge_protocol::messages::RevokeSyncDeviceParams { device_id })).await
+}
+#[tauri::command]
+async fn delete_cloud_data(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Delete cloud data", move || api::delete_cloud_data(&core)).await
+}
+#[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
@@ -4562,6 +4577,9 @@ pub fn run() -> i32 {
             sync_status,
             set_sync_collection,
             run_sync_now,
+            list_sync_devices,
+            revoke_sync_device,
+            delete_cloud_data,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,

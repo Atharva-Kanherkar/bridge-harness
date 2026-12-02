@@ -29,7 +29,7 @@ import type { StorageCopilotHost } from "./settings/StorageCopilot";
 import { ArchivedChatsPage } from "./settings/ArchivedChatsPage";
 import { WorkersPage } from "./settings/WorkersPage";
 import { KeysPage } from "./settings/KeysPage";
-import { PAGE_ROWS, SETTINGS_ROWS, type SearchableRow } from "./settings/settingsSearch";
+import { PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
 import { ChatDefaultsPage } from "./settings/ChatDefaultsPage";
 import { VoiceSettingsPage } from "./settings/VoiceSettingsPage";
@@ -168,6 +168,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   const searchRows: SearchableRow[] = useMemo(() => [
     ...PAGE_ROWS,
     ...SETTINGS_ROWS,
+    ...SYNC_ROWS,
     ...(config?.harnesses ?? []).map(item => ({
       page: "codingAgents" as const,
       label: item.label,

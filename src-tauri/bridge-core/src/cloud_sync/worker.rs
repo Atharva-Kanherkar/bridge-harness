@@ -1,7 +1,8 @@
 //! The background worker: one thread per host that runs a pass whenever it is
 //! woken (a local change, the account changing, a collection turned on,
-//! "sync now") or its timer runs out. It holds no lock across a request and
-//! nothing ever waits on it, so startup, a turn and shutdown never do either.
+//! "sync now") or its timer runs out. It holds no database lock across a
+//! request, and only a cloud data delete ever waits on it, so startup, a turn
+//! and shutdown never do.
 
 use super::collection::{valid_collection_name, Collection};
 use super::config::Config;
@@ -30,6 +31,10 @@ pub struct SyncRuntime {
     signal: Mutex<Signal>,
     wake: Condvar,
     started: AtomicBool,
+    /// Held for a whole pass, a device call, and a cloud data delete: no pass
+    /// runs between the start of a delete and the end of its local cleanup, and
+    /// concurrent calls cannot register two devices for this Mac after a revoke.
+    exclusive: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -57,6 +62,12 @@ pub(crate) struct WorkerState {
 impl SyncRuntime {
     fn signal(&self) -> std::sync::MutexGuard<'_, Signal> {
         self.signal.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Exclude sync passes until the guard drops. Never take it while
+    /// holding the database lock: a pass holds this and then takes that.
+    pub(crate) fn exclusive(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.exclusive.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn collections(&self) -> Vec<Arc<dyn Collection>> {
@@ -140,7 +151,7 @@ pub fn notify_local_change(core: &BridgeCore) {
 }
 
 /// The Bridge account as the token source.
-struct AccountAuth(Arc<BridgeCore>);
+pub(crate) struct AccountAuth(pub(crate) Arc<BridgeCore>);
 
 impl Auth for AccountAuth {
     fn token(&self, person_id: &str) -> Option<Zeroizing<String>> {
@@ -191,6 +202,9 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
 
 /// One pass, recorded for status, with a refetch hint when anything moved.
 pub(crate) fn run_once(core: &BridgeCore, config: Option<&Config>, auth: &dyn Auth) -> Result<Outcome, PassError> {
+    // Waits out a cloud data delete; the pass then reads the switches as the
+    // delete left them.
+    let _exclusive = core.sync.exclusive();
     let collections = core.sync.collections();
     let before = core.sync.state();
     core.sync.signal().syncing = true;

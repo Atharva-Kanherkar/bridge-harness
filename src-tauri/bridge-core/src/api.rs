@@ -11233,6 +11233,19 @@ pub fn set_sync_collection(core: &Arc<BridgeCore>, params: &wire::SetSyncCollect
 pub fn run_sync_now(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::run_now(core)
 }
+/// The device and delete methods talk to Bridge Cloud directly and block until
+/// it answers. None takes or returns a token or an owner id.
+pub fn list_sync_devices(core: &Arc<BridgeCore>) -> Result<wire::SyncDevices, BridgeError> {
+    crate::cloud_sync::list_devices(core)
+}
+/// Refuses this install's own device before any request: the server would
+/// let a device revoke itself.
+pub fn revoke_sync_device(core: &Arc<BridgeCore>, params: &wire::RevokeSyncDeviceParams) -> Result<wire::SyncDevices, BridgeError> {
+    crate::cloud_sync::revoke_device(core, &params.device_id)
+}
+pub fn delete_cloud_data(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::delete_cloud_data(core)
+}
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())
 }

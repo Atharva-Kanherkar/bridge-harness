@@ -3,7 +3,8 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ChatSessionSettings, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
@@ -2262,6 +2263,18 @@ export const bridgeApi = {
   onAccountChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("account/changed", () => handler());
     return onMockAccountChanged(handler);
+  },
+  /** What Bridge Cloud sync is doing, per collection. */
+  syncStatus: async (): Promise<SyncStatus> => hasBackend() ? call("sync/sync_status") : mockSyncStatus(),
+  setSyncCollection: async (collection: string, enabled: boolean): Promise<SyncStatus> => hasBackend() ? call("sync/set_sync_collection", { collection, enabled }) : mockSetSyncCollection(collection, enabled),
+  listSyncDevices: async (): Promise<SyncDevices> => hasBackend() ? call("sync/list_sync_devices") : mockListSyncDevices(),
+  revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
+  /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */
+  deleteCloudData: async (): Promise<SyncStatus> => hasBackend() ? call("sync/delete_cloud_data") : mockDeleteCloudData(),
+  /** Refetch hint: read `syncStatus` and `listSyncDevices` again. Carries nothing. */
+  onSyncChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("sync/changed", () => handler());
+    return onMockSyncChanged(handler);
   },
   /** The app preferences record (theme, skin, transcript display). The core
    *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */

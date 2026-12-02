@@ -200,6 +200,11 @@ fn authorization_url(config: &Config, redirect_uri: &str, state: &str, verifier:
             ("client_id", config.client_id.as_str()),
             ("redirect_uri", redirect_uri),
             ("provider", "authkit"),
+            // Always mint a fresh WorkOS session: Bridge Cloud blocks the
+            // session a revoked device last used, so signing in again after a
+            // revoke (or switching accounts) must not silently reuse the
+            // browser's old AuthKit session cookie.
+            ("prompt", "login"),
             ("state", state),
             ("code_challenge", code_challenge(verifier).as_str()),
             ("code_challenge_method", "S256"),

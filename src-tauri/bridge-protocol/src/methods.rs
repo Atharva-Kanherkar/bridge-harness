@@ -382,6 +382,9 @@ methods![
     (SyncStatus, "sync", "sync_status"),
     (SetSyncCollection, "sync", "set_sync_collection"),
     (RunSyncNow, "sync", "run_sync_now"),
+    (ListSyncDevices, "sync", "list_sync_devices"),
+    (RevokeSyncDevice, "sync", "revoke_sync_device"),
+    (DeleteCloudData, "sync", "delete_cloud_data"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),

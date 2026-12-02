@@ -93,6 +93,14 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },
 ];
 
+/** Rows the Account page draws only while signed in with sync available, so
+ *  the page test that mounts every page signed out does not expect them. */
+export const SYNC_ROWS: RegistryRow[] = [
+  { page: "account", id: "account-sync", label: "Sync", description: "Choose what Bridge Cloud keeps in sync across your Macs" },
+  { page: "account", id: "account-devices", label: "Devices", description: "The Macs signed in to your Bridge account, and removing one" },
+  { page: "account", id: "account-delete-cloud-data", label: "Delete my cloud data", description: "Delete cloud data that Bridge Cloud holds about you. This Mac is not changed" },
+];
+
 /** Each page itself is a hit, found by its name or what it is for. */
 export const PAGE_ROWS: SearchableRow[] = ALL_PAGES.map(page => ({ page, label: PAGES[page].label, description: PAGES[page].description }));
 

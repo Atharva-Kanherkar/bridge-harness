@@ -121,6 +121,7 @@ fn the_authorization_url_carries_client_redirect_state_and_challenge_and_no_secr
     assert_eq!(query(&url, "client_id"), "client_test");
     assert_eq!(query(&url, "redirect_uri"), "http://127.0.0.1:49152/callback");
     assert_eq!(query(&url, "provider"), "authkit");
+    assert_eq!(query(&url, "prompt"), "login");
     assert_eq!(query(&url, "state"), "state-1");
     assert_eq!(query(&url, "code_challenge"), code_challenge("verifier-1"));
     assert_eq!(query(&url, "code_challenge_method"), "S256");

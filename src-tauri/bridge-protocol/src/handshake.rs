@@ -325,9 +325,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// branch, its commit, the base, the title, the body and the draft flag, then
 /// `github/github_open_pull_request`. Additive: older clients still pair with a 1.72
 /// daemon; an older daemon refuses a 1.72 client. See [`OPEN_PULL_REQUEST_MINOR`].
+///
+/// **1.73 adds sync devices and cloud data deletion**:
+/// `sync/list_sync_devices`, `sync/revoke_sync_device` and
+/// `sync/delete_cloud_data`. None carries a token, an owner id or a record
+/// payload. Additive: a 1.72 client still pairs with a 1.73 daemon; a 1.72
+/// daemon refuses a 1.73 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 72,
+    minor: 73,
 };
 
 /// The first minor with the chat commit and push methods. Not a
@@ -788,6 +794,23 @@ mod tests {
     }
 
     #[test]
+    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_72() {
+        let before = ProtocolVersion { major: 1, minor: 72 };
+        let devices = ProtocolVersion { major: 1, minor: 73 };
+        assert_eq!(PROTOCOL_VERSION, devices);
+        assert!(devices.accepts(before), "a 1.72 client never calls the device or delete methods");
+        assert!(
+            !before.accepts(devices),
+            "a 1.73 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
+        );
+        assert!(devices.accepts(devices));
+        assert!(
+            !devices.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.73 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
     fn server_issued_github_approvals_keep_older_clients_paired() {
         let before = ProtocolVersion { major: 1, minor: 67 };
         let approvals = ProtocolVersion { major: 1, minor: 68 };
@@ -837,7 +860,6 @@ mod tests {
     #[test]
     fn open_pull_request_methods_are_additive_for_older_clients() {
         let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
-        assert_eq!(PROTOCOL_VERSION, open);
         for minor in [70, 71] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
