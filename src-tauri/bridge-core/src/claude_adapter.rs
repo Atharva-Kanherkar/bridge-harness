@@ -74,7 +74,7 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     parse_discovered_models(&output)
 }
 
-fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
+pub(crate) fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
     for line in output.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
         let Some(models) = value.get("models").and_then(Value::as_array) else { continue };

@@ -537,11 +537,7 @@ fn read_profile(
     state: &AcpSessionState,
 ) -> Result<CursorProfile, CursorUnavailable> {
     let models = model_options(&state.config_options);
-    let default_model = models
-        .iter()
-        .find(|model| model.default_for_tier && model.tier == CapabilityTier::Standard)
-        .or_else(|| models.iter().find(|model| model.default_for_tier))
-        .map(|model| model.id.clone());
+    let default_model = model_catalog::preselected_default(&models).map(|model| model.id.clone());
     Ok(CursorProfile {
         executable: executable.path.clone(),
         version: executable.version.clone(),
@@ -600,12 +596,8 @@ fn profile_after_session(profile: &CursorProfile, session: &AcpSession) -> Curso
         .as_ref()
         .map(|modes| modes.current_mode_id.0.to_string());
     refreshed.models = model_options(&session.session_state().config_options);
-    refreshed.default_model = refreshed
-        .models
-        .iter()
-        .find(|model| model.default_for_tier && model.tier == CapabilityTier::Standard)
-        .or_else(|| refreshed.models.iter().find(|model| model.default_for_tier))
-        .map(|model| model.id.clone());
+    refreshed.default_model =
+        model_catalog::preselected_default(&refreshed.models).map(|model| model.id.clone());
     refreshed
 }
 
@@ -2331,10 +2323,11 @@ mod tests {
                 .iter()
                 .map(|model| (model.id.as_str(), model.label.as_str()))
                 .collect::<Vec<_>>(),
+            // Newest first: versioned families by version, unversioned last.
             [
-                ("cheetah", "Cheetah"),
                 ("claude-4.5-sonnet", "Claude 4.5 Sonnet"),
                 ("composer-1", "Composer 1"),
+                ("cheetah", "Cheetah"),
             ]
         );
     }
