@@ -190,4 +190,56 @@ describe("AcpRegistryPanel", () => {
     expect(cancel).toHaveBeenCalledWith("goose");
     await view.unmount();
   });
+
+  const antigravity = (installed: Record<string, unknown>, operation?: { kind: string; running: boolean }) => ({
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    agents: [{
+      id: "antigravity-acp", name: "Google Antigravity", version: "1.5.2", description: "", authors: [], license: "proprietary",
+      distributions: ["binary"], installMethod: "binary", operation,
+      installed: {
+        version: "1.5.2", distribution: "binary", installedAt: "2026-12-01T00:00:00Z", updateAvailable: false,
+        signInMethods: [
+          { id: "oauth-personal", name: "Log in with Google", kind: "agent", terminal: false, variables: [] },
+          { id: "gemini-api-key", name: "Gemini API key", kind: "agent", terminal: false, variables: [] },
+        ],
+        signedIn: false, checking: false, ...installed,
+      },
+    }],
+  });
+
+  it("tucks the sign-in methods away once signed in, behind Change sign-in", async () => {
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({ signedIn: true }) as never);
+    const view = await mount();
+    const row = view.row("antigravity-acp");
+    expect(row?.textContent).toContain("Signed in");
+    expect(view.button("Log in with Google", row)).toBeNull();
+    await view.click(view.button("Change how Google Antigravity signs in", row));
+    expect(view.button("Log in with Google", row)).not.toBeNull();
+    expect(row?.textContent).toContain("Change sign-in");
+    await view.click(view.button("Cancel", row));
+    expect(view.button("Log in with Google", row)).toBeNull();
+    await view.unmount();
+  });
+
+  it("says what a running sign-in waits on, then that models are loading", async () => {
+    const registry = vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({}, { kind: "sign_in", running: true }) as never);
+    const view = await mount();
+    const wait = () => view.host.querySelector('[data-testid="acp-wait-antigravity-acp"]');
+    expect(wait()?.querySelector('[role="status"]')?.textContent).toBe("Waiting for you to finish signing in");
+    expect(view.button("Log in with Google", view.row("antigravity-acp"))).toBeNull();
+    expect(view.row("antigravity-acp")?.querySelectorAll('[role="status"]').length).toBe(1);
+
+    registry.mockResolvedValue(antigravity({ checking: true }, { kind: "sign_in", running: true }) as never);
+    await view.unmount();
+    const next = await mount();
+    expect(next.host.querySelector('[data-testid="acp-wait-antigravity-acp"] [role="status"]')?.textContent).toBe("Loading Google Antigravity's models");
+
+    registry.mockResolvedValue(antigravity({ signedIn: true }) as never);
+    await next.unmount();
+    const done = await mount();
+    expect(done.host.querySelector('[data-testid="acp-wait-antigravity-acp"]')).toBeNull();
+    expect(done.row("antigravity-acp")?.textContent).toContain("Signed in");
+    await done.unmount();
+  });
 });

@@ -1798,6 +1798,7 @@ export interface AcpAgentOperation {
 }
 
 export interface AcpInstalledAgent {
+  checking?: boolean;
   distribution: string;
   installedAt: string;
   problem?: string | null;

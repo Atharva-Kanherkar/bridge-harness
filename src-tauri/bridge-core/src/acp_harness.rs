@@ -139,8 +139,23 @@ pub fn default_model(models: &[ModelOption]) -> Option<String> {
 }
 
 fn model_selector(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
+    selector(options, &SessionConfigOptionCategory::Model)
+}
+
+fn model_selector_id(options: &[SessionConfigOption]) -> Option<String> {
+    selector_id(options, &SessionConfigOptionCategory::Model)
+}
+
+/// The first select-typed option in `category`. One predicate for reading the
+/// values and for naming the option to send them back to, so an agent that
+/// declares a non-select option first never gets values from one option sent
+/// to another.
+fn selector<'a>(
+    options: &'a [SessionConfigOption],
+    category: &SessionConfigOptionCategory,
+) -> Option<&'a SessionConfigSelect> {
     options.iter().find_map(|option| {
-        matches!(option.category, Some(SessionConfigOptionCategory::Model))
+        (option.category.as_ref() == Some(category))
             .then(|| match &option.kind {
                 SessionConfigKind::Select(select) => Some(select),
                 _ => None,
@@ -149,14 +164,78 @@ fn model_selector(options: &[SessionConfigOption]) -> Option<&SessionConfigSelec
     })
 }
 
-fn model_selector_id(options: &[SessionConfigOption]) -> Option<String> {
+fn selector_id(options: &[SessionConfigOption], category: &SessionConfigOptionCategory) -> Option<String> {
     options
         .iter()
         .find(|option| {
-            matches!(option.category, Some(SessionConfigOptionCategory::Model))
+            option.category.as_ref() == Some(category)
                 && matches!(option.kind, SessionConfigKind::Select(_))
         })
         .map(|option| option.id.0.to_string())
+}
+
+/// The thinking levels the agent's thought-level selector offers for the
+/// model it has selected now, in the agent's order. Empty when it has none.
+pub fn effort_levels(options: &[SessionConfigOption]) -> Vec<String> {
+    selector(options, &SessionConfigOptionCategory::ThoughtLevel)
+        .map(|select| flatten_options(&select.options).into_iter().map(|(id, _)| id).collect())
+        .unwrap_or_default()
+}
+
+/// More models than this are not each selected to learn their thinking
+/// levels; past it only the current model's levels are known.
+const MAX_PROBED_MODELS: usize = 32;
+
+/// The models an agent offers, each with the thinking levels it accepts.
+///
+/// A thought-level selector describes only the model selected at the time,
+/// and models differ (Antigravity's Carbon stops at High where Neon offers
+/// Extra), so each model is selected in turn and the agent's answer read.
+/// Sends no prompt, but leaves the last model probed selected: call it only on
+/// a session that is about to be closed.
+pub fn probe_model_options(session: &AcpSession) -> Vec<ModelOption> {
+    let options = &session.session_state().config_options;
+    let mut models = model_options(options);
+    let current_levels = effort_levels(options);
+    if current_levels.is_empty() {
+        return models;
+    }
+    let Some(selector_id) = model_selector_id(options) else {
+        return models;
+    };
+    let current = model_selector(options).map(|select| select.current_value.0.to_string());
+    let probe_others = models.len() <= MAX_PROBED_MODELS;
+    for model in &mut models {
+        model.supported_effort_levels = if current.as_deref() == Some(model.id.as_str()) {
+            current_levels.clone()
+        } else if probe_others {
+            session
+                .set_config_option(
+                    &selector_id,
+                    agent_client_protocol::schema::v1::SessionConfigOptionValue::value_id(model.id.clone()),
+                )
+                .map(|updated| effort_levels(&updated))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+    }
+    models
+}
+
+/// Carry thinking levels learned by an earlier probe onto a fresh model list,
+/// so a session opened for a chat (which is not probed) does not erase them.
+/// The current model's levels come from the session itself and win.
+pub fn carry_effort_levels(fresh: &mut [ModelOption], known: &[ModelOption], options: &[SessionConfigOption]) {
+    let current = model_selector(options).map(|select| select.current_value.0.to_string());
+    let current_levels = effort_levels(options);
+    for model in fresh.iter_mut() {
+        if current.as_deref() == Some(model.id.as_str()) && !current_levels.is_empty() {
+            model.supported_effort_levels = current_levels.clone();
+        } else if let Some(previous) = known.iter().find(|previous| previous.id == model.id) {
+            model.supported_effort_levels = previous.supported_effort_levels.clone();
+        }
+    }
 }
 
 fn flatten_options(options: &SessionConfigSelectOptions) -> Vec<(String, String)> {
@@ -180,8 +259,13 @@ fn flatten_options(options: &SessionConfigSelectOptions) -> Vec<(String, String)
     }
 }
 
-/// Select `model` through the agent's own model selector.
-pub fn apply_model(session: &AcpSession, model: &str, label: &str) -> Result<(), BridgeError> {
+/// Select `model` through the agent's own model selector, returning the
+/// options the agent answered with.
+pub fn apply_model(
+    session: &AcpSession,
+    model: &str,
+    label: &str,
+) -> Result<Vec<SessionConfigOption>, BridgeError> {
     let models = model_options(&session.session_state().config_options);
     let advertised = models
         .iter()
@@ -204,6 +288,52 @@ pub fn apply_model(session: &AcpSession, model: &str, label: &str) -> Result<(),
             ),
         )
         .map_err(|error| BridgeError::Invalid(error.to_string()))
+}
+
+/// Select a thinking level through the agent's thought-level selector, read
+/// from `options` (the set in force after the model was chosen).
+///
+/// A level the selector does not offer is left to the agent's own default
+/// rather than failing the start: the picker only offers advertised levels,
+/// so this is a catalog gone stale, and a chat that runs beats one that
+/// refuses over a knob. An agent with no thought-level selector has no knob.
+pub fn apply_effort(
+    session: &AcpSession,
+    options: &[SessionConfigOption],
+    effort: &str,
+) -> Result<(), BridgeError> {
+    let Some(option_id) = selector_id(options, &SessionConfigOptionCategory::ThoughtLevel) else {
+        return Ok(());
+    };
+    if !effort_levels(options).iter().any(|level| level == effort) {
+        return Ok(());
+    }
+    session
+        .set_config_option(
+            &option_id,
+            agent_client_protocol::schema::v1::SessionConfigOptionValue::value_id(effort.to_owned()),
+        )
+        .map(drop)
+        .map_err(|error| BridgeError::Invalid(error.to_string()))
+}
+
+/// Apply a requested model, then a thinking level against the options that
+/// model leaves in force.
+fn apply_selection(
+    session: &AcpSession,
+    model: Option<&str>,
+    effort: Option<&str>,
+    label: &str,
+) -> Result<(), BridgeError> {
+    let mut options = session.session_state().config_options.clone();
+    if let Some(model) = model {
+        let updated = apply_model(session, model, label)?;
+        // An agent whose reply carried no options said nothing new.
+        if !updated.is_empty() {
+            options = updated;
+        }
+    }
+    effort.map_or(Ok(()), |effort| apply_effort(session, &options, effort))
 }
 
 /// What the protocol lets Bridge observe about an ACP agent's context: nothing
@@ -601,8 +731,16 @@ fn record_approval(approvals: &Approvals, event: &NormalizedEvent) {
     }
 }
 
-/// Turn an open session into a running harness: apply the requested model,
-/// start the event pump, and hand the supervisor its runtime and reader.
+/// The model and thinking level a session starts on, each by the agent's own
+/// value id. `None` leaves the agent's default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Selection<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+}
+
+/// Turn an open session into a running harness: apply the requested model and
+/// thinking level, start the event pump, and hand the supervisor its runtime and reader.
 ///
 /// Every step that can fail runs before the pump starts, and any failure
 /// shuts the session down here, so a caller never has to remember to reap the
@@ -610,15 +748,14 @@ fn record_approval(approvals: &Approvals, event: &NormalizedEvent) {
 pub fn run_session(
     identity: HarnessIdentity,
     session: AcpSession,
-    model: Option<&str>,
+    selection: Selection<'_>,
     instructions: Option<&str>,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
 ) -> Result<StartedAdapter, BridgeError> {
     if let Some(on_progress) = on_progress {
         on_progress(StartupPhase::Handshake);
     }
-    let prepared = model
-        .map_or(Ok(()), |model| apply_model(&session, model, &identity.label))
+    let prepared = apply_selection(&session, selection.model, selection.effort, &identity.label)
         .and_then(|()| context_inventory(&identity.id, &identity.label, ContextLifecyclePhase::Start));
     let inventory = match prepared {
         Ok(inventory) => inventory,
@@ -721,5 +858,44 @@ mod tests {
         let decoded = decode_event(&value).unwrap();
         assert_eq!(decoded.kind, "turn.started");
         assert_eq!(decoded.data, json!({"turnId": "t-1"}));
+    }
+
+    fn options(value: Value) -> Vec<SessionConfigOption> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn effort_levels_read_the_thought_level_selector_only() {
+        let offered = options(json!([
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "a",
+             "options": [{"value": "a", "name": "A"}]},
+            {"id": "thinking_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "high",
+             "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+        ]));
+        assert_eq!(effort_levels(&offered), ["low", "high"]);
+        assert!(effort_levels(&offered[..1]).is_empty());
+        assert!(
+            model_options(&offered)[0].supported_effort_levels.is_empty(),
+            "the shared catalog stays effort-free; only a probe or a carry fills it"
+        );
+    }
+
+    #[test]
+    fn carried_levels_prefer_the_live_session_for_its_current_model() {
+        let live = options(json!([
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "a",
+             "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]},
+            {"id": "thinking_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "high",
+             "options": [{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+        ]));
+        let mut known = model_options(&live);
+        for model in &mut known {
+            model.supported_effort_levels = vec!["low".into()];
+        }
+        let mut fresh = model_options(&live);
+        carry_effort_levels(&mut fresh, &known, &live);
+        let by_id = |id: &str| fresh.iter().find(|model| model.id == id).unwrap().supported_effort_levels.clone();
+        assert_eq!(by_id("a"), ["medium", "high"]);
+        assert_eq!(by_id("b"), ["low"]);
     }
 }

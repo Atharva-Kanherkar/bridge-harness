@@ -29,6 +29,11 @@
     "AcpInstalledAgent": {
       "description": "What Bridge installed for a registry agent.",
       "properties": {
+        "checking": {
+          "default": false,
+          "description": "A session check is running: the agent is being asked whether it is signed in and which models and thinking levels it offers.",
+          "type": "boolean"
+        },
         "distribution": {
           "description": "`binary`, `npx`, or `uvx`.",
           "type": "string"

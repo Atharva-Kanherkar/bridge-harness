@@ -103,6 +103,10 @@ pub struct AcpInstalledAgent {
     /// A session has proved the agent is signed in.
     #[serde(default)]
     pub signed_in: bool,
+    /// A session check is running: the agent is being asked whether it is
+    /// signed in and which models and thinking levels it offers.
+    #[serde(default)]
+    pub checking: bool,
     /// Why the install cannot run, when the install itself is the problem (a
     /// missing executable, an agent that does not answer the protocol, or one
     /// that refuses to start). Absent while it is fine, starting, or only
@@ -474,6 +478,7 @@ mod tests {
                         link: None,
                     }],
                     signed_in: false,
+                    checking: false,
                     problem: Some("Gemini CLI did not answer the agent protocol".into()),
                 }),
                 delisted: false,
