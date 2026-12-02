@@ -319,6 +319,19 @@ describe("the dock in the session view", () => {
     expect(composer()!.disabled).toBe(false);
   });
 
+  // A double click on empty canvas must not paint a highlight across labels
+  // and the composer placeholder. New chrome inherits this by default.
+  it("makes chrome non-selectable at the shell root, and keeps the composer selectable", async () => {
+    await mountApp();
+    await openWorkspaceSession("2 files");
+    const shell = container.querySelector(".u-app-shell");
+    expect(shell).not.toBeNull();
+    expect(shell!.classList.contains("select-none")).toBe(true);
+    const field = composer();
+    expect(field).not.toBeNull();
+    expect(field!.closest(".select-none, .select-text")?.classList.contains("select-text")).toBe(true);
+  });
+
   it("keys dock state to the workspace", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");

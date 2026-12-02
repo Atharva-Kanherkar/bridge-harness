@@ -4152,7 +4152,10 @@ function AppContent() {
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
 
-  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row overflow-hidden text-foreground">
+  // Chrome is not text: a double click on empty canvas or a label selects
+  // nothing. Content opts back in with `select-text`, and editing surfaces stay
+  // selectable through the base layer in index.css.
+  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
