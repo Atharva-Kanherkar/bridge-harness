@@ -5787,7 +5787,7 @@ pub fn launch_worker_outcome(
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
 ) -> WorkerLaunchOutcome {
-    launch_worker_outcome_for_attempt(core, parent_session_id, turn_id, directive, queue_on_block, None)
+    launch_worker_outcome_for_attempt(core, parent_session_id, turn_id, directive, queue_on_block, None, None)
 }
 
 pub(crate) fn launch_worker_outcome_for_attempt(
@@ -5797,6 +5797,7 @@ pub(crate) fn launch_worker_outcome_for_attempt(
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
     expected_attempt: Option<&str>,
+    claimed_queue_id: Option<&str>,
 ) -> WorkerLaunchOutcome {
     if let Some(expected) = expected_attempt {
         let current = completion::verification_target(&core.db.lock().unwrap(), parent_session_id)
@@ -5811,6 +5812,7 @@ pub(crate) fn launch_worker_outcome_for_attempt(
             );
         }
     }
+    let mut attempt = expected_attempt.map(str::to_owned);
     let mut self_recorded = None;
     let outcome = launch_worker_with_gate(
         core,
@@ -5818,7 +5820,8 @@ pub(crate) fn launch_worker_outcome_for_attempt(
         turn_id,
         directive,
         queue_on_block,
-        expected_attempt,
+        &mut attempt,
+        claimed_queue_id,
         &mut self_recorded,
     );
     if let WorkerLaunchOutcome::Failed(reason) = &outcome {
@@ -5832,10 +5835,10 @@ pub(crate) fn launch_worker_outcome_for_attempt(
             Some(attempt_id) => {
                 let _ = completion::close_gate_after_launch_failure(&db, parent_session_id, &attempt_id, &reason);
             }
-            // A person's gate waiting on this verifier: one launched just now,
-            // or one queued earlier that found no route when it was dispatched.
-            None if directive.role == delegation::WorkerRole::Verification => {
-                let _ = completion::close_session_gate_without_reviewer(&db, parent_session_id, None, expected_attempt, &reason);
+            // Direct launches can close their gate here. Queue launches close
+            // after the dispatcher records the claim's terminal outcome.
+            None if directive.role == delegation::WorkerRole::Verification && claimed_queue_id.is_none() => {
+                let _ = completion::close_session_gate_without_reviewer(&db, parent_session_id, None, attempt.as_deref(), &reason);
             }
             None => {}
         }
@@ -5881,7 +5884,7 @@ fn launch_worker_replacement(
     } else {
         None
     };
-    launch_worker_outcome_for_attempt(core, parent_session_id, turn_id, request, true, expected_attempt.as_deref())
+    launch_worker_outcome_for_attempt(core, parent_session_id, turn_id, request, true, expected_attempt.as_deref(), None)
 }
 
 fn launch_worker_with_gate(
@@ -5890,7 +5893,8 @@ fn launch_worker_with_gate(
     turn_id: &str,
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
-    expected_attempt: Option<&str>,
+    attempt: &mut Option<String>,
+    claimed_queue_id: Option<&str>,
     self_recorded: &mut Option<String>,
 ) -> WorkerLaunchOutcome {
     let state = core.clone();
@@ -5902,7 +5906,6 @@ fn launch_worker_with_gate(
         Ok(None) => Ok(serde_json::json!({"status": "unavailable"})),
         Err(error) => Err(error),
     };
-    let mut attempt = expected_attempt.map(str::to_owned);
     if directive.role == delegation::WorkerRole::Verification && attempt.is_none() {
         // Bind the verifier to an implementation revision *before* routing and
         // reserving it: an existing gate passes through untouched; edits the
@@ -5919,10 +5922,10 @@ fn launch_worker_with_gate(
             &available_capabilities,
         );
         match resolution {
-            Ok(completion::VerificationTargetResolution::Existing(id)) => attempt = Some(id),
+            Ok(completion::VerificationTargetResolution::Existing(id)) => *attempt = Some(id),
             Ok(completion::VerificationTargetResolution::SelfRecorded(id)) => {
                 *self_recorded = Some(id.clone());
-                attempt = Some(id);
+                *attempt = Some(id);
                 let db = state.db.lock().unwrap();
                 let _ = store::event(
                     &db,
@@ -6190,7 +6193,7 @@ fn launch_worker_with_gate(
     }
     if directive.role == delegation::WorkerRole::Verification {
         let verification_path = completion::bind_verification_worker(
-            &state.db, parent_session_id, &reservation.session_id, expected_attempt,
+            &state.db, parent_session_id, &reservation.session_id, expected_attempt, claimed_queue_id,
         );
         match verification_path {
             Ok(Some(path)) => {
@@ -11381,9 +11384,11 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
             &directive,
             false,
             expected_attempt.as_deref(),
+            Some(&queued.id),
         )
     };
     let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut gate_closed = false;
     match launched {
         WorkerLaunchOutcome::Launched(session_id) => {
             let _ = store::update_worker_queue(&db, &queued.id, "dispatched", Some(&session_id));
@@ -11411,8 +11416,16 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
         // Every failed launch already told the orchestrator why, with the
         // specific reason. The row is closed as reported so the queue sweep
         // does not announce it a second time as a bare "worker launch failed".
-        WorkerLaunchOutcome::Failed(_) => {
+        WorkerLaunchOutcome::Failed(reason) => {
             drop(store::close_reported_worker_queue(&db, &queued.id, "launch failed; the orchestrator was told the reason at launch"));
+            // A claim itself keeps the review open until it binds a worker
+            // or fails. Check for replacement reviewers after closing the row.
+            if directive.role == delegation::WorkerRole::Verification {
+                gate_closed = completion::close_session_gate_without_reviewer(
+                    &db, &parent_session_id, None, expected_attempt.as_deref(),
+                    &launch_failure_cause(&reason),
+                ).unwrap_or(false);
+            }
         }
         // Still blocked (a writer conflict or no child worktree): back in line,
         // and stop this pass so the same row is not reclaimed in a loop.
@@ -11422,6 +11435,9 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
         }
     }
     drop(db);
+    if gate_closed {
+        core.events.publish(CoreEvent::StateChanged);
+    }
     // A launch that failed or was closed may be what an armed wait was waiting for.
     fire_orchestrator_wait_if_due(core, &parent_session_id);
     true

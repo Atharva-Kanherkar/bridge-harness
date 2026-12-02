@@ -1274,6 +1274,7 @@ pub(crate) fn bind_verification_worker(
     parent_session_id: &str,
     worker_session_id: &str,
     expected_attempt: Option<&str>,
+    claimed_queue_id: Option<&str>,
 ) -> Result<Option<String>, BridgeError> {
     let target = verification_target(&db.lock().unwrap_or_else(PoisonError::into_inner), parent_session_id)?;
     let Some(target) = target else {
@@ -1290,7 +1291,7 @@ pub(crate) fn bind_verification_worker(
     if !confirm_attempt_stamp(&db, &target.attempt_id, &target.path, &stamp)? {
         return Err(stale_repository());
     }
-    bind_verifier_reservation(&db, worker_session_id, &target)?;
+    bind_verifier_reservation(&db, worker_session_id, &target, claimed_queue_id)?;
     Ok(Some(target.path))
 }
 
@@ -1298,6 +1299,7 @@ fn bind_verifier_reservation(
     db: &Connection,
     worker_session_id: &str,
     target: &VerificationTarget,
+    claimed_queue_id: Option<&str>,
 ) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let updated_input = transaction.execute(
@@ -1310,6 +1312,15 @@ fn bind_verifier_reservation(
     )?;
     if updated_input != 1 || updated_runtime != 1 {
         return Err(BridgeError::Invalid("the verifier reservation disappeared before it could be bound".into()));
+    }
+    if let Some(queue_id) = claimed_queue_id {
+        let updated = transaction.execute(
+            "UPDATE worker_queue SET dispatched_session_id=?2 WHERE id=?1 AND queue_status='dispatching'",
+            params![queue_id, worker_session_id],
+        )?;
+        if updated != 1 {
+            return Err(BridgeError::Invalid("the reviewer queue claim expired before binding".into()));
+        }
     }
     transaction.commit()?;
     Ok(())
@@ -2305,7 +2316,10 @@ pub fn close_session_gate_without_reviewer(
     }
     let another_live: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id JOIN worker_completion_inputs i ON i.child_session_id=r.session_id WHERE r.parent_session_id=?1 AND l.role='verification' AND r.session_id IS NOT ?2 AND i.verification_attempt_id=?3 AND r.lifecycle_state NOT IN ('failed','completed','cancelled'))
-            OR EXISTS(SELECT 1 FROM worker_queue WHERE parent_session_id=?1 AND queue_status IN ('queued','blocked_on_human') AND json_extract(request,'$.role')='verification' AND json_extract(request,'$.bridgeVerificationAttemptId')=?3)",
+            OR EXISTS(SELECT 1 FROM worker_queue WHERE parent_session_id=?1
+              AND (queue_status IN ('queued','blocked_on_human') OR (queue_status='dispatching' AND dispatched_session_id IS NULL))
+              AND CASE WHEN json_valid(request) THEN
+                  json_extract(request,'$.role')='verification' AND json_extract(request,'$.bridgeVerificationAttemptId')=?3 END)",
         params![session_id, failed_child, attempt_id],
         |row| row.get(0),
     )?;
@@ -3767,7 +3781,7 @@ mod tests {
             let request = serde_json::json!({"schemaVersion":1,"role":"verification","objective":objective,"acceptanceCriteria":["Report typed evidence"],"knownFacts":[],"decisions":[],"evidenceIds":[],"relevantFiles":["src/App.tsx"],"ownedPaths":[],"writeMode":"readOnly","capabilityTier":"standard","effort":"medium","verification":[],"outputContract":"verification-result","harness":"codex"});
             db.execute("INSERT INTO worker_completion_inputs(child_session_id,request,updated_at) VALUES(?1,?2,'now')", params![id, request.to_string()]).unwrap();
             let target = verification_target(&db, "s").unwrap().unwrap();
-            bind_verifier_reservation(&db, id, &target).unwrap();
+            bind_verifier_reservation(&db, id, &target, None).unwrap();
             let verification = WorkerResult {
                 schema_version: 1,
                 status: WorkerResultStatus::Completed,
@@ -3838,7 +3852,7 @@ mod tests {
         // stored before the reuse, including an outbox row from older Bridge.
         let db = crate::runtime::DbLock::new(db);
         assert_eq!(
-            bind_verification_worker(&db, "s", "verify-code", None).unwrap(),
+            bind_verification_worker(&db, "s", "verify-code", None, None).unwrap(),
             Some(cwd.clone())
         );
         for reported_attempt in [Some(first.attempt_id.as_str()), None] {
@@ -3850,7 +3864,7 @@ mod tests {
         assert_eq!(after_late_result.attempt_id, replacement.attempt_id);
         assert_eq!(after_late_result.checks, replacement.checks);
         std::fs::write(Path::new(&cwd).join("README.md"), b"edited before launch\n").unwrap();
-        assert!(bind_verification_worker(&db, "s", "verify-code", None).is_err());
+        assert!(bind_verification_worker(&db, "s", "verify-code", None, None).is_err());
         assert_eq!(
             latest_summary(&db.lock().unwrap(), "s").unwrap().unwrap().verdict,
             CompletionVerdict::Superseded
@@ -5389,6 +5403,20 @@ mod tests {
             assert_eq!(pending.verdict, CompletionVerdict::Verifying, "another verifier is still reviewing");
             assert_eq!(pending.checks.iter().find(|check| check.check_id == VERIFY_REVIEW_CHECK).unwrap().status, CheckStatus::Pending);
             db.lock().unwrap().execute("UPDATE worker_runtime SET lifecycle_state='failed' WHERE session_id='second'", []).unwrap();
+            let queue_request = serde_json::json!({
+                "role": "verification",
+                "bridgeVerificationAttemptId": summary.attempt_id,
+            });
+            db.lock().unwrap().execute(
+                "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,created_at,updated_at)
+                 VALUES('replacement','s','w','turn',?1,'m','dispatching','now','now')",
+                params![queue_request.to_string()],
+            ).unwrap();
+            assert_eq!(deliver("first").unwrap().verdict, CompletionVerdict::Verifying, "the replacement is being dispatched");
+            assert_eq!(
+                bind_verification_worker(&db, "s", "second", Some(&summary.attempt_id), Some("replacement")).unwrap(),
+                Some(repo.to_string_lossy().into_owned()),
+            );
             verifier("old-live", "working", Some("another-attempt"));
             assert!(!close_session_gate_without_reviewer(&db.lock().unwrap(), "s", None, Some("another-attempt"), "old launch failed").unwrap(), "an old launch cannot close the new gate");
             assert_eq!(deliver("second").unwrap().verdict, CompletionVerdict::Failed);
