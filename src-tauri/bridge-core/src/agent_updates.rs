@@ -131,7 +131,10 @@ pub fn is_behind(current: Option<&str>, target: &str) -> bool {
 
 /// The first `x.y.z` in a `--version` line such as `codex-cli 0.172.0`.
 pub fn first_version(text: &str) -> Option<Version> {
-    text.split(|c: char| c.is_whitespace() || c == 'v' || c == '(' || c == ')' || c == ',')
+    // A word is read up to its first character that is not a digit or a dot,
+    // so `0.1.2)` and `0.1.2,` read as `0.1.2`; only what may come before a
+    // version has to split.
+    text.split(|c: char| c.is_whitespace() || c == 'v' || c == '(')
         .filter(|word| !word.is_empty())
         .find_map(|word| {
             let core: String = word
@@ -753,6 +756,7 @@ mod tests {
         assert_eq!(first_version("1.19.6").unwrap().to_string(), "1.19.6");
         assert_eq!(first_version("2.1.334 (Claude Code)").unwrap().to_string(), "2.1.334");
         assert_eq!(first_version("v0.3.1").unwrap().to_string(), "0.3.1");
+        assert_eq!(first_version("opencode (1.19.6), built today").unwrap().to_string(), "1.19.6");
         assert!(first_version("codex-cli 0.172").is_none());
         assert!(first_version("1.2.3.4").is_none());
         assert!(first_version("").is_none());
