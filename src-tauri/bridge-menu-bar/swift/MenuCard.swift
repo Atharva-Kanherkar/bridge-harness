@@ -34,7 +34,7 @@ struct MenuCard: View {
                 Divider()
                 providerHeader(usage, compact: false)
                 if settings.showAccount {
-                    Text(usage.account ?? "Account unavailable").font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+                    Text(usage.account ?? accountFallback(usage.provider)).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
                 }
                 ProviderQuotaSection(usage: usage, presentation: presentation, compact: false)
                 if settings.showCost, let amounts = usage.accountMetrics, !amounts.isEmpty {

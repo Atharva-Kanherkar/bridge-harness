@@ -69,6 +69,20 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
         QuotaWindow(id: "weekly", label: "Weekly", usedPercent: Metric(value: 62, source: "reported", status: "current"), resetsAt: now + 172_800, windowMinutes: 10080))
     snapshot.usage!.providers[claude].windows.append(
         QuotaWindow(id: "claude-weekly-scoped-claude-fable", label: "Weekly · Fable only", usedPercent: Metric(value: 37.5, source: "reported", status: "current"), resetsAt: now + 172_800, windowMinutes: 10080))
+    // Shaped like `agy usage --json`: two groups, each a weekly and a 5-hour limit.
+    var antigravity = snapshot.usage!.providers.first { $0.provider == "opencode" }!
+    antigravity.provider = "antigravity"
+    antigravity.account = nil
+    antigravity.plan = nil
+    antigravity.accountMetrics = []
+    antigravity.windows = [
+        QuotaWindow(id: "gemini-weekly", label: "Gemini · Weekly", usedPercent: Metric(value: 24.7, source: "reported", status: "current"), resetsAt: now + 488_160, windowMinutes: 10080),
+        QuotaWindow(id: "gemini-5h", label: "Gemini · 5-hour", usedPercent: Metric(value: 0, source: "reported", status: "current"), resetsAt: now + 9_000, windowMinutes: 300),
+        QuotaWindow(id: "3p-weekly", label: "Claude and GPT · Weekly", usedPercent: Metric(value: 0, source: "reported", status: "current"), resetsAt: nil, windowMinutes: 10080),
+        QuotaWindow(id: "3p-5h", label: "Claude and GPT · 5-hour", usedPercent: Metric(value: 0, source: "reported", status: "current"), resetsAt: nil, windowMinutes: 300),
+    ]
+    snapshot.usage!.providers.append(antigravity)
+    snapshot.settings.antigravityEnabled = true
     var days: [UsageDay] = []
     for index in 1...14 {
         var period = snapshot.usage!.providers[0].today
@@ -95,7 +109,7 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
         ("high-contrast-dark", .accessibilityHighContrastDarkAqua),
     ]
     for (name, appearanceName) in appearances {
-      for surface in ["overview", "overview-default", "codex", "codex-day", "claude", "cursor", "cursor-disconnected"] {
+      for surface in ["overview", "overview-default", "codex", "codex-day", "claude", "cursor", "cursor-disconnected", "antigravity"] {
         for (sizeName, maximumHeight) in [("full", CGFloat(1_000)), ("compact", CGFloat(280))] {
             let appearance = NSAppearance(named: appearanceName)!
             let state = MenuState()
@@ -109,6 +123,9 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
             } else if surface == "cursor-disconnected" {
                 state.presentation.settings.selectedProvider = "cursor"
                 state.presentation.settings.cursorEnabled = false
+            } else if surface == "antigravity" {
+                state.presentation.settings.pinnedProviders = ["codex", "claude", "antigravity"]
+                state.presentation.settings.selectedProvider = "antigravity"
             } else if surface == "codex-day" {
                 state.presentation.settings.selectedProvider = "codex"
                 state.setHistoryDay("2026-09-14", for: "codex")

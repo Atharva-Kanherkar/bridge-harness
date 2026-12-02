@@ -1,4 +1,5 @@
 //! Read-only account collectors. Authentication and transport stay out of both UIs.
+mod antigravity;
 mod claude;
 mod claude_cli;
 mod claude_sdk;
@@ -132,6 +133,7 @@ pub(crate) fn read_account(
             opencode_go::read(&credentials).map_err(Into::into)
         }
         MenuBarProvider::Cursor => Err("Cursor reports limits only for the account signed in to the Cursor app.".into()),
+        MenuBarProvider::Antigravity => Err("Antigravity reports limits only for the account signed in to agy.".into()),
         MenuBarProvider::Codex => Err("Codex uses its app-server collector".into()),
     }
 }
@@ -145,6 +147,7 @@ pub(crate) fn read(
         MenuBarProvider::Claude => claude::read(core).map_err(Into::into),
         MenuBarProvider::Cursor => cursor::read(),
         MenuBarProvider::OpenCode => opencode::read(settings.opencode_workspace.as_deref()).map_err(Into::into),
+        MenuBarProvider::Antigravity => antigravity::read().map_err(Into::into),
         MenuBarProvider::Codex => Err("Codex uses its app-server collector".into()),
     }
 }

@@ -33,7 +33,7 @@ export interface UsageSnapshot {
   capturedAt: string;
 }
 
-export type UsageProvider = "claude" | "codex" | "cursor" | "opencode";
+export type UsageProvider = "claude" | "codex" | "cursor" | "opencode" | "antigravity";
 
 export interface AccountUsagePayload {
   provider: UsageProvider;

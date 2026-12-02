@@ -171,7 +171,7 @@ export type BackendMode = "tauri" | "web" | "mock";
  *  that behave differently per host (folder pickers, polls, the demo shell). */
 export const backendMode = (): BackendMode => (isTauri() ? "tauri" : webDaemon() ? "web" : "mock");
 let mockMenuBarSettings: MenuBarSettings = {
-  schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
+  schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, antigravityEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
   showAccount: true, showTokens: true, showCost: true, refreshSeconds: 300,
 };
 

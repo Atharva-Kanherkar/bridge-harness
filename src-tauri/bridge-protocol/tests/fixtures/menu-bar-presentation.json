@@ -12,6 +12,7 @@
     "claudeEnabled": false,
     "cursorEnabled": false,
     "opencodeEnabled": false,
+    "antigravityEnabled": false,
     "selectedProvider": "codex",
     "pinnedProviders": ["codex", "claude", "cursor"],
     "opencodeWorkspace": null,

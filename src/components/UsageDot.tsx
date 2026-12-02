@@ -21,7 +21,7 @@ import { useMeterClock } from "./meter/MeterReadings";
 import { UsageResetRow } from "./UsageResetRow";
 import { Button } from "@/components/ui/button";
 
-export const PROVIDER_ORDER: UsageProvider[] = ["codex", "claude", "cursor", "opencode"];
+export const PROVIDER_ORDER: UsageProvider[] = ["codex", "claude", "cursor", "opencode", "antigravity"];
 
 /** An observation older than this is history, not a live limit — the same
  *  ten-minute horizon the menu bar and `overviewUsage` apply. */
@@ -223,7 +223,7 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
   const title = snapshotTitle(snapshot);
   return <section aria-label={`${title} usage`} data-account={snapshot.accountId ?? undefined} className="border-b border-border py-2.5 last:border-0">
     <div className="flex min-w-0 items-center gap-1.5 text-ui">
-      <HarnessMark harness={provider} size={12} />
+      <HarnessMark harness={provider === "antigravity" ? "antigravity-acp" : provider} size={12} />
       <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
       <span className="ml-auto min-w-0 truncate text-caption text-muted-foreground">
         {state === "unavailable" ? "Unavailable"
