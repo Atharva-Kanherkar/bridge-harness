@@ -105,8 +105,34 @@ it("paints a long chat's newest page first, then fetches its full window right b
   await act(async () => releaseFull.forEach(release => release()));
   await settle();
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  expect(windowNotice()?.textContent).toContain(`Showing the most recent 900 of ${TOTAL.toLocaleString()} events`);
+  // A window onto a longer chat pages the rest in as the reader scrolls up,
+  // so it no longer says the rest is not rendered.
+  expect(windowNotice()).toBeUndefined();
 });
+
+it("scrolls a long chat past its full window, a page at a time, to its first message", async () => {
+  const pages: Array<[string, string, number | undefined]> = [];
+  vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (id, beforeEntryId, limit = 400) => {
+    pages.push([id, beforeEntryId, limit]);
+    const before = Number(beforeEntryId.split("-")[1]);
+    const from = Math.max(1, before - limit);
+    const { entries } = forest(id, from, before - 1, TOTAL);
+    return { entries, hasMore: from > 1, trimmedPayloads: 0 };
+  });
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  await act(async () => releaseFull.forEach(release => release()));
+  const first = () => container.querySelector('[data-entry-id="Alpha-1"]');
+  const placeholder = () => container.querySelector('[aria-label="Loading earlier messages"]');
+  for (let waited = 0; waited < 900 && (!first() || placeholder()); waited += 1) await settle(50);
+  // jsdom has no layout, so the reader always measures at the top: each page
+  // is asked for once the rows before it are mounted, until the root.
+  expect(pages).toEqual([["Alpha", `Alpha-${FULL_FROM}`, 400], ["Alpha", "Alpha-701", 400], ["Alpha", "Alpha-301", 400]]);
+  expect(first()).not.toBeNull();
+  expect(container.querySelectorAll('[data-entry-id^="Alpha-"]')).toHaveLength(TOTAL);
+  expect(placeholder()).toBeNull();
+  expect(windowNotice()).toBeUndefined();
+}, 60_000);
 
 it("reopens an unchanged chat from the cache without reading its snapshot again", async () => {
   await act(async () => row("Alpha")!.click());

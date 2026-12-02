@@ -6,6 +6,7 @@ import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelect
 import { needsProviderSignIn, providerSignInForEvent, signInRetryPayload, userPromptPayload, type SignInRetry } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
+import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -2066,6 +2067,9 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [mentionOpen, mentionIndex]);
 
+  // The selected chat's history past its snapshot window, paged in as the
+  // reader scrolls up. The first page of a long chat is not a window yet.
+  const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest && !isPartialForest(forest));
   const pendingStopIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
     id => bridgeApi.interruptTurn(id),
@@ -4409,11 +4413,12 @@ function AppContent() {
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
                   events={sessionEvents}
-                  forestEntries={forest?.entries}
+                  forestEntries={earlierHistory.entries}
                   activeProcessEntries={forest?.activeProcessEntries}
                   // A first page is not a window onto the chat: the full one is on its way.
                   entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
                   olderPending={isPartialForest(forest)}
+                  earlier={earlierHistory}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}
