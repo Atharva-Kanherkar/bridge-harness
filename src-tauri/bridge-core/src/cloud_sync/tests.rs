@@ -59,7 +59,12 @@ fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     );
     assert_eq!(columns("sync_record_revs"), ["owner_id", "collection", "record_id", "rev", "synced_hash"]);
     assert_eq!(columns("sync_local_refusals"), ["owner_id", "collection", "record_id", "reason"]);
-    for table in ["sync_device", "sync_collections", "sync_state", "sync_outbox", "sync_record_revs", "sync_local_refusals"] {
+    // Migration 118.
+    assert_eq!(
+        columns("sync_shared_records"),
+        ["owner_id", "owner_kind", "collection", "record_id", "scope_key", "schema_version", "rev", "locked", "payload", "updated_at"]
+    );
+    for table in ["sync_device", "sync_collections", "sync_state", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_shared_records"] {
         assert!(columns(table).iter().all(|column| !column.contains("token") && !column.contains("secret")), "{table}");
     }
 }
@@ -161,6 +166,7 @@ fn the_fingerprint_tells_a_tombstone_from_any_payload_and_one_scope_from_another
 
 mod collections;
 mod fake;
+mod org;
 
 use crate::runtime::BridgeCore;
 use engine::{Auth, Idle, Outcome, PassError};
@@ -1506,20 +1512,6 @@ fn a_local_refusal_keeps_its_error_until_the_record_is_fixed() {
     synced(mac1.sync(&cloud));
     assert_eq!(mac1.collection_error("ana"), None, "fixed, so it is gone");
     assert_eq!(cloud.records(&owner_of("ana"))["leaky"].payload, json!({ "note": "nothing secret now" }));
-}
-
-#[test]
-fn team_owners_are_not_synced_in_this_slice() {
-    let cloud = cloud_with(&[("ana", "tok_mac1")]);
-    cloud.with(|state| state.team_owners.push("own_team_x".into()));
-    cloud.seed("own_team_x", ITEMS, "team_rule", json!({ "text": "the team's" }));
-    let mac1 = Install::new(Some("ana"), "tok_mac1");
-    mac1.put("mine", json!({ "text": "ana's" }));
-    synced(mac1.sync(&cloud));
-    synced(mac1.sync(&cloud));
-    assert_eq!(cloud.requests_matching("/v1/owners/own_team_x/"), 0, "the team owner is left alone");
-    assert!(!cloud.records(&owner_of("ana")).contains_key("team_rule"), "nothing of the team's lands in Ana's owner");
-    assert!(cloud.records(&owner_of("ana")).contains_key("mine"));
 }
 
 #[test]

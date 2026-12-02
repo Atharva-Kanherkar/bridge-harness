@@ -151,6 +151,7 @@ pub(crate) fn run(
     let mut pass = Pass::open(core, config, auth, person, on, now)?;
     let me = pass.who_am_i()?;
     pass.register(&me)?;
+    pass.drop_departed(&me)?;
     for owner in &me.owners {
         pass.sync_owner(owner)?;
     }
@@ -173,6 +174,9 @@ struct Pass<'a> {
     errored: BTreeSet<&'static str>,
     /// The owner being synced is the person's own, the one local changes go to.
     personal: bool,
+    /// The kind of the team or organization owner being synced, whose
+    /// records are kept apart and never pushed. `None` for the personal one.
+    shared: Option<String>,
 }
 
 /// One signed-in person's direct calls to Bridge Cloud outside a pass: the
@@ -253,6 +257,7 @@ impl<'a> Pass<'a> {
             changed: false,
             errored: BTreeSet::new(),
             personal: false,
+            shared: None,
         };
         pass.same_person()?;
         Ok(pass)
@@ -338,15 +343,33 @@ impl Pass<'_> {
         self.call(|client, token, _| client.register_device(token, &device)).map_err(PassError::from)
     }
 
-    fn sync_owner(&mut self, owner: &Owner) -> Result<(), PassError> {
-        // Only the person's own owner in this slice: a collection cannot yet
-        // tell a team's records from the person's own, so pulling a team's
-        // would push them back into the personal owner.
-        if owner.kind != "person" {
-            return Ok(());
+    /// Offboarding (rule 11): a team or organization owner this person
+    /// synced here that `/me` no longer lists has ended for them. Its records
+    /// and bookkeeping go now; their own owner and the collections' own data
+    /// stay.
+    fn drop_departed(&mut self, me: &Me) -> Result<(), PassError> {
+        self.same_person()?;
+        let listed: BTreeSet<&str> = me.owners.iter().map(|owner| owner.id.as_str()).collect();
+        let mut db = self.core.try_db()?;
+        let tx = db.transaction()?;
+        for owner_id in store::shared_owners(&tx, &self.person.id)? {
+            if !listed.contains(owner_id.as_str()) {
+                store::forget_owner(&tx, &owner_id)?;
+                self.changed = true;
+            }
         }
-        let personal = owner.kind == "person";
-        self.personal = personal;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn sync_owner(&mut self, owner: &Owner) -> Result<(), PassError> {
+        match owner.kind.as_str() {
+            "person" => {}
+            "team" | "org" => return self.sync_shared(owner),
+            _ => return Ok(()),
+        }
+        self.personal = true;
+        self.shared = None;
         let mut active = Vec::new();
         let mut fresh = Vec::new();
         for collection in self.on.clone() {
@@ -359,11 +382,7 @@ impl Pass<'_> {
             };
             match cursor {
                 Some(cursor) if !cursor.enabled => continue,
-                Some(cursor) if cursor.watermark.is_some() => {
-                    if personal {
-                        self.gather(&owner.id, &collection, cursor.watermark)?;
-                    }
-                }
+                Some(cursor) if cursor.watermark.is_some() => self.gather(&owner.id, &collection, cursor.watermark)?,
                 // Never gathered for this owner: pull first, so what the
                 // cloud already has wins over a new install's defaults.
                 _ => fresh.push(collection.clone()),
@@ -374,15 +393,45 @@ impl Pass<'_> {
             return Ok(());
         }
         let Some(caught_up) = self.pull(&owner.id, &active)? else { return Ok(()) };
-        if personal {
-            // Only a collection that is still on and pulled everything gets its
-            // first gather. One turned off mid-pull, or cut off by the page
-            // limit, stays first-time, so the cloud still wins next time.
-            for collection in fresh.iter().filter(|collection| caught_up.contains(&collection.name())) {
-                self.gather(&owner.id, collection, None)?;
-            }
+        // Only a collection that is still on and pulled everything gets its
+        // first gather. One turned off mid-pull, or cut off by the page limit,
+        // stays first-time, so the cloud still wins next time.
+        for collection in fresh.iter().filter(|collection| caught_up.contains(&collection.name())) {
+            self.gather(&owner.id, collection, None)?;
         }
         self.push(&owner.id, &active)
+    }
+
+    /// A team or organization owner: pull only, into its own local table.
+    /// A collection's own store never sees these records, so they cannot be
+    /// gathered as the person's and pushed to their own owner, and nothing is
+    /// ever pushed to the shared owner from here.
+    fn sync_shared(&mut self, owner: &Owner) -> Result<(), PassError> {
+        self.personal = false;
+        self.shared = Some(owner.kind.clone());
+        let mut active = Vec::new();
+        for collection in self.on.clone() {
+            self.same_person()?;
+            let enabled = {
+                let db = self.core.try_db()?;
+                store::track(&db, &owner.id, &owner.kind, collection.name(), &self.person.id)?;
+                store::cursor(&db, &owner.id, collection.name())?.is_none_or(|cursor| cursor.enabled)
+            };
+            if enabled {
+                active.push(collection);
+            }
+        }
+        if !active.is_empty() && self.pull(&owner.id, &active)?.is_none() {
+            // The membership ended between `/me` and this pull.
+            self.same_person()?;
+            let mut db = self.core.try_db()?;
+            let tx = db.transaction()?;
+            store::forget_owner(&tx, &owner.id)?;
+            tx.commit()?;
+            self.changed = true;
+        }
+        self.shared = None;
+        Ok(())
     }
 
     // ------------------------------------------------------------ gather
@@ -472,6 +521,11 @@ impl Pass<'_> {
     fn apply_page(&mut self, owner_id: &str, active: &[Arc<dyn Collection>], page: &super::client::Page) -> Result<(), PassError> {
         let mut db = self.core.try_db()?;
         let tx = db.transaction()?;
+        if let Some(kind) = self.shared.clone() {
+            self.changed |= apply_shared(&tx, owner_id, &kind, active, page)?;
+            tx.commit()?;
+            return Ok(());
+        }
         if self.personal {
             for collection in active {
                 if let Some(store::Cursor { watermark: Some(mark), .. }) = store::cursor(&tx, owner_id, collection.name())? {
@@ -736,6 +790,43 @@ fn queue_change(db: &Connection, owner_id: &str, collection: &dyn Collection, ch
         now,
     )?;
     Ok(true)
+}
+
+/// Mirror a shared owner's page, with its cursors, inside `tx`. A tombstone
+/// removes the mirrored record. True when anything was written.
+fn apply_shared(tx: &Transaction<'_>, owner_id: &str, kind: &str, active: &[Arc<dyn Collection>], page: &super::client::Page) -> Result<bool, PassError> {
+    let mut wrote = false;
+    for record in &page.records {
+        let Some(collection) = active.iter().find(|collection| collection.name() == record.collection) else { continue };
+        let last_seq = store::cursor(tx, owner_id, collection.name())?.map_or(0, |cursor| cursor.last_seq);
+        if record.seq <= last_seq {
+            continue;
+        }
+        if record.deleted {
+            store::drop_shared(tx, owner_id, &record.collection, &record.id)?;
+        } else {
+            store::put_shared(
+                tx,
+                &store::SharedRecord {
+                    owner_id: owner_id.to_owned(),
+                    owner_kind: kind.to_owned(),
+                    collection: record.collection.clone(),
+                    record_id: record.id.clone(),
+                    scope_key: record.scope_key.clone(),
+                    schema_version: record.schema_version,
+                    rev: record.rev,
+                    locked: record.locked,
+                    payload: record.payload.clone(),
+                    updated_at: record.updated_at.clone(),
+                },
+            )?;
+        }
+        wrote = true;
+    }
+    for collection in active {
+        store::advance(tx, owner_id, collection.name(), page.next_after)?;
+    }
+    Ok(wrote)
 }
 
 /// What a page did: the collections it wrote records for, and the records

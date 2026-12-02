@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { ChangeResult, OwnerStore } from "../src/owner-store";
 import { change } from "./helpers";
 
-const WRITER = { personId: "user_store", deviceId: "dev_store_0001", orgOwned: false };
+const WRITER = { personId: "user_store", deviceId: "dev_store_0001", audit: null };
 
 function store(name: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(name));

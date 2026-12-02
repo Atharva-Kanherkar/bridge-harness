@@ -57,6 +57,13 @@ pub struct State {
     pub refuse_marker: Option<String>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
+    /// Organization owners every person belongs to, listed first.
+    pub org_owners: Vec<String>,
+    /// Records an organization locked, by owner and record id.
+    pub locked: HashSet<(String, String)>,
+    /// Owners `/v1/me` still lists but whose routes answer 404, as when a
+    /// membership ends between the two requests.
+    pub gone_owners: HashSet<String>,
     /// Answer 404 to every push, as if the owner were gone.
     pub push_not_found: bool,
     /// Answer 500 to an owner delete and delete nothing.
@@ -209,6 +216,22 @@ impl FakeCloud {
         state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), id.to_owned()), rec);
     }
 
+    /// Another member deleted a record: a tombstone with the next rev and seq.
+    pub fn tombstone(&self, owner: &str, collection: &str, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let seq = {
+            let counter = state.seq.entry(owner.to_owned()).or_default();
+            *counter += 1;
+            *counter
+        };
+        let records = state.records.entry(owner.to_owned()).or_default();
+        let rec = records.get_mut(&(collection.to_owned(), id.to_owned())).expect("a record to delete");
+        rec.rev += 1;
+        rec.seq = seq;
+        rec.deleted = true;
+        rec.payload = Value::Null;
+    }
+
     pub fn records(&self, owner: &str) -> BTreeMap<String, Rec> {
         let state = self.state.lock().unwrap();
         state
@@ -287,8 +310,10 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 200,
                 json!({
                     "person": { "id": person },
-                    "owners": state.team_owners.iter()
-                        .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" }))
+                    "owners": state.org_owners.iter()
+                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member" }))
+                        .chain(state.team_owners.iter()
+                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" })))
                         .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
                         .collect::<Vec<_>>(),
                     "devices": devices,
@@ -348,7 +373,8 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
     let Some(rest) = path.strip_prefix("/v1/owners/") else { return (404, json!({ "error": "not_found" })) };
     let (owner, action) = rest.split_once('/').unwrap_or((rest, ""));
     let personal = state.personal_owner(person);
-    if owner != personal && !state.team_owners.iter().any(|team| team == owner) {
+    let shared = state.team_owners.iter().chain(&state.org_owners).any(|shared| shared == owner);
+    if (owner != personal && !shared) || state.gone_owners.contains(owner) {
         return (404, json!({ "error": "not_found" }));
     }
     if device.is_none() {
@@ -383,6 +409,8 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
                         "collection": collection, "id": id, "scope_key": rec.scope_key, "schema_version": rec.schema_version,
                         "payload": if rec.deleted { Value::Null } else { rec.payload.clone() },
                         "rev": rec.rev, "seq": rec.seq, "deleted": rec.deleted,
+                        "locked": state.locked.contains(&(owner.to_owned(), id.clone())),
+                        "updated_at": format!("2026-12-01T00:00:{:02}.000Z", rec.seq % 60),
                     })
                 })
                 .collect();

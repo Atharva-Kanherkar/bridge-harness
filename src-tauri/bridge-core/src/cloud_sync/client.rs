@@ -121,6 +121,11 @@ pub(crate) struct WireRecord {
     pub rev: u64,
     pub seq: u64,
     pub deleted: bool,
+    /// Set by an organization: nothing below it may override it.
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Deserialize)]

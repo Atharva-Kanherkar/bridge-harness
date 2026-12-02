@@ -73,8 +73,9 @@ knowing what a record means. Real collections are C3; the UI is C4.
    state (the same scope and payload, whatever the schema version) is not
    queued: no echo, and no install rewrites a record only to restamp its
    schema. A scope-only move still goes out. Only the personal owner gets
-   local changes in this slice, and only `person` owners are synced at all:
-   a collection cannot tell a team's records from the person's own yet.
+   local changes. Team and organization owners are pulled only, into
+   `sync_shared_records`, since C5 (`testing/test-cloud-org-readiness-proof.md`):
+   a collection's own store never sees their records.
 6. Pull: `after = min(last_seq)` over the collections on, pages of 500. Each
    page is applied and every cursor advanced in **one transaction**, which
    first gathers local changes again for the personal owner's established
@@ -186,7 +187,8 @@ requests):
 - `a_person_change_during_a_401_never_mixes_tokens_and_devices`
 - `a_pulled_record_clears_a_parked_change`
 - `a_local_refusal_keeps_its_error_until_the_record_is_fixed`
-- `team_owners_are_not_synced_in_this_slice`
+- `shared_owners_are_pulled_but_never_pushed_or_written_into_a_collection`
+  (C5; replaced `team_owners_are_not_synced_in_this_slice`)
 - `a_404_on_push_sends_one_request`
 - `profile_hints_always_fit_the_cloud_limits`
 

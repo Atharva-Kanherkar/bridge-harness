@@ -660,11 +660,11 @@ describe("tenancy", () => {
     expect(me.body.owners.map((o) => o.id).toSorted()).toEqual([ana.ownerId, orgOwner, team].toSorted());
     expect((await pull(ana, "", team)).status).toBe(200);
 
-    // No audit trail exists yet, so no write to an organization's owner may land.
-    const pushed = await push(ana, [change({ id: "team_rule" })], team);
-    expect(pushed.body.results).toEqual([
-      { status: "refused", collection: "settings", id: "team_rule", reason: "audit_required" },
-    ]);
+    // A plain member reads a team and does not write to it.
+    expect(await push(ana, [change({ id: "team_rule" })], team)).toEqual({
+      status: 403,
+      body: { error: "role_required" },
+    });
     // Only a personal owner can be deleted through this route.
     expect(
       await callJson(`/v1/owners/${team}`, { method: "DELETE", token: ana.token, device: ana.device }),
@@ -694,13 +694,13 @@ describe("DELETE /v1/owners/{id}", () => {
       member(orgOwner),
       member(managed),
     ]);
-    // Seed a record straight into the store; pushes to it are refused for the same reason.
+    // Seed a record straight into the store.
     const stub = env.OWNER_STORE.get(env.OWNER_STORE.idFromName(managed));
-    await stub.push({ personId: sub, deviceId: who.device, orgOwned: false }, [change({ id: "kept" })]);
+    await stub.push({ personId: sub, deviceId: who.device, audit: null }, [change({ id: "kept" })]);
 
     expect(
       await callJson(`/v1/owners/${managed}`, { method: "DELETE", token: who.token, device: who.device }),
-    ).toEqual({ status: 403, body: { error: "audit_required" } });
+    ).toEqual({ status: 403, body: { error: "org_managed" } });
     const left = await pull(who, "", managed);
     expect(left.body.records.map((r) => r.id)).toEqual(["kept"]);
     expect(await count("owners", "id = ?1 AND deleted_at IS NULL", managed)).toBe(1);
