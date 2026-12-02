@@ -6,6 +6,7 @@ import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelect
 import { needsProviderSignIn, providerSignInForEvent, signInRetryPayload, userPromptPayload, type SignInRetry } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
+import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -35,6 +36,7 @@ import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
@@ -182,7 +184,7 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError } from "./errors";
+import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError, isOlderCodexVersion, latestCodexVersion, withCodexRefreshDeadline } from "./codexUpdate";
 import { CodexUpdateDialog, type CodexUpdatePhase } from "./components/CodexUpdateDialog";
 import { mergeForestSnapshot } from "./forest";
@@ -229,12 +231,6 @@ type HarnessShortcutOpenResult =
   | { kind: "opened" }
   | { kind: "unknownHarness"; requested: string; availableHarnessIds: string[]; suggestion?: string }
   | { kind: "unavailableHarness"; message: string };
-
-/** "<Harness> isn't available", with the adapter's reason when it reads as a sentence. */
-function unavailableHarnessText(adapter: { label: string; unavailableReason?: string | null }): string {
-  const reason = friendlyError(adapter.unavailableReason, "");
-  return reason ? `${adapter.label} isn't available: ${reason}` : `${adapter.label} isn't available.`;
-}
 
 function harnessShortcutError(result: Exclude<HarnessShortcutOpenResult, { kind: "notShortcut" | "opened" }>): string {
   if (result.kind === "unavailableHarness") return result.message;
@@ -1219,6 +1215,8 @@ function AppContent() {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
+  // The overview card floats over the conversation, whose scroll runs under it.
+  const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
 
   // Cross-pane intents. Quoting names what a message is about instead of
   // describing it; revealing hands a file from the diff to the editor. The
@@ -2069,6 +2067,9 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [mentionOpen, mentionIndex]);
 
+  // The selected chat's history past its snapshot window, paged in as the
+  // reader scrolls up. The first page of a long chat is not a window yet.
+  const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest && !isPartialForest(forest));
   const pendingStopIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
     id => bridgeApi.interruptTurn(id),
@@ -2541,18 +2542,19 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChat({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {})});
         markFlight(latency, "create_configured_chat");
-        let next = result.state;
-        const created = next.sessions.find(item => item.id === result.sessionId);
-        if (!created) throw new Error("The host did not return the created chat");
+        const created = result.session;
+        // The state this render closed over is older than the awaits above,
+        // so the chat is added to whatever the app holds when this commits.
+        let next: BridgeState | undefined;
         // A faster speed picked before the first message. The chat has no
         // process yet, so this only records the choice its first turn starts on.
         if (!agent && draftSpeed && created.model && speedTiersOf(adapters, created.harness, created.model).some(tier => tier.id === draftSpeed)) {
-          next = await bridgeApi.updateChatModel(created.id, created.harness, created.model, undefined, undefined, draftSpeed).catch(() => next);
+          next = await bridgeApi.updateChatModel(created.id, created.harness, created.model, undefined, undefined, draftSpeed).catch(() => undefined);
         }
-        bindNewChat(latency, result.sessionId);
-        setChatConfiguration({sessionId:result.sessionId,value:result.configuration});
+        bindNewChat(latency, created.id);
+        setChatConfiguration({sessionId:created.id,value:result.configuration});
         const firstMessage = agent && !mention ? `#${agent.agentId} ${text}` : text;
         // Carry before selecting: the welcome-message effect fires on session-id
         // change, and the brief must be in the forest before the first cold start
@@ -2578,7 +2580,8 @@ function AppContent() {
         // Tag the message with the created session so it can only land there, even if
         // another session became active while the create awaited.
         if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
-        setState(next);
+        const fresh = next;
+        setState(current => fresh ?? addSession(current, created));
         setNewChatDraft(null);
         if (created) {
           if (draft.workspaceId) worktreeBySessionRef.current.set(created.id, settings.createWorktree);
@@ -3296,7 +3299,8 @@ function AppContent() {
       if (!liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
-        setState(await bridgeApi.startChat(target.id));
+        const started = await bridgeApi.startChatSession(target.id);
+        setState(current => upsertSession(current, started.session));
         markFlight(latency, "start_chat");
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
@@ -3521,7 +3525,8 @@ function AppContent() {
       if (!localOnly && !liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
-        setState(await bridgeApi.startChat(target.id));
+        const started = await bridgeApi.startChatSession(target.id);
+        setState(current => upsertSession(current, started.session));
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
       // One call whatever the session is doing. The backend decides between
@@ -4028,6 +4033,7 @@ function AppContent() {
     onComplete={finishAgentOnboarding}
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
+    onUpdateCodex={startCodexUpdate}
   />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
   // A session view mounts SessionToolbar as its one chrome row instead of
@@ -4157,7 +4163,10 @@ function AppContent() {
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
 
-  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row overflow-hidden text-foreground">
+  // Chrome is not text: a double click on empty canvas or a label selects
+  // nothing. Content opts back in with `select-text`, and editing surfaces stay
+  // selectable through the base layer in index.css.
+  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
@@ -4270,7 +4279,7 @@ function AppContent() {
           navOpen={navOpen}
           onOpenNav={() => setNavOpen(true)}
           dockOpen={dock.open}
-          overviewOpen={overviewPreferred && !dock.open && !dockSheet && !fullscreen}
+          overviewOpen={overviewShown}
           onToggleDock={() => {
             // The toggle swaps the Overview card for the dock and back; only a
             // card the reader hid comes back first.
@@ -4397,16 +4406,19 @@ function AppContent() {
               {/* A mask, not a painted fade: the canvas can be translucent, and
                   no opaque color matches it. */}
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className="flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]">
+              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
                 <AgentConversation
+                  besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
                   events={sessionEvents}
-                  forestEntries={forest?.entries}
+                  forestEntries={earlierHistory.entries}
                   activeProcessEntries={forest?.activeProcessEntries}
                   // A first page is not a window onto the chat: the full one is on its way.
                   entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
+                  olderPending={isPartialForest(forest)}
+                  earlier={earlierHistory}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}

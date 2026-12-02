@@ -150,7 +150,7 @@ extern "C" fn action(action: i32) {
             }
         }
         bridge_menu_bar::QUIT => native.app.exit(0),
-        100..=103 => {
+        100..=104 => {
             let _ = native
                 .send
                 .try_send(Work::Select(MenuBarProvider::ALL[(action - 100) as usize]));

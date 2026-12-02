@@ -88,15 +88,23 @@ fn set_operation(data_dir: &Path, agent_id: &str, operation: Option<AcpAgentOper
     }
 }
 
-/// Claim the agent for one background operation, refusing a second.
-fn begin(data_dir: &Path, agent_id: &str, kind: &str) -> Result<(), BridgeError> {
+/// Claim the agent for one operation, returning false when another already holds it.
+fn try_begin(data_dir: &Path, agent_id: &str, kind: &str) -> bool {
     let mut guard = OPERATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let operations = guard.get_or_insert_with(HashMap::new);
     let key = (data_dir.to_path_buf(), agent_id.to_owned());
     if operations.get(&key).is_some_and(|operation| operation.running) {
-        return Err(BridgeError::Invalid(format!("{agent_id} is busy; wait for the current step to finish")));
+        return false;
     }
     operations.insert(key, AcpAgentOperation { kind: kind.to_owned(), running: true, error: None });
+    true
+}
+
+/// Claim the agent for one background operation, refusing a second.
+fn begin(data_dir: &Path, agent_id: &str, kind: &str) -> Result<(), BridgeError> {
+    if !try_begin(data_dir, agent_id, kind) {
+        return Err(BridgeError::Invalid(format!("{agent_id} is busy; wait for the current step to finish")));
+    }
     Ok(())
 }
 
@@ -204,6 +212,9 @@ fn installed(registry: &AdapterRegistry, receipt: &AgentReceipt, listed: Option<
             .unwrap_or_default(),
         signed_in: registry
             .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::signed_in)
+            .unwrap_or(false),
+        checking: registry
+            .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::checking)
             .unwrap_or(false),
         problem: registry
             .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::problem)
@@ -363,6 +374,40 @@ pub fn refresh(core: &Arc<BridgeCore>) -> AcpRegistrySnapshot {
         }
     }
     snapshot(core)
+}
+
+/// Outcome of one synchronous keeper update for an installed registry agent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeeperUpdateOutcome {
+    Updated,
+    /// Another operation (e.g. sign-in or removal) already holds this agent.
+    Busy,
+}
+
+/// Update one installed registry agent synchronously on the caller's thread
+/// (used by the background keeper so it sees real install failures and backs
+/// them off instead of detaching a thread and assuming success).
+pub fn update_for_keeper(
+    core: &Arc<BridgeCore>,
+    agent_id: &str,
+) -> Result<KeeperUpdateOutcome, BridgeError> {
+    let data_dir = data_dir(core);
+    if let Some(harness) = acp_registry::builtin_alias(agent_id) {
+        return Err(BridgeError::Invalid(format!(
+            "{agent_id} is built into Bridge as the {harness} agent"
+        )));
+    }
+    if !acp_registry::is_safe_agent_id(agent_id) {
+        return Err(BridgeError::Invalid(format!("{agent_id:?} is not a valid agent id")));
+    }
+    if !try_begin(&data_dir, agent_id, "update") {
+        return Ok(KeeperUpdateOutcome::Busy);
+    }
+    core.events.publish(CoreEvent::AdaptersChanged);
+    let outcome = contained(|| install_now(core, agent_id));
+    finish(&data_dir, agent_id, "update", &outcome);
+    core.events.publish(CoreEvent::AdaptersChanged);
+    outcome.map(|()| KeeperUpdateOutcome::Updated)
 }
 
 /// Install (or update) one agent from the registry and register it as a
@@ -527,7 +572,8 @@ mod tests {
     #[test]
     fn a_second_operation_on_a_busy_agent_is_refused() {
         let data = tempfile::tempdir().unwrap();
-        begin(data.path(), "gemini", "install").unwrap();
+        assert!(try_begin(data.path(), "gemini", "install"));
+        assert!(!try_begin(data.path(), "gemini", "update"), "keeper sees busy without clobbering");
         let error = begin(data.path(), "gemini", "sign_in").unwrap_err().to_string();
         assert!(error.contains("busy"), "{error}");
         // Another agent, or the same id under another data dir, is independent.

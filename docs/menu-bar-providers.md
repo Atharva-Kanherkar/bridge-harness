@@ -1,6 +1,6 @@
 # Menu Bar provider expansion
 
-Scope: Codex, Claude, Cursor, and OpenCode. Provider presentation stays in the native
+Scope: Codex, Claude, Cursor, OpenCode, and Antigravity. Provider presentation stays in the native
 Menu Bar package; account collection, pricing, history, and persistence remain
 in bridge-core. The existing Codex snapshot API remains a compatibility view
 for the main window. A grouped versioned snapshot supplies the native switcher.
@@ -20,6 +20,11 @@ for the main window. A grouped versioned snapshot supplies the native switcher.
 - OpenCode: existing local history importer for models/tokens/cost. An optional
   connected Zen web account supplies rolling/weekly quota or monthly spend and
   prepaid balance. Local model API keys do not imply a Zen subscription.
+- Antigravity: the official `agy usage --json` subcommand (Antigravity CLI
+  1.5.22 or later), which reports quota without starting a conversation. Each
+  group (Gemini, Claude and GPT) shares a weekly and a five-hour limit; each
+  bucket becomes one window. `remaining_fraction` becomes used percent, and an
+  unused bucket's epoch reset time means no reset.
 
 The provider switcher and settings choose the displayed provider independently
 from enabling collection. Disabled providers do not start scheduled probes.
@@ -51,6 +56,18 @@ aborts authentication/trust/permission prompts, and terminates/reaps its process
 on completion, timeout or Bridge shutdown. Scheduled refreshes do not launch
 this fallback. CLI observations identify their source and omit unavailable
 identity/reset metadata. Bridge neither rewrites nor mints Claude credentials.
+
+Antigravity stays inside Google's terms for the official CLI: Bridge runs the
+person's own unmodified `agy` binary as a local child process, the same as typing
+`agy usage` in a terminal. It never reads, forwards or reuses Antigravity's OAuth
+tokens, never calls Google endpoints itself, and does not poll unattended at a
+high rate: a background refresh reads Antigravity at most every 15 minutes,
+whatever the menu's refresh interval, and only Refresh reads it sooner.
+Collection is off until the person turns it on. Bridge tries the `agy` on
+`PATH`, then `~/.local/bin/agy`, then the helper inside `Antigravity.app` or
+`Gemini.app`, and skips a copy too old to have `usage`. The CLI's own error
+text never reaches the menu, because it can name the account. A failed read
+drops the previous windows rather than showing another login's limits.
 
 Cursor history uses the same verified desktop session as its quota request.
 Complete, bounded pagination is required before totals are published. Exact

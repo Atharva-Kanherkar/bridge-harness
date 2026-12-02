@@ -34,6 +34,36 @@ A runtime found on PATH resolves as external. It stays usable, it is reported so
 
 Managed payloads live under the leased data directory, registered by `BridgeCore::boot` rather than by each host so a future host cannot forget. Until a root is registered the managed tier is inert and the agents behave exactly as they did before managed payloads existed.
 
+## Keeping agents current
+
+A new provider model reaches a person only when the agent binary that talks to it updates, and the pins above move only with a Bridge release. So `agent_updates` keeps every agent the person uses at the newest vendor release on its own, and nobody presses Update.
+
+```mermaid
+flowchart LR
+  T[every 6 h, and 90 s after start] --> U{agent in use?}
+  U -- no --> S[skip]
+  U -- yes --> L[npm latest, inside the agent's version window]
+  L --> N{newer than the copy that runs?}
+  N -- no --> S
+  N -- yes --> B{a session is running on it?}
+  B -- yes --> R[retry in 10 min]
+  B -- no --> I[install to staging]
+  I --> V{the staged binary runs and reports the release}
+  V -- no --> K[keep the current copy, back off this release for a day]
+  V -- yes --> P[promote, refresh models]
+```
+
+- **What it follows.** The vendor's npm `latest` for `@anthropic-ai/claude-agent-sdk`, `@openai/codex` and `opencode-ai`, inside a window per agent: the SDK's pinned minor (`0.3.x`, where the API the sidecar calls may change), Codex's major, OpenCode's major. A prerelease is never followed. The compiled pin is the floor: a first install is never older, and an unreachable registry leaves everything as it is. Cursor ships a release artifact with no channel Bridge can verify, so it stays on its pin.
+- **In use.** The person has a chat on the agent, or Bridge already keeps a copy of it. An agent the person configured an executable for is never touched. A person's own copy that is current keeps running; when it falls behind, Bridge installs its own, which then outranks the PATH copy as above, and leaves the person's copy where it is.
+- **The closure.** A release other than the pin gets a lockfile from `npm install --package-lock-only`, seeded with the committed lockfile so every dependency the new release still accepts keeps its reviewed version (for Claude 0.3.334 over 0.3.322, none of the 108 third-party packages changed). Before anything installs, every package must pin a SHA-512 from `registry.npmjs.org`, the root must be exactly the release asked for, and the Codex and OpenCode closures may hold only the vendor's own packages. Then it installs through the same `npm ci --ignore-scripts`, digest and receipt path as a pin.
+- **The check.** The staged entrypoint has to answer `--version` (with the release just installed, for Codex and OpenCode), Codex also has to answer the `app-server` `initialize` handshake, and Claude's SDK module has to load in Node and export `query`, before the copy may replace one that works. A failed release backs off for a day; a newer release is tried at once.
+- **Running sessions.** An agent with a live session is not replaced; the keeper looks again in ten minutes.
+- **After.** The adapter re-reads its availability and models, and `adapters_changed` tells clients, so a new model appears in the picker without a restart.
+- **Status.** `pinnedVersion` names the release Bridge keeps the agent at (the pin until the keeper has looked), `updateAvailable` is true only for a Bridge copy behind it (never for a newer one, which once offered a downgrade), and `updating` is true while the keeper installs.
+- **Off switch.** `BRIDGE_AGENT_UPDATES=off` starts no keeper, for development and CI.
+
+The live proof is `cargo test -p bridge-core --test managed_agents_live keeper_ -- --ignored --nocapture`: it moves Codex from its pin to npm's latest and installs the newest Claude SDK in its minor, from the real registry.
+
 ## Lifecycle states
 
 Ten states — `not_installed`, `installing`, `installed`, `ready`, `running`, `stopping`, `uninstalling`, `external`, `broken`, `repairable` — with a closed transition relation. Payload ownership, integration readiness, and process liveness are three independent facts and are never collapsed into one boolean.
@@ -58,7 +88,7 @@ Removal additionally refuses while a provider process is alive for that agent, c
 
 Settings → Coding agents. One row per integration shows its installation source and version. Open the row for installation, sign-in, and defaults for new chats. The [settings and onboarding guide](settings-and-onboarding.md) explains the first-run flow and the difference between coding agents, apps, skills, and Bridge's internal roles.
 
-Removal is offered if and only if `status.removable` is true — the API's own answer to "is this Bridge's to remove". The UI never derives removability from a state string, so a future state it has never heard of cannot open the destructive path. A working user install reads as settled: it says it works, names itself as the user's own, and offers letting Bridge manage its own copy as a quiet opt-in rather than an instruction. Presenting that option as the card's only button made an agent the user could already chat with look like it needed installing.
+Removal is offered if and only if `status.removable` is true: the API's own answer to "is this Bridge's to remove". The UI never derives removability from a state string, so a future state it has never heard of cannot open the destructive path. A working user install reads as settled: it says it works, names itself as the person's own copy, and says what Bridge does about updates, with nothing to press. There is no Update button anywhere: Bridge applies updates itself (see Keeping agents current), and a row shows Updating, with the release it moves to, while it does.
 
 Removing asks first, and the confirmation names the exact payload — label, version, path — and states what survives: conversation history, vendor configuration, sign-in, and any copy the user installed themselves. Focus lands on the keep action, which is also first in tab order, because a dialog that autofocuses its destructive action turns a stray Enter into an uninstall.
 
@@ -99,7 +129,9 @@ flowchart LR
 - **Nothing blocks, one operation per agent.** Refresh, install and sign-in return at once and finish on their own threads, with progress on the catalog snapshot (`refreshing`, `operation`); clients re-read it on `adapters_changed`. Install, update, sign-in and removal claim the agent first, so they never overlap, and a panic releases the claim. Reading the catalog reads the cache, and only an explicit refresh or an install reaches the network.
 - **Logos.** The daemon fetches each agent's SVG only from the registry CDN, capped at 128 KiB, and sends it as a `data:` URL. The client draws it as an image, never as inline markup: tinted to the mark's ink when it is one colour, as published when it carries its own colours. Only `https:` source links reach the client.
 
-Not done yet: an entry form for `env_var` keys, custom local ACP commands, native session import, automatic background updates (Update is explicit because the code is third-party), and `linux-*-musl` targets.
+Bridge keeps an added agent at the version the registry lists, in the background, the same way it keeps the built-in agents current; the person adds and removes agents and never updates one.
+
+Not done yet: an entry form for `env_var` keys, custom local ACP commands, native session import, and `linux-*-musl` targets.
 
 ## Verification
 

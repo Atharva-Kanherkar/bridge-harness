@@ -27,6 +27,12 @@ export const docGroups: DocGroup[] = [
         summary: "What Bridge stores on your machine, and what that store is not.",
       },
       {
+        slug: "data-directory-and-recovery",
+        file: "data-directory-and-recovery.md",
+        title: "Data directory and recovery",
+        summary: "What is in Bridge's data folder, and what happens when its database is damaged.",
+      },
+      {
         slug: "compaction-and-resume",
         file: "compaction-and-resume.md",
         title: "Compaction and resume",

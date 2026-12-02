@@ -16,6 +16,7 @@ import type {
   QueuedWorkerRequest as WireQueuedWorkerRequest,
   SessionEntry as WireSessionEntry,
   SessionForestSnapshot as WireSessionForestSnapshot,
+  GetEarlierEntriesResult as WireGetEarlierEntriesResult,
   WorkerLease as WireWorkerLease,
   WorkerRuntimeRecord as WireWorkerRuntimeRecord,
   ExternalLearningTriggerKind,
@@ -73,6 +74,7 @@ export type {
   StructuredView,
   ApprovalDecision,
   AuthState,
+  UnavailableKind,
   AutomationAction,
   AutomationProvider,
   SaveAutomationParams,
@@ -300,6 +302,8 @@ export type SessionEntry = Omit<WireSessionEntry, "payload"> & { payload: Record
 export type QueuedWorkerRequest = Omit<WireQueuedWorkerRequest, "request"> & { request: Record<string, unknown> };
 export type WorkerLease = Omit<WireWorkerLease, "ownedPaths"> & { ownedPaths: string[] };
 export type WorkerRuntimeRecord = Omit<WireWorkerRuntimeRecord, "lastResult"> & { lastResult: Record<string, unknown> | null };
+/** A page of a chat older than an entry the client holds. */
+export type EarlierEntries = Omit<WireGetEarlierEntriesResult, "entries"> & { entries: SessionEntry[] };
 export type SessionForestSnapshot = Omit<WireSessionForestSnapshot, "entries" | "activeProcessEntries" | "leaves" | "workerLeases" | "workerRuntimes" | "workerQueue"> & {
   entries: SessionEntry[];
   activeProcessEntries?: SessionEntry[];

@@ -470,4 +470,15 @@ describe("AsideChat", () => {
     expect(forestSpy).toHaveBeenCalledTimes(1);
     expect(digestSpy).toHaveBeenCalledTimes(1);
   });
+
+  // The floating aside renders in a dialog portal, outside the select-none app
+  // shell, so it carries its own opt-out; the transcript and composer opt back in.
+  it("keeps the floating aside's chrome out of text selection, but not its composer", async () => {
+    await mount();
+    const popup = dialog();
+    expect(popup.classList.contains("select-none")).toBe(true);
+    const box = popup.querySelector("textarea")!;
+    expect(box.classList.contains("select-none")).toBe(false);
+    expect(box.classList.contains("select-text")).toBe(true);
+  });
 });

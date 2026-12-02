@@ -737,5 +737,5 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
 }
 
 export const Markdown = memo(function Markdown({ text, richFences = true }: { text: string; richFences?: boolean }) {
-  return <div className="md">{renderBlocks(splitBlocks(text, { richFences }))}</div>;
+  return <div className="md select-text">{renderBlocks(splitBlocks(text, { richFences }))}</div>;
 });

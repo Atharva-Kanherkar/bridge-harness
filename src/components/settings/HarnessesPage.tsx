@@ -71,14 +71,14 @@ export function HarnessesPage(props: Shared & {
   const bridge = harnesses.find(item => item.id === "bridge");
   return <SettingsPage
     title={PAGES.codingAgents.label}
-    description="Use coding agents already on your computer, or let Bridge install a separate copy. Open an agent to manage sign-in and defaults for new chats."
+    description="Bridge installs your coding agents and keeps them up to date. Open an agent to manage sign-in and defaults for new chats."
   >
     <ManagedAgentRows state={managed} adapters={adapters} onOpen={onOpenDetail} onAuthenticationChanged={onAuthenticationChanged} />
     {harnesses.filter(harness => harness.id === "pi").map(harness => {
       const adapter = adapters.find(adapter => adapter.id === harness.id);
       return <SettingsGroup key={harness.id} label="Pi">
         <SettingsRow lead={<HarnessMark harness="pi" size={14} />} label="Pi" openLabel="Configure Pi"
-          description={adapter?.available ? "Models and sign-in managed in Pi" : adapter?.unavailableReason ?? "Checking Pi availability"}
+          description={adapter?.available ? "Models and sign-in managed in Pi" : adapter?.unavailableReason ? friendlyError(adapter.unavailableReason, "Pi cannot start on this computer.") : "Checking Pi availability"}
           onOpen={() => onOpenDetail(harness.id)}
           control={<StatusPill tone={adapter?.available ? "success" : "neutral"}>{adapter?.available ? "Available" : "Unavailable"}</StatusPill>} />
       </SettingsGroup>;
@@ -166,7 +166,7 @@ function HarnessDetail({
     {isPi && <SettingsGroup label="Runtime" note={<StatusPill tone={descriptor?.available ? "success" : "neutral"}>{descriptor?.available ? `Pi ${descriptor.version ?? ""}` : "Unavailable"}</StatusPill>}>
       <SettingsRow label="Provider setup" description="Install @earendil-works/pi-coding-agent, then configure local or hosted models and sign-in with pi."
         control={<TextButton disabled={busy} onClick={onAuthenticationChanged}>Refresh Pi</TextButton>} />
-      {descriptor?.unavailableReason && <SettingsBlockRow><p role="status" className="text-ui text-muted-foreground">{descriptor.unavailableReason}</p></SettingsBlockRow>}
+      {descriptor?.unavailableReason && <SettingsBlockRow><p role="status" className="text-ui text-muted-foreground">{friendlyError(descriptor.unavailableReason, "Pi cannot start on this computer.")}</p></SettingsBlockRow>}
       <SettingsBlockRow><p className="text-ui text-muted-foreground">Pi runs with full access and asks Bridge to approve each tool. Scoped sandboxes, project extensions, and hidden memory or credential context are unavailable.</p></SettingsBlockRow>
     </SettingsGroup>}
     <SettingsGroup label="New chats">

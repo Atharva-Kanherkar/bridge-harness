@@ -167,7 +167,9 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
       )}
 
       {overviewShown && (
-        <div className="flex shrink-0 items-start p-2 pl-0">
+        // Floats over the conversation's scroll area, which runs beneath it to
+        // the window edge; the wider right pad leaves the scrollbar its lane.
+        <div className="pointer-events-none relative z-10 flex shrink-0 items-start py-2 pr-3 *:pointer-events-auto">
           <DockOverview
             panes={panes}
             onOpenPane={pane => onAction({ type: "open-pane", pane })}

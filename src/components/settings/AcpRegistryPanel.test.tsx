@@ -56,6 +56,17 @@ describe("AcpRegistryPanel", () => {
     await view.unmount();
   });
 
+  it("is titled More agents and never names the registry or the protocol", async () => {
+    const view = await mount();
+    expect(view.host.textContent).toContain("More agents");
+    expect(view.host.textContent).toContain("keeps them up to date");
+    // Bridge's own words only: an agent's description is its maker's text.
+    const chrome = view.host.cloneNode(true) as HTMLElement;
+    chrome.querySelectorAll('[data-testid^="acp-entry-"]').forEach(row => row.remove());
+    expect(chrome.textContent).not.toMatch(/registry|agent client protocol|\bACP\b/i);
+    await view.unmount();
+  });
+
   it("shows a registry agent Bridge already runs as built in, with no Add", async () => {
     const view = await mount();
     const claude = view.row("claude-acp");
@@ -90,12 +101,13 @@ describe("AcpRegistryPanel", () => {
     await view.unmount();
   });
 
-  it("offers an update and the agent's own sign-in for an installed agent", async () => {
+  it("never asks the person to update an added agent, and offers its own sign-in", async () => {
     const authenticate = vi.spyOn(bridgeApi, "authenticateAcpAgent");
     const view = await mount();
     const gemini = view.row("gemini");
-    expect(gemini?.getAttribute("data-state")).toBe("update");
-    expect(view.button("Update Gemini CLI to 0.71.1", gemini)).not.toBeNull();
+    // A newer listed version is Bridge's to apply in the background.
+    expect(gemini?.getAttribute("data-state")).toBe("installed");
+    expect([...(gemini?.querySelectorAll("button") ?? [])].some(button => /update/i.test(button.textContent ?? "") || /update/i.test(button.getAttribute("aria-label") ?? ""))).toBe(false);
     await view.click(view.button("Log in with Google", gemini));
     expect(authenticate).toHaveBeenCalledWith("gemini", "oauth-personal");
     await view.unmount();
@@ -189,5 +201,57 @@ describe("AcpRegistryPanel", () => {
     await view.click([...(row?.querySelectorAll("button") ?? [])].reverse().find(node => node.textContent?.trim() === "Remove") ?? null);
     expect(cancel).toHaveBeenCalledWith("goose");
     await view.unmount();
+  });
+
+  const antigravity = (installed: Record<string, unknown>, operation?: { kind: string; running: boolean }) => ({
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    agents: [{
+      id: "antigravity-acp", name: "Google Antigravity", version: "1.5.2", description: "", authors: [], license: "proprietary",
+      distributions: ["binary"], installMethod: "binary", operation,
+      installed: {
+        version: "1.5.2", distribution: "binary", installedAt: "2026-12-01T00:00:00Z", updateAvailable: false,
+        signInMethods: [
+          { id: "oauth-personal", name: "Log in with Google", kind: "agent", terminal: false, variables: [] },
+          { id: "gemini-api-key", name: "Gemini API key", kind: "agent", terminal: false, variables: [] },
+        ],
+        signedIn: false, checking: false, ...installed,
+      },
+    }],
+  });
+
+  it("tucks the sign-in methods away once signed in, behind Change sign-in", async () => {
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({ signedIn: true }) as never);
+    const view = await mount();
+    const row = view.row("antigravity-acp");
+    expect(row?.textContent).toContain("Signed in");
+    expect(view.button("Log in with Google", row)).toBeNull();
+    await view.click(view.button("Change how Google Antigravity signs in", row));
+    expect(view.button("Log in with Google", row)).not.toBeNull();
+    expect(row?.textContent).toContain("Change sign-in");
+    await view.click(view.button("Cancel", row));
+    expect(view.button("Log in with Google", row)).toBeNull();
+    await view.unmount();
+  });
+
+  it("says what a running sign-in waits on, then that models are loading", async () => {
+    const registry = vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({}, { kind: "sign_in", running: true }) as never);
+    const view = await mount();
+    const wait = () => view.host.querySelector('[data-testid="acp-wait-antigravity-acp"]');
+    expect(wait()?.querySelector('[role="status"]')?.textContent).toBe("Waiting for you to finish signing in");
+    expect(view.button("Log in with Google", view.row("antigravity-acp"))).toBeNull();
+    expect(view.row("antigravity-acp")?.querySelectorAll('[role="status"]').length).toBe(1);
+
+    registry.mockResolvedValue(antigravity({ checking: true }, { kind: "sign_in", running: true }) as never);
+    await view.unmount();
+    const next = await mount();
+    expect(next.host.querySelector('[data-testid="acp-wait-antigravity-acp"] [role="status"]')?.textContent).toBe("Loading Google Antigravity's models");
+
+    registry.mockResolvedValue(antigravity({ signedIn: true }) as never);
+    await next.unmount();
+    const done = await mount();
+    expect(done.host.querySelector('[data-testid="acp-wait-antigravity-acp"]')).toBeNull();
+    expect(done.row("antigravity-acp")?.textContent).toContain("Signed in");
+    await done.unmount();
   });
 });

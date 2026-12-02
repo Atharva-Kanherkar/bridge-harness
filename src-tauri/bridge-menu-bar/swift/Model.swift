@@ -99,11 +99,13 @@ struct MenuSettings: Decodable {
     var claudeEnabled: Bool
     var cursorEnabled: Bool
     var opencodeEnabled: Bool
+    // Optional: an older daemon does not send it.
+    var antigravityEnabled: Bool? = nil
     var selectedProvider: String
     var pinnedProviders: [String]? = nil
     var opencodeWorkspace: String?
     var enabledProviders: [String] {
-        [("codex", codexEnabled), ("claude", claudeEnabled), ("cursor", cursorEnabled), ("opencode", opencodeEnabled)].filter { $0.1 }.map { $0.0 }
+        [("codex", codexEnabled), ("claude", claudeEnabled), ("cursor", cursorEnabled), ("opencode", opencodeEnabled), ("antigravity", antigravityEnabled ?? false)].filter { $0.1 }.map { $0.0 }
     }
     var normalizedPinnedProviders: [String] {
         let requested = pinnedProviders ?? ["codex", "claude"]
@@ -329,8 +331,14 @@ func moneyLabel(_ metric: Metric) -> String {
     return metric.status == "stale" ? "\(qualified) · stale" : qualified
 }
 
+/// The account line when a provider reports none. `agy usage` names no
+/// account: its limits are whoever is signed in to the Antigravity CLI.
+func accountFallback(_ provider: String) -> String {
+    provider == "antigravity" ? "Your agy sign-in" : "Account unavailable"
+}
+
 func providerName(_ id: String) -> String {
-    if let known = ["codex": "Codex", "claude": "Claude", "cursor": "Cursor", "opencode": "OpenCode"][id] { return known }
+    if let known = ["codex": "Codex", "claude": "Claude", "cursor": "Cursor", "opencode": "OpenCode", "antigravity": "Antigravity"][id] { return known }
     let readable = id.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
     return readable.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
 }

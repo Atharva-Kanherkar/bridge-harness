@@ -1209,7 +1209,7 @@ fn the_session_forest_snapshot_mirrors_core() {
             latest_checkpoint_entry_id: Some("e-0".into()),
             updated_at: "now".into(),
                     }),
-        leaves: vec![entry],
+        leaves: vec![entry.clone()],
         worker_leases: vec![model::WorkerLease {
             session_id: "worker-1".into(),
             workspace_id: "w-1".into(),
@@ -1343,6 +1343,10 @@ fn the_session_forest_snapshot_mirrors_core() {
             total: 7_344,
             trimmed_payloads: 1,
         },
+    });    assert_mirrors::<wire::GetEarlierEntriesResult>(&model::EarlierSessionEntries {
+        entries: vec![entry.clone()],
+        has_more: true,
+        trimmed_payloads: 0,
     });
 }
 
@@ -1370,6 +1374,9 @@ fn result_payloads_mirror_core() {
             auth_state: model::AuthState::SignedIn,
             version: Some("1.0".into()),
             capabilities: vec!["shell".into()],
+            // A kind on the wire mirrors; `None` is covered by every other
+            // descriptor in the workspace, which leaves the field out.
+            unavailable_kind: Some(model::UnavailableKind::NotReady),
             unavailable_reason: Some("offline".into()),
             models: vec![model::ModelOption {
                 id: "gpt-5".into(),

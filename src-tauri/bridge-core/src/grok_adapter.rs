@@ -27,7 +27,7 @@ use crate::{
     binary,
     context_inventory::{AdapterContextInventory, ContextLifecyclePhase},
     delegation::WriteMode,
-    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption},
+    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption, UnavailableKind},
     BridgeError,
 };
 use serde_json::Value;
@@ -130,6 +130,18 @@ impl GrokUnavailable {
             Self::ProbeFailed { version, reason } => {
                 format!("Grok {version} could not start an agent session: {reason}")
             }
+        }
+    }
+
+    /// Signing in repairs a signed-out Grok; the rest cannot start.
+    pub const fn kind(&self) -> UnavailableKind {
+        match self {
+            Self::NeedsSignIn { .. } => UnavailableKind::NotReady,
+            Self::NotInstalled
+            | Self::UnreadableVersion { .. }
+            | Self::NotProtocol { .. }
+            | Self::Unidentified { .. }
+            | Self::ProbeFailed { .. } => UnavailableKind::CannotStart,
         }
     }
 
@@ -467,7 +479,13 @@ fn launch(
     ))
     .map_err(|error| launch_error(&error, &keys))?;
     let established_profile = profile_after_session(profile, &session);
-    let started = acp_harness::run_session(identity(), session, model, instructions, on_progress)?;
+    let started = acp_harness::run_session(
+        identity(),
+        session,
+        acp_harness::Selection { model, effort: None },
+        instructions,
+        on_progress,
+    )?;
     Ok((started, established_profile))
 }
 
@@ -651,6 +669,14 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
         let outcome = cached.as_ref().map(|cached| &cached.outcome);
         let profile = outcome.and_then(|outcome| outcome.as_ref().ok());
         let unavailable = outcome.and_then(|outcome| outcome.as_ref().err());
+        // The kind comes from the same match as the sentence.
+        let blocked = profile.is_none().then(|| match unavailable {
+            Some(reason) => (reason.kind(), reason.reason()),
+            None if binary::resolve(PUBLISHED_EXECUTABLE).is_none() => {
+                (UnavailableKind::CannotStart, GrokUnavailable::NotInstalled.reason())
+            }
+            None => (UnavailableKind::NotReady, "Grok has not finished starting".into()),
+        });
         AdapterDescriptor {
             id: HARNESS_ID.into(),
             label: HARNESS_LABEL.into(),
@@ -669,13 +695,8 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
                 .map(|cached| cached.version.clone()),
             capabilities: CAPABILITIES.iter().copied().map(str::to_owned).collect(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
-            unavailable_reason: profile.is_none().then(|| match unavailable {
-                Some(reason) => reason.reason(),
-                None if binary::resolve(PUBLISHED_EXECUTABLE).is_none() => {
-                    GrokUnavailable::NotInstalled.reason()
-                }
-                None => "Grok has not finished starting".into(),
-            }),
+            unavailable_kind: blocked.as_ref().map(|(kind, _)| *kind),
+            unavailable_reason: blocked.map(|(_, reason)| reason),
             models: profile
                 .map(|profile| profile.models.clone())
                 .unwrap_or_default(),
@@ -1317,5 +1338,6 @@ mod tests {
         assert!(!desc.available);
         assert_eq!(desc.auth_state, AuthState::Unknown);
         assert!(desc.unavailable_reason.is_some());
+        assert_eq!(desc.unavailable_kind, Some(UnavailableKind::CannotStart));
     }
 }

@@ -464,6 +464,13 @@
       "resultSchema": "session-forest-digest-result.json"
     },
     {
+      "command": "get_earlier_entries",
+      "domain": "sessions",
+      "method": "sessions/get_earlier_entries",
+      "paramsSchema": "get-earlier-entries-params.json",
+      "resultSchema": "get-earlier-entries-result.json"
+    },
+    {
       "command": "get_context_breakdown",
       "domain": "sessions",
       "method": "sessions/get_context_breakdown",
@@ -553,6 +560,13 @@
       "method": "sessions/start_chat",
       "paramsSchema": "start-chat-params.json",
       "resultSchema": "bridge-state.json"
+    },
+    {
+      "command": "start_chat_session",
+      "domain": "sessions",
+      "method": "sessions/start_chat_session",
+      "paramsSchema": "start-chat-session-params.json",
+      "resultSchema": "start-chat-session-result.json"
     },
     {
       "command": "update_chat_model",
@@ -777,6 +791,13 @@
       "method": "sessions/create_configured_chat",
       "paramsSchema": "create-configured-chat-params.json",
       "resultSchema": "configured-chat-result.json"
+    },
+    {
+      "command": "create_configured_chat_session",
+      "domain": "sessions",
+      "method": "sessions/create_configured_chat_session",
+      "paramsSchema": "create-configured-chat-session-params.json",
+      "resultSchema": "configured-chat-session-result.json"
     },
     {
       "command": "get_chat_settings",
@@ -2123,6 +2144,27 @@
       "resultSchema": "sync-status.json"
     },
     {
+      "command": "list_sync_devices",
+      "domain": "sync",
+      "method": "sync/list_sync_devices",
+      "paramsSchema": null,
+      "resultSchema": "sync-devices.json"
+    },
+    {
+      "command": "revoke_sync_device",
+      "domain": "sync",
+      "method": "sync/revoke_sync_device",
+      "paramsSchema": "revoke-sync-device-params.json",
+      "resultSchema": "sync-devices.json"
+    },
+    {
+      "command": "delete_cloud_data",
+      "domain": "sync",
+      "method": "sync/delete_cloud_data",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2895,7 +2937,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 74
+    "minor": 76
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -1,11 +1,13 @@
-// More agents: every coding agent in the ACP Registry, added as a Bridge
-// harness with one click.
+// More agents: coding agents from other makers, added as a Bridge harness
+// with one click. Bridge reads them from the ACP Registry, but the person
+// never has to know that word.
 //
-// The registry is third-party code from many vendors, so the panel says so,
-// names each agent's license and source, and never installs anything without
-// an explicit Add. Installs, sign-ins and catalog refreshes all run in the
-// background on the daemon; the panel re-reads the snapshot when adapters
-// change and while one runs, and only ever shows the newest answer it got.
+// These are third-party programs, so the panel says so, names each agent's
+// license and source, and never adds one without an explicit Add. Once added,
+// Bridge keeps it at the version its maker lists, in the background, so there
+// is no Update button. Installs, sign-ins and catalog refreshes all run on the
+// daemon; the panel re-reads the snapshot when adapters change and while one
+// runs, and only ever shows the newest answer it got.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
@@ -22,7 +24,7 @@ import { ProviderLoginPane } from "../ProviderLoginPane";
 import { RegistryLogo } from "../harnessMarks";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
+import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, TextButton } from "./kit";
 
 /** While an install, sign-in or refresh runs, re-read on this beat in case an event is missed. */
@@ -97,7 +99,8 @@ export function AcpRegistryPanel({ onAgentsChanged }: {
     return () => { active = false; off?.(); };
   }, [load, refresh]);
 
-  const working = (snapshot?.refreshing ?? false) || (snapshot?.agents.some(entry => entry.operation?.running) ?? false);
+  const working = (snapshot?.refreshing ?? false)
+    || (snapshot?.agents.some(entry => entry.operation?.running || entry.installed?.checking) ?? false);
   useEffect(() => {
     if (!working) return;
     const timer = window.setInterval(() => { void load().catch(() => undefined); }, WORKING_POLL_MS);
@@ -115,7 +118,7 @@ export function AcpRegistryPanel({ onAgentsChanged }: {
   const updated = ago(snapshot?.fetchedAt);
   const note = snapshot?.stale
     ? `Offline copy${updated ? ` from ${updated}` : ""}`
-    : updated ? `ACP Registry, updated ${updated}` : "ACP Registry";
+    : updated ? `Checked ${updated}` : "";
 
   return <div className="space-y-3" data-testid="acp-registry-panel">
     <SettingsGroup
@@ -123,14 +126,14 @@ export function AcpRegistryPanel({ onAgentsChanged }: {
       anchor="codingAgents.registry"
       note={<span className="inline-flex items-center gap-2">
         <span data-testid="acp-registry-freshness">{note}</span>
-        <Button size="icon-xs" variant="quiet" tooltip="Check the registry for new agents and versions" aria-label="Refresh the agent catalog" loading={snapshot?.refreshing ?? false} onClick={() => { void refresh(); }}>
+        <Button size="icon-xs" variant="quiet" tooltip="Check for new agents" aria-label="Refresh the agent catalog" loading={snapshot?.refreshing ?? false} onClick={() => { void refresh(); }}>
           <RefreshCw size={13} aria-hidden="true" />
         </Button>
       </span>}
     >
       <SettingsRow
-        label="Agents from the ACP Registry"
-        description="Any coding agent that speaks the Agent Client Protocol runs in Bridge like a built-in one. These are third-party programs: check an agent's source and license before you add it."
+        label="Add an agent"
+        description="Agents from other makers run in Bridge like the built-in ones, and Bridge keeps them up to date. They are third-party programs: check an agent's source and license before you add it."
         control={<InputGroup className="w-56">
           <InputGroupAddon><Search size={13} aria-hidden="true" /></InputGroupAddon>
           <InputGroupInput size="sm" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents" aria-label="Search agents" />
@@ -139,7 +142,7 @@ export function AcpRegistryPanel({ onAgentsChanged }: {
       {error && <SettingsRow label={<span role="alert" className="text-destructive" data-testid="acp-registry-error">{error}</span>} />}
       {snapshot?.error && !snapshot.refreshing && <SettingsRow label="Showing the last catalog Bridge saved" description={snapshot.error} />}
       {!snapshot && !error && <div className="p-3.5"><SkeletonRegion label="Loading agents"><SkeletonRows density="flush" rows={4} /></SkeletonRegion></div>}
-      {snapshot && entries.length === 0 && !snapshot.refreshing && <SettingsRow label={query ? `No agent matches "${query}"` : "The catalog is empty"} description={query ? undefined : "Refresh to load the ACP Registry."} />}
+      {snapshot && entries.length === 0 && !snapshot.refreshing && <SettingsRow label={query ? `No agent matches "${query}"` : "The catalog is empty"} description={query ? undefined : "Check again to load the list of agents."} />}
       {snapshot && entries.length === 0 && snapshot.refreshing && <div className="p-3.5"><SkeletonRegion label="Loading agents"><SkeletonRows density="flush" rows={4} /></SkeletonRegion></div>}
       {entries.map(entry => <RegistryRow
         key={entry.id}
@@ -165,6 +168,10 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
   // The terminal sign-in method whose login pane is open, if any.
   const [terminal, setTerminal] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // Signed in already, and the person asked to sign in another way.
+  const [changing, setChanging] = useState(false);
+  // The method the person last chose, named while its sign-in runs.
+  const [chosen, setChosen] = useState<string | null>(null);
   const run = (work: () => Promise<void>) => { setPending(true); void work().finally(() => setPending(false)); };
   // Any step that replaces or removes the install closes the login pane first;
   // the pane cancels its own login process when it goes.
@@ -177,6 +184,19 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
   const terminalMethod = terminal && installed && state !== "working"
     ? methods.find(method => method.id === terminal) ?? null
     : null;
+  const signedIn = installed?.signedIn ?? false;
+  const checking = installed?.checking ?? false;
+  const signingIn = state === "working" && operation?.kind === "sign_in";
+  // One wait at a time: the person finishing a sign-in, then Bridge reading
+  // what the agent offers once it has.
+  const wait = checking
+    ? { label: signedIn ? `Refreshing ${entry.name}'s models` : `Loading ${entry.name}'s models`, description: `Checking the sign-in and reading the models and thinking levels ${entry.name} offers.` }
+    : signingIn
+      ? { label: "Waiting for you to finish signing in", description: `${chosen ? `${chosen}: complete` : "Complete"} it in the window ${entry.name} opened. Bridge never sees the credential.` }
+      : null;
+
+  const summary = installed ? signInSummary(entry.name, methods) : null;
+  const showSignIn = !!summary && state !== "working" && !checking && (!signedIn || changing);
 
   const control = (() => {
     switch (state) {
@@ -185,7 +205,8 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
       case "working":
         // A wait is drawn on the control that started it, with its own label.
         return <>
-          <span className="sr-only" role="status" aria-live="polite">{operationLabel(operation?.kind ?? "install")} {entry.name}</span>
+          {/* A sign-in announces itself in its own row, with what to do next. */}
+          {operation?.kind !== "sign_in" && <span className="sr-only" role="status" aria-live="polite">{operationLabel(operation?.kind ?? "install")} {entry.name}</span>}
           <GhostButton busy ariaLabel={`${busyLabel(entry, operation?.kind ?? "install")} ${entry.name}`}>{busyLabel(entry, operation?.kind ?? "install")}</GhostButton>
         </>;
       case "unsupported":
@@ -193,17 +214,15 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
       case "available":
         return <GhostButton busy={pending} onClick={() => run(onInstall)} ariaLabel={`Add ${entry.name}`}>Add</GhostButton>;
       case "broken":
-      case "update":
       case "installed":
         return <>
-          {state === "update" && entry.installMethod && <GhostButton busy={pending} onClick={replacing(onInstall)} ariaLabel={`Update ${entry.name} to ${entry.version}`}>Update to {entry.version}</GhostButton>}
           {state === "broken" && entry.installMethod && <GhostButton busy={pending} onClick={replacing(onInstall)} ariaLabel={`Reinstall ${entry.name}`}>Reinstall</GhostButton>}
+          {signedIn && summary && !checking && !changing && <TextButton disabled={pending} onClick={() => setChanging(true)} ariaLabel={`Change how ${entry.name} signs in`}>Change sign-in</TextButton>}
           <TextButton tone="destructive" disabled={pending} onClick={() => setConfirming(true)} ariaLabel={`Remove ${entry.name}`}>Remove</TextButton>
         </>;
     }
   })();
 
-  const summary = installed ? signInSummary(entry.name, methods) : null;
   return <div data-testid={`acp-entry-${entry.id}`} data-state={state}>
     <SettingsRow
       lead={<RegistryLogo icon={registryIconAllowed(entry.icon) ? entry.icon : undefined} size={16} />}
@@ -230,16 +249,22 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
     />}
     {installed?.problem && state !== "working" && <SettingsRow
       label={<span className="text-warning" data-testid={`acp-problem-${entry.id}`}>{installed.problem}</span>}
-      description={entry.installMethod ? "Reinstall to download a fresh copy, or remove it." : "Remove it; the registry no longer offers a build for this computer."}
+      description={entry.installMethod ? "Reinstall to download a fresh copy, or remove it." : "Remove it; its maker no longer offers a build for this computer."}
     />}
-    {summary && state !== "working" && <SettingsRow
-      label="Sign in"
-      description={summary}
+    {wait && <div data-testid={`acp-wait-${entry.id}`}><SettingsRow
+      label={<span role="status" aria-live="polite">{wait.label}</span>}
+      description={wait.description}
+      control={<Skeleton className="h-2.5 w-24" />}
+    /></div>}
+    {showSignIn && <SettingsRow
+      label={signedIn ? "Change sign-in" : "Sign in"}
+      description={signedIn ? "Use another account or sign-in method." : summary}
       control={<>
-        {methods.filter(method => method.kind === "agent").map(method => <GhostButton key={method.id} disabled={pending} onClick={() => run(() => onAuthenticate(method))}>{method.name}</GhostButton>)}
+        {methods.filter(method => method.kind === "agent").map(method => <GhostButton key={method.id} disabled={pending} onClick={() => { setChosen(method.name); setChanging(false); run(() => onAuthenticate(method)); }}>{method.name}</GhostButton>)}
         {methods.filter(method => method.terminal).map(method => <TextButton key={`terminal-${method.id}`} disabled={terminal !== null} onClick={() => setTerminal(method.id)} ariaLabel={`${method.name} in a terminal`}>
           {methods.filter(item => item.terminal).length > 1 ? `${method.name} in a terminal` : "Sign in in a terminal"}
         </TextButton>)}
+        {signedIn && <TextButton onClick={() => setChanging(false)}>Cancel</TextButton>}
       </>}
     />}
     {terminalMethod && <div className="px-3.5 pb-3">

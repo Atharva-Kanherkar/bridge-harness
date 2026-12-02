@@ -11,6 +11,7 @@ enum ProviderStyle {
         case "claude": return Color(red: 204 / 255, green: 124 / 255, blue: 94 / 255)
         case "cursor": return Color(red: 0 / 255, green: 191 / 255, blue: 165 / 255)
         case "opencode": return Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255)
+        case "antigravity": return Color(red: 52 / 255, green: 168 / 255, blue: 83 / 255)
         default: return Color(nsColor: .labelColor)
         }
     }

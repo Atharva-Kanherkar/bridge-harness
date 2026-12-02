@@ -70,7 +70,7 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 
 ## Performance rules
 
-- Keep work in the send and per-frame paths bounded independently of session and history counts. Build app-wide state on the state-read path. The configured-create and explicit-start compatibility calls still return state while the composer migration in [#1040](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1040) is pending.
+- Keep work in the send and per-frame paths bounded independently of session and history counts. Build app-wide state on the state-read path. The composer uses `sessions/create_configured_chat_session` and `sessions/start_chat_session`; legacy `sessions/create_configured_chat` and `sessions/start_chat` still return full state for older clients.
 - Keep process creation, network calls, and filesystem scans outside the database guard. The streaming repository-stamp tests cover the warm path. The remaining stamp fallback and general assertion are tracked in [#1042](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1042) and [#1043](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1043).
 - Release cache locks before filling them. Refresh once per key and serve the most recent known value while refreshing.
 - Prefer read connections for reads independent of the writer’s uncommitted state. Keep forest persistence and publication in order.

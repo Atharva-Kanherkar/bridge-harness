@@ -274,4 +274,177 @@ describe("AgentConversation history loading", () => {
       await cleanup();
     }
   });
+
+  const earlier = (container: HTMLElement) => container.querySelector('[aria-label="Loading earlier messages"]');
+  const head = <div data-testid="chat-head">Recalled 3 memories</div>;
+
+  it("holds the head of the chat back and draws earlier rows while older history hydrates", async () => {
+    manualIdle();
+    const { container, cleanup } = await render(
+      <AgentConversation session={session} onResolve={() => undefined}
+        forestEntries={history(300)} activeLeafId="h299" leading={head} />,
+    );
+    try {
+      expect(earlier(container)).not.toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
+      await drain();
+      expect(rowCount(container)).toBe(300);
+      expect(earlier(container)).toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("keeps drawing earlier rows while the rest of a chat opened on its newest page is fetched", async () => {
+    manualIdle();
+    const page = history(300).slice(-10);
+    const { container, root, cleanup } = await render(
+      <AgentConversation session={session} onResolve={() => undefined}
+        forestEntries={page} activeLeafId="h299" leading={head} olderPending />,
+    );
+    try {
+      // Every row of the page is mounted, so nothing is hydrating, and the
+      // page's first row is still not the start of the chat.
+      expect(rowCount(container)).toBe(10);
+      expect(earlier(container)).not.toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
+      await act(async () => root.render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={history(300)} activeLeafId="h299" leading={head} />,
+      ));
+      // The full window arrived above the page: the placeholder stays while it hydrates.
+      expect(earlier(container)).not.toBeNull();
+      await drain();
+      expect(earlier(container)).toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("draws the head of a short chat right away, with no earlier rows", async () => {
+    const { container, cleanup } = await render(
+      <AgentConversation session={session} onResolve={() => undefined}
+        forestEntries={history(6)} activeLeafId="h5" leading={head} />,
+    );
+    try {
+      expect(earlier(container)).toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  describe("earlier history past the snapshot window", () => {
+    const control = (overrides: Partial<{ available: boolean; loading: boolean; failed: boolean }> = {}) => {
+      const load = vi.fn();
+      return { load, earlier: { available: true, loading: false, failed: false, load, ...overrides } };
+    };
+
+    it("pages earlier history in instead of saying it is not rendered", async () => {
+      const { earlier: paging } = control();
+      const { container, cleanup } = await render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={history(6)} activeLeafId="h5" entryWindow={window_(1500, 7344)} earlier={paging} leading={head} />,
+      );
+      try {
+        expect(container.textContent).not.toContain("most recent");
+        expect(container.textContent).not.toContain("not rendered");
+        // More exists above the first row: the placeholder, not the head of the chat.
+        expect(earlier(container)).not.toBeNull();
+        expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("asks for the next page only once the rows it holds are mounted", async () => {
+      manualIdle();
+      const { load, earlier: paging } = control();
+      const { container, cleanup } = await render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={history(300)} activeLeafId="h299" earlier={paging} />,
+      );
+      try {
+        // jsdom has no layout, so the reader always measures at the top: only
+        // the hydration gate holds the request back.
+        expect(load).not.toHaveBeenCalled();
+        await drain();
+        expect(rowCount(container)).toBe(300);
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(earlier(container)).not.toBeNull();
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("keeps every mounted row when an earlier page lands above them, and hydrates the page", async () => {
+      manualIdle();
+      const all = history(300);
+      const { earlier: paging } = control();
+      const { container, root, cleanup } = await render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={all.slice(-100)} activeLeafId="h299" earlier={{ ...paging, loading: true }} />,
+      );
+      try {
+        await drain();
+        expect(rowCount(container)).toBe(100);
+        const newest = container.querySelector('[data-entry-id="h299"]');
+        const oldestHeld = container.querySelector('[data-entry-id="h200"]');
+        await act(async () => root.render(
+          <AgentConversation session={session} onResolve={() => undefined}
+            forestEntries={all} activeLeafId="h299" earlier={{ ...paging, available: false }} />,
+        ));
+        // The page does not mount all at once on top of the reader.
+        expect(rowCount(container)).toBe(100);
+        expect(container.querySelector('[data-entry-id="h299"]')).toBe(newest);
+        expect(container.querySelector('[data-entry-id="h200"]')).toBe(oldestHeld);
+        expect(earlier(container)).not.toBeNull();
+        await drain();
+        expect(rowCount(container)).toBe(300);
+        expect(container.querySelector('[data-entry-id="h0"]')).not.toBeNull();
+        expect(earlier(container)).toBeNull();
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("offers a retry when an earlier page fails", async () => {
+      const { load, earlier: paging } = control({ failed: true });
+      const { container, cleanup } = await render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={history(6)} activeLeafId="h5" earlier={paging} leading={head} />,
+      );
+      try {
+        const alert = container.querySelector('[role="alert"]');
+        expect(alert?.textContent).toContain("Couldn't load earlier messages.");
+        expect(earlier(container)).toBeNull();
+        expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
+        // A failed page is not retried behind the reader's back.
+        expect(load).not.toHaveBeenCalled();
+        const retry = [...container.querySelectorAll("button")].find(button => button.textContent === "Try again");
+        await act(async () => { retry?.click(); });
+        expect(load).toHaveBeenCalledTimes(1);
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("draws the head of the chat once earlier history runs out", async () => {
+      const { load, earlier: paging } = control({ available: false });
+      const { container, cleanup } = await render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={history(6)} activeLeafId="h5" earlier={paging} leading={head} />,
+      );
+      try {
+        expect(earlier(container)).toBeNull();
+        expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+        expect(load).not.toHaveBeenCalled();
+      } finally {
+        await cleanup();
+      }
+    });
+  });
 });
+

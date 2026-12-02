@@ -26,6 +26,7 @@ const MINIMUM_VERSION: (u64, u64, u64) = (0, 153, 4);
 
 pub mod account;
 mod connectors_off;
+pub(crate) mod failure;
 
 /// `turn/start` ids live in their own band so a rejected start is recognisable
 /// from its response alone (see `agent::codex_turn_start_rejection`).
@@ -212,7 +213,7 @@ fn reasoning_efforts_from_row(row: &Value) -> Option<Vec<String>> {
 }
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
-    let binary = resolve_runtime().ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
+    let binary = resolve_runtime().ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
     ensure_supported_version(&binary)?;
     let mut command = crate::adapters::supervised_command(&binary, ["app-server", "--listen", "stdio://"]);
     binary::hydrate_command_path(&mut command);
@@ -237,6 +238,71 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     let _ = crate::adapters::terminate_process_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
+    result
+}
+
+/// Does this Codex executable speak the app-server protocol Bridge drives?
+///
+/// Starts `app-server` and asks `initialize`, the first thing every Codex
+/// session does, and nothing after it: no thread, no model call, no sign-in.
+/// Bounded by `timeout`, so a build that starts and never answers is refused
+/// rather than waited on. Used on a staged update before it may replace a copy
+/// that works, because a newer Codex that changed its protocol would otherwise
+/// pass a `--version` check and fail every chat.
+pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Duration) -> Result<(), BridgeError> {
+    let mut command = crate::adapters::supervised_command(binary, ["app-server", "--listen", "stdio://"]);
+    binary::hydrate_command_path(&mut command);
+    crate::adapters::configure_process_group(&mut command);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let pid = child.id();
+    let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let watchdog = {
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let (lock, signal) = &*done;
+            let guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (guard, _) = signal
+                .wait_timeout_while(guard, timeout, |finished| !*finished)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *guard {
+                return false;
+            }
+            drop(guard);
+            crate::adapters::terminate_process_group(pid);
+            true
+        })
+    };
+    let result = (|| {
+        let stdin = child.stdin.take().ok_or_else(|| BridgeError::Adapter("Codex app-server stdin unavailable".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| BridgeError::Adapter("Codex app-server stdout unavailable".into()))?;
+        let writer = Arc::new(Mutex::new(stdin));
+        let mut reader = BufReader::new(stdout);
+        write_value(&writer, &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"bridge","title":"Bridge","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}}))?;
+        let (response, _) = wait_for_response(&mut reader, 1)?;
+        if response.get("result").is_none() {
+            return Err(BridgeError::Invalid(format!("Codex app-server refused initialize: {}", response.get("error").cloned().unwrap_or(Value::Null))));
+        }
+        Ok(())
+    })();
+    {
+        let (lock, signal) = &*done;
+        let mut finished = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *finished = true;
+        signal.notify_one();
+    }
+    let timed_out = watchdog.join().unwrap_or(false);
+    // Best effort: the probe's whole group goes, whatever it answered.
+    crate::adapters::terminate_process_group(pid);
+    child.kill().ok();
+    child.wait().ok();
+    if result.is_err() && timed_out {
+        let waited = if timeout.as_secs() > 0 {
+            format!("{} s", timeout.as_secs())
+        } else {
+            format!("{} ms", timeout.as_millis())
+        };
+        return Err(BridgeError::Invalid(format!("Codex app-server did not answer initialize within {waited}")));
+    }
     result
 }
 
@@ -297,7 +363,7 @@ fn launch(
         ));
     }
     let binary = resolve_runtime()
-        .ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
+        .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
     ensure_supported_version(&binary)?;
     // macOS cannot apply a second Seatbelt inside Bridge's: the inner
     // `sandbox_apply` is rejected with EPERM before the command starts. Compose
@@ -1205,8 +1271,12 @@ impl Drop for CodexRuntime {
 /// A user-managed `codex` keeps working exactly as before when no managed
 /// payload is installed, and is never claimed or removed by Bridge.
 pub fn resolve_runtime() -> Option<std::path::PathBuf> {
-    crate::managed_runtime::managed_entrypoint("codex").or_else(|| binary::resolve("codex"))
-        .or_else(bundled_app_runtime)
+    crate::managed_runtime::managed_entrypoint("codex").or_else(unmanaged_runtime)
+}
+
+/// The person's own Codex: the one on PATH, else the CLI inside Codex.app.
+pub fn unmanaged_runtime() -> Option<std::path::PathBuf> {
+    binary::resolve("codex").or_else(bundled_app_runtime)
 }
 
 /// Finder launches do not inherit the Codex desktop app's augmented PATH.
@@ -1225,10 +1295,46 @@ fn bundled_app_runtime() -> Option<PathBuf> {
     None
 }
 
-pub fn binary_version() -> Option<String> {
-    // Report the version of the copy that will actually launch, so a managed
-    // payload is not described by whatever happens to be on PATH.
-    binary::version_at(&resolve_runtime()?)
+pub(crate) const NOT_INSTALLED: &str = "Codex binary is not installed";
+
+/// The sentence for a Codex older than Bridge supports. The frontend's Update
+/// Codex action recognises it (`isCodexVersionError`), so the descriptor and
+/// the spawn gate both build it here.
+pub(crate) fn incompatible_version_message(version: &str) -> String {
+    let (major, minor, patch) = MINIMUM_VERSION;
+    format!("Codex {version} is incompatible with Bridge. Upgrade to Codex {major}.{minor}.{patch} or newer.")
+}
+
+pub(crate) fn unreadable_version_message(executable: &std::path::Path) -> String {
+    format!("Bridge found Codex at {} but could not read its version.", executable.display())
+}
+
+/// Whether Codex can start, and its version, decided once for the copy
+/// [`resolve_runtime`] would launch: the version is the launching copy's, so a
+/// managed payload is not described by whatever happens to be on PATH.
+/// `binary::version_at` is memoized per executable file, so a repeat call
+/// starts no process.
+pub fn availability() -> crate::agent_availability::AgentAvailability {
+    availability_of(resolve_runtime(), binary::version_at)
+}
+
+/// [`availability`] with the runtime and the version probe passed in.
+pub(crate) fn availability_of(
+    runtime: Option<PathBuf>,
+    version_at: impl FnOnce(&std::path::Path) -> Option<String>,
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    let Some(runtime) = runtime else {
+        return AgentAvailability::blocked(NOT_INSTALLED, None);
+    };
+    let Some(version) = version_at(&runtime) else {
+        return AgentAvailability::blocked(unreadable_version_message(&runtime), None);
+    };
+    if is_supported_version(&version) {
+        AgentAvailability::ready(Some(version))
+    } else {
+        AgentAvailability::blocked(incompatible_version_message(&version), Some(version))
+    }
 }
 
 fn valid_version_suffix(value: &str) -> bool {
@@ -1282,19 +1388,12 @@ pub fn is_supported_version(version: &str) -> bool {
         })
 }
 
+/// The spawn gate: the same decision, and the same sentence, as the descriptor.
 fn ensure_supported_version(executable: &std::path::Path) -> Result<(), BridgeError> {
-    let version = binary::version_at(executable).ok_or_else(|| {
-        BridgeError::Invalid(format!(
-            "Cannot read Codex version from {}",
-            executable.display()
-        ))
-    })?;
-    if is_supported_version(&version) {
-        return Ok(());
+    match availability_of(Some(executable.to_path_buf()), binary::version_at).unavailable_reason {
+        Some(reason) => Err(BridgeError::Invalid(reason)),
+        None => Ok(()),
     }
-    Err(BridgeError::Invalid(format!(
-        "Codex {version} is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."
-    )))
 }
 
 /// Whether `~/.codex/auth.json` parses with a non-empty token payload —
@@ -1307,7 +1406,7 @@ pub fn auth_state() -> AuthState {
 }
 
 #[cfg(test)]
-fn auth_state_from_home(home: Option<PathBuf>) -> AuthState {
+pub(crate) fn auth_state_from_home(home: Option<PathBuf>) -> AuthState {
     auth_state_from_environment(
         home,
         &crate::capability_projection::CapabilityEnvironment::default(),

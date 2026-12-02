@@ -57,13 +57,43 @@ used for access.
 | `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
-| `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner, sole member only |
+| `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
 `account` or `project:{owner}/{repo}`. Unknown JSON fields and query parameters
-are refused with 400. An owner the caller is not a member of answers 404, the
-same as one that does not exist.
+are refused with 400.
+
+## Access and audit
+
+Who reaches an owner is decided by `memberships`, on every request
+(`ownerAccess` in `src/directory.ts`):
+
+| Owner | Reads | Writes (push) |
+| --- | --- | --- |
+| person | its one member | its one member |
+| org | its members | `org_owner`, `org_admin` |
+| team | its members, and the organization's `org_owner` and `org_admin` | its `team_admin`, and the organization's `org_owner` and `org_admin` |
+
+An owner inside an organization is served only to a member of that
+organization's own owner. An owner the caller cannot read answers 404, the same
+as one that does not exist; one they can read but not write answers push with
+`403 role_required`. An org admin never reaches a person's own owner, even one
+the company manages.
+
+Every push that applies a change to an owner with an `org_id` leaves one
+`audit_events` row (`records.push`: who, from which device, which owner, and
+the collection, id and rev of each change, never a payload). The row is queued
+in the owner's Durable Object in the same transaction as the records, written
+to D1 before the push answers, and retried on an alarm until D1 has it.
+
+There are no organization or team endpoints yet. `createTeam`,
+`addMembership` and `removeMembership` in `src/directory.ts` keep a team in
+its parent's organization, require an organization membership before a team
+one, and audit each change in the same D1 batch; organization mode's endpoints
+will call them. `test/org-readiness.test.ts` builds a whole organization on
+these tables and pins the schema: a change to `migrations/` or the Durable
+Object schema fails it on purpose.
 
 ## Environments
 

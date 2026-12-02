@@ -6,7 +6,6 @@
 use crate::cloud_sync::Config;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +23,9 @@ struct FakeDevice {
     person: String,
     session: String,
     revoked: bool,
+    name: String,
+    platform: String,
+    last_seen_at: Option<String>,
 }
 
 #[derive(Default)]
@@ -45,14 +47,40 @@ pub struct State {
     /// Apply pushes, then answer 500 as if the process died before the ack.
     pub lose_push_acks: bool,
     pub delay: Duration,
+    /// A request whose "METHOD url" line contains this text is carried out at
+    /// once but answered only this long after, while other requests are
+    /// served: the cloud has acted, the client does not know yet.
+    pub hold: Option<(String, Duration)>,
     /// Record ids every push of which is refused.
     pub refuse_ids: HashSet<String>,
     /// Refuse any change whose payload contains this text.
     pub refuse_marker: Option<String>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
+    /// Organization owners every person belongs to, listed first.
+    pub org_owners: Vec<String>,
+    /// Records an organization locked, by owner and record id.
+    pub locked: HashSet<(String, String)>,
+    /// Owners `/v1/me` still lists but whose routes answer 404, as when a
+    /// membership ends between the two requests.
+    pub gone_owners: HashSet<String>,
     /// Answer 404 to every push, as if the owner were gone.
     pub push_not_found: bool,
+    /// Answer 500 to an owner delete and delete nothing.
+    pub fail_owner_delete: bool,
+    /// How many times each person's personal owner was deleted. The next
+    /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
+    deleted_owners: HashMap<String, u32>,
+}
+
+impl State {
+    /// The person's personal owner as it is now.
+    fn personal_owner(&self, person: &str) -> String {
+        match self.deleted_owners.get(person) {
+            None | Some(0) => owner_of(person),
+            Some(times) => format!("{}_{times}", owner_of(person)),
+        }
+    }
 }
 
 pub struct FakeCloud {
@@ -88,20 +116,38 @@ impl FakeCloud {
                     device: header("x-bridge-device"),
                     body: serde_json::from_str(&body).unwrap_or(Value::Null),
                 };
-                let delay = {
+                let (delay, held) = {
                     let mut state = shared.lock().unwrap();
-                    state.arrived.push(format!("{} {}", call.method, call.url));
-                    state.delay
+                    let line = format!("{} {}", call.method, call.url);
+                    let held = match &state.hold {
+                        Some((needle, wait)) if line.contains(needle.as_str()) => Some(*wait),
+                        _ => None,
+                    };
+                    state.arrived.push(line);
+                    (state.delay, held)
                 };
                 std::thread::sleep(delay);
                 let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
-                request
-                    .respond(
-                        tiny_http::Response::from_string(answer.to_string())
-                            .with_status_code(status)
-                            .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
-                    )
-                    .ok();
+                let respond = move || {
+                    request
+                        .respond(
+                            tiny_http::Response::from_string(answer.to_string())
+                                .with_status_code(status)
+                                .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
+                        )
+                        .ok();
+                };
+                match held {
+                    // Done in the cloud, the answer still on its way: other
+                    // requests are served meanwhile.
+                    Some(wait) => {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(wait);
+                            respond();
+                        });
+                    }
+                    None => respond(),
+                }
             }
         });
         Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
@@ -123,6 +169,26 @@ impl FakeCloud {
         if let Some(session) = session {
             state.blocked_sessions.insert(session);
         }
+    }
+
+    /// The person's personal owner as it is now: `owner_of` until a delete.
+    pub fn personal_owner(&self, person: &str) -> String {
+        self.state.lock().unwrap().personal_owner(person)
+    }
+
+    /// A device of `person` registered from another Mac, last seen at `seen`.
+    pub fn add_device(&self, person: &str, id: &str, name: &str, seen: Option<&str>) {
+        self.state.lock().unwrap().devices.insert(
+            id.into(),
+            FakeDevice {
+                person: person.into(),
+                session: format!("session_{id}"),
+                revoked: false,
+                name: name.into(),
+                platform: "macos".into(),
+                last_seen_at: seen.map(str::to_owned),
+            },
+        );
     }
 
     pub fn devices_of(&self, person: &str) -> Vec<(String, bool)> {
@@ -150,6 +216,22 @@ impl FakeCloud {
         state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), id.to_owned()), rec);
     }
 
+    /// Another member deleted a record: a tombstone with the next rev and seq.
+    pub fn tombstone(&self, owner: &str, collection: &str, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let seq = {
+            let counter = state.seq.entry(owner.to_owned()).or_default();
+            *counter += 1;
+            *counter
+        };
+        let records = state.records.entry(owner.to_owned()).or_default();
+        let rec = records.get_mut(&(collection.to_owned(), id.to_owned())).expect("a record to delete");
+        rec.rev += 1;
+        rec.seq = seq;
+        rec.deleted = true;
+        rec.payload = Value::Null;
+    }
+
     pub fn records(&self, owner: &str) -> BTreeMap<String, Rec> {
         let state = self.state.lock().unwrap();
         state
@@ -157,6 +239,18 @@ impl FakeCloud {
             .get(owner)
             .map(|records| records.iter().map(|((_, id), rec)| (id.clone(), rec.clone())).collect())
             .unwrap_or_default()
+    }
+
+    /// Every live record under every owner, as "owner/id".
+    pub fn all_records(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let mut out: Vec<String> = state
+            .records
+            .iter()
+            .flat_map(|(owner, records)| records.iter().filter(|(_, rec)| !rec.deleted).map(move |((_, id), _)| format!("{owner}/{id}")))
+            .collect();
+        out.sort();
+        out
     }
 
     pub fn request_count(&self) -> usize {
@@ -216,9 +310,11 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 200,
                 json!({
                     "person": { "id": person },
-                    "owners": state.team_owners.iter()
-                        .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" }))
-                        .chain([json!({ "id": owner_of(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
+                    "owners": state.org_owners.iter()
+                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member" }))
+                        .chain(state.team_owners.iter()
+                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" })))
+                        .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
                         .collect::<Vec<_>>(),
                     "devices": devices,
                 }),
@@ -229,23 +325,71 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 return (400, json!({ "error": "bad_request" }));
             }
             let created = !state.devices.contains_key(&device_id);
-            state.devices.insert(device_id.clone(), FakeDevice { person, session, revoked: false });
+            let device = FakeDevice {
+                person,
+                session,
+                revoked: false,
+                name: call.body["name"].as_str().unwrap_or_default().into(),
+                platform: call.body["platform"].as_str().unwrap_or_default().into(),
+                last_seen_at: Some("2026-11-30T00:00:00.000Z".into()),
+            };
+            state.devices.insert(device_id.clone(), device);
             (if created { 201 } else { 200 }, json!({ "device": { "id": device_id } }))
+        }
+        ("GET", "/v1/devices") => {
+            let mut devices: Vec<(&String, &FakeDevice)> = state.devices.iter().filter(|(_, device)| device.person == person).collect();
+            devices.sort_by_key(|(id, _)| *id);
+            let devices: Vec<Value> = devices.into_iter().map(|(id, device)| device_json(id, device)).collect();
+            (200, json!({ "devices": devices }))
+        }
+        ("DELETE", _) if path.starts_with("/v1/devices/") => {
+            let id = path.trim_start_matches("/v1/devices/").to_owned();
+            let session = match state.devices.get_mut(&id) {
+                Some(device) if device.person == person => {
+                    device.revoked = true;
+                    device.session.clone()
+                }
+                _ => return (404, json!({ "error": "not_found" })),
+            };
+            // The cloud blocks the session a revoked device last used.
+            state.blocked_sessions.insert(session);
+            (200, json!({ "device": device_json(&id, &state.devices[&id]) }))
         }
         _ => owner_route(state, call, &person, &device, path, query),
     }
 }
 
+fn device_json(id: &str, device: &FakeDevice) -> Value {
+    json!({
+        "id": id,
+        "name": device.name,
+        "platform": device.platform,
+        "last_seen_at": device.last_seen_at,
+        "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z"),
+    })
+}
+
 fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(String, bool)>, path: &str, query: &str) -> (u16, Value) {
     let Some(rest) = path.strip_prefix("/v1/owners/") else { return (404, json!({ "error": "not_found" })) };
     let (owner, action) = rest.split_once('/').unwrap_or((rest, ""));
-    if owner != owner_of(person) && !state.team_owners.iter().any(|team| team == owner) {
+    let personal = state.personal_owner(person);
+    let shared = state.team_owners.iter().chain(&state.org_owners).any(|shared| shared == owner);
+    if (owner != personal && !shared) || state.gone_owners.contains(owner) {
         return (404, json!({ "error": "not_found" }));
     }
     if device.is_none() {
         return (403, json!({ "error": "device_not_registered" }));
     }
     match (call.method.as_str(), action) {
+        ("DELETE", "") if owner != personal => (403, json!({ "error": "not_personal" })),
+        ("DELETE", "") if state.fail_owner_delete => (500, json!({ "error": "internal" })),
+        ("DELETE", "") => {
+            // Records first, then the owner; the next `/v1/me` makes a new one.
+            state.records.remove(owner);
+            state.seq.remove(owner);
+            *state.deleted_owners.entry(person.to_owned()).or_default() += 1;
+            (200, json!({ "deleted": true, "owner_id": owner }))
+        }
         ("POST", "records:push") => push(state, owner, call),
         ("GET", "records") => {
             let param = |name: &str| {
@@ -265,6 +409,8 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
                         "collection": collection, "id": id, "scope_key": rec.scope_key, "schema_version": rec.schema_version,
                         "payload": if rec.deleted { Value::Null } else { rec.payload.clone() },
                         "rev": rec.rev, "seq": rec.seq, "deleted": rec.deleted,
+                        "locked": state.locked.contains(&(owner.to_owned(), id.clone())),
+                        "updated_at": format!("2026-12-01T00:00:{:02}.000Z", rec.seq % 60),
                     })
                 })
                 .collect();

@@ -505,4 +505,28 @@ describe("browser context attachments", () => {
     expect(textarea().closest("div.flex.items-end")).toBeNull();
     expect(textarea().className).toContain("text-message");
   });
+
+});
+
+describe("ComposerPill text selection", () => {
+  // A double click beside an empty composer must not paint the placeholder as
+  // selected text. The mirror holds the placeholder (or the draft) as real DOM
+  // text and the overlay holds the draft plus the typeahead suggestion; neither
+  // may join a selection. The textarea keeps native selection.
+  it("keeps the height mirror and suggestion overlay out of text selection", () => {
+    render({ value: "", placeholder: "Message Bridge…" });
+    const mirror = [...container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')].find(el => el.textContent?.startsWith("Message Bridge…"));
+    expect(mirror, "the mirror carries the placeholder text").toBeDefined();
+    expect(mirror!.classList.contains("select-none")).toBe(true);
+
+    render({ value: "draft", suggestion: " extra", placeholder: "Message Bridge…", onAcceptSuggestion: vi.fn() });
+    // The overlay follows the caret; a click is how the composer notices it.
+    act(() => { textarea().setSelectionRange(5, 5); textarea().dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const overlay = [...container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')].find(el => el.textContent === "draft extra");
+    expect(overlay, "the suggestion overlay is drawn").toBeDefined();
+    expect(overlay!.classList.contains("select-none")).toBe(true);
+
+    expect(textarea().classList.contains("select-none")).toBe(false);
+    expect(textarea().classList.contains("select-text")).toBe(true);
+  });
 });

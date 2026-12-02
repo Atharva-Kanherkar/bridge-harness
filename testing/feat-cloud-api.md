@@ -50,7 +50,7 @@ knows nothing about what a collection means.
 | `DELETE /v1/devices/{id}` | Sets `revoked_at` on the caller's device; idempotent. Someone else's or unknown → `404`. |
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`. `device_id` must equal the header. Per change, in order: `applied` with new `rev` and `seq`, `stale` with current `rev`, or `refused` with a `reason`. `base_rev` 0 creates. |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, ascending, tombstones included, plus `next_after` and `has_more`. `after` defaults to 0, `limit` to 500. A page also stops once its payloads pass 4 MiB of UTF-8 (always at least one record), so a full page never nears the RPC or isolate memory limits. |
-| `DELETE /v1/owners/{owner_id}` | Personal owner, by its sole member only (another kind → `403 not_personal`; a personal owner inside an organization → `403 audit_required`, rule 12). Wipes every record and blob, then the owner's storage; marks the owner deleted and drops its membership. Person and devices stay. The next `GET /me` creates a fresh personal owner with a new id. |
+| `DELETE /v1/owners/{owner_id}` | Personal owner, by its sole member only (another kind → `403 not_personal`; a personal owner inside an organization → `403 org_managed`, which organization policy decides in O3). Wipes every record and blob, then the owner's storage; marks the owner deleted and drops its membership. Person and devices stay. The next `GET /me` creates a fresh personal owner with a new id. |
 
 ### Push rules
 
@@ -62,9 +62,10 @@ knows nothing about what a collection means.
 - `refused` reasons: `invalid_collection` (not `^[a-z][a-z0-9_]{1,31}$`),
   `invalid_id`, `invalid_scope_key` (not `account` or
   `project:{owner}/{repo}`), `invalid_schema_version`, `payload_too_large`
-  (JSON over 65,536 bytes), `payload_required`, `locked`, and `audit_required`
-  for any owner with an `org_id` (rule 12: no audit trail in C1, so no
-  org-owned write may land yet).
+  (JSON over 65,536 bytes), `payload_required` and `locked`. C1 also refused
+  every change to an owner with an `org_id` as `audit_required`; C5
+  (`testing/test-cloud-org-readiness-proof.md`) replaced that with role
+  checks and an audit row per write.
 - More than 100 changes, or a pull `limit` over 500 → `400`.
 - A body over 8 MiB → `413`, counted while it streams, so a body without
   `Content-Length` is cut off rather than buffered whole.
@@ -132,7 +133,7 @@ acceptance line plus the extras from the issue:
 - register with `body.id` different from the header → 400
 - device bound to another person → 401 as header, register refused
 - signing back in on a device (new `sid`) keeps it working
-- personal owner inside an organization → delete `403 audit_required`,
+- personal owner inside an organization → delete `403 org_managed`,
   records intact
 - 300 records of about 60 KB each containing `→` → default pull is `200`
   with `has_more`, and paging returns all 300
@@ -141,7 +142,7 @@ acceptance line plus the extras from the issue:
 - two interleaved pushes to one record from two devices with the same
   `base_rev` → one `applied`, one `stale`
 - org owner without org membership → hidden from `/me` and 404 on routes;
-  with it → push `refused audit_required`
+  with it, as a plain member → push `403 role_required`
 - log capture across the whole suite contains no token, payload marker or email
 
 ## Smoke Tests

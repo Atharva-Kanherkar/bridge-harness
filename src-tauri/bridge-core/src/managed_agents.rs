@@ -29,7 +29,7 @@ use bridge_protocol::messages::{
     ManagedAgentStatus,
 };
 use rusqlite::Connection;
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, path::Path};
 
 /// The built-in integrations, with the label a client shows.
 ///
@@ -220,15 +220,40 @@ fn repair_reason(status: &ManagedPayloadStatus) -> Option<RepairReason> {
 /// Takes the caller's payload observation rather than looking it up again, so a
 /// status and the resolution beside it always describe the same snapshot of the
 /// tree — and so the tree is digested once per question instead of twice.
-fn resolution_of(agent_id: &str, payload: &ManagedPayloadStatus) -> Option<RuntimeResolution> {
-    managed_runtime::resolve_runtime(
-        agent_id,
-        None,
-        payload,
-        &[],
-        system_runtime(agent_id),
-    )
-    .ok()
+/// What would launch, resolved the way the agent's adapter resolves it: an
+/// executable the person configured first, when it is one, then Bridge's copy,
+/// then their own.
+///
+/// The configured path used to be left out, so a configured OpenCode was shown
+/// as whichever `opencode` was on PATH, with that copy's path and version.
+fn resolution_of(agent_id: &str, payload: &ManagedPayloadStatus, explicit: Option<&Path>) -> Option<RuntimeResolution> {
+    let system = system_runtime(agent_id);
+    managed_runtime::resolve_runtime(agent_id, explicit, payload, &[], system.clone())
+        .ok()
+        // A configured path that is not an executable stops the adapter with
+        // its own reason; the row still says what else is on the computer.
+        .or_else(|| managed_runtime::resolve_runtime(agent_id, None, payload, &[], system).ok())
+}
+
+/// The executable the person configured for an agent, if any. Only OpenCode
+/// takes one today.
+pub fn explicit_executable(db: &Connection, agent_id: &str) -> Option<std::path::PathBuf> {
+    match agent_id {
+        "opencode" => crate::agent_config::opencode_settings(crate::agent_config::harness_config(db, "opencode").as_ref())
+            .ok()
+            .and_then(|settings| settings.executable_path)
+            .map(std::path::PathBuf::from),
+        _ => None,
+    }
+}
+
+/// Every configured executable, read once so the slow status work that
+/// follows never holds the database.
+pub fn explicit_executables(db: &Connection) -> std::collections::HashMap<String, std::path::PathBuf> {
+    BUILT_IN_AGENTS
+        .iter()
+        .filter_map(|(agent_id, _)| explicit_executable(db, agent_id).map(|path| ((*agent_id).to_owned(), path)))
+        .collect()
 }
 
 /// A user's own install of `agent_id`, resolved the way that agent's adapter
@@ -243,6 +268,9 @@ fn resolution_of(agent_id: &str, payload: &ManagedPayloadStatus) -> Option<Runti
 fn system_runtime(agent_id: &str) -> Option<std::path::PathBuf> {
     match agent_id {
         "cursor" => crate::cursor_adapter::system_executable(),
+        // Codex also launches the CLI inside Codex.app when PATH has none;
+        // leaving that out showed a working Codex as not installed.
+        "codex" => crate::codex_adapter::unmanaged_runtime(),
         other => crate::binary::resolve(other),
     }
 }
@@ -276,19 +304,20 @@ fn backing_of(resolution: Option<&RuntimeResolution>) -> ManagedAgentBacking {
 /// Reads the payload once. Every caller here either already holds an observation
 /// or wants exactly one, so the lookup is the caller's to make — see
 /// [`status_from_payload`].
-fn status_of(agent_id: &str) -> Result<ManagedAgentStatus> {
+fn status_of(agent_id: &str, explicit: Option<&Path>) -> Result<ManagedAgentStatus> {
     let store = store()?;
     let payload = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
-    status_from_payload(agent_id, &payload)
+    status_from_payload(agent_id, &payload, explicit)
 }
 
 /// One agent's status, derived from a payload observation the caller already has.
 fn status_from_payload(
     agent_id: &str,
     payload: &ManagedPayloadStatus,
+    explicit: Option<&Path>,
 ) -> Result<ManagedAgentStatus> {
     let label = label_for(agent_id)?;
-    let resolution = resolution_of(agent_id, payload);
+    let resolution = resolution_of(agent_id, payload, explicit);
     let backing = backing_of(resolution.as_ref());
 
     // Ownership and launchability are separate questions. Bridge owns a drifted
@@ -313,8 +342,9 @@ fn status_from_payload(
             .as_ref()
             .map(|resolution| resolution.path().display().to_string()),
         version: receipt_of(payload).map(|receipt| receipt.version.clone()),
-        pinned_version: recipe_for(agent_id).ok().as_ref().map(pinned_version),
-        update_available: !payload_matches_pin(agent_id, payload),
+        pinned_version: recipe_for(agent_id).ok().and_then(|_| crate::agent_updates::target_for(agent_id)),
+        update_available: payload_behind_target(agent_id, payload),
+        updating: crate::agent_updates::is_updating(agent_id),
         vendor_message: None,
         process_id: None,
         consecutive_failures: 0,
@@ -347,20 +377,32 @@ pub fn backend_backing(agent_id: &str) -> crate::backend_binding::BackendBacking
 
 /// Every built-in integration and its current state.
 pub fn list_managed_agents() -> Result<ManagedAgentList> {
+    list_managed_agents_with(&std::collections::HashMap::new())
+}
+
+/// Every built-in integration, with the executables the person configured.
+pub fn list_managed_agents_with(
+    explicit: &std::collections::HashMap<String, std::path::PathBuf>,
+) -> Result<ManagedAgentList> {
     let mut agents = Vec::with_capacity(BUILT_IN_AGENTS.len());
     for (agent_id, _) in BUILT_IN_AGENTS {
-        agents.push(status_of(agent_id)?);
+        agents.push(status_of(agent_id, explicit.get(agent_id).map(std::path::PathBuf::as_path))?);
     }
     Ok(ManagedAgentList { agents })
 }
 
 /// One agent's receipt summary and detected external runtime, reported separately.
 pub fn inspect_managed_agent(agent_id: &str) -> Result<ManagedAgentInspection> {
+    inspect_managed_agent_with(agent_id, None)
+}
+
+/// One agent's inspection, with the executable the person configured for it.
+pub fn inspect_managed_agent_with(agent_id: &str, explicit: Option<&Path>) -> Result<ManagedAgentInspection> {
     let store = store()?;
     // One observation answers all three questions below. Reading the payload per
     // question digested the same tree four times for one call.
     let payload = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
-    let status = status_from_payload(agent_id, &payload)?;
+    let status = status_from_payload(agent_id, &payload, explicit)?;
     let receipt = receipt_of(&payload).map(|receipt| ManagedAgentReceiptSummary {
         schema_version: receipt.schema_version,
         agent_id: receipt.agent_id.clone(),
@@ -376,7 +418,7 @@ pub fn inspect_managed_agent(agent_id: &str) -> Result<ManagedAgentInspection> {
         receipt,
         // Reported so a user can see the copy they already have. Visible is not
         // removable: uninstall refuses this path with its own code.
-        external_runtime: external_candidate(agent_id, &payload),
+        external_runtime: external_candidate(agent_id, &payload, explicit),
     })
 }
 
@@ -413,12 +455,27 @@ fn result_of(
     kind: ManagedAgentOperationKind,
     outcome: ManagedAgentOperationOutcome,
 ) -> Result<ManagedAgentOperationResult> {
+    result_with(agent_id, kind, outcome, None)
+}
+
+fn result_with(
+    agent_id: &str,
+    kind: ManagedAgentOperationKind,
+    outcome: ManagedAgentOperationOutcome,
+    explicit: Option<&Path>,
+) -> Result<ManagedAgentOperationResult> {
     Ok(ManagedAgentOperationResult {
         agent_id: agent_id.to_owned(),
         kind,
         outcome,
-        status: status_of(agent_id)?,
+        status: status_of(agent_id, explicit)?,
     })
+}
+
+/// One agent's status, with the executable the person configured for it.
+pub fn status_with(agent_id: &str, explicit: Option<&Path>) -> Result<ManagedAgentStatus> {
+    label_for(agent_id)?;
+    status_of(agent_id, explicit)
 }
 
 /// Translate a payload-engine failure into the condition a caller can act on.
@@ -460,17 +517,153 @@ fn classify(
 /// result says what happened rather than handing back an id for a job that does
 /// not exist.
 fn perform_install(agent_id: &str, repair: bool) -> Result<ManagedAgentOperationOutcome> {
+    let pinned = recipe_for(agent_id)?;
+    let pinned_ver = pinned_version(&pinned);
+    let target = crate::agent_updates::target_for(agent_id);
+    let source = source_for_install(pinned.clone(), target.as_deref(), |version| {
+        crate::agent_updates::closure_source(agent_id, version)
+    });
+    let chosen_ver = pinned_version(&source);
+    match install_source(agent_id, source, repair) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) if chosen_ver != pinned_ver => {
+            // The newer upstream release failed to fetch, stage, or pass its
+            // check. Back it off and install the known-good compiled pin so
+            // manual Install / Repair is never bricked by a bad vendor release.
+            eprintln!(
+                "bridge: managed install fell back from {agent_id} {chosen_ver} to pin {pinned_ver}: {error}"
+            );
+            crate::agent_updates::refuse_release(agent_id, &chosen_ver);
+            install_source(agent_id, pinned, repair)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// What a person's Install fetches: the release Bridge keeps the agent at.
+/// When that newer release cannot be resolved right now, the compiled pin is
+/// still a good install, and the keeper moves it on later. The pin itself
+/// needs no resolving.
+fn source_for_install(
+    pinned: managed_runtime::RuntimeSource,
+    target: Option<&str>,
+    resolve: impl FnOnce(&str) -> std::result::Result<managed_runtime::RuntimeSource, BridgeError>,
+) -> managed_runtime::RuntimeSource {
+    match target {
+        Some(target) if target != pinned_version(&pinned) => resolve(target).unwrap_or(pinned),
+        _ => pinned,
+    }
+}
+
+/// Whether the keeper may still promote a staged release after the slow fetch
+/// and staging check finish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromotionGate {
+    Proceed,
+    Defer,
+    Skip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeeperInstallOutcome {
+    Installed,
+    AlreadyCurrent,
+    Deferred,
+    Skipped,
+}
+
+/// Install one agent at an exact release, as the keeper does. The release is
+/// resolved and checked by [`crate::agent_updates::closure_source`].
+pub fn install_version(agent_id: &str, version: &str) -> Result<ManagedAgentOperationOutcome> {
+    label_for(agent_id)?;
+    let source = crate::agent_updates::closure_source(agent_id, version).map_err(ManagedAgentError::Runtime)?;
+    install_source(agent_id, source, false)
+}
+
+/// Install one agent at an exact release with a pre-promotion check, so a
+/// session started (or an explicit executable configured) during the slow npm
+/// fetch aborts promotion instead of replacing files under a live process.
+pub(crate) fn install_version_with_gate(
+    agent_id: &str,
+    version: &str,
+    can_promote: impl FnOnce() -> PromotionGate,
+) -> Result<KeeperInstallOutcome> {
+    label_for(agent_id)?;
+    let source = crate::agent_updates::closure_source(agent_id, version).map_err(ManagedAgentError::Runtime)?;
+    install_source_with_gate(agent_id, source, false, can_promote)
+}
+
+/// What Bridge currently owns for `agent_id`: `(owns_payload, intact_version)`.
+/// `owns_payload` is true for both intact and repairable payloads so the keeper
+/// treats a drifted Bridge copy as in use and heals it.
+pub(crate) fn managed_state(agent_id: &str) -> (bool, Option<String>) {
+    let Ok(store) = store() else { return (false, None) };
+    let Ok(payload) = store.status(agent_id) else { return (false, None) };
+    match &payload {
+        ManagedPayloadStatus::NotInstalled => (false, None),
+        ManagedPayloadStatus::Installed { receipt, .. } => (true, Some(receipt.version.clone())),
+        ManagedPayloadStatus::Repairable { .. } => (true, None),
+    }
+}
+
+/// The version of the payload Bridge keeps for this agent, when it holds one
+/// that is intact.
+pub fn managed_version(agent_id: &str) -> Option<String> {
+    managed_state(agent_id).1
+}
+
+/// A session on this agent is alive, so its files must not change under it.
+pub(crate) fn agent_is_busy(db: &Connection, agent_id: &str) -> bool {
+    // A read that fails is treated as busy: waiting is always safe.
+    live_process_for(db, agent_id).unwrap_or(true)
+}
+
+struct StagingCleanup(std::path::PathBuf);
+
+impl Drop for StagingCleanup {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn install_source(
+    agent_id: &str,
+    source: managed_runtime::RuntimeSource,
+    repair: bool,
+) -> Result<ManagedAgentOperationOutcome> {
+    match install_source_with_gate(agent_id, source, repair, || PromotionGate::Proceed)? {
+        KeeperInstallOutcome::AlreadyCurrent => Ok(ManagedAgentOperationOutcome::AlreadyCurrent),
+        KeeperInstallOutcome::Installed => Ok(if repair {
+            ManagedAgentOperationOutcome::Repaired
+        } else {
+            ManagedAgentOperationOutcome::Installed
+        }),
+        KeeperInstallOutcome::Deferred | KeeperInstallOutcome::Skipped => {
+            unreachable!("unconditional PromotionGate::Proceed cannot defer or skip")
+        }
+    }
+}
+
+fn install_source_with_gate(
+    agent_id: &str,
+    source: managed_runtime::RuntimeSource,
+    repair: bool,
+    can_promote: impl FnOnce() -> PromotionGate,
+) -> Result<KeeperInstallOutcome> {
     let store = store()?;
-    let source = recipe_for(agent_id)?;
     let existing = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
     if !repair && receipt_matches_pin(receipt_of(&existing), &source) {
-        return Ok(ManagedAgentOperationOutcome::AlreadyCurrent);
+        return Ok(KeeperInstallOutcome::AlreadyCurrent);
     }
 
-    let staging = store
-        .root()
-        .join(".staging-fetch")
-        .join(staging_key(agent_id, &source));
+    // Unique per attempt so concurrent or interrupted fetches never collide on
+    // the same staging tree, and always removed on return or panic.
+    let staging = store.root().join(".staging-fetch").join(format!(
+        "{}-{}",
+        staging_key(agent_id, &source),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _cleanup = StagingCleanup(staging.clone());
     let staged = managed_runtime::prepare(&source, &staging, &HttpsArtifactFetcher).map_err(
         |(stage, error)| match stage {
             managed_runtime::PrepareStage::Integrity => ManagedAgentError::IntegrityFailure {
@@ -480,6 +673,21 @@ fn perform_install(agent_id: &str, repair: bool) -> Result<ManagedAgentOperation
             _ => ManagedAgentError::Runtime(error),
         },
     )?;
+
+    // The staged copy has to run before it may replace one that does.
+    crate::agent_updates::check_staged(
+        agent_id,
+        &staged.source_path,
+        &staged.entrypoint,
+        &pinned_version(&source),
+    )
+    .map_err(ManagedAgentError::Runtime)?;
+
+    match can_promote() {
+        PromotionGate::Proceed => {}
+        PromotionGate::Defer => return Ok(KeeperInstallOutcome::Deferred),
+        PromotionGate::Skip => return Ok(KeeperInstallOutcome::Skipped),
+    }
 
     let recipe = PayloadRecipe {
         agent_id: agent_id.to_owned(),
@@ -496,17 +704,30 @@ fn perform_install(agent_id: &str, repair: bool) -> Result<ManagedAgentOperation
         entrypoint: staged.entrypoint.clone(),
     };
 
-    let outcome = if repair {
-        store
-            .repair(&recipe)
-            .map(|_| ManagedAgentOperationOutcome::Repaired)
-    } else {
-        store
-            .install(&recipe)
-            .map(|_| ManagedAgentOperationOutcome::Installed)
-    };
-    let _ = std::fs::remove_dir_all(&staging);
+    let outcome = promote_payload(&store, &existing, &recipe, repair);
     outcome.map_err(|error| classify(agent_id, error, repair_reason(&existing)))
+}
+
+fn promote_payload(
+    store: &ManagedPayloadStore,
+    existing: &ManagedPayloadStatus,
+    recipe: &PayloadRecipe,
+    repair: bool,
+) -> std::result::Result<KeeperInstallOutcome, BridgeError> {
+    if matches!(existing, ManagedPayloadStatus::Repairable { .. }) {
+        // Same-version drift heals via `store.repair`; if the target moved
+        // since the drifted copy was installed (or after restart before the
+        // keeper ran), `store.repair` refuses the version mismatch and
+        // `store.install` promotes the fresh version and prunes the old one.
+        match store.repair(recipe) {
+            Ok(_) => Ok(KeeperInstallOutcome::Installed),
+            Err(_) => store.install(recipe).map(|_| KeeperInstallOutcome::Installed),
+        }
+    } else if repair {
+        store.repair(recipe).map(|_| KeeperInstallOutcome::Installed)
+    } else {
+        store.install(recipe).map(|_| KeeperInstallOutcome::Installed)
+    }
 }
 
 fn pinned_version(source: &managed_runtime::RuntimeSource) -> String {
@@ -540,21 +761,22 @@ fn receipt_matches_pin(
     })
 }
 
-/// Is the payload Bridge owns for this agent the one Bridge currently pins?
+/// Is the payload Bridge owns for this agent behind the version Bridge keeps
+/// it at?
 ///
-/// True when Bridge owns nothing: an agent with no managed payload has no
-/// update to offer — installing a first copy is a different action, and the
-/// panel already offers it.
-fn payload_matches_pin(agent_id: &str, payload: &ManagedPayloadStatus) -> bool {
-    if matches!(payload, ManagedPayloadStatus::NotInstalled) {
-        return true;
-    }
+/// False when Bridge owns nothing: an agent with no managed payload has no
+/// update, and installing a first copy is a different action. False for a
+/// payload newer than the target, too: "different" is not "behind", and
+/// treating it as behind offered an Update that installed an older release.
+fn payload_behind_target(agent_id: &str, payload: &ManagedPayloadStatus) -> bool {
+    let Some(receipt) = receipt_of(payload) else { return false };
     // No recipe for this platform means Bridge cannot say the payload is behind
     // one. Reporting an update it could not perform would be a dead button.
-    let Ok(source) = recipe_for(agent_id) else {
-        return true;
-    };
-    receipt_matches_pin(receipt_of(payload), &source)
+    if recipe_for(agent_id).is_err() {
+        return false;
+    }
+    crate::agent_updates::target_for(agent_id)
+        .is_some_and(|target| crate::agent_updates::is_behind(Some(&receipt.version), &target))
 }
 
 fn source_label(source: &managed_runtime::RuntimeSource) -> String {
@@ -594,14 +816,26 @@ fn platform_naming(agent_id: &str) -> managed_runtime::PlatformNaming {
 /// Install an agent's managed payload from its pinned recipe.
 pub fn install_managed_agent(agent_id: &str) -> Result<ManagedAgentOperationResult> {
     label_for(agent_id)?;
+    let guard = crate::agent_updates::UpdatingGuard::claim(agent_id).ok_or_else(|| {
+        ManagedAgentError::Busy {
+            agent_id: agent_id.to_owned(),
+        }
+    })?;
     let outcome = perform_install(agent_id, false)?;
+    drop(guard);
     result_of(agent_id, ManagedAgentOperationKind::Install, outcome)
 }
 
 /// Repair a drifted managed payload through the engine's receipt-proven path.
 pub fn repair_managed_agent(agent_id: &str) -> Result<ManagedAgentOperationResult> {
     label_for(agent_id)?;
+    let guard = crate::agent_updates::UpdatingGuard::claim(agent_id).ok_or_else(|| {
+        ManagedAgentError::Busy {
+            agent_id: agent_id.to_owned(),
+        }
+    })?;
     let outcome = perform_install(agent_id, true)?;
+    drop(guard);
     result_of(agent_id, ManagedAgentOperationKind::Repair, outcome)
 }
 
@@ -615,22 +849,30 @@ pub fn uninstall_managed_agent(
     agent_id: &str,
 ) -> Result<ManagedAgentOperationResult> {
     label_for(agent_id)?;
+    let guard = crate::agent_updates::UpdatingGuard::claim(agent_id).ok_or_else(|| {
+        ManagedAgentError::Busy {
+            agent_id: agent_id.to_owned(),
+        }
+    })?;
+    let explicit = explicit_executable(db, agent_id);
     let store = store()?;
     let payload = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
 
     if matches!(payload, ManagedPayloadStatus::NotInstalled) {
         // Nothing of Bridge's here. If a runtime is nonetheless resolvable it is
         // the user's, and saying so is more useful than "already absent".
-        if let Some(candidate) = external_candidate(agent_id, &payload) {
+        if let Some(candidate) = external_candidate(agent_id, &payload, explicit.as_deref()) {
             return Err(ManagedAgentError::ExternalNotManaged {
                 agent_id: agent_id.to_owned(),
                 candidate,
             });
         }
-        return result_of(
+        drop(guard);
+        return result_with(
             agent_id,
             ManagedAgentOperationKind::Uninstall,
             ManagedAgentOperationOutcome::AlreadyAbsent,
+            explicit.as_deref(),
         );
     }
 
@@ -643,16 +885,18 @@ pub fn uninstall_managed_agent(
     store
         .uninstall(agent_id)
         .map_err(|error| classify(agent_id, error, repair_reason(&payload)))?;
-    result_of(
+    drop(guard);
+    result_with(
         agent_id,
         ManagedAgentOperationKind::Uninstall,
         ManagedAgentOperationOutcome::Removed,
+        explicit.as_deref(),
     )
 }
 
 /// A user-managed runtime, if one is resolvable without a managed payload.
-fn external_candidate(agent_id: &str, payload: &ManagedPayloadStatus) -> Option<String> {
-    match resolution_of(agent_id, payload)? {
+fn external_candidate(agent_id: &str, payload: &ManagedPayloadStatus, explicit: Option<&Path>) -> Option<String> {
+    match resolution_of(agent_id, payload, explicit)? {
         RuntimeResolution::External(path) | RuntimeResolution::Explicit(path) => {
             Some(path.display().to_string())
         }
@@ -683,7 +927,11 @@ mod tests {
     /// Uses a real built-in agent id, because `status_of` refuses anything else
     /// before it reaches storage — a fixture id would test nothing.
     fn install_fixture(store: &ManagedPayloadStore, fixture: &Path, agent_id: &str) -> PathBuf {
-        let source = fixture.join(format!("{agent_id}-tree"));
+        install_fixture_at(store, fixture, agent_id, "9.9.9")
+    }
+
+    fn install_fixture_at(store: &ManagedPayloadStore, fixture: &Path, agent_id: &str, version: &str) -> PathBuf {
+        let source = fixture.join(format!("{agent_id}-{version}-tree"));
         std::fs::create_dir_all(source.join("bin")).unwrap();
         std::fs::write(
             source.join("bin/agent"),
@@ -702,7 +950,7 @@ mod tests {
         let entrypoint = PathBuf::from("bin/agent");
         let recipe = PayloadRecipe {
             agent_id: agent_id.into(),
-            version: "9.9.9".into(),
+            version: version.into(),
             platform: "darwin-aarch64".into(),
             source: format!("fixture://{agent_id}"),
             expected_sha256: crate::managed_payload::source_digest(
@@ -862,12 +1110,12 @@ mod tests {
     /// released models never reached the picker and no surface said why.
     #[test]
     fn a_payload_behind_its_pin_reports_an_update_naming_the_pinned_version() {
+        let _state = crate::agent_updates::isolated_state();
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("managed-runtimes");
         let store = ManagedPayloadStore::new(&root);
-        // The fixture installs version 9.9.9 from `fixture://…`, which is by
-        // construction neither the pinned version nor the pinned source.
-        install_fixture(&store, fixture.path(), "claude");
+        // 0.0.1 is behind every pin.
+        install_fixture_at(&store, fixture.path(), "claude", "0.0.1");
         let _root = exclusive_managed_root(&root);
 
         let listed = list_managed_agents().unwrap();
@@ -876,16 +1124,17 @@ mod tests {
             .iter()
             .find(|agent| agent.agent_id == "claude")
             .expect("claude is a built-in agent");
-        assert_eq!(claude.version.as_deref(), Some("9.9.9"));
+        assert_eq!(claude.version.as_deref(), Some("0.0.1"));
         assert!(
             claude.update_available,
-            "an installed payload that is not the pinned one is an update, not a current install"
+            "an installed payload behind the pin is an update, not a current install"
         );
         assert_eq!(
             claude.pinned_version.as_deref(),
             Some(crate::managed_runtime::CLAUDE_SDK_VERSION),
             "the status has to name what an update would move to"
         );
+        assert!(!claude.updating, "nothing is installing");
 
         for agent in &listed.agents {
             if agent.agent_id == "claude" {
@@ -896,6 +1145,248 @@ mod tests {
                 "an agent Bridge owns no payload for has no update to offer: {agent:?}"
             );
         }
+    }
+
+    /// "Not the pin" was read as "behind the pin", so a payload newer than the
+    /// pin (one the keeper installed, or one left by a newer build) offered an
+    /// Update that installed an older release.
+    #[test]
+    fn a_payload_newer_than_the_pin_never_offers_a_downgrade() {
+        let _state = crate::agent_updates::isolated_state();
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+        install_fixture_at(&store, fixture.path(), "claude", "9.9.9");
+        let _root = exclusive_managed_root(&root);
+
+        let claude = list_managed_agents()
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id == "claude")
+            .unwrap();
+        assert_eq!(claude.version.as_deref(), Some("9.9.9"));
+        assert!(!claude.update_available, "{claude:?}");
+    }
+
+    /// Once the keeper has found a newer release, the status names it, and a
+    /// payload at the pin reads as behind it.
+    #[test]
+    fn the_status_names_the_release_the_keeper_keeps_the_agent_at() {
+        let _state = crate::agent_updates::isolated_state();
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+        install_fixture_at(&store, fixture.path(), "claude", crate::managed_runtime::CLAUDE_SDK_VERSION);
+        let _root = exclusive_managed_root(&root);
+        let claude = || {
+            list_managed_agents().unwrap().agents.into_iter().find(|agent| agent.agent_id == "claude").unwrap()
+        };
+        assert!(!claude().update_available, "at the pin, before the keeper looks");
+
+        crate::agent_updates::remember_target_for_tests("claude", "0.3.9999");
+        assert!(claude().update_available);
+        assert_eq!(claude().pinned_version.as_deref(), Some("0.3.9999"));
+
+        let guard = crate::agent_updates::UpdatingGuard::claim("claude").unwrap();
+        assert!(claude().updating);
+        drop(guard);
+        assert!(!claude().updating);
+        crate::agent_updates::reset_for_tests();
+    }
+
+    /// A configured OpenCode was shown as whichever `opencode` was on PATH,
+    /// with that copy's path, because the status never asked for the path the
+    /// person chose. The adapter launches the configured one.
+    #[cfg(unix)]
+    #[test]
+    fn a_configured_executable_is_the_copy_the_status_reports() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempfile::tempdir().unwrap();
+        let _root = exclusive_managed_root(&fixture.path().join("managed-runtimes"));
+        let chosen = fixture.path().join("my-opencode");
+        std::fs::write(&chosen, "#!/bin/sh\necho 1.19.6\n").unwrap();
+        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let explicit = std::collections::HashMap::from([("opencode".to_owned(), chosen.clone())]);
+        let opencode = list_managed_agents_with(&explicit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.backing, ManagedAgentBacking::Explicit, "{opencode:?}");
+        assert_eq!(opencode.executable.as_deref(), Some(chosen.to_str().unwrap()));
+        assert!(!opencode.removable, "the person's chosen copy is never Bridge's to remove");
+
+        let inspected = inspect_managed_agent_with("opencode", Some(&chosen)).unwrap();
+        assert_eq!(inspected.status.backing, ManagedAgentBacking::Explicit);
+        // The person's own copy is reported as theirs, by its path.
+        assert_eq!(inspected.external_runtime.as_deref(), Some(chosen.to_str().unwrap()));
+
+        // A configured path that is not an executable does not hide what else is
+        // on the computer: the adapter says why it cannot start, and the row
+        // still reads as it did before.
+        let gone = fixture.path().join("gone");
+        let fallback = status_with("opencode", Some(&gone)).unwrap();
+        assert_ne!(fallback.backing, ManagedAgentBacking::Explicit);
+        assert_eq!(fallback, status_with("opencode", None).unwrap());
+    }
+
+    #[test]
+    fn the_configured_executable_is_read_from_opencode_settings_only() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        assert!(explicit_executables(&db).is_empty());
+        let mut opencode = crate::agent_config::harness_config(&db, "opencode").expect("a default OpenCode config");
+        opencode.advanced = serde_json::json!({ "executablePath": "  /opt/custom/opencode  " });
+        crate::agent_config::save_harness(&db, opencode).unwrap();
+        assert_eq!(explicit_executable(&db, "opencode"), Some(std::path::PathBuf::from("/opt/custom/opencode")));
+        assert_eq!(explicit_executable(&db, "codex"), None);
+        assert_eq!(explicit_executables(&db).len(), 1);
+    }
+
+    #[test]
+    fn an_install_fetches_the_kept_release_and_falls_back_to_the_pin() {
+        let source = |version: &str| managed_runtime::RuntimeSource::NpmClosure {
+            package: "@openai/codex".into(),
+            version: version.into(),
+            manifest: std::borrow::Cow::Borrowed("{}"),
+            lockfile: std::borrow::Cow::Borrowed("{}"),
+            entrypoint: PathBuf::from("bin/codex"),
+        };
+        let resolved = std::cell::Cell::new(0);
+        let resolve = |version: &str| {
+            resolved.set(resolved.get() + 1);
+            Ok(source(version))
+        };
+        // Newer than the pin: the newer release is resolved and fetched.
+        assert_eq!(source_for_install(source("0.159.2"), Some("0.173.0"), resolve), source("0.173.0"));
+        assert_eq!(resolved.get(), 1);
+        // At the pin, or before the keeper has looked: nothing to resolve.
+        assert_eq!(source_for_install(source("0.159.2"), Some("0.159.2"), resolve), source("0.159.2"));
+        assert_eq!(source_for_install(source("0.159.2"), None, resolve), source("0.159.2"));
+        assert_eq!(resolved.get(), 1, "the pin is never resolved");
+        // The newer release cannot be resolved now: the pin is still installed.
+        let offline = |_: &str| Err(BridgeError::Invalid("offline".into()));
+        assert_eq!(source_for_install(source("0.159.2"), Some("0.173.0"), offline), source("0.159.2"));
+    }
+
+    #[test]
+    fn the_keeper_reads_the_version_of_an_intact_bridge_copy_only() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+        let payload = install_fixture_at(&store, fixture.path(), "codex", "0.173.0");
+        let _root = exclusive_managed_root(&root);
+        assert_eq!(managed_state("codex"), (true, Some("0.173.0".into())));
+        assert_eq!(managed_version("codex").as_deref(), Some("0.173.0"));
+        assert_eq!(managed_state("opencode"), (false, None), "nothing of Bridge's is installed");
+        assert_eq!(managed_version("opencode"), None, "nothing of Bridge's is installed");
+        // A copy that drifted is still owned by Bridge (so the keeper treats it
+        // as in use and heals it), but reports no intact version to compare against.
+        std::fs::write(payload.join("bin/agent"), b"tampered").unwrap();
+        assert_eq!(managed_state("codex"), (true, None));
+        assert_eq!(managed_version("codex"), None);
+    }
+
+    #[test]
+    fn a_repairable_payload_heals_both_same_version_and_moved_target() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+
+        let build_recipe = |version: &str, label: &str| {
+            let source = fixture.path().join(format!("src-{label}"));
+            std::fs::create_dir_all(source.join("bin")).unwrap();
+            let bin = source.join("bin/agent");
+            std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let entrypoint = PathBuf::from("bin/agent");
+            PayloadRecipe {
+                agent_id: "codex".into(),
+                version: version.into(),
+                platform: "darwin-aarch64".into(),
+                source: format!("fixture://codex@{version}"),
+                expected_sha256: crate::managed_payload::source_digest(
+                    &source,
+                    PayloadShape::Directory,
+                    &entrypoint,
+                )
+                .unwrap(),
+                source_path: source,
+                shape: PayloadShape::Directory,
+                entrypoint,
+            }
+        };
+
+        // Case 1: 0.159.2 drifts, target has moved to 0.173.0, Repair heals to 0.173.0.
+        let payload = install_fixture_at(&store, fixture.path(), "codex", "0.159.2");
+        std::fs::write(payload.join("bin/agent"), b"corrupt").unwrap();
+        let drifted = store.status("codex").unwrap();
+        assert!(matches!(drifted, ManagedPayloadStatus::Repairable { .. }));
+        let moved = build_recipe("0.173.0", "moved");
+        assert_eq!(promote_payload(&store, &drifted, &moved, true).unwrap(), KeeperInstallOutcome::Installed);
+        match store.status("codex").unwrap() {
+            ManagedPayloadStatus::Installed { receipt, .. } => assert_eq!(receipt.version, "0.173.0"),
+            other => panic!("expected Installed after repair, got {other:?}"),
+        }
+
+        // Case 2: 0.173.0 drifts, keeper installs the same 0.173.0 (`repair: false`) and heals it.
+        let installed_entrypoint = match store.status("codex").unwrap() {
+            ManagedPayloadStatus::Installed { entrypoint, .. } => entrypoint,
+            other => panic!("expected Installed, got {other:?}"),
+        };
+        std::fs::write(&installed_entrypoint, b"corrupt again").unwrap();
+        let drifted_same = store.status("codex").unwrap();
+        assert!(matches!(drifted_same, ManagedPayloadStatus::Repairable { .. }));
+        assert_eq!(promote_payload(&store, &drifted_same, &moved, false).unwrap(), KeeperInstallOutcome::Installed);
+        assert!(matches!(store.status("codex").unwrap(), ManagedPayloadStatus::Installed { .. }));
+
+        // Case 3: Nothing installed -> repair still refuses.
+        let empty = ManagedPayloadStore::new(fixture.path().join("empty-root"));
+        assert!(promote_payload(&empty, &ManagedPayloadStatus::NotInstalled, &moved, true).is_err());
+    }
+
+    #[test]
+    fn user_operations_refuse_as_busy_while_an_update_holds_the_agent() {
+        let _state = crate::agent_updates::isolated_state();
+        let _guard = crate::agent_updates::UpdatingGuard::claim("codex").unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for error in [
+            install_managed_agent("codex").unwrap_err(),
+            repair_managed_agent("codex").unwrap_err(),
+            uninstall_managed_agent(&db, "codex").unwrap_err(),
+        ] {
+            assert!(matches!(error, ManagedAgentError::Busy { .. }), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_agent_is_busy_only_while_one_of_its_sessions_is_alive() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, harness TEXT, adapter_pid INTEGER, adapter_process_identity TEXT);",
+        )
+        .unwrap();
+        assert!(!agent_is_busy(&db, "codex"), "no sessions");
+        let me = std::process::id();
+        let identity = crate::adapters::process_identity(me).expect("this test process has an identity");
+        db.execute(
+            "INSERT INTO sessions(id,harness,adapter_pid,adapter_process_identity) VALUES('live','codex',?1,?2)",
+            rusqlite::params![i64::from(me), identity],
+        )
+        .unwrap();
+        assert!(agent_is_busy(&db, "codex"), "a live session holds its agent");
+        assert!(!agent_is_busy(&db, "opencode"), "another agent's session does not");
+        db.execute("UPDATE sessions SET adapter_process_identity='someone else' WHERE id='live'", []).unwrap();
+        assert!(!agent_is_busy(&db, "codex"), "a reused pid is not this session");
+        // A store that cannot answer reads as busy: waiting is always safe.
+        let broken = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(agent_is_busy(&broken, "codex"));
     }
 
     #[test]

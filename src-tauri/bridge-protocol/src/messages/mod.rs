@@ -273,6 +273,7 @@ typed_methods![
     (ListSessions, ListSessionsParams, ListSessionsResult),
     (GetSessionForest, GetSessionForestParams, SessionForestSnapshot),
     (GetSessionForestDigest, GetSessionForestDigestParams, SessionForestDigestResult),
+    (GetEarlierEntries, GetEarlierEntriesParams, GetEarlierEntriesResult),
     (GetContextBreakdown, GetContextBreakdownParams, ContextBreakdownResult),
     (
         GetContextBreakdownDigest,
@@ -290,6 +291,7 @@ typed_methods![
     (CreateWorkspaceSession, CreateWorkspaceSessionParams, BridgeState),
     (StartSession, StartSessionParams, BridgeState),
     (StartChat, StartChatParams, BridgeState),
+    (StartChatSession, StartChatSessionParams, StartChatSessionResult),
     (UpdateChatModel, UpdateChatModelParams, BridgeState),
     (
         CarrySessionHandoff,
@@ -481,10 +483,18 @@ typed_methods![
     (SyncStatus, _, SyncStatus),
     (SetSyncCollection, SetSyncCollectionParams, SyncStatus),
     (RunSyncNow, _, SyncStatus),
+    (ListSyncDevices, _, SyncDevices),
+    (RevokeSyncDevice, RevokeSyncDeviceParams, SyncDevices),
+    (DeleteCloudData, _, SyncStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
+    (
+        CreateConfiguredChatSession,
+        CreateConfiguredChatSessionParams,
+        ConfiguredChatSessionResult
+    ),
     (GetChatSettings, GetChatSettingsParams, ChatSessionSettings),
     (UpdateChatOptions, UpdateChatOptionsParams, ChatSessionSettings),
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),

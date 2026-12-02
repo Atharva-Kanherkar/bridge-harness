@@ -326,14 +326,39 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `github/github_open_pull_request`. Additive: older clients still pair with a 1.72
 /// daemon; an older daemon refuses a 1.72 client. See [`OPEN_PULL_REQUEST_MINOR`].
 ///
-/// **1.74** adds `completion/reverify_superseded`; 1.73 is reserved.
+/// **1.73 adds sync devices and cloud data deletion**:
+/// `sync/list_sync_devices`, `sync/revoke_sync_device` and
+/// `sync/delete_cloud_data`. None carries a token, an owner id or a record
+/// payload. Additive: a 1.72 client still pairs with a 1.73 daemon; a 1.72
+/// daemon refuses a 1.73 client, which needs the new methods.
+///
+/// **1.74 adds lean create and start for the app**: sibling methods
+/// `sessions/create_configured_chat_session` and `sessions/start_chat_session`
+/// return the one `Session` that changed (and the reviewed configuration on
+/// create) instead of the aggregate `BridgeState`. The existing
+/// `sessions/create_configured_chat` and `sessions/start_chat` results are
+/// unchanged for older clients and for callers that still need the full state.
+/// Additive: a 1.73 client still pairs with a 1.74 daemon; a 1.73 daemon
+/// refuses a 1.74 client, which needs the new methods.
+///
+/// **1.75 pages a chat back past its snapshot window**:
+/// `sessions/get_earlier_entries { sessionId, beforeEntryId, limit? }` returns
+/// the entries just before one the client holds, on that entry's own branch.
+/// Additive: a 1.74 client still pairs and never calls it; a 1.74 daemon
+/// refuses a 1.75 client, which needs it to scroll past 1,500 entries.
+///
+/// **1.76** adds `completion/reverify_superseded`.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 74,
+    minor: 76,
 };
 
+/// The first minor with the lean chat create and start methods.
+pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
+
 /// First minor supporting manual re-verification of superseded proofs.
-pub const REVERIFY_SUPERSEDED_MINOR: u32 = 74;
+pub const REVERIFY_SUPERSEDED_MINOR: u32 = 76;
+
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
@@ -793,6 +818,56 @@ mod tests {
     }
 
     #[test]
+    fn earlier_entries_are_additive_over_1_74() {
+        let before = ProtocolVersion { major: 1, minor: 74 };
+        let earlier = ProtocolVersion { major: 1, minor: 75 };
+        assert_eq!(PROTOCOL_VERSION, earlier);
+        assert!(earlier.accepts(before), "a 1.74 client never calls sessions/get_earlier_entries");
+        assert!(!before.accepts(earlier), "a 1.75 client needs sessions/get_earlier_entries");
+        assert!(MethodName::parse("sessions/get_earlier_entries").is_some());
+    }
+
+    #[test]
+    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_72() {
+        let before = ProtocolVersion { major: 1, minor: 72 };
+        let devices = ProtocolVersion { major: 1, minor: 73 };
+        assert!(devices.accepts(before), "a 1.72 client never calls the device or delete methods");
+        assert!(
+            !before.accepts(devices),
+            "a 1.73 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
+        );
+        assert!(devices.accepts(devices));
+        assert!(
+            !devices.accepts(ProtocolVersion { major: 1, minor: 64 }),
+            "1.73 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
+    fn lean_chat_create_and_start_are_additive_over_1_73() {
+        let before = ProtocolVersion { major: 1, minor: 73 };
+        let lean = ProtocolVersion {
+            major: 1,
+            minor: CHAT_SESSION_RESPONSE_MINOR,
+        };
+        assert!(
+            lean.accepts(before),
+            "a 1.73 client never calls create_configured_chat_session or start_chat_session"
+        );
+        assert!(
+            !before.accepts(lean),
+            "a 1.74 client needs sessions/create_configured_chat_session and sessions/start_chat_session"
+        );
+        assert!(lean.accepts(lean));
+        for method in [
+            "sessions/create_configured_chat_session",
+            "sessions/start_chat_session",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn server_issued_github_approvals_keep_older_clients_paired() {
         let before = ProtocolVersion { major: 1, minor: 67 };
         let approvals = ProtocolVersion { major: 1, minor: 68 };
@@ -843,7 +918,7 @@ mod tests {
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert_eq!(PROTOCOL_VERSION, current);
-        for minor in [72, 73] {
+        for minor in [72, 73, 74, 75] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
             assert!(!before.accepts(current));

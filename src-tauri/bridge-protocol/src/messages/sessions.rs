@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use super::common::{HarnessId, JsSafeI64, JsSafeU64};
-use super::forest::SessionForestSnapshot;
+use super::forest::{SessionEntry, SessionForestSnapshot};
 use super::state::{BridgeState, Session};
 
 pub const DEFAULT_REPLAY_EVENT_LIMIT: u32 = 500;
@@ -82,6 +82,40 @@ pub struct GetSessionForestParams {
     /// window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+}
+
+/// Default and maximum page size for `sessions/get_earlier_entries`.
+pub const DEFAULT_EARLIER_ENTRIES_LIMIT: u32 = 400;
+pub const MAX_EARLIER_ENTRIES_LIMIT: u32 = 1_500;
+
+/// The page of a chat just older than an entry the client already holds.
+///
+/// A snapshot carries only the newest 1,500 entries of the active branch. A
+/// reader scrolling past them asks for the entries before the oldest one it
+/// holds, and keeps asking with the oldest of each page. The walk follows that
+/// entry's own parents, so a sibling branch never slips into the page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetEarlierEntriesParams {
+    pub session_id: String,
+    /// The oldest entry the client holds. The page ends at its parent.
+    pub before_entry_id: String,
+    /// How many entries to return, clamped to 1..=1500. Omitted means 400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1_500))]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetEarlierEntriesResult {
+    /// Oldest first, ending at the parent of `beforeEntryId`. Empty when that
+    /// entry is a root or is not in the session.
+    pub entries: Vec<SessionEntry>,
+    /// Whether the oldest entry returned still has a parent: one more page.
+    pub has_more: bool,
+    /// How many payloads were shortened to fit the frame, as in a snapshot.
+    pub trimmed_payloads: JsSafeI64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -680,6 +714,21 @@ pub struct StartSessionParams {
 #[serde(rename_all = "camelCase")]
 pub struct StartChatParams {
     pub session_id: String,
+}
+
+/// `sessions/start_chat_session`: the chat to start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartChatSessionParams {
+    pub session_id: String,
+}
+
+/// What the app reads after `sessions/start_chat_session`: the one chat that
+/// started, without the aggregate state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartChatSessionResult {
+    pub session: Session,
 }
 
 /// `sessions/record_client_latency`: what one send cost as the person saw it,

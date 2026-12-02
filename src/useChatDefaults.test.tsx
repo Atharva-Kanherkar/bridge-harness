@@ -29,7 +29,7 @@ it("reports host validation failures without inventing a fallback",async()=>{
   await act(async()=>root.render(<Harness workspace="a"/>));expect(host.textContent).toBe("Model is unavailable.");
 });
 it("does not resolve or launch anything when the draft surface is disabled",async()=>{
-  const resolve=vi.spyOn(bridgeApi,"resolveChatSettings");const create=vi.spyOn(bridgeApi,"createConfiguredChat");
+  const resolve=vi.spyOn(bridgeApi,"resolveChatSettings");const create=vi.spyOn(bridgeApi,"createConfiguredChatSession");
   await act(async()=>root.render(<Harness workspace="a" enabled={false}/>));expect(resolve).not.toHaveBeenCalled();expect(create).not.toHaveBeenCalled();
 });
 function Keeping({workspace,overrides={}}:{workspace:string;overrides?:ChatDefaults}){

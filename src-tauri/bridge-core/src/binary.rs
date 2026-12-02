@@ -350,35 +350,16 @@ pub fn version(name: &str) -> Option<String> {
 /// are Node launchers, so one call is a process launch, and every adapter
 /// descriptor builds one. Health, new-chat resolution and model-profile saves all
 /// build descriptors, so an unmemoized probe was paid several times per new chat.
-/// A replaced binary has a new fingerprint and is probed again.
+/// A replaced binary has a new fingerprint and is probed again. Explicit
+/// refresh also invalidates successful probes: launchers and shims can keep
+/// the same file while the runtime they invoke changes.
 pub fn version_at(binary: &Path) -> Option<String> {
-    let fingerprint = file_fingerprint(binary);
-    if let Some(fingerprint) = fingerprint {
-        let cached = version_probes()
-            .lock()
-            .unwrap()
-            .get(binary)
-            .filter(|probe| probe.fingerprint == fingerprint)
-            .map(|probe| probe.version.clone());
-        if let Some(version) = cached {
-            return version;
-        }
-    }
-    let version = version_at_with_path(binary, hydrated_command_path_for(Some(binary)));
-    if let Some(fingerprint) = fingerprint {
-        version_probes().lock().unwrap().insert(
-            binary.to_path_buf(),
-            VersionProbe {
-                fingerprint,
-                version: version.clone(),
-            },
-        );
-    }
-    version
+    version_probes().read_with(binary, |binary| {
+        version_at_with_path(binary, hydrated_command_path_for(Some(binary)), VERSION_PROBE_TIMEOUT)
+    })
 }
 
-/// Size and modification time. Enough to notice a provider payload being
-/// replaced while Bridge runs, which a path-only cache would miss.
+/// Size and modification time notice replaced provider payloads.
 fn file_fingerprint(path: &Path) -> Option<(u64, Option<SystemTime>)> {
     let metadata = fs::metadata(path).ok()?;
     Some((metadata.len(), metadata.modified().ok()))
@@ -386,22 +367,87 @@ fn file_fingerprint(path: &Path) -> Option<(u64, Option<SystemTime>)> {
 
 struct VersionProbe {
     fingerprint: (u64, Option<SystemTime>),
-    version: Option<String>,
+    generation: u64,
+    // None is in flight; Some(None) is a completed, unreadable version.
+    version: Option<Option<String>>,
 }
 
-fn version_probes() -> &'static Mutex<HashMap<PathBuf, VersionProbe>> {
-    static PROBES: OnceLock<Mutex<HashMap<PathBuf, VersionProbe>>> = OnceLock::new();
-    PROBES.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct VersionCacheState {
+    generation: u64,
+    probes: HashMap<PathBuf, VersionProbe>,
 }
 
-/// Run `binary --version` with `path` as the child's `PATH`.
-fn version_at_with_path(binary: &Path, path: Option<OsString>) -> Option<String> {
+/// Shared by agent and Node probes. No process runs under the cache lock, and
+/// a probe begun before a refresh cannot overwrite the refreshed observation.
+#[derive(Default)]
+pub(crate) struct VersionCache(Mutex<VersionCacheState>);
+
+impl VersionCache {
+    pub(crate) fn read_with(&self, binary: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
+        let fingerprint = file_fingerprint(binary)?;
+        let generation = {
+            let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = state.probes.get(binary).filter(|cached| cached.fingerprint == fingerprint) {
+                if let Some(version) = &cached.version {
+                    return version.clone();
+                }
+                cached.generation
+            } else {
+                state.generation = state.generation.wrapping_add(1);
+                let generation = state.generation;
+                state.probes.insert(binary.to_path_buf(), VersionProbe { fingerprint, generation, version: None });
+                generation
+            }
+        };
+        let version = probe(binary);
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = state.probes.get_mut(binary).filter(|cached| cached.generation == generation) {
+            cached.version = Some(version.clone());
+        }
+        version
+    }
+
+    pub(crate) fn forget(&self, binary: &Path) {
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.probes.remove(binary);
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.probes.clear();
+    }
+}
+
+fn version_probes() -> &'static VersionCache {
+    static PROBES: OnceLock<VersionCache> = OnceLock::new();
+    PROBES.get_or_init(VersionCache::default)
+}
+
+/// Re-probe this executable on its next check, including a successful but
+/// outdated version from an unchanged shim. Other agents keep their caches.
+pub(crate) fn forget_version(binary: &Path) {
+    version_probes().forget(binary);
+}
+
+/// How long `--version` may take before it counts as unreadable.
+const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `--version` from an executable that is not launched yet, such as a staged
+/// update, never cached: the file is about to move, and a cached answer for a
+/// path that later holds different bytes would be wrong.
+pub(crate) fn probe_version_uncached(binary: &Path, timeout: std::time::Duration) -> Option<String> {
+    version_at_with_path(binary, hydrated_command_path_for(Some(binary)), timeout)
+}
+
+/// Run `binary --version` with `path` as the child's `PATH`, bounded by `timeout`.
+fn version_at_with_path(binary: &Path, path: Option<OsString>, timeout: std::time::Duration) -> Option<String> {
     let mut command = Command::new(binary);
     command.arg("--version");
     if let Some(path) = path {
         command.env("PATH", path);
     }
-    let output = command.output().ok()?;
+    let output = crate::git::command_output_deadline(&mut command, timeout).ok()?;
     output
         .status
         .success()
@@ -409,7 +455,7 @@ fn version_at_with_path(binary: &Path, path: Option<OsString>) -> Option<String>
         .filter(|value| !value.is_empty())
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -508,6 +554,7 @@ mod tests {
             version_at_with_path(
                 &launcher,
                 hydrated_path_from(Some(sparse_path.as_os_str()), None, &[], &UserEnvironment::with_home(Some(home.path()))),
+                VERSION_PROBE_TIMEOUT,
             )
             .as_deref(),
             Some("codex-cli 1.2.3")
@@ -554,6 +601,85 @@ mod tests {
         // win over the recorded answer.
         fs::write(&binary, script("codex-cli 2.0.0-beta")).unwrap();
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 2.0.0-beta"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_refresh_rechecks_failed_and_successful_versions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let binary = dir.path().join("codex-fixture");
+        // The executable's own file never changes; what it prints does.
+        fs::write(&binary, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
+        let mut permissions = fs::metadata(&binary).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&binary, permissions).unwrap();
+
+        assert_eq!(version_at(&binary), None);
+        fs::write(&answer, "codex-cli 1.0.0\n").unwrap();
+        forget_version(&binary);
+        assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
+        // A shim can switch versions without its own file changing.
+        fs::write(&answer, "codex-cli 2.0.0\n").unwrap();
+        assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
+        forget_version(&binary);
+        assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 2.0.0"));
+    }
+
+    #[test]
+    fn a_probe_started_before_refresh_cannot_repopulate_the_cache() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        let old = cache.read_with(file.path(), |path| {
+            cache.forget(path);
+            assert_eq!(cache.read_with(path, |_| Some("new".into())).as_deref(), Some("new"));
+            Some("old".into())
+        });
+        assert_eq!(old.as_deref(), Some("old"));
+        assert_eq!(cache.read_with(file.path(), |_| panic!("fresh result must stay cached")).as_deref(), Some("new"));
+        cache.clear();
+        assert_eq!(cache.read_with(file.path(), |_| Some("after clear".into())).as_deref(), Some("after clear"));
+    }
+
+    #[test]
+    fn refreshing_another_executable_keeps_an_inflight_probe_cached() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let other = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        assert_eq!(cache.read_with(file.path(), |_| {
+            cache.forget(other.path());
+            Some("unchanged".into())
+        }).as_deref(), Some("unchanged"));
+        assert_eq!(cache.read_with(file.path(), |_| panic!("another executable's refresh must not invalidate this probe")).as_deref(), Some("unchanged"));
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_the_newer_probe_when_an_old_probe_finishes() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        cache.read_with(file.path(), |path| {
+            fs::write(path, "replacement").unwrap();
+            assert_eq!(cache.read_with(path, |_| Some("new".into())).as_deref(), Some("new"));
+            Some("old".into())
+        });
+        assert_eq!(cache.read_with(file.path(), |_| panic!("a replaced file's observation must win")).as_deref(), Some("new"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_probe_that_hangs_is_unreadable_at_its_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("codex-fixture");
+        fs::write(&binary, "#!/bin/sh\nsleep 30\nprintf 'codex-cli 1.0.0\\n'\n").unwrap();
+        let mut permissions = fs::metadata(&binary).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&binary, permissions).unwrap();
+
+        let started = std::time::Instant::now();
+        assert_eq!(version_at_with_path(&binary, None, std::time::Duration::from_millis(300)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[cfg(unix)]

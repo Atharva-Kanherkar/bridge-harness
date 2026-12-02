@@ -16,6 +16,7 @@ pub mod acp_registry;
 pub mod acp_registry_install;
 pub mod acp_session;
 pub mod adapters;
+pub mod agent_availability;
 pub mod disk_space;
 pub mod storage_agent;
 pub mod agent;
@@ -100,6 +101,7 @@ pub mod entry_tokens;
 pub mod credential_broker;
 pub mod credential_policy;
 pub mod cursor_adapter;
+pub mod database_recovery;
 pub mod grok_adapter;
 pub mod registry_acp_adapter;
 pub mod delegation;
@@ -123,6 +125,7 @@ pub mod github_surface;
 pub mod github_poll;
 pub mod github_policy;
 pub mod handoff;
+pub mod harness_lifecycle;
 pub mod health;
 pub mod handoff_facts;
 #[cfg(test)]
@@ -137,6 +140,7 @@ pub mod learning_job;
 pub mod learning_router;
 pub mod live_turn;
 pub mod managed_agents;
+pub mod agent_updates;
 pub mod managed_payload;
 pub mod managed_runtime;
 pub mod marketplace;
@@ -300,6 +304,12 @@ pub enum BridgeError {
     Git(String),
     #[error("Database: {0}")]
     Db(#[from] rusqlite::Error),
+    /// Opening or migrating `bridge.db` failed because the file is not a
+    /// database or is malformed. Same message and wire code as `Db`; hosts
+    /// match on it to offer recovery instead of a bare failure. See
+    /// `database_recovery`.
+    #[error("Database: {0}")]
+    DatabaseDamaged(rusqlite::Error),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("Adapter: {0}")]
@@ -354,7 +364,9 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
         match error {
             BridgeError::Invalid(_) => bridge_protocol::ErrorCode::Invalid,
             BridgeError::Git(_) => bridge_protocol::ErrorCode::Git,
-            BridgeError::Db(_) => bridge_protocol::ErrorCode::Database,
+            BridgeError::Db(_) | BridgeError::DatabaseDamaged(_) => {
+                bridge_protocol::ErrorCode::Database
+            }
             BridgeError::Io(_) => bridge_protocol::ErrorCode::Io,
             BridgeError::Adapter(_) => bridge_protocol::ErrorCode::Adapter,
             BridgeError::Pty(_) => bridge_protocol::ErrorCode::Pty,

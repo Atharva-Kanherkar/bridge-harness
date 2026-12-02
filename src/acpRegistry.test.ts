@@ -41,18 +41,19 @@ describe("registry agents", () => {
     expect(registryRowState(entry({ installMethod: null }))).toBe("unsupported");
     const installed = { version: "1.0.0", distribution: "binary", installedAt: "", updateAvailable: false, signInMethods: [] };
     expect(registryRowState(entry({ installed }))).toBe("installed");
-    expect(registryRowState(entry({ installed: { ...installed, updateAvailable: true } }))).toBe("update");
+    // Bridge updates an added agent itself, so a listed newer version adds no row state.
+    expect(registryRowState(entry({ installed: { ...installed, updateAvailable: true } }))).toBe("installed");
     expect(registryRowState(entry({ installed, operation: { kind: "sign_in", running: true } }))).toBe("working");
     expect(registryRowState(entry({ installed: { ...installed, problem: "Agent did not answer" } }))).toBe("broken");
     // An available update fixes a broken install too, so it is what is offered.
-    expect(registryRowState(entry({ installed: { ...installed, problem: "x", updateAvailable: true } }))).toBe("update");
+    expect(registryRowState(entry({ installed: { ...installed, problem: "x", updateAvailable: true } }))).toBe("broken");
   });
 
   it("names the control a running operation started, never narrates it", () => {
     const installed = { version: "1.0.0", distribution: "binary", installedAt: "", updateAvailable: false, signInMethods: [] };
     expect(busyLabel(entry({}), "install")).toBe("Add");
-    expect(busyLabel(entry({ version: "2.0.0", installed }), "update")).toBe("Update to 2.0.0");
-    expect(busyLabel(entry({ installed }), "update")).toBe("Reinstall");
+    expect(busyLabel(entry({ version: "2.0.0", installed }), "update")).toBe("Updating to 2.0.0");
+    expect(busyLabel(entry({ installed }), "update")).toBe("Reinstalling");
     expect(busyLabel(entry({ installed }), "sign_in")).toBe("Sign in");
     expect(busyLabel(entry({ installed }), "remove")).toBe("Remove");
   });

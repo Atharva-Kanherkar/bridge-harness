@@ -365,4 +365,76 @@ describe("AgentConversation scroll placement", () => {
     expect(container.querySelectorAll("[data-entry-id]")).toHaveLength(300);
     expect(el.scrollTop).toBe(500);
   });
+
+  describe("earlier history past the snapshot window", () => {
+    const control = (overrides: Partial<{ available: boolean; loading: boolean; failed: boolean }> = {}) => {
+      const load = vi.fn();
+      return { load, earlier: { available: true, loading: false, failed: false, load, ...overrides } };
+    };
+
+    it("asks for the next page once the reader nears the top, not while they read the bottom", async () => {
+      const session = chat("paged");
+      const entries = history("paged", 20);
+      const { load, earlier } = control();
+      // Twenty tall rows, all mounted on the first commit.
+      contentHeight = VIEWPORT + 20 * 400;
+      await act(async () => root.render(<AgentConversation onResolve={() => undefined} events={[]}
+        session={session} forestEntries={entries} activeLeafId="paged-e19" earlier={earlier} />));
+      const el = container.firstElementChild as HTMLDivElement;
+      expect(el.scrollTop).toBe(bottom());
+      expect(load).not.toHaveBeenCalled();
+
+      await scrollTo(el, 4_000);
+      expect(load).not.toHaveBeenCalled();
+      // Within three screens of the top: the page is asked for before the
+      // reader runs out of rows, not when they hit the wall.
+      await scrollTo(el, 3 * VIEWPORT - 100);
+      expect(load).toHaveBeenCalledTimes(1);
+
+      await act(async () => root.render(<AgentConversation onResolve={() => undefined} events={[]}
+        session={session} forestEntries={entries} activeLeafId="paged-e19" earlier={{ ...earlier, loading: true }} />));
+      await scrollTo(el, 200);
+      expect(load).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks right away when the reader is already at the top as the page becomes askable", async () => {
+      const session = chat("parked");
+      const entries = history("parked", 20);
+      const { load, earlier } = control({ loading: true });
+      contentHeight = VIEWPORT + 20 * 400;
+      await act(async () => root.render(<AgentConversation onResolve={() => undefined} events={[]}
+        session={session} forestEntries={entries} activeLeafId="parked-e19" earlier={earlier} />));
+      const el = container.firstElementChild as HTMLDivElement;
+      await scrollTo(el, 0);
+      expect(load).not.toHaveBeenCalled();
+      // The previous page settled with the reader still parked on the placeholder.
+      await act(async () => root.render(<AgentConversation onResolve={() => undefined} events={[]}
+        session={session} forestEntries={entries} activeLeafId="parked-e19" earlier={{ ...earlier, loading: false }} />));
+      expect(load).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the reader on the same text when a page lands above a fully mounted transcript", async () => {
+      const session = chat("prepend");
+      const all = history("prepend", 300);
+      const held = all.slice(-100);
+      const { earlier } = control();
+      const showRows = async (sessionProps: Record<string, unknown>, rows: number) => {
+        contentHeight = VIEWPORT + rows * 120;
+        await act(async () => root.render(<AgentConversation onResolve={() => undefined} events={[]} earlier={earlier} {...sessionProps} />));
+      };
+      await showRows({ session, forestEntries: held, activeLeafId: "prepend-e299" }, 100);
+      const el = container.firstElementChild as HTMLDivElement;
+      await scrollTo(el, 5_000);
+      // Reopened at a remembered offset, the transcript mounts every row it holds.
+      await showRows({ session: chat("other"), forestEntries: history("other", 10), activeLeafId: "other-e9" }, 10);
+      await showRows({ session, forestEntries: held, activeLeafId: "prepend-e299" }, 100);
+      expect(container.querySelectorAll('[data-entry-id^="prepend-"]')).toHaveLength(100);
+      expect(el.scrollTop).toBe(5_000);
+
+      // Two hundred earlier rows mount above the reader in one commit.
+      await showRows({ session, forestEntries: all, activeLeafId: "prepend-e299" }, 300);
+      expect(container.querySelectorAll('[data-entry-id^="prepend-"]')).toHaveLength(300);
+      expect(el.scrollTop).toBe(5_000 + 200 * 120);
+    });
+  });
 });

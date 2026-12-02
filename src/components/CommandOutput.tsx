@@ -65,7 +65,7 @@ export function CappedOutput({ text, className }: { text: string; className?: st
   const clipped = !all && text.length > OUTPUT_DISPLAY_CAP;
   return (
     <div>
-      <pre className={className}>{clipped ? text.slice(-OUTPUT_DISPLAY_CAP) : text}</pre>
+      <pre className={cn("select-text", className)}>{clipped ? text.slice(-OUTPUT_DISPLAY_CAP) : text}</pre>
       {clipped && (
         <Button variant="text" size="xs" className="-ms-1"
           onClick={() => setAll(true)}
@@ -80,7 +80,7 @@ export function CappedOutput({ text, className }: { text: string; className?: st
 /// A command the way a terminal shows one: a `❯` prompt line carrying what ran,
 /// and the output dimmed a step below it on the code ground.
 export function TerminalBlock({ command, output }: { command?: string; output?: string }) {
-  return <div className="bg-code font-mono text-meta leading-relaxed">
+  return <div className="select-text bg-code font-mono text-meta leading-relaxed">
     {command && <div className="flex gap-2 px-3.5 pb-1 pt-2.5">
       <span className="shrink-0 select-none font-semibold text-success" aria-hidden="true">❯</span>
       <span className="min-w-0 whitespace-pre-wrap break-words text-foreground">{command}</span>
@@ -147,7 +147,7 @@ export function CommandPanel({ call, live }: { call: ToolCallDisplay; live: bool
       ))}
       {call.command && <CopyButton text={call.command} className="ml-auto"/>}
     </div>
-    <div role="tabpanel">
+    <div role="tabpanel" className="select-text">
       {active === "steps" && steps && <StepsList steps={steps} live={live}/>}
       {active === "rendered" && structured && <StructuredView structured={structured}/>}
       {active === "output" && output}

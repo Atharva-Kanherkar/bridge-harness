@@ -583,7 +583,7 @@ enum AcpCommand {
     SetConfigOption {
         option_id: String,
         value: SessionConfigOptionValue,
-        reply: mpsc::SyncSender<Result<(), AcpError>>,
+        reply: mpsc::SyncSender<Result<Vec<SessionConfigOption>, AcpError>>,
     },
     Shutdown,
 }
@@ -1344,11 +1344,15 @@ impl AcpSession {
     /// live in a namespace this crate has no model of, so both are passed
     /// through untouched. A caller that has not read the option off
     /// [`Self::session_state`] has nothing legitimate to send here.
+    ///
+    /// Returns the full option set the agent answered with. One selector can
+    /// reshape another (a model that offers fewer thinking levels), and this
+    /// reply is the only place the protocol says so.
     pub fn set_config_option(
         &self,
         option_id: &str,
         value: SessionConfigOptionValue,
-    ) -> Result<(), AcpError> {
+    ) -> Result<Vec<SessionConfigOption>, AcpError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.commands
             .unbounded_send(AcpCommand::SetConfigOption {
@@ -1761,7 +1765,7 @@ async fn run_set_config_option(
     session_id: &SessionId,
     option_id: &str,
     value: SessionConfigOptionValue,
-) -> Result<(), AcpError> {
+) -> Result<Vec<SessionConfigOption>, AcpError> {
     cx.send_request(SetSessionConfigOptionRequest::new(
         session_id.clone(),
         option_id.to_owned(),
@@ -1769,7 +1773,7 @@ async fn run_set_config_option(
     ))
     .block_task()
     .await
-    .map(drop)
+    .map(|response| response.config_options)
     .map_err(|error| AcpError::Agent {
         code: error.code.into(),
         message: error.message,

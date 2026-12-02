@@ -660,11 +660,11 @@ describe("tenancy", () => {
     expect(me.body.owners.map((o) => o.id).toSorted()).toEqual([ana.ownerId, orgOwner, team].toSorted());
     expect((await pull(ana, "", team)).status).toBe(200);
 
-    // No audit trail exists yet, so no write to an organization's owner may land.
-    const pushed = await push(ana, [change({ id: "team_rule" })], team);
-    expect(pushed.body.results).toEqual([
-      { status: "refused", collection: "settings", id: "team_rule", reason: "audit_required" },
-    ]);
+    // A plain member reads a team and does not write to it.
+    expect(await push(ana, [change({ id: "team_rule" })], team)).toEqual({
+      status: 403,
+      body: { error: "role_required" },
+    });
     // Only a personal owner can be deleted through this route.
     expect(
       await callJson(`/v1/owners/${team}`, { method: "DELETE", token: ana.token, device: ana.device }),
@@ -694,13 +694,13 @@ describe("DELETE /v1/owners/{id}", () => {
       member(orgOwner),
       member(managed),
     ]);
-    // Seed a record straight into the store; pushes to it are refused for the same reason.
+    // Seed a record straight into the store.
     const stub = env.OWNER_STORE.get(env.OWNER_STORE.idFromName(managed));
-    await stub.push({ personId: sub, deviceId: who.device, orgOwned: false }, [change({ id: "kept" })]);
+    await stub.push({ personId: sub, deviceId: who.device, audit: null }, [change({ id: "kept" })]);
 
     expect(
       await callJson(`/v1/owners/${managed}`, { method: "DELETE", token: who.token, device: who.device }),
-    ).toEqual({ status: 403, body: { error: "audit_required" } });
+    ).toEqual({ status: 403, body: { error: "org_managed" } });
     const left = await pull(who, "", managed);
     expect(left.body.records.map((r) => r.id)).toEqual(["kept"]);
     expect(await count("owners", "id = ?1 AND deleted_at IS NULL", managed)).toBe(1);
@@ -740,6 +740,32 @@ describe("DELETE /v1/owners/{id}", () => {
     expect(me.body.owners[0]?.id).not.toBe(mac1.ownerId);
     const fresh = await pull({ ...mac1, ownerId: me.body.owners[0]?.id ?? "" });
     expect(fresh.body.records).toEqual([]);
+  });
+
+  it("gives the person a fresh personal owner that a push succeeds under", async () => {
+    const mac1 = await signIn(key, person(), device());
+    await push(mac1, [change({ id: "a" })]);
+    const deleted = await callJson(`/v1/owners/${mac1.ownerId}`, {
+      method: "DELETE",
+      token: mac1.token,
+      device: mac1.device,
+    });
+    expect(deleted.status).toBe(200);
+
+    const me = await callJson<MeBody>("/v1/me", { token: mac1.token, device: mac1.device });
+    const personal = me.body.owners.filter((owner) => owner.kind === "person");
+    expect(personal).toHaveLength(1);
+    const ownerId = personal[0]?.id ?? "";
+    expect(ownerId).not.toBe(mac1.ownerId);
+    // The same device pushes again from rev 0, and the record starts over.
+    const again = await push({ ...mac1, ownerId }, [change({ id: "a" })]);
+    expect(again.status).toBe(200);
+    expect(again.body.results[0]).toMatchObject({ status: "applied", rev: 1, seq: 1 });
+    const pulled = await pull({ ...mac1, ownerId });
+    expect(pulled.body.records.map((r) => r.id)).toEqual(["a"]);
+    // A second /me does not make yet another owner.
+    const twice = await callJson<MeBody>("/v1/me", { token: mac1.token, device: mac1.device });
+    expect(twice.body.owners.map((owner) => owner.id)).toEqual([ownerId]);
   });
 });
 

@@ -42,7 +42,8 @@
         "codex",
         "claude",
         "cursor",
-        "opencode"
+        "opencode",
+        "antigravity"
       ],
       "type": "string"
     },
@@ -63,6 +64,11 @@
     }
   },
   "properties": {
+    "antigravityEnabled": {
+      "default": false,
+      "description": "Runs the official `agy usage` on refresh. Off by default.",
+      "type": "boolean"
+    },
     "claudeEnabled": {
       "default": false,
       "type": "boolean"

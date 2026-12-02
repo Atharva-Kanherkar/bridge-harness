@@ -8,11 +8,11 @@ import {
   listDevices,
   listOwners,
   markOwnerDeleted,
-  ownerForMember,
+  ownerAccess,
   registerDevice,
   revokeDevice,
   type Device,
-  type OwnerView,
+  type OwnerAccess,
 } from "./directory";
 import type { Env } from "./env";
 import type { Page } from "./owner-store";
@@ -59,16 +59,16 @@ function storeFor(env: Env, ownerId: string) {
 }
 
 /**
- * The owner if the caller is a member, else the same 404 a nonexistent id
- * gets, so a non-member cannot tell the owner exists. Checked before any
- * storage is touched.
+ * What the caller may do with the owner in the path, or the same 404 a
+ * nonexistent id gets, so someone with no access cannot tell the owner
+ * exists. Checked before any storage is touched.
  */
-async function memberOwner(ctx: Context): Promise<OwnerView> {
+async function accessOwner(ctx: Context): Promise<OwnerAccess> {
   const ownerId = ctx.params[0] ?? "";
   if (!OWNER_ID.test(ownerId)) throw notFound();
-  const owner = await ownerForMember(ctx.env.DB, ctx.caller.personId, ownerId);
-  if (!owner) throw notFound();
-  return owner;
+  const access = await ownerAccess(ctx.env.DB, ctx.caller.personId, ownerId);
+  if (!access) throw notFound();
+  return access;
 }
 
 async function getMe(ctx: Context): Promise<Response> {
@@ -127,14 +127,21 @@ async function deleteDevice(ctx: Context): Promise<Response> {
 }
 
 async function pushRecords(ctx: Context): Promise<Response> {
-  const owner = await memberOwner(ctx);
+  const { owner, canWrite } = await accessOwner(ctx);
+  // The caller can see this owner, so a 404 would be a lie: their role is
+  // what stops them.
+  if (!canWrite) throw new HttpError(403, "role_required");
   strictQuery(ctx.url, []);
   const input = parsePushInput(await readJson(ctx.request));
   if (input.device_id !== ctx.deviceId) {
     throw badRequest("body.device_id: must match X-Bridge-Device");
   }
   const result = await storeFor(ctx.env, owner.id).push(
-    { personId: ctx.caller.personId, deviceId: ctx.deviceId, orgOwned: owner.org_id !== null },
+    {
+      personId: ctx.caller.personId,
+      deviceId: ctx.deviceId,
+      audit: owner.org_id === null ? null : { orgId: owner.org_id, ownerId: owner.id },
+    },
     input.changes,
     iso(ctx.now),
   );
@@ -143,7 +150,7 @@ async function pushRecords(ctx: Context): Promise<Response> {
 }
 
 async function pullRecords(ctx: Context): Promise<Response> {
-  const owner = await memberOwner(ctx);
+  const { owner } = await accessOwner(ctx);
   const query = strictQuery(ctx.url, ["after", "limit"]);
   const after = queryInt(query.get("after"), 0, "after");
   const limit = queryInt(query.get("limit"), LIMITS.maxPullLimit, "limit");
@@ -174,12 +181,13 @@ function pageJson(page: Page): string {
  * whose delete can simply be retried rather than records no one can reach.
  */
 async function deleteOwner(ctx: Context): Promise<Response> {
-  const owner = await memberOwner(ctx);
+  const { owner } = await accessOwner(ctx);
   strictQuery(ctx.url, []);
   if (owner.kind !== "person") throw new HttpError(403, "not_personal");
-  // A personal owner inside an organization follows its rules: deleting it is
-  // a write rule 12 must audit, and C1 has no audit trail yet.
-  if (owner.org_id !== null) throw new HttpError(403, "audit_required");
+  // A personal owner inside an organization belongs to what the
+  // organization's policy says (rule 11), which O3 decides. Until then it
+  // stays.
+  if (owner.org_id !== null) throw new HttpError(403, "org_managed");
   if ((await countMembers(ctx.env.DB, owner.id)) !== 1) throw new HttpError(403, "not_sole_member");
   await storeFor(ctx.env, owner.id).wipe(iso(ctx.now));
   await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));

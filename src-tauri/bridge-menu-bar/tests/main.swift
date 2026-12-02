@@ -519,6 +519,13 @@ check(allProviders.enabledProviders == ["codex", "claude", "cursor", "opencode"]
 allProviders.pinnedProviders = ["cursor", "codex", "cursor", "claude", "opencode"]
 check(allProviders.normalizedPinnedProviders == ["cursor", "codex", "claude", "opencode"], "A fourth unique favorite is preserved")
 check(allProviders.visibleProviders == ["cursor", "codex", "claude", "opencode"], "All selected favorites appear in order")
+allProviders.antigravityEnabled = true
+check(allProviders.enabledProviders.last == "antigravity", "Antigravity is collected after OpenCode once enabled")
+check(providerName("antigravity") == "Antigravity", "Antigravity has its own display name")
+check(accountFallback("antigravity") == "Your agy sign-in" && accountFallback("claude") == "Account unavailable", "Only Antigravity names its CLI sign-in when no account is reported")
+var olderDaemon = fixture.settings
+olderDaemon.antigravityEnabled = nil
+check(!olderDaemon.isProviderEnabled("antigravity"), "A daemon that predates Antigravity leaves it off")
 var legacySettings = fixture.settings
 legacySettings.pinnedProviders = nil
 check(legacySettings.visibleProviders.prefix(2) == ["codex", "claude"], "Old payloads show the default Codex and Claude favorites")
@@ -723,7 +730,7 @@ summaryFixture.settings.enabled = true
 let cursorStatus = summaryFixture.forStatusProvider("cursor")
 summaryFixture.settings.selectedProvider = "claude"
 check(cursorStatus.settings.statusProvider == "cursor", "Each status item keeps its provider identity independently of selected tabs")
-for provider in ["codex", "claude", "cursor", "opencode"] {
+for provider in ["codex", "claude", "cursor", "opencode", "antigravity"] {
     let brand = ProviderIcon.image(provider)
     check(brand != nil && brand!.isTemplate && brand!.size == NSSize(width: 18, height: 18), "\(provider) SVG must decode as an 18pt template in the packaged native library")
     check(brand === ProviderIcon.image(provider), "Provider imagery is cached instead of re-decoded on every refresh")

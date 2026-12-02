@@ -401,6 +401,10 @@ pub fn dispatch(
             let p: wire::GetSessionForestDigestParams = decode(method, params)?;
             reply(api::get_session_forest_digest(core, &p.session_id))
         }
+        MethodName::GetEarlierEntries => {
+            let p: wire::GetEarlierEntriesParams = decode(method, params)?;
+            reply(api::get_earlier_entries(core, &p.session_id, &p.before_entry_id, p.limit))
+        }
         MethodName::GetContextBreakdown => {
             let p: wire::GetContextBreakdownParams = decode(method, params)?;
             reply(api::get_context_breakdown(core, &p.session_id))
@@ -458,6 +462,10 @@ pub fn dispatch(
         MethodName::StartChat => {
             let p: wire::StartChatParams = decode(method, params)?;
             reply(api::start_chat(core, p.session_id))
+        }
+        MethodName::StartChatSession => {
+            let p: wire::StartChatSessionParams = decode(method, params)?;
+            reply(api::start_chat_session(core, p.session_id))
         }
         MethodName::UpdateChatModel => {
             let p: wire::UpdateChatModelParams = decode(method, params)?;
@@ -984,10 +992,17 @@ pub fn dispatch(
         MethodName::SyncStatus => reply(api::sync_status(core)),
         MethodName::SetSyncCollection => { let p:wire::SetSyncCollectionParams=decode(method,params)?; reply(api::set_sync_collection(core,&p)) },
         MethodName::RunSyncNow => reply(api::run_sync_now(core)),
+        MethodName::ListSyncDevices => reply(api::list_sync_devices(core)),
+        MethodName::RevokeSyncDevice => { let p:wire::RevokeSyncDeviceParams=decode(method,params)?; reply(api::revoke_sync_device(core,&p)) },
+        MethodName::DeleteCloudData => reply(api::delete_cloud_data(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
         MethodName::CreateConfiguredChat => { let p:wire::CreateConfiguredChatParams=decode(method,params)?; reply(api::create_configured_chat(core,&p)) },
+        MethodName::CreateConfiguredChatSession => {
+            let p: wire::CreateConfiguredChatSessionParams = decode(method, params)?;
+            reply(api::create_configured_chat_session(core, &p.into()))
+        }
         MethodName::GetChatSettings => { let p:wire::GetChatSettingsParams=decode(method,params)?; reply(api::get_chat_settings(core,&p.session_id)) },
         MethodName::UpdateChatOptions => { let p:wire::UpdateChatOptionsParams=decode(method,params)?; reply(api::update_chat_options(core,&p)) },
         MethodName::GetChatTools => { let p:wire::GetChatToolsParams=decode(method,params)?; reply(api::get_chat_tools(core,&p)) },
@@ -1392,11 +1407,11 @@ pub fn dispatch(
         MethodName::MarketplaceCatalog => encode(api::marketplace_catalog()),
         MethodName::MarketplaceAppAuthStates => reply(api::marketplace_app_auth_states()),
         MethodName::ListManagedAgents => {
-            reply_managed(api::list_managed_agents())
+            reply_managed(api::list_managed_agents(core))
         }
         MethodName::InspectManagedAgent => {
             let p: wire::InspectManagedAgentParams = decode(method, params)?;
-            reply_managed(api::inspect_managed_agent(&p.agent_id))
+            reply_managed(api::inspect_managed_agent(core, &p.agent_id))
         }
         MethodName::InstallManagedAgent => {
             let p: wire::InstallManagedAgentParams = decode(method, params)?;

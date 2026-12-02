@@ -25,14 +25,17 @@ use crate::{
     adapters::{ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase},
     agent::NormalizedEvent,
     delegation::WriteMode,
-    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption},
+    model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption, UnavailableKind},
     BridgeError,
 };
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock,
+    },
     thread,
     time::Duration,
 };
@@ -101,6 +104,15 @@ impl RegistryUnavailable {
         }
     }
 
+    /// Signing in or waiting can repair a sign-in or a probe still running;
+    /// nothing a person does in the agent fixes the rest.
+    pub const fn kind(&self) -> UnavailableKind {
+        match self {
+            Self::NeedsSignIn { .. } | Self::Starting => UnavailableKind::NotReady,
+            Self::Missing { .. } | Self::NotProtocol { .. } | Self::ProbeFailed { .. } => UnavailableKind::CannotStart,
+        }
+    }
+
     const fn auth_state(&self) -> AuthState {
         match self {
             Self::NeedsSignIn { .. } => AuthState::SignedOut,
@@ -129,6 +141,11 @@ struct State {
     /// the methods the agent offered are exactly what the person needs then.
     methods: RwLock<Vec<AcpAuthMethod>>,
     probing: Mutex<()>,
+    /// A session check is running (see [`run_setup`]).
+    checking: AtomicBool,
+    /// Where the models the last session proved are kept, so a restart can
+    /// show them before any session opens.
+    remembered: Option<PathBuf>,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -147,7 +164,12 @@ impl State {
 
     fn record(&self, outcome: Outcome) {
         match &outcome {
-            Ok(profile) => self.set_methods(profile.auth_methods.clone()),
+            Ok(profile) => {
+                self.set_methods(profile.auth_methods.clone());
+                if profile.session_opened {
+                    self.remember(profile);
+                }
+            }
             Err(RegistryUnavailable::NeedsSignIn { methods }) if !methods.is_empty() => self.set_methods(methods.clone()),
             Err(_) => {}
         }
@@ -181,10 +203,74 @@ impl State {
                 let methods = if fresh.auth_methods.is_empty() { methods } else { fresh.auth_methods };
                 Err(RegistryUnavailable::NeedsSignIn { methods })
             }
+            // Nothing proved this run yet: show what the last session did, so
+            // the picker is not empty after a restart. It stays unproven
+            // (`session_opened` false) until a session opens again.
+            (Ok(mut fresh), None) => {
+                if let Some(remembered) = self.recall() {
+                    fresh.models = remembered.models;
+                    fresh.default_model = remembered.default_model;
+                }
+                Ok(fresh)
+            }
             (fresh, _) => fresh,
         });
         drop(cached);
         self.announce();
+    }
+
+    /// The agent answers but nothing has told Bridge which models it offers.
+    fn needs_session_check(&self) -> bool {
+        matches!(self.outcome(), Some(Ok(profile)) if !profile.session_opened && profile.models.is_empty())
+    }
+
+    fn remember(&self, profile: &RegistryProfile) {
+        let Some(path) = &self.remembered else { return };
+        let remembered = RememberedModels {
+            models: profile.models.clone(),
+            default_model: profile.default_model.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&remembered) {
+            // A cache: losing it costs one session check, never correctness.
+            drop(std::fs::write(path, bytes));
+        }
+    }
+
+    fn recall(&self) -> Option<RememberedModels> {
+        let bytes = std::fs::read(self.remembered.as_ref()?).ok()?;
+        serde_json::from_slice::<RememberedModels>(&bytes)
+            .ok()
+            .filter(|remembered| !remembered.models.is_empty())
+    }
+}
+
+/// The models a session proved, kept beside the install they came from: a new
+/// version gets a new directory, so an update never shows the old list.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RememberedModels {
+    models: Vec<ModelOption>,
+    default_model: Option<String>,
+}
+
+/// File name of [`RememberedModels`] inside an install directory.
+const REMEMBERED_MODELS_FILE: &str = ".bridge-models.json";
+
+/// Marks a session check as running for as long as it lives, announcing both
+/// edges so the settings row and the model picker can show the wait.
+struct Checking<'a>(&'a State);
+
+impl<'a> Checking<'a> {
+    fn start(state: &'a State) -> Self {
+        state.checking.store(true, Ordering::Release);
+        state.announce();
+        Self(state)
+    }
+}
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        self.0.checking.store(false, Ordering::Release);
     }
 }
 
@@ -203,12 +289,15 @@ impl RegistryAcpAdapter {
     }
 
     fn idle(receipt: AgentReceipt, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        let remembered = Some(receipt.install_dir.join(REMEMBERED_MODELS_FILE));
         Self {
             receipt,
             state: Arc::new(State {
                 probe: RwLock::new(None),
                 methods: RwLock::new(Vec::new()),
                 probing: Mutex::new(()),
+                checking: AtomicBool::new(false),
+                remembered,
                 notify,
             }),
         }
@@ -239,13 +328,26 @@ impl RegistryAcpAdapter {
         matches!(self.state.outcome(), Some(Ok(profile)) if profile.session_opened)
     }
 
+    /// Whether a session check is running right now.
+    pub fn checking(&self) -> bool {
+        self.state.checking.load(Ordering::Acquire)
+    }
+
     fn refresh_in_background(&self) {
         let receipt = self.receipt.clone();
         let state = self.state.clone();
         let name: String = format!("{}-discover", receipt.agent_id).chars().take(30).collect();
         drop(thread::Builder::new().name(name).spawn(move || {
-            let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.record_discovery(discover(&receipt));
+            {
+                let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.record_discovery(discover(&receipt));
+            }
+            // `initialize` never lists models. With nothing remembered and no
+            // session proved this run, the picker would offer only the agent's
+            // default, so open one session (no prompt) to learn them.
+            if state.needs_session_check() {
+                drop(run_setup(&receipt, &state));
+            }
         }));
     }
 
@@ -425,9 +527,24 @@ fn profile_from(capabilities: &AcpCapabilities) -> RegistryProfile {
     }
 }
 
-fn after_session(mut profile: RegistryProfile, session: &AcpSession) -> RegistryProfile {
+/// What a session opened for a chat proves. Thinking levels other than the
+/// current model's are carried from `known` (the last probe): a chat's session
+/// is not spent switching models to learn them.
+fn after_session(mut profile: RegistryProfile, session: &AcpSession, known: &[ModelOption]) -> RegistryProfile {
+    let options = &session.session_state().config_options;
     profile.session_opened = true;
-    profile.models = acp_harness::model_options(&session.session_state().config_options);
+    profile.models = acp_harness::model_options(options);
+    acp_harness::carry_effort_levels(&mut profile.models, known, options);
+    profile.default_model = acp_harness::default_model(&profile.models);
+    profile
+}
+
+/// What a session check proves: every model, each with its own thinking
+/// levels. Only for a session about to be closed (see
+/// [`acp_harness::probe_model_options`]).
+fn after_probe(mut profile: RegistryProfile, session: &AcpSession) -> RegistryProfile {
+    profile.session_opened = true;
+    profile.models = acp_harness::probe_model_options(session);
     profile.default_model = acp_harness::default_model(&profile.models);
     profile
 }
@@ -479,7 +596,11 @@ fn discover(receipt: &AgentReceipt) -> Outcome {
 /// started to learn them, because a refusal does not carry them.
 fn run_setup(receipt: &AgentReceipt, state: &State) -> Result<(), RegistryUnavailable> {
     let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let checking = Checking::start(state);
     let (outcome, methods) = setup_once(receipt, state.methods());
+    // Cleared before the result is recorded, so the announcement that carries
+    // the result also carries the end of the wait.
+    drop(checking);
     // Keep what the agent offers even when the refusal was not about sign-in:
     // it is what the person needs next.
     if !methods.is_empty() {
@@ -504,7 +625,7 @@ fn setup_once(receipt: &AgentReceipt, known: Vec<AcpAuthMethod>) -> (Outcome, Ve
     let launch = launch_for(receipt, directory.path(), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT).ledger_kind("acp.setup");
     match AcpSession::connect(launch) {
         Ok(session) => {
-            let established = after_session(profile_from(session.capabilities()), &session);
+            let established = after_probe(profile_from(session.capabilities()), &session);
             session.shutdown(ShutdownReason::Completed);
             let methods = established.auth_methods.clone();
             (Ok(established), methods)
@@ -558,6 +679,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
                 .map(str::to_owned)
                 .collect(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
+            unavailable_kind: unavailable.as_ref().map(RegistryUnavailable::kind),
             unavailable_reason: unavailable.as_ref().map(|reason| reason.reason(&self.receipt.name)),
             models: profile.map(|profile| profile.models.clone()).unwrap_or_default(),
             default_model: profile.and_then(|profile| profile.default_model.clone()),
@@ -604,8 +726,10 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
             }
             mapped
         })?;
-        let established = after_session(profile_from(session.capabilities()), &session);
-        let started = acp_harness::run_session(self.identity(), session, request.model, request.instructions, request.on_progress)?;
+        let known = self.state.outcome().and_then(Result::ok).map(|profile| profile.models).unwrap_or_default();
+        let established = after_session(profile_from(session.capabilities()), &session, &known);
+        let selection = acp_harness::Selection { model: request.model, effort: request.effort };
+        let started = acp_harness::run_session(self.identity(), session, selection, request.instructions, request.on_progress)?;
         self.state.record(Ok(established));
         Ok(started)
     }
@@ -688,6 +812,54 @@ mod tests {
         }
     }
 
+    /// A selector in the wire shape an agent sends.
+    fn select(id: &str, category: &str, current: &str, values: &[&str]) -> Value {
+        serde_json::json!({
+            "id": id,
+            "name": id,
+            "category": category,
+            "type": "select",
+            "currentValue": current,
+            "options": values.iter().map(|value| serde_json::json!({"value": value, "name": value})).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Options shaped like Antigravity's: thinking levels depend on the model,
+    /// and Carbon stops at high.
+    fn per_model_thinking(directory: &Path) -> PathBuf {
+        let config = directory.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let options = |model: &str, levels: &[&str]| {
+            Value::Array(vec![
+                select("model", "model", model, &["neon", "carbon"]),
+                select("thinking_level", "thought_level", "high", levels),
+                select("mode", "mode", "default", &["default", "yolo"]),
+            ])
+            .to_string()
+        };
+        std::fs::write(config.join("session.json"), options("neon", &["low", "medium", "high", "xhigh"])).unwrap();
+        std::fs::write(config.join("model-carbon.json"), options("carbon", &["low", "medium", "high"])).unwrap();
+        config
+    }
+
+    fn set_log(config: &Path) -> Vec<String> {
+        std::fs::read_to_string(config.join("set.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn levels(adapter: &RegistryAcpAdapter, model: &str) -> Vec<String> {
+        adapter
+            .descriptor()
+            .models
+            .into_iter()
+            .find(|option| option.id == model)
+            .unwrap_or_else(|| panic!("{model} is not offered"))
+            .supported_effort_levels
+    }
+
     fn settled(adapter: &RegistryAcpAdapter) {
         for _ in 0..400 {
             if adapter.state.outcome().is_some() {
@@ -713,6 +885,15 @@ mod tests {
     }
 
     #[test]
+    fn signing_in_and_starting_are_not_ready_and_the_rest_cannot_start() {
+        assert_eq!(RegistryUnavailable::Starting.kind(), UnavailableKind::NotReady);
+        assert_eq!(RegistryUnavailable::NeedsSignIn { methods: vec![] }.kind(), UnavailableKind::NotReady);
+        assert_eq!(RegistryUnavailable::Missing { path: "/gone".into() }.kind(), UnavailableKind::CannotStart);
+        assert_eq!(RegistryUnavailable::NotProtocol { output: None }.kind(), UnavailableKind::CannotStart);
+        assert_eq!(RegistryUnavailable::ProbeFailed { reason: "boom".into() }.kind(), UnavailableKind::CannotStart);
+    }
+
+    #[test]
     fn a_missing_executable_reports_how_to_fix_it() {
         let directory = tempfile::tempdir().unwrap();
         let mut receipt = fake_receipt(directory.path(), &[]);
@@ -721,6 +902,7 @@ mod tests {
         settled(&adapter);
         let descriptor = adapter.descriptor();
         assert!(!descriptor.available);
+        assert_eq!(descriptor.unavailable_kind, Some(UnavailableKind::CannotStart));
         assert!(descriptor.unavailable_reason.unwrap().contains("add it again"));
     }
 
@@ -914,5 +1096,136 @@ mod tests {
         assert!(adapter.authenticate("made-up").unwrap_err().to_string().contains("does not offer"));
         let after = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap().lines().count();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_session_check_learns_each_models_thinking_levels() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]),
+            None,
+        );
+        adapter.prepare_setup().unwrap();
+        assert_eq!(levels(&adapter, "neon"), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(levels(&adapter, "carbon"), ["low", "medium", "high"]);
+        assert_eq!(adapter.descriptor().default_model.as_deref(), Some("neon"));
+        assert!(!adapter.checking(), "the wait ends with the check");
+        assert_eq!(set_log(&config), ["model=carbon"], "only the models other than the current one are selected");
+    }
+
+    #[test]
+    fn an_agent_without_a_thinking_selector_is_not_probed() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("session.json"), Value::Array(vec![select("model", "model", "a", &["a", "b"])]).to_string()).unwrap();
+        let config_dir = config.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]),
+            None,
+        );
+        adapter.prepare_setup().unwrap();
+        assert!(levels(&adapter, "b").is_empty());
+        assert!(set_log(&config).is_empty());
+    }
+
+    #[test]
+    fn start_applies_the_model_then_a_thinking_level_that_model_offers() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]),
+            None,
+        );
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let mut chosen = request(&cwd, None);
+        chosen.model = Some("carbon");
+        chosen.effort = Some("medium");
+        adapter.start(chosen).unwrap().runtime.stop(ShutdownReason::Completed);
+        assert_eq!(set_log(&config), ["model=carbon", "thinking_level=medium"]);
+
+        // Carbon has no xhigh: the agent keeps its own level rather than the
+        // start failing over a stale choice.
+        std::fs::remove_file(config.join("set.log")).unwrap();
+        let mut stale = request(&cwd, None);
+        stale.model = Some("carbon");
+        stale.effort = Some("xhigh");
+        adapter.start(stale).unwrap().runtime.stop(ShutdownReason::Completed);
+        assert_eq!(set_log(&config), ["model=carbon"]);
+    }
+
+    #[test]
+    fn a_chat_session_keeps_the_thinking_levels_a_check_learned() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]),
+            None,
+        );
+        adapter.prepare_setup().unwrap();
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        adapter.start(request(&cwd, None)).unwrap().runtime.stop(ShutdownReason::Completed);
+        assert_eq!(levels(&adapter, "carbon"), ["low", "medium", "high"]);
+    }
+
+    fn eventually(adapter: &RegistryAcpAdapter, done: impl Fn(&RegistryAcpAdapter) -> bool) {
+        for _ in 0..400 {
+            if done(adapter) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the adapter never settled");
+    }
+
+    #[test]
+    fn a_first_start_with_nothing_remembered_learns_the_models_without_a_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
+
+        let adapter = RegistryAcpAdapter::new(receipt.clone(), None);
+        eventually(&adapter, |adapter| !adapter.descriptor().models.is_empty() && !adapter.checking());
+        assert!(adapter.signed_in(), "the session that listed the models proves sign-in");
+        assert_eq!(adapter.descriptor().default_model.as_deref(), Some("neon"));
+        assert!(receipt.install_dir.join(REMEMBERED_MODELS_FILE).is_file(), "the next restart starts from them");
+    }
+
+    #[test]
+    fn a_restart_with_remembered_models_opens_no_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
+        RegistryAcpAdapter::idle(receipt.clone(), None).prepare_setup().unwrap();
+        let before = set_log(&config).len();
+
+        let restarted = RegistryAcpAdapter::new(receipt, None);
+        settled(&restarted);
+        thread::sleep(Duration::from_millis(500));
+        assert!(!restarted.checking() && !restarted.signed_in(), "remembered models need no session check");
+        assert_eq!(set_log(&config).len(), before, "no model was switched to probe again");
+    }
+
+    #[test]
+    fn a_restart_shows_the_models_the_last_session_proved_without_claiming_sign_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
+        RegistryAcpAdapter::idle(receipt.clone(), None).prepare_setup().unwrap();
+
+        let restarted = RegistryAcpAdapter::new(receipt, None);
+        settled(&restarted);
+        assert_eq!(levels(&restarted, "carbon"), ["low", "medium", "high"]);
+        assert_eq!(restarted.descriptor().default_model.as_deref(), Some("neon"));
+        assert!(!restarted.signed_in(), "remembered models are not proof of a session");
     }
 }

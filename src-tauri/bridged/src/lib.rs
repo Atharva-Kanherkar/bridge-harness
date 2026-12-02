@@ -183,6 +183,20 @@ pub struct Daemon {
 pub enum StartupError {
     Ownership(bridge_core::ownership::OwnershipError),
     Boot(bridge_core::BridgeError),
+    /// `bridge.db` is not a database or is malformed, or an earlier recovery
+    /// stopped before it finished (its marker is still there). The daemon never
+    /// recovers on its own: it exits with
+    /// [`bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`] and
+    /// names the one-shot recovery flag.
+    DatabaseDamaged { data_dir: PathBuf, error: bridge_core::BridgeError },
+    /// A recovery asked for with `--recover-database` failed. A failure at
+    /// any step after its marker is written rolls back: nothing is deleted,
+    /// the partial restored copy and whatever the attempt left under the
+    /// store's names are kept as `<name>.failed-recovery-<timestamp>`, and every moved file goes
+    /// back under its original name, so the next start reports the damage
+    /// again. If something cannot be put back, the marker stays and the next
+    /// start reports damage too. The message names anything not put back.
+    Recovery(bridge_core::BridgeError),
     Token(std::io::Error),
     /// The token file exists but cannot be trusted (wrong type, permissions,
     /// or content). Refusing beats silently adopting an attacker-supplied or
@@ -205,6 +219,22 @@ impl std::fmt::Display for StartupError {
         match self {
             StartupError::Ownership(error) => write!(formatter, "{error}"),
             StartupError::Boot(error) => write!(formatter, "runtime boot failed: {error}"),
+            StartupError::DatabaseDamaged { data_dir, error } => write!(
+                formatter,
+                "the database in {} is damaged ({error}). {state} To recover, start \
+                 bridged once with {flag} restore-snapshot (put back the newest history snapshot \
+                 that verifies) or {flag} start-fresh (begin with an empty database). Either way \
+                 the damaged files are kept beside it under a .damaged- name",
+                data_dir.display(),
+                state = if bridge_core::database_recovery::interrupted_recovery(data_dir) {
+                    "An earlier recovery stopped before it finished; its files are as it left them, \
+                     and the next recovery puts the damaged files back first."
+                } else {
+                    "Nothing was moved aside."
+                },
+                flag = bridge_core::database_recovery::RECOVERY_FLAG,
+            ),
+            StartupError::Recovery(error) => write!(formatter, "database recovery failed: {error}"),
             StartupError::Token(error) => {
                 write!(formatter, "could not prepare the daemon token file: {error}")
             }
@@ -251,11 +281,87 @@ impl std::fmt::Display for StartupError {
 
 impl std::error::Error for StartupError {}
 
+impl StartupError {
+    /// The process exit code `main` uses. A damaged database has its own, so
+    /// the desktop app can tell it from every other startup failure.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            StartupError::DatabaseDamaged { .. } => {
+                bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE
+            }
+            _ => 1,
+        }
+    }
+}
+
+/// Run a recovery a person asked for with `--recover-database`, and say on
+/// stderr (the daemon log) what it did and where each file went.
+fn recover_database(
+    data_dir: &std::path::Path,
+    lease: &DataDirLease,
+    choice: bridge_core::database_recovery::RecoveryChoice,
+) -> Result<(), StartupError> {
+    use bridge_core::database_recovery::{recover, RecoveryOutcome, KEPT_LINE_PREFIX, RECOVERY_FINISHED_LINE};
+    let result = recover(data_dir, lease, choice);
+    // The launcher waits longer while a recovery runs; this line tells it the
+    // recovery is over, so the normal start deadline applies from here.
+    eprintln!("{RECOVERY_FINISHED_LINE}");
+    let outcome = result.map_err(StartupError::Recovery)?;
+    let kept = match &outcome {
+        RecoveryOutcome::NotDamaged { kept_from_stopped_attempt }
+        | RecoveryOutcome::Recovered { kept_from_stopped_attempt, .. } => kept_from_stopped_attempt,
+    };
+    for path in kept {
+        eprintln!("{KEPT_LINE_PREFIX}{}", path.display());
+    }
+    match outcome {
+        RecoveryOutcome::NotDamaged { kept_from_stopped_attempt } => eprintln!(
+            "bridged: {} {}: the database opens, so {}",
+            bridge_core::database_recovery::RECOVERY_FLAG,
+            choice.as_str(),
+            if kept_from_stopped_attempt.is_empty() {
+                "nothing was moved"
+            } else {
+                "nothing else was moved after the stopped recovery was undone"
+            }
+        ),
+        RecoveryOutcome::Recovered { moved_aside, set_aside, restored, .. } => {
+            for path in &moved_aside {
+                eprintln!("bridged: moved the damaged file aside to {}", path.display());
+            }
+            for path in &set_aside {
+                eprintln!("bridged: kept {} out of retention", path.display());
+            }
+            match restored {
+                Some(snapshot) => eprintln!(
+                    "bridged: restored the history snapshot from {} ({})",
+                    snapshot.created_at,
+                    snapshot.database_path.display()
+                ),
+                None => eprintln!("bridged: started with an empty database"),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Daemon {
     /// Acquire ownership, boot the runtime, prepare the token, and bind the
     /// socket and health listeners. On return the daemon is ready; call
     /// [`serve`] to run the accept loop.
     pub fn start(config: DaemonConfig) -> Result<(Daemon, std::os::unix::net::UnixListener), StartupError> {
+        Daemon::start_with_recovery(config, None)
+    }
+
+    /// [`Daemon::start`], first recovering a damaged database with a
+    /// person's `recovery` choice (`--recover-database`). Recovery runs under
+    /// this process's ownership lease and before boot; on a database that
+    /// opens it does nothing. The binary holds off SIGINT and SIGTERM while
+    /// this runs, so a recovery finishes or rolls back before it stops.
+    pub fn start_with_recovery(
+        config: DaemonConfig,
+        recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+    ) -> Result<(Daemon, std::os::unix::net::UnixListener), StartupError> {
         let socket_path = config
             .socket_path
             .clone()
@@ -267,6 +373,10 @@ impl Daemon {
         let lease = DataDirLease::acquire(&config.data_dir, OwnerKind::Daemon)
             .map_err(StartupError::Ownership)?;
 
+        if let Some(choice) = recovery {
+            recover_database(&config.data_dir, &lease, choice)?;
+        }
+
         // Subscribe-before-boot is the host contract: boot-time events
         // (adapter discovery) must be observable by early connections.
         let bus = EventBus::new();
@@ -275,7 +385,13 @@ impl Daemon {
             browser_extension_path: config.browser_extension_path.clone(),
             events: Some(bus),
         })
-        .map_err(StartupError::Boot)?;
+        .map_err(|error| match error {
+            bridge_core::BridgeError::DatabaseDamaged(_) => StartupError::DatabaseDamaged {
+                data_dir: config.data_dir.clone(),
+                error,
+            },
+            error => StartupError::Boot(error),
+        })?;
         let core = Arc::new(core);
         let events = EventHub::start(&core);
 
@@ -319,6 +435,7 @@ impl Daemon {
         bridge_core::live_turn::start_learning_maintenance(core.clone());
         bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
         bridge_core::github_poll::start_github_poll_maintenance(core.clone());
+        bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
         bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
         bridge_core::workflow_trigger::start_workflow_maintenance(core.clone());
         bridge_core::import_job::start_import_maintenance(core.clone());
@@ -514,6 +631,31 @@ fn start_health_listener(addr: SocketAddr, state: Arc<DaemonState>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_database_has_its_own_exit_code_and_names_the_flag() {
+        let corrupt = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        );
+        let damaged = StartupError::DatabaseDamaged {
+            data_dir: PathBuf::from("/data"),
+            error: bridge_core::BridgeError::DatabaseDamaged(corrupt),
+        };
+        assert_eq!(damaged.exit_code(), bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE);
+        let message = damaged.to_string();
+        assert!(message.contains("--recover-database restore-snapshot"), "{message}");
+        assert!(message.contains("--recover-database start-fresh"), "{message}");
+        for other in [
+            StartupError::Boot(bridge_core::BridgeError::Invalid("x".into())),
+            StartupError::Recovery(bridge_core::BridgeError::Invalid("x".into())),
+            StartupError::Token(std::io::Error::other("x")),
+        ] {
+            assert_eq!(other.exit_code(), 1, "{other}");
+        }
+        assert_ne!(bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE, 1);
+        assert_ne!(bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE, 2);
+    }
 
     #[test]
     fn long_socket_paths_fail_before_the_daemon_creates_any_state() {

@@ -237,7 +237,7 @@ describe("the first chat's work mode", () => {
     await newChat();
     expect(workMode()).toBe("Work mode: Work on branch");
 
-    const create = vi.spyOn(api.bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(api.bridgeApi, "createConfiguredChatSession");
     noTurns();
     await type(composerField()!, "tidy the readme");
     await send(composerField()!);
@@ -282,7 +282,7 @@ describe("the first chat's work mode", () => {
     expect(composerField()!.value).toBe("keep these words");
     expect(workMode()).toBe("Work mode: Work on branch");
 
-    const create = vi.spyOn(api.bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(api.bridgeApi, "createConfiguredChatSession");
     noTurns();
     await send(composerField()!);
     expect(create).toHaveBeenCalledOnce();
@@ -298,7 +298,7 @@ describe("the example task", () => {
   it("fills the composer and never sends it or replaces typed text", async () => {
     await mount("mockFirstRun", armed);
     await addProject();
-    const create = vi.spyOn(api.bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(api.bridgeApi, "createConfiguredChatSession");
     await type(composerField()!, "my own words");
     expect(button("Use an example")).toBeUndefined();
     await type(composerField()!, "");

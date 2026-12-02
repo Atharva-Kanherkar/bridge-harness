@@ -125,11 +125,19 @@ pub(crate) fn validate_model(
         .iter()
         .find(|d| d.id == choice.harness)
         .ok_or_else(|| invalid("Selected harness is not registered"))?;
-    if !descriptor.available || !agent_config::is_harness_enabled(db, &choice.harness) {
-        return Err(invalid(format!(
-            "{} is unavailable or disabled",
-            descriptor.label
-        )));
+    if !agent_config::is_harness_enabled(db, &choice.harness) {
+        return Err(invalid(format!("{} is disabled", descriptor.label)));
+    }
+    // The adapter's own sentence, as the start gate gives it: a restart of an
+    // existing chat must say why (and keep the Update Codex action), not
+    // only that the agent cannot start.
+    if !descriptor.available {
+        return Err(invalid(
+            descriptor
+                .unavailable_reason
+                .clone()
+                .unwrap_or_else(|| format!("{} is unavailable", descriptor.label)),
+        ));
     }
     if let Some(account) = &choice.account {
         agent_config::account(db, &choice.harness, account)?;
@@ -586,7 +594,7 @@ pub fn create(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
     tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
-) -> Result<ConfiguredChatResult, BridgeError> {
+) -> Result<(String, ChatSessionSettings), BridgeError> {
     if params.title.as_ref().is_some_and(|s| s.len() > 512) {
         return Err(invalid("Chat title is too long"));
     }
@@ -701,23 +709,8 @@ pub fn create(
             &id,
             "Created chat with reviewed defaults",
         )?;
-        // The whole app state is rebuilt inside this write transaction and
-        // returned with the new chat; how long that takes is the first thing a
-        // person waits on after pressing Send in a new chat.
-        let mut timing = crate::latency::Marks::start();
-        let snapshot = store::state(&tx)?;
-        timing.mark("state");
-        let state: BridgeState = crate::api::protocol_wire(snapshot)?;
-        timing.mark("wire");
-        let mut body = timing.to_json();
-        body["sessions"] = serde_json::json!(state.sessions.len());
-        crate::latency::record(&tx, "latency.create_chat", &id, &body);
         tx.commit()?;
-        Ok(ConfiguredChatResult {
-            session_id: id.clone(),
-            state,
-            configuration,
-        })
+        Ok((id, configuration))
     })();
     if result.is_err() {
         if let Some((source, w)) = worktree {
@@ -728,6 +721,49 @@ pub fn create(
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
     result
+}
+
+/// What the app reads after creating a chat: the new session and its reviewed
+/// configuration, without building the aggregate state.
+pub fn create_for_app(
+    core: &Arc<BridgeCore>,
+    params: &CreateConfiguredChatParams,
+    tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
+) -> Result<ConfiguredChatSessionResult, BridgeError> {
+    let (session_id, configuration) = create(core, params, tool_selection)?;
+    let db = core.try_db()?;
+    let session = store::session(&db, &session_id)?
+        .ok_or_else(|| invalid("The created chat no longer exists"))?;
+    drop(db);
+    Ok(ConfiguredChatSessionResult {
+        session: crate::api::protocol_wire(session)?,
+        configuration,
+    })
+}
+
+/// Legacy compatibility result: the same commit as [`create`], then the
+/// aggregate state read after the transaction.
+pub fn create_with_state(
+    core: &Arc<BridgeCore>,
+    params: &CreateConfiguredChatParams,
+    tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
+) -> Result<ConfiguredChatResult, BridgeError> {
+    let (session_id, configuration) = create(core, params, tool_selection)?;
+    let mut timing = crate::latency::Marks::start();
+    let db = core.try_db()?;
+    let snapshot = store::state(&db)?;
+    timing.mark("state");
+    let state: BridgeState = crate::api::protocol_wire(snapshot)?;
+    timing.mark("wire");
+    let mut body = timing.to_json();
+    body["sessions"] = serde_json::json!(state.sessions.len());
+    crate::latency::record(&db, "latency.create_chat", &session_id, &body);
+    drop(db);
+    Ok(ConfiguredChatResult {
+        session_id,
+        state,
+        configuration,
+    })
 }
 
 pub fn selected_agent(
@@ -947,7 +983,7 @@ mod tests {
     }
     fn create_value(core: &Arc<BridgeCore>, workspace: &str, value: Value) -> ConfiguredChatResult {
         let settings = resolve_value(core, Some(workspace), value.clone());
-        create(
+        create_with_state(
             core,
             &CreateConfiguredChatParams {
                 workspace_id: Some(workspace.into()),
@@ -959,6 +995,101 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+    /// Codex as it looks when the installed copy is older than Bridge needs.
+    struct OldCodex;
+    fn old_codex_reason() -> String {
+        crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")
+    }
+    impl adapters::HarnessAdapter for OldCodex {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> AdapterDescriptor {
+            let mut descriptor = descriptor();
+            descriptor.available = false;
+            descriptor.unavailable_kind = Some(crate::model::UnavailableKind::CannotStart);
+            descriptor.unavailable_reason = Some(old_codex_reason());
+            descriptor
+        }
+        fn start(
+            &self,
+            _: adapters::StartRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("an unavailable agent must not start")
+        }
+        fn resume(
+            &self,
+            _: adapters::ResumeRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("an unavailable agent must not resume")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+    fn old_codex_registry() -> adapters::AdapterRegistry {
+        let mut registry = adapters::AdapterRegistry::empty();
+        registry.register(Box::new(OldCodex)).unwrap();
+        registry
+    }
+    fn invalid_text(result: Result<impl std::fmt::Debug, BridgeError>) -> String {
+        match result {
+            Err(BridgeError::Invalid(message)) => message,
+            other => panic!("expected an invalid-request error, got {other:?}"),
+        }
+    }
+    #[test]
+    fn a_saved_default_on_an_unavailable_agent_gives_the_adapter_sentence() {
+        let (_dir, core) = fixture();
+        let result = resolve(
+            &core.db.lock().unwrap(),
+            &old_codex_registry(),
+            &ResolveChatSettingsParams {
+                workspace_id: Some("a".into()),
+                overrides: defaults(json!({"model":{"harness":"codex","model":"standard"}})),
+                expected_revision: None,
+            },
+        );
+        assert_eq!(invalid_text(result), old_codex_reason());
+    }
+    #[test]
+    fn restarting_a_chat_on_an_unavailable_agent_gives_the_adapter_sentence() {
+        let (_dir, core) = fixture();
+        let chat = create_value(&core, "a", json!({}));
+        let db = core.db.lock().unwrap();
+        let result = validate_launch(
+            &db,
+            &old_codex_registry(),
+            &chat.session_id,
+            "codex",
+            Some("standard"),
+            None,
+        );
+        assert_eq!(invalid_text(result), old_codex_reason());
+    }
+    #[test]
+    fn a_disabled_agent_says_disabled_even_when_it_is_also_unavailable() {
+        let (_dir, core) = fixture();
+        let db = core.db.lock().unwrap();
+        let mut codex = agent_config::state(&db)
+            .unwrap()
+            .harnesses
+            .into_iter()
+            .find(|item| item.id == "codex")
+            .unwrap();
+        codex.enabled = false;
+        agent_config::save_harness(&db, codex).unwrap();
+        let choice: ChatModelChoice =
+            serde_json::from_value(json!({"harness":"codex","model":"standard"})).unwrap();
+        let descriptors = old_codex_registry().descriptors();
+        assert_eq!(
+            invalid_text(validate_model(&choice, None, &descriptors, &db)),
+            "Codex is disabled"
+        );
     }
     #[test]
     fn precedence_and_explicit_false_and_null_are_preserved() {
@@ -1200,7 +1331,7 @@ mod tests {
     ) -> Result<ConfiguredChatResult, BridgeError> {
         let settings = resolve_value(core, Some("a"), value.clone());
         let choice: ChatToolSelection = serde_json::from_value(tools).unwrap();
-        create(
+        create_with_state(
             core,
             &CreateConfiguredChatParams {
                 workspace_id: Some("a".into()),
@@ -1958,6 +2089,46 @@ mod tests {
             let _ = serde_json::from_str::<ChatDefaults>(&bytes);
         }
     }
+
+    #[test]
+    fn create_commits_before_any_aggregate_state_read() {
+        store::reset_state_build_counters();
+        let (_dir, core) = fixture();
+        let settings = resolve_value(&core, Some("a"), json!({}));
+        let choice: ChatToolSelection = serde_json::from_value(json!({"harness": "codex"})).unwrap();
+        create_for_app(
+            &core,
+            &CreateConfiguredChatParams {
+                workspace_id: Some("a".into()),
+                overrides: defaults(json!({})),
+                expected_revision: settings.revision,
+                title: None,
+                tool_selection: None,
+            },
+            Some(&choice),
+        )
+        .unwrap();
+        assert_eq!(
+            store::state_builds_inside_write_on_this_thread(),
+            0,
+            "create must not call store::state inside its write transaction"
+        );
+        assert_eq!(
+            store::state_builds_on_this_thread(),
+            0,
+            "the app create path must not build aggregate state"
+        );
+    }
+
+    #[test]
+    fn legacy_create_builds_aggregate_state_only_after_commit() {
+        store::reset_state_build_counters();
+        let (_dir, core) = fixture();
+        let _ = create_value(&core, "a", json!({}));
+        assert_eq!(store::state_builds_inside_write_on_this_thread(), 0);
+        assert_eq!(store::state_builds_on_this_thread(), 1);
+    }
+
 }
 
 /// Provider flags are checked on every launch/resume, including after a model

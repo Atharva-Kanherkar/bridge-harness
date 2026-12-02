@@ -14,6 +14,7 @@ const providers = [
   { id: "claude", name: "Claude", key: "claudeEnabled", description: "Uses Claude Code sign-in for session and weekly limits." },
   { id: "cursor", name: "Cursor", key: "cursorEnabled", description: "Uses your Cursor desktop sign-in to read account usage, token/model history, and cost from cursor.com." },
   { id: "opencode", name: "OpenCode", key: "opencodeEnabled", description: "Local tokens and costs, plus five-hour, weekly, and monthly limits from your OpenCode Go account." },
+  { id: "antigravity", name: "Antigravity", key: "antigravityEnabled", description: "Runs the official agy usage (Antigravity CLI 1.5.22 or later) for your weekly and five-hour limits. Bridge never touches your Google sign-in, and reads at most every 15 minutes unless you press Refresh." },
 ] as const;
 
 export function MenuBarSettingsPage() {

@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+import { act, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { bridgeApi } from "./api";
+import { selectActiveBranch } from "./conversation";
+import { EARLIER_PAGE_ENTRIES, earlierAnchor, mergeEntries, useEarlierHistory, type EarlierHistory } from "./earlierHistory";
+import type { EarlierEntries, SessionEntry } from "./types";
+
+const chain = (sessionId: string, count: number): SessionEntry[] => Array.from({ length: count }, (_, index) => ({
+  id: `${sessionId}-${index}`, sessionId, parentEntryId: index === 0 ? null : `${sessionId}-${index - 1}`, sequence: index + 1,
+  semanticSchemaVersion: 2, kind: "assistant.message", payload: { text: `Message ${index}` }, providerEventId: null,
+  contextVisibility: "eligible", tokenEstimate: null, createdAt: "now",
+}));
+
+/** What the daemon would answer for a chat whose whole branch is `all`. */
+function pageOf(all: readonly SessionEntry[], beforeEntryId: string, limit = EARLIER_PAGE_ENTRIES): EarlierEntries {
+  const index = all.findIndex(entry => entry.id === beforeEntryId);
+  const entries = index <= 0 ? [] : all.slice(Math.max(0, index - limit), index);
+  return { entries, hasMore: !!entries[0]?.parentEntryId, trimmedPayloads: 0 };
+}
+
+const seen: { current?: EarlierHistory } = {};
+function Probe({ sessionId, entries, leaf, ready = true }: { sessionId?: string; entries?: SessionEntry[]; leaf?: string | null; ready?: boolean }) {
+  const value = useEarlierHistory(sessionId, entries, leaf, ready);
+  useEffect(() => { seen.current = value; });
+  return null;
+}
+const latest = new Proxy({} as EarlierHistory, { get: (_target, key) => seen.current![key as keyof EarlierHistory] });
+
+async function mount(props: Parameters<typeof Probe>[0]) {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe {...props}/>));
+  return {
+    update: (next: Parameters<typeof Probe>[0]) => act(async () => root.render(<Probe {...next}/>)),
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+const load = () => act(async () => { latest.load(); await Promise.resolve(); });
+const branchLength = (leaf: string) => selectActiveBranch(latest.entries ?? [], leaf).length;
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe("mergeEntries", () => {
+  it("orders by sequence and keeps the incoming copy of an entry held twice", () => {
+    const [a, b, c] = chain("s", 3);
+    const fresher = { ...b!, payload: { text: "fresher" } };
+    expect(mergeEntries([c!, b!], [fresher, a!]).map(entry => [entry.id, entry.payload.text])).toEqual([
+      ["s-0", "Message 0"], ["s-1", "fresher"], ["s-2", "Message 2"],
+    ]);
+  });
+});
+
+describe("earlierAnchor", () => {
+  const all = chain("s", 10);
+  it("is the oldest entry the branch reaches when its parent is not held", () => {
+    expect(earlierAnchor(all.slice(4), "s-9")).toBe("s-4");
+  });
+  it("is nothing once the branch reaches its root", () => {
+    expect(earlierAnchor(all, "s-9")).toBeNull();
+  });
+  it("is nothing without a branch to walk", () => {
+    expect(earlierAnchor(undefined, "s-9")).toBeNull();
+    expect(earlierAnchor(all, null)).toBeNull();
+    expect(earlierAnchor(all, "missing")).toBeNull();
+  });
+  it("follows the active branch, not the oldest entry held", () => {
+    // A sibling branch reaching further back is not this branch's history.
+    const sibling = { ...all[2]!, id: "sib", parentEntryId: "s-1", sequence: 20 };
+    expect(earlierAnchor([...all.slice(1, 3), sibling, ...all.slice(5)], "s-9")).toBe("s-5");
+  });
+  it("stops on a parent cycle instead of spinning", () => {
+    const a = { ...all[0]!, id: "a", parentEntryId: "b" };
+    const b = { ...all[1]!, id: "b", parentEntryId: "a" };
+    expect(earlierAnchor([a, b], "b")).toBeNull();
+  });
+});
+
+describe("useEarlierHistory", () => {
+  const all = chain("s", 1000);
+  const window = all.slice(-300);
+
+  it("passes the window through untouched until a page is held", async () => {
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    expect(latest.entries).toBe(window);
+    expect(latest.available).toBe(true);
+    await probe.unmount();
+  });
+
+  it("offers nothing while the chat is still on its first page", async () => {
+    const probe = await mount({ sessionId: "s", entries: window.slice(-50), leaf: "s-999", ready: false });
+    expect(latest.available).toBe(false);
+    await probe.unmount();
+  });
+
+  it("offers nothing for a chat whose whole branch is held", async () => {
+    const probe = await mount({ sessionId: "s", entries: all.slice(0, 20), leaf: "s-19" });
+    expect(latest.available).toBe(false);
+    await probe.unmount();
+  });
+
+  it("pages back from the oldest held entry until the root", async () => {
+    const fetch = vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(all, before, limit));
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    await load();
+    expect(fetch).toHaveBeenLastCalledWith("s", "s-700", EARLIER_PAGE_ENTRIES);
+    expect(latest.entries).toHaveLength(700);
+    expect(latest.loading).toBe(false);
+    expect(latest.available).toBe(true);
+    await load();
+    expect(fetch).toHaveBeenLastCalledWith("s", "s-300", EARLIER_PAGE_ENTRIES);
+    expect(latest.entries).toHaveLength(1000);
+    expect(branchLength("s-999")).toBe(1000);
+    expect(latest.available).toBe(false);
+    await load();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await probe.unmount();
+  });
+
+  it("asks once however many times the reader nears the top while a page is out", async () => {
+    let answer: (page: EarlierEntries) => void = () => undefined;
+    const fetch = vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    await load();
+    expect(latest.loading).toBe(true);
+    await load();
+    await load();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => { answer(pageOf(all, "s-700")); });
+    expect(latest.loading).toBe(false);
+    expect(latest.entries).toHaveLength(700);
+    await probe.unmount();
+  });
+
+  it("keeps the branch whole while the live window slides past the pages held", async () => {
+    const live = chain("s", 2000);
+    vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(live, before, limit));
+    const probe = await mount({ sessionId: "s", entries: live.slice(700, 1000), leaf: "s-999" });
+    await load();
+    expect(branchLength("s-999")).toBe(700);
+    // The chat keeps running: each poll's window is the newest 300 entries.
+    for (const end of [1100, 1250, 1400, 1600]) {
+      await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
+      expect(branchLength(`s-${end - 1}`)).toBe(end - 300);
+    }
+    await probe.unmount();
+  });
+
+  it("stops at an empty page, even when the oldest entry still names a parent", async () => {
+    const fetch = vi.spyOn(bridgeApi, "earlierEntries").mockResolvedValue({ entries: [], hasMore: false, trimmedPayloads: 0 });
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    await load();
+    expect(latest.available).toBe(false);
+    await load();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await probe.unmount();
+  });
+
+  it("says a page failed and tries again only when asked", async () => {
+    const fetch = vi.spyOn(bridgeApi, "earlierEntries").mockRejectedValueOnce(new Error("socket closed"))
+      .mockImplementation(async (_sessionId, before, limit) => pageOf(all, before, limit));
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    await load();
+    expect(latest.failed).toBe(true);
+    expect(latest.loading).toBe(false);
+    expect(latest.available).toBe(true);
+    await load();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(latest.failed).toBe(false);
+    expect(latest.entries).toHaveLength(700);
+    await probe.unmount();
+  });
+
+  it("drops a page for a chat the reader has left", async () => {
+    let answer: (page: EarlierEntries) => void = () => undefined;
+    vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    const other = chain("t", 10);
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    await load();
+    await probe.update({ sessionId: "t", entries: other, leaf: "t-9" });
+    await act(async () => { answer(pageOf(all, "s-700")); });
+    expect(latest.entries).toBe(other);
+    expect(latest.loading).toBe(false);
+    // Coming back starts from the snapshot again, not from a page fetched for it while away.
+    await probe.update({ sessionId: "s", entries: window, leaf: "s-999" });
+    expect(latest.entries).toBe(window);
+    await probe.unmount();
+  });
+
+  it("never folds another chat's window into the pages held", async () => {
+    vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(all, before, limit));
+    const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
+    await load();
+    // The session swaps a commit before its forest does.
+    await probe.update({ sessionId: "s", entries: chain("t", 10), leaf: "t-9" });
+    expect(latest.entries?.every(entry => entry.sessionId === "s")).toBe(true);
+    await probe.unmount();
+  });
+});

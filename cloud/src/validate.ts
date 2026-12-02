@@ -287,8 +287,7 @@ export type Refusal =
   | "invalid_base_rev"
   | "payload_required"
   | "payload_too_large"
-  | "locked"
-  | "audit_required";
+  | "locked";
 
 export function validScopeKey(value: string): boolean {
   if (value === "account") return true;

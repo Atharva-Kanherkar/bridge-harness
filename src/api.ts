@@ -1,9 +1,11 @@
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
-import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ChatSessionSettings, UpdateChatOptionsParams } from "./protocol/generated/protocol";
+import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn } from "./protocol/generated/protocol";
+import type { UnavailableKind } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
@@ -25,7 +27,7 @@ import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
@@ -169,7 +171,7 @@ export type BackendMode = "tauri" | "web" | "mock";
  *  that behave differently per host (folder pickers, polls, the demo shell). */
 export const backendMode = (): BackendMode => (isTauri() ? "tauri" : webDaemon() ? "web" : "mock");
 let mockMenuBarSettings: MenuBarSettings = {
-  schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
+  schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, antigravityEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
   showAccount: true, showTokens: true, showCost: true, refreshSeconds: 300,
 };
 
@@ -1396,6 +1398,19 @@ function mockForestPage(forest: SessionForestSnapshot, limit?: number): SessionF
   return { ...forest, entries, entryWindow: { ...forest.entryWindow, returned: entries.length } };
 }
 
+/** The mock backend's earlier page: the entries just before one, on its own
+ * branch, oldest first, exactly as the daemon walks them. */
+export function mockEarlierEntries(entries: readonly SessionEntry[], beforeEntryId: string, limit = 400): EarlierEntries {
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const page: SessionEntry[] = [];
+  let current = byId.get(byId.get(beforeEntryId)?.parentEntryId ?? "");
+  while (current && page.length < Math.max(1, limit)) {
+    page.push(current);
+    current = current.parentEntryId ? byId.get(current.parentEntryId) : undefined;
+  }
+  page.reverse();
+  return { entries: structuredClone(page), hasMore: !!page[0]?.parentEntryId, trimmedPayloads: 0 };
+}
 function mockForest(sessionId: string): SessionForestSnapshot {
   const existing = mockForests[sessionId];
   if (existing) return structuredClone(existing);
@@ -2263,6 +2278,18 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe("account/changed", () => handler());
     return onMockAccountChanged(handler);
   },
+  /** What Bridge Cloud sync is doing, per collection. */
+  syncStatus: async (): Promise<SyncStatus> => hasBackend() ? call("sync/sync_status") : mockSyncStatus(),
+  setSyncCollection: async (collection: string, enabled: boolean): Promise<SyncStatus> => hasBackend() ? call("sync/set_sync_collection", { collection, enabled }) : mockSetSyncCollection(collection, enabled),
+  listSyncDevices: async (): Promise<SyncDevices> => hasBackend() ? call("sync/list_sync_devices") : mockListSyncDevices(),
+  revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
+  /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */
+  deleteCloudData: async (): Promise<SyncStatus> => hasBackend() ? call("sync/delete_cloud_data") : mockDeleteCloudData(),
+  /** Refetch hint: read `syncStatus` and `listSyncDevices` again. Carries nothing. */
+  onSyncChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("sync/changed", () => handler());
+    return onMockSyncChanged(handler);
+  },
   /** The app preferences record (theme, skin, transcript display). The core
    *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
@@ -2295,6 +2322,13 @@ export const bridgeApi = {
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
     mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
+  },
+  createConfiguredChatSession: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatSessionResult> => {
+    if (hasBackend()) return call("sessions/create_configured_chat_session", params);
+    const legacy = await bridgeApi.createConfiguredChat(params);
+    const session = legacy.state.sessions.find(item => item.id === legacy.sessionId);
+    if (!session) throw new Error("The host did not return the created chat");
+    return { session, configuration: legacy.configuration };
   },
   chatSettings: async (sessionId: string): Promise<ChatSessionSettings> => {
     if (hasBackend()) return call("sessions/get_chat_settings",{sessionId});
@@ -3345,6 +3379,11 @@ export const bridgeApi = {
   sessionForest: (sessionId: string, options: { limit?: number } = {}): Promise<SessionForestSnapshot> => hasBackend()
     ? call("sessions/get_session_forest", options.limit === undefined ? { sessionId } : { sessionId, limit: options.limit }) as Promise<SessionForestSnapshot>
     : Promise.resolve(mockForestPage(mockForest(sessionId), options.limit)),
+  /** The page of a chat just older than an entry it holds: how a reader
+   * scrolls past the snapshot's newest 1,500 entries. */
+  earlierEntries: (sessionId: string, beforeEntryId: string, limit?: number): Promise<EarlierEntries> => hasBackend()
+    ? call("sessions/get_earlier_entries", limit === undefined ? { sessionId, beforeEntryId } : { sessionId, beforeEntryId, limit }) as Promise<EarlierEntries>
+    : Promise.resolve(mockEarlierEntries(mockForest(sessionId).entries, beforeEntryId, limit)),
   // Tens of bytes per poll instead of the entire history; equal digests mean
   // sessionForest would return unchanged store content.
   sessionForestDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_session_forest_digest", { sessionId }).then(result => result.digest) : Promise.resolve(`mock-${sessionId}`),
@@ -4422,6 +4461,13 @@ export const bridgeApi = {
     const session = mockState.sessions.find(item => item.id === sessionId);
     if (session) { session.status = "working"; session.stopReason = null; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.restorationMode = "fresh"; appendAgent(session.id, "session.started", { status: "working" }); }
     emitState(); return snapshot();
+  },
+  startChatSession: async (sessionId: string): Promise<StartChatSessionResult> => {
+    if (hasBackend()) return call("sessions/start_chat_session", { sessionId });
+    await bridgeApi.startChat(sessionId);
+    const session = mockState.sessions.find(item => item.id === sessionId);
+    if (!session) throw new Error("This conversation is no longer available");
+    return { session };
   },
   startSession: async (workspaceId: string, harness?: Harness | null, model?: string | null): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/start_session", { workspaceId, harness: harness ?? null, model: model ?? null });
@@ -5544,9 +5590,10 @@ const mockManagedAgents: ManagedAgentList = {
     {
       agentId: "claude", label: "Claude Code", state: "ready", backing: "managed", removable: true,
       executable: "/managed-runtimes/agents/claude/installations/a1b2c3/payload/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
-      // Deliberately behind the pin: mock mode is where the Update action is
-      // developed and reviewed, so one runtime has to have an update waiting.
-      version: "0.3.209", pinnedVersion: "0.3.322", updateAvailable: true, consecutiveFailures: 0,
+      // Deliberately mid-update: mock mode is where the background update is
+      // developed and reviewed, so one agent shows Bridge moving it to a newer
+      // release.
+      version: "0.3.322", pinnedVersion: "0.3.334", updateAvailable: true, updating: true, consecutiveFailures: 0,
     },
     {
       agentId: "codex", label: "Codex", state: "external", backing: "external", removable: false,
@@ -5563,6 +5610,38 @@ const mockManagedAgents: ManagedAgentList = {
   ],
 };
 
+/**
+ * Mock mode only: `?mockAgents=<state>[,onboarding]` puts one agent in a state
+ * where it is installed but cannot start, with the sentence its adapter gives
+ * (testing/fixtures/agent-availability/reasons.json). `onboarding` empties the
+ * demo projects so the setup wizard shows.
+ */
+export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; kind: UnavailableKind; version: string | null }> = {
+  "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", kind: "cannot_start", version: "0.3.209" },
+  "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", kind: "cannot_start", version: "0.3.209" },
+  "codex-old": { id: "codex", reason: "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", kind: "cannot_start", version: "codex-cli 0.147.0" },
+  "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", kind: "cannot_start", version: null },
+};
+
+export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }, managed?: ManagedAgentList): void {
+  const parts = (new URLSearchParams(search).get("mockAgents") ?? "").split(",").map(part => part.trim());
+  for (const part of parts) {
+    const blocked = MOCK_AGENT_STATES[part];
+    const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
+    if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, unavailableKind: blocked.kind, version: blocked.version });
+    // A version that could not be read is not shown anywhere else either.
+    const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
+    if (installation) delete installation.version;
+  }
+  if (parts.includes("onboarding")) {
+    state.projects.length = 0;
+    state.workspaces.length = 0;
+    state.sessions.length = 0;
+  }
+}
+
+if (typeof window !== "undefined" && !isTauri() && !webDaemon()) applyMockAgents(window.location.search, mockHealth, mockState, mockManagedAgents);
+
 function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind): Promise<ManagedAgentOperationResult> {
   const agent = mockManagedAgents.agents.find(item => item.agentId === agentId);
   if (!agent) return Promise.reject(new Error(`${agentId} is not a built-in agent`));
@@ -5576,9 +5655,9 @@ function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind):
     return Promise.resolve({ agentId, kind, outcome: "removed", status });
   }
   const status: ManagedAgentStatus = {
-    // An install lands the pinned version, so the update it answered is gone.
+    // An install lands the version Bridge keeps the agent at, so nothing is due.
     ...structuredClone(agent), state: "ready", backing: "managed", removable: true,
-    version: agent.pinnedVersion ?? "0.0.0-mock", updateAvailable: false,
+    version: agent.pinnedVersion ?? "0.0.0-mock", updateAvailable: false, updating: false,
   };
   Object.assign(agent, status);
   return Promise.resolve({ agentId, kind, outcome: kind === "repair" ? "repaired" : "installed", status });

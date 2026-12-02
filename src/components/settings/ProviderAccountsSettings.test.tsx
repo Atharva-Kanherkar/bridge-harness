@@ -18,7 +18,7 @@ async function mount(config: HarnessConfig) {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   await act(async () => root.render(<HarnessesPage detailId={config.id} onOpenDetail={vi.fn()} onCloseDetail={() => undefined}
     harnesses={[config]} adapters={[adapter(config.id)]} modelOptions={[]}
-    managed={{ agents: [], listError: null, busy: {}, errors: {}, reload: vi.fn(), install: vi.fn(), update: vi.fn(), repair: vi.fn(), requestRemove: vi.fn(), confirmation: null }}
+    managed={{ agents: [], listError: null, busy: {}, errors: {}, reload: vi.fn(), install: vi.fn(), repair: vi.fn(), requestRemove: vi.fn(), confirmation: null }}
     busy={false} drafts={{}} onDraft={vi.fn()} onDiscard={vi.fn()} onSaveHarness={onSave} onResetHarness={vi.fn()}
     onCatalog={vi.fn()} onError={vi.fn()} onAuthenticationChanged={vi.fn()} />));
   const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === text);

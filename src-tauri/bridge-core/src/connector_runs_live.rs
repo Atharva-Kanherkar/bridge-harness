@@ -1075,7 +1075,7 @@ fn run_profile(core: &Arc<BridgeCore>, harness: &str) -> Result<(String, String)
     let default_model = descriptors
         .iter()
         .find(|descriptor| descriptor.id == harness)
-        .and_then(|descriptor| descriptor.models.first())
+        .and_then(|descriptor| crate::model_catalog::cheapest(&descriptor.models))
         .map(|model| model.id.clone());
     let model = {
         let db = core.db.lock().unwrap();

@@ -3100,6 +3100,17 @@ pub fn get_session_forest(
     )
 }
 
+/// The page of a chat just older than an entry the client holds. A snapshot
+/// carries the newest 1,500 entries; this is how a reader scrolls past them.
+pub fn get_earlier_entries(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    before_entry_id: &str,
+    limit: Option<u32>,
+) -> Result<crate::model::EarlierSessionEntries, BridgeError> {
+    core.earlier_session_entries(session_id, before_entry_id, limit)
+}
+
 /// Replay durable session events after a cursor — the recovery half of the
 /// notify-then-replay event contract.
 pub fn replay_session_events(
@@ -6136,9 +6147,21 @@ pub fn resolve_slash_command(
             switch_harness: false,
         }));
     }
-    let available = available_adapter_ids(core);
+    // The chat's own agent stays in the catalogue even when it cannot start,
+    // so a command it offers resolves to it and the chat never quietly moves
+    // to another agent. A live chat just runs the command; a chat that needs a
+    // start hears the agent's sentence from the start gate.
+    let descriptors = core.adapter_registry.descriptors();
+    let mut listed: HashSet<String> = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.available)
+        .map(|descriptor| descriptor.id.clone())
+        .collect();
+    if descriptors.iter().any(|descriptor| descriptor.id == session_harness) {
+        listed.insert(session_harness.clone());
+    }
     let project = cwd.as_deref().map(Path::new);
-    let catalog = slash::list_commands_for_project(&available, project);
+    let catalog = slash::list_commands_for_project(&listed, project);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
@@ -9471,6 +9494,104 @@ mod tests {
         assert_eq!(unfiltered.len(), 4);
     }
 
+    /// An agent known only by its descriptor, for slash command resolution.
+    struct SlashAgent {
+        id: &'static str,
+        label: &'static str,
+        unavailable_reason: Option<String>,
+    }
+    impl crate::adapters::HarnessAdapter for SlashAgent {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> crate::model::AdapterDescriptor {
+            let mut descriptor: crate::model::AdapterDescriptor = serde_json::from_value(serde_json::json!({
+                "id": self.id, "label": self.label, "available": true, "authState": "unknown",
+                "capabilities": [], "sandboxModes": [], "models": []
+            }))
+            .unwrap();
+            descriptor.available = self.unavailable_reason.is_none();
+            descriptor.unavailable_kind = self.unavailable_reason.as_ref().map(|_| crate::model::UnavailableKind::CannotStart);
+            descriptor.unavailable_reason = self.unavailable_reason.clone();
+            descriptor
+        }
+        fn start(&self, _: crate::adapters::StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, crate::BridgeError> {
+            panic!("resolving a slash command must not start an agent")
+        }
+        fn resume(&self, _: crate::adapters::ResumeRequest<'_>) -> Result<crate::adapters::StartedAdapter, crate::BridgeError> {
+            panic!("resolving a slash command must not resume an agent")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &serde_json::Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+
+    fn slash_core(
+        scratch: &Path,
+        codex_reason: Option<String>,
+    ) -> std::sync::Arc<crate::runtime::BridgeCore> {
+        let mut core = crate::runtime::BridgeCore::for_tests(scratch);
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry
+            .register(Box::new(SlashAgent { id: "codex", label: "Codex", unavailable_reason: codex_reason }))
+            .unwrap();
+        registry
+            .register(Box::new(SlashAgent { id: "claude", label: "Claude Code", unavailable_reason: None }))
+            .unwrap();
+        core.adapter_registry = std::sync::Arc::new(registry);
+        crate::trails::timeline::tests::add_session(&core.db.lock().unwrap(), "chat", "codex", "Chat", None);
+        std::sync::Arc::new(core)
+    }
+
+    #[test]
+    fn a_slash_command_on_an_unavailable_chat_agent_stays_on_that_agent() {
+        let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
+
+        // Both agents offer /review (and /compact is Bridge's own): the chat's
+        // own agent is the one meant, so the chat stays where it is. The start
+        // gate, not the resolver, says why Codex cannot start.
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), Some(old.clone()));
+        let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
+
+        // Only Claude Code offers /agents: moving the chat there is still right.
+        let resolved = super::resolve_slash_command(&core, "/agents", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("claude", true));
+
+        // A healthy Codex keeps its own command, as before.
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), None);
+        let resolved = super::resolve_slash_command(&core, "/review", "chat").unwrap().unwrap();
+        assert_eq!((resolved.harness.as_str(), resolved.switch_harness), ("codex", false));
+    }
+
+    #[test]
+    fn a_live_chat_whose_agent_turned_unavailable_still_resolves_to_its_own_agent() {
+        // The chat is already running when Codex's descriptor starts saying it
+        // cannot start (say, Codex was replaced by an older copy). The running
+        // process can still take the command, so resolving neither fails nor
+        // moves the chat.
+        let old = crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0");
+        let scratch = tempfile::tempdir().unwrap();
+        let core = slash_core(scratch.path(), Some(old));
+        core.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE sessions SET status='running', started_at='2026-01-01T00:00:00Z' WHERE id='chat'", [])
+            .unwrap();
+        let resolved = super::resolve_slash_command(&core, "/review", "chat")
+            .expect("a live chat resolves without an error")
+            .expect("its own agent offers /review");
+        assert_eq!(
+            (resolved.name.as_str(), resolved.harness.as_str(), resolved.switch_harness),
+            ("review", "codex", false)
+        );
+    }
+
     fn git_cmd(cwd: &Path, args: &[&str]) -> String {
         let output = Command::new("git").args(args).current_dir(cwd).output().unwrap();
         assert!(
@@ -10902,17 +11023,22 @@ mod tests {
 // the domain rather than each wiring its own.
 
 pub fn list_managed_agents(
+    core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ManagedAgentList, crate::managed_agents::ManagedAgentError> {
-    crate::managed_agents::list_managed_agents()
+    // Read under the lock, then let go of it: a status digests whole trees.
+    let explicit = crate::managed_agents::explicit_executables(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    crate::managed_agents::list_managed_agents_with(&explicit)
 }
 
 pub fn inspect_managed_agent(
+    core: &BridgeCore,
     agent_id: &str,
 ) -> Result<
     bridge_protocol::messages::ManagedAgentInspection,
     crate::managed_agents::ManagedAgentError,
 > {
-    crate::managed_agents::inspect_managed_agent(agent_id)
+    let explicit = crate::managed_agents::explicit_executable(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), agent_id);
+    crate::managed_agents::inspect_managed_agent_with(agent_id, explicit.as_deref())
 }
 
 /// Install or upgrade an agent's managed payload, then re-read its catalog.
@@ -10929,8 +11055,9 @@ pub fn install_managed_agent(
     bridge_protocol::messages::ManagedAgentOperationResult,
     crate::managed_agents::ManagedAgentError,
 > {
-    let result = crate::managed_agents::install_managed_agent(agent_id)?;
+    let mut result = crate::managed_agents::install_managed_agent(agent_id)?;
     core.adapter_registry.refresh_availability(agent_id);
+    with_configured_executable(core, agent_id, &mut result)?;
     Ok(result)
 }
 
@@ -10941,9 +11068,24 @@ pub fn repair_managed_agent(
     bridge_protocol::messages::ManagedAgentOperationResult,
     crate::managed_agents::ManagedAgentError,
 > {
-    let result = crate::managed_agents::repair_managed_agent(agent_id)?;
+    let mut result = crate::managed_agents::repair_managed_agent(agent_id)?;
     core.adapter_registry.refresh_availability(agent_id);
+    with_configured_executable(core, agent_id, &mut result)?;
     Ok(result)
+}
+
+/// The status an operation returns, read again with the executable the person
+/// configured, so a configured OpenCode is not shown as Bridge's copy.
+fn with_configured_executable(
+    core: &BridgeCore,
+    agent_id: &str,
+    result: &mut bridge_protocol::messages::ManagedAgentOperationResult,
+) -> Result<(), crate::managed_agents::ManagedAgentError> {
+    let explicit = crate::managed_agents::explicit_executable(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), agent_id);
+    if explicit.is_some() {
+        result.status = crate::managed_agents::status_with(agent_id, explicit.as_deref())?;
+    }
+    Ok(())
 }
 
 /// Takes the core because removal must first prove nothing is running against
@@ -11195,6 +11337,19 @@ pub fn set_sync_collection(core: &Arc<BridgeCore>, params: &wire::SetSyncCollect
 pub fn run_sync_now(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::run_now(core)
 }
+/// The device and delete methods talk to Bridge Cloud directly and block until
+/// it answers. None takes or returns a token or an owner id.
+pub fn list_sync_devices(core: &Arc<BridgeCore>) -> Result<wire::SyncDevices, BridgeError> {
+    crate::cloud_sync::list_devices(core)
+}
+/// Refuses this install's own device before any request: the server would
+/// let a device revoke itself.
+pub fn revoke_sync_device(core: &Arc<BridgeCore>, params: &wire::RevokeSyncDeviceParams) -> Result<wire::SyncDevices, BridgeError> {
+    crate::cloud_sync::revoke_device(core, &params.device_id)
+}
+pub fn delete_cloud_data(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::delete_cloud_data(core)
+}
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())
 }
@@ -11210,7 +11365,21 @@ pub fn resolve_chat_settings(core: &Arc<BridgeCore>, params: &wire::ResolveChatS
     crate::chat_defaults::resolve(&core.db.lock().unwrap(), &core.adapter_registry, params)
 }
 pub fn create_configured_chat(core: &Arc<BridgeCore>, params: &wire::CreateConfiguredChatParams) -> Result<wire::ConfiguredChatResult, BridgeError> {
-    crate::chat_defaults::create(core, params, params.tool_selection.as_ref())
+    crate::chat_defaults::create_with_state(core, params, params.tool_selection.as_ref())
+}
+
+pub fn create_configured_chat_session(
+    core: &Arc<BridgeCore>,
+    params: &wire::CreateConfiguredChatParams,
+) -> Result<wire::ConfiguredChatSessionResult, BridgeError> {
+    crate::chat_defaults::create_for_app(core, params, params.tool_selection.as_ref())
+}
+
+pub fn start_chat_session(
+    core: &Arc<BridgeCore>,
+    session_id: String,
+) -> Result<wire::StartChatSessionResult, BridgeError> {
+    live_turn::start_chat_session(core, session_id)
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)

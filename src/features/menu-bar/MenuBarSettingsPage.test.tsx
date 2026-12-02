@@ -6,7 +6,7 @@ import { bridgeApi } from "../../api";
 import type { MenuBarSettings } from "../../protocol/generated/protocol";
 import { MenuBarSettingsPage } from "./MenuBarSettingsPage";
 
-const settings: MenuBarSettings = { schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, selectedProvider: "codex", opencodeWorkspace: null,
+const settings: MenuBarSettings = { schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, antigravityEnabled: false, selectedProvider: "codex", opencodeWorkspace: null,
   displayMode: "remaining", quotaWindow: "session", showAccount: true, showTokens: true, showCost: true, refreshSeconds: 300 };
 let root: Root;
 let container: HTMLDivElement;
@@ -60,10 +60,19 @@ it("cleans up a subscription that resolves after the settings page closes", asyn
   expect(unlisten).toHaveBeenCalledOnce();
 });
 
+it("enables Antigravity collection without pinning it or changing other providers", async () => {
+  const save = vi.spyOn(bridgeApi, "saveMenuBarSettings").mockImplementation(async value => value);
+  await act(async () => root.render(<MenuBarSettingsPage />));
+  const row = container.querySelector<HTMLButtonElement>('[aria-label="Read Antigravity usage"]')!;
+  expect(row.closest("[data-settings-row], div")?.textContent ?? "").toContain("agy usage");
+  await act(async () => row.click());
+  expect(save).toHaveBeenCalledWith({ ...settings, antigravityEnabled: true });
+});
+
 it("enables Claude without changing the other provider preferences", async () => {
   const save = vi.spyOn(bridgeApi, "saveMenuBarSettings").mockImplementation(async value => value);
   await act(async () => root.render(<MenuBarSettingsPage />));
-  for (const provider of ["Codex", "Claude", "Cursor", "OpenCode"]) {
+  for (const provider of ["Codex", "Claude", "Cursor", "OpenCode", "Antigravity"]) {
     expect(container.querySelector(`[aria-label="Read ${provider} usage"]`)).not.toBeNull();
   }
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Read Claude usage"]')!.click());
