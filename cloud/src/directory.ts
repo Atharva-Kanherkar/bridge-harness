@@ -141,20 +141,223 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
   return results;
 }
 
-/** The owner if the person may use it, else null. Callers answer null with 404. */
-export async function ownerForMember(
+export type Role = OwnerView["role"];
+const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
+
+/** What a person may do with one owner. */
+export interface OwnerAccess {
+  owner: Omit<OwnerView, "role">;
+  /** Their own membership in this owner; null when they reach it as an org admin. */
+  role: Role | null;
+  /** May push to it. Reading is implied: no access at all is null. */
+  canWrite: boolean;
+}
+
+/**
+ * The owner if the person may use it, else null, which callers answer with
+ * 404. Rule 4, on every request:
+ *
+ * - a member reads the owner they belong to;
+ * - an organization's `org_owner` and `org_admin` also read its org owner
+ *   and every team in it, but never a person's own owner (rule 5);
+ * - a personal owner is written by its member, an org owner by its
+ *   `org_owner` and `org_admin`, a team by its `team_admin` and the
+ *   organization's `org_owner` and `org_admin`. A plain member only reads a
+ *   team or organization.
+ */
+export async function ownerAccess(
   db: D1Database,
   personId: string,
   ownerId: string,
-): Promise<OwnerView | null> {
-  return db
+): Promise<OwnerAccess | null> {
+  const row = await db
     .prepare(
-      `SELECT o.id, o.kind, o.name, o.org_id, m.role
-       FROM memberships m JOIN owners o ON o.id = m.owner_id
-       WHERE m.person_id = ?1 AND m.owner_id = ?2 AND ${VISIBLE_OWNER}`,
+      `SELECT o.id, o.kind, o.name, o.org_id,
+         (SELECT m.role FROM memberships m WHERE m.owner_id = o.id AND m.person_id = ?1) AS role,
+         (SELECT om.role FROM memberships om JOIN owners oo ON oo.id = om.owner_id
+          WHERE om.person_id = ?1 AND oo.kind = 'org' AND oo.org_id = o.org_id
+            AND oo.deleted_at IS NULL) AS org_role
+       FROM owners o
+       WHERE o.id = ?2 AND ${VISIBLE_OWNER}`,
     )
     .bind(personId, ownerId)
-    .first<OwnerView>();
+    .first<Omit<OwnerView, "role"> & { role: Role | null; org_role: Role | null }>();
+  if (!row) return null;
+  const { role, org_role: orgRole, ...owner } = row;
+  const orgAdmin = orgRole !== null && ORG_ADMIN_ROLES.includes(orgRole) && owner.kind !== "person";
+  if (role === null && !orgAdmin) return null;
+  const canWrite =
+    owner.kind === "person"
+      ? role !== null
+      : owner.kind === "org"
+        ? orgAdmin
+        : role === "team_admin" || orgAdmin;
+  return { owner, role, canWrite };
+}
+
+// ---------------------------------------------------------------- org mode
+
+/** Who made a change, for its audit row. */
+export interface Actor {
+  personId: string;
+  deviceId: string | null;
+}
+
+export function newAuditId(): string {
+  return `aud_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+/**
+ * An audit row for `targetId`, an owner, taking its `org_id` from the owner.
+ * `onlyIf` is SQL that decides, inside the same batch, whether the change it
+ * records happened; it sees the row the previous statement wrote.
+ */
+function auditStatement(
+  db: D1Database,
+  event: { action: string; targetId: string; detail: Record<string, unknown> },
+  actor: Actor,
+  now: string,
+  onlyIf: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO audit_events
+         (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+       SELECT ?1, o.org_id, ?2, ?3, ?4, 'owner', o.id, ?5, ?6
+       FROM owners o WHERE o.id = ?7 AND ${onlyIf}`,
+    )
+    .bind(
+      newAuditId(),
+      actor.personId,
+      actor.deviceId,
+      event.action,
+      JSON.stringify(event.detail),
+      now,
+      event.targetId,
+    );
+}
+
+/**
+ * Make a team under `parentOwnerId`, which must be the org owner or a live
+ * team of `orgId`. The team takes its `org_id` from the parent, so a team
+ * never sits in a different organization from its parent (rule 3). Null
+ * when the parent does not qualify; nothing is written then.
+ */
+export async function createTeam(
+  db: D1Database,
+  input: { orgId: string; parentOwnerId: string; name: string; directoryGroupId?: string | null },
+  actor: Actor,
+  now: string,
+): Promise<string | null> {
+  const id = newOwnerId();
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO owners (id, kind, name, org_id, parent_owner_id, directory_group_id, created_at)
+         SELECT ?1, 'team', ?2, p.org_id, p.id, ?3, ?4
+         FROM owners p JOIN organizations org ON org.id = p.org_id
+         WHERE p.id = ?5 AND p.org_id = ?6 AND p.kind IN ('org', 'team')
+           AND p.deleted_at IS NULL AND org.deleted_at IS NULL`,
+      )
+      .bind(id, input.name, input.directoryGroupId ?? null, now, input.parentOwnerId, input.orgId),
+    auditStatement(
+      db,
+      { action: "team.create", targetId: id, detail: { parent_owner_id: input.parentOwnerId } },
+      actor,
+      now,
+      "1 = 1",
+    ),
+  ]);
+  return inserted?.meta.changes === 1 ? id : null;
+}
+
+/** The roles each kind of owner takes. A personal owner has one member, made on first sign-in. */
+const ROLES_FOR: Record<"org" | "team", readonly Role[]> = {
+  org: ["org_owner", "org_admin", "member"],
+  team: ["team_admin", "member"],
+};
+
+/**
+ * Add a person to an organization or team owner. A team membership needs a
+ * membership in the team's organization (rule 3), and the role must fit the
+ * owner. False when refused or already a member; nothing is written then.
+ */
+export async function addMembership(
+  db: D1Database,
+  input: { ownerId: string; personId: string; role: Role; source: "manual" | "directory" },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO memberships (owner_id, person_id, role, source, created_at)
+         SELECT o.id, ?2, ?3, ?4, ?5
+         FROM owners o JOIN organizations org ON org.id = o.org_id
+         WHERE o.id = ?1 AND o.deleted_at IS NULL AND org.deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM persons WHERE id = ?2)
+           AND (
+             (o.kind = 'org' AND ?3 IN (${ROLES_FOR.org.map((r) => `'${r}'`).join(", ")}))
+             OR (o.kind = 'team' AND ?3 IN (${ROLES_FOR.team.map((r) => `'${r}'`).join(", ")})
+               AND EXISTS (
+                 SELECT 1 FROM memberships om JOIN owners oo ON oo.id = om.owner_id
+                 WHERE om.person_id = ?2 AND oo.kind = 'org' AND oo.org_id = o.org_id
+                   AND oo.deleted_at IS NULL))
+           )
+         ON CONFLICT (owner_id, person_id) DO NOTHING`,
+      )
+      .bind(input.ownerId, input.personId, input.role, input.source, now),
+    auditStatement(
+      db,
+      {
+        action: "membership.add",
+        targetId: input.ownerId,
+        detail: { person_id: input.personId, role: input.role, source: input.source },
+      },
+      actor,
+      now,
+      "changes() = 1",
+    ),
+  ]);
+  return inserted?.meta.changes === 1;
+}
+
+/**
+ * End a person's membership in an organization or team owner. Leaving the
+ * organization also ends their memberships in its teams, which need it
+ * (rule 3). Their next request for any of those owners is a 404. False when
+ * there was no such membership.
+ */
+export async function removeMembership(
+  db: D1Database,
+  input: { ownerId: string; personId: string },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const [removed] = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2
+           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team'))`,
+      )
+      .bind(input.ownerId, input.personId),
+    auditStatement(
+      db,
+      { action: "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
+      actor,
+      now,
+      "changes() = 1",
+    ),
+    db
+      .prepare(
+        `DELETE FROM memberships WHERE person_id = ?2 AND owner_id IN (
+           SELECT t.id FROM owners t JOIN owners org ON org.org_id = t.org_id
+           WHERE org.id = ?1 AND org.kind = 'org' AND t.kind = 'team')
+         AND NOT EXISTS (SELECT 1 FROM memberships WHERE owner_id = ?1 AND person_id = ?2)`,
+      )
+      .bind(input.ownerId, input.personId),
+  ]);
+  return removed?.meta.changes === 1;
 }
 
 export async function countMembers(db: D1Database, ownerId: string): Promise<number> {

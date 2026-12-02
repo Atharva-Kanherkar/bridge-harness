@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { newAuditId } from "./directory";
 import type { Env } from "./env";
 import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
 
@@ -11,7 +12,8 @@ import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
  * it ever reaches a stub, so nothing here decides who may read or write.
  */
 
-const SCHEMA = [
+/** Exported so a test can pin it: a new collection never changes it (rule 7). */
+export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS records (
     collection TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -41,12 +43,32 @@ const SCHEMA = [
 const SEQ_KEY = "seq";
 /** Set once the owner's storage is wiped; the store then refuses everything. */
 const WIPED_KEY = "wiped_at";
+/** Audit rows written here with the records and not yet in D1, by event id. */
+const AUDIT_PREFIX = "audit:";
+/** How long a failed audit delivery waits before the alarm tries again. */
+export const AUDIT_RETRY_MS = 30_000;
 
 export interface Writer {
   personId: string;
   deviceId: string;
-  /** Owners inside an organization need an audit trail C1 does not have yet. */
-  orgOwned: boolean;
+  /**
+   * Set for an owner inside an organization. A push that applies anything
+   * then leaves one `audit_events` row (rule 12).
+   */
+  audit: { orgId: string; ownerId: string } | null;
+}
+
+/** One `audit_events` row, as it waits here for D1. */
+interface PendingAudit {
+  id: string;
+  org_id: string;
+  actor_person_id: string;
+  actor_device_id: string;
+  action: string;
+  target_kind: string;
+  target_id: string;
+  detail: string;
+  at: string;
 }
 
 export type ChangeResult =
@@ -120,61 +142,138 @@ export class OwnerStore extends DurableObject<Env> {
     return next;
   }
 
-  /** Apply changes in order. Each answers on its own; one bad change blocks none. */
-  push(writer: Writer, changes: Change[], now = new Date().toISOString()): ChangeResult[] | Gone {
+  /**
+   * Apply changes in order. Each answers on its own; one bad change blocks
+   * none. For an owner inside an organization, the audit row for what
+   * applied commits here in the same transaction as the records, then goes
+   * to D1 before this answers. If D1 cannot take it, an alarm retries until
+   * it does, so no audited write is ever left without its row.
+   */
+  async push(writer: Writer, changes: Change[], now = new Date().toISOString()): Promise<ChangeResult[] | Gone> {
     if (this.wiped()) return { gone: true };
+    const results = this.ctx.storage.transactionSync(() => {
+      const applied = this.apply(writer, changes, now);
+      if (writer.audit) this.queueAudit(writer, changes, applied, now);
+      return applied;
+    });
+    if (writer.audit) await this.deliverAudit();
+    return results;
+  }
+
+  private apply(writer: Writer, changes: Change[], now: string): ChangeResult[] {
     const sql = this.ctx.storage.sql;
-    return this.ctx.storage.transactionSync(() =>
-      changes.map((change): ChangeResult => {
-        const { collection, id } = change;
-        const reason = writer.orgOwned ? "audit_required" : refusalFor(change);
-        if (reason) return { status: "refused", collection, id, reason };
+    return changes.map((change): ChangeResult => {
+      const { collection, id } = change;
+      const reason = refusalFor(change);
+      if (reason) return { status: "refused", collection, id, reason };
 
-        const current = sql
-          .exec<{ rev: number; locked: number }>(
-            "SELECT rev, locked FROM records WHERE collection = ? AND id = ?",
-            collection,
-            id,
-          )
-          .toArray()[0];
-        if (current?.locked) return { status: "refused", collection, id, reason: "locked" };
-        const currentRev = current?.rev ?? 0;
-        if (change.base_rev !== currentRev) {
-          return { status: "stale", collection, id, rev: currentRev };
-        }
-
-        const rev = currentRev + 1;
-        const seq = this.nextSeq();
-        sql.exec(
-          `INSERT INTO records (collection, id, scope_key, schema_version, payload, rev, seq,
-             updated_at, updated_by_person, updated_by_device, deleted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (collection, id) DO UPDATE SET
-             scope_key = excluded.scope_key,
-             schema_version = excluded.schema_version,
-             payload = excluded.payload,
-             rev = excluded.rev,
-             seq = excluded.seq,
-             updated_at = excluded.updated_at,
-             updated_by_person = excluded.updated_by_person,
-             updated_by_device = excluded.updated_by_device,
-             deleted_at = excluded.deleted_at`,
+      const current = sql
+        .exec<{ rev: number; locked: number }>(
+          "SELECT rev, locked FROM records WHERE collection = ? AND id = ?",
           collection,
           id,
-          change.scope_key,
-          change.schema_version,
-          // A tombstone keeps no payload.
-          change.deleted ? null : JSON.stringify(change.payload),
-          rev,
-          seq,
-          now,
-          writer.personId,
-          writer.deviceId,
-          change.deleted ? now : null,
-        );
-        return { status: "applied", collection, id, rev, seq };
-      }),
+        )
+        .toArray()[0];
+      if (current?.locked) return { status: "refused", collection, id, reason: "locked" };
+      const currentRev = current?.rev ?? 0;
+      if (change.base_rev !== currentRev) {
+        return { status: "stale", collection, id, rev: currentRev };
+      }
+
+      const rev = currentRev + 1;
+      const seq = this.nextSeq();
+      sql.exec(
+        `INSERT INTO records (collection, id, scope_key, schema_version, payload, rev, seq,
+           updated_at, updated_by_person, updated_by_device, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (collection, id) DO UPDATE SET
+           scope_key = excluded.scope_key,
+           schema_version = excluded.schema_version,
+           payload = excluded.payload,
+           rev = excluded.rev,
+           seq = excluded.seq,
+           updated_at = excluded.updated_at,
+           updated_by_person = excluded.updated_by_person,
+           updated_by_device = excluded.updated_by_device,
+           deleted_at = excluded.deleted_at`,
+        collection,
+        id,
+        change.scope_key,
+        change.schema_version,
+        // A tombstone keeps no payload.
+        change.deleted ? null : JSON.stringify(change.payload),
+        rev,
+        seq,
+        now,
+        writer.personId,
+        writer.deviceId,
+        change.deleted ? now : null,
+      );
+      return { status: "applied", collection, id, rev, seq };
+    });
+  }
+
+  /** Queue one audit row for the changes that applied. Never a payload. */
+  private queueAudit(writer: Writer, changes: Change[], results: ChangeResult[], now: string): void {
+    const audit = writer.audit;
+    if (!audit) return;
+    const applied = results.flatMap((result, index) =>
+      result.status === "applied"
+        ? [{ collection: result.collection, id: result.id, rev: result.rev, deleted: changes[index]?.deleted ?? false }]
+        : [],
     );
+    if (applied.length === 0) return;
+    const event: PendingAudit = {
+      id: newAuditId(),
+      org_id: audit.orgId,
+      actor_person_id: writer.personId,
+      actor_device_id: writer.deviceId,
+      action: "records.push",
+      target_kind: "owner",
+      target_id: audit.ownerId,
+      detail: JSON.stringify({ changes: applied }),
+      at: now,
+    };
+    this.ctx.storage.kv.put(`${AUDIT_PREFIX}${event.id}`, event);
+  }
+
+  /**
+   * Write every queued audit row to D1, each idempotent on its id, and drop
+   * it here once D1 has it. On a failure the rest wait for the alarm.
+   */
+  private async deliverAudit(): Promise<void> {
+    const pending = [...this.ctx.storage.kv.list<PendingAudit>({ prefix: AUDIT_PREFIX })];
+    for (const [key, event] of pending) {
+      try {
+        await this.env.DB.prepare(
+          `INSERT INTO audit_events
+             (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+           ON CONFLICT (id) DO NOTHING`,
+        )
+          .bind(
+            event.id,
+            event.org_id,
+            event.actor_person_id,
+            event.actor_device_id,
+            event.action,
+            event.target_kind,
+            event.target_id,
+            event.detail,
+            event.at,
+          )
+          .run();
+      } catch {
+        await this.ctx.storage.setAlarm(Date.now() + AUDIT_RETRY_MS);
+        return;
+      }
+      this.ctx.storage.kv.delete(key);
+    }
+  }
+
+  /** Retry audit rows D1 did not take, until it takes them all. */
+  override async alarm(): Promise<void> {
+    await this.deliverAudit();
   }
 
   /**
