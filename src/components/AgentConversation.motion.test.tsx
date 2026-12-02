@@ -302,6 +302,9 @@ describe("alerts and approvals", () => {  it("gives an error item the alert role
   it("still resolves through the callback it is given", () => {
     const onResolve = vi.fn();
     mount([event(1, "approval.requested", { title: "Push branch", status: "pending", data: { command: "git push" } })], { onResolve });
+    // The command under review is content people copy; the decision buttons are not.
+    const command = [...host.querySelectorAll("code")].find(code => code.textContent === "git push")!;
+    expect(command.closest(".select-none, .select-text")?.classList.contains("select-text")).toBe(true);
     act(() => buttonWith("Allow once")!.click());
     expect(onResolve).toHaveBeenCalledWith(1, "accept");
   });
