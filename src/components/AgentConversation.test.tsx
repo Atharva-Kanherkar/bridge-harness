@@ -91,6 +91,41 @@ describe("AgentConversation", () => {
       host.remove();
     }
   });
+  // The app shell is select-none, so a double click on empty canvas paints
+  // nothing. What was said opts back in; the controls around it do not.
+  it("lets people select what was said, but not the chrome around it", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    host.className = "select-none";
+    document.body.append(host);
+    const root = createRoot(host);
+    const chat: Session = { ...session, kind: "chat", status: "idle" };
+    const ask = event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "Find the flaky test" });
+    const answer = event(2, "message.completed", { itemId: "a1", role: "assistant", status: "completed", text: "The **retry** loop races the timer." });
+    const failure = event(3, "error", { itemId: "e1", status: "failed", text: "Insufficient credits. Add more at https://example.test/billing" });
+    const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
+    // The innermost element holding the text, even when markup splits it.
+    const leaf = (text: string) => [...host.querySelectorAll("*")].find(el => el.textContent?.includes(text) && ![...el.children].some(child => child.textContent?.includes(text)));
+    try {
+      await act(async () => root.render(<AgentConversation session={chat} events={[ask, answer, failure]} onResolve={() => undefined} onRetryTurn={() => undefined} onEditTurn={() => undefined} />));
+      const userText = leaf("Find the flaky test");
+      const replyText = leaf("races the timer");
+      expect(userText).toBeDefined();
+      expect(replyText).toBeDefined();
+      expect(selectable(userText!)).toBe(true);
+      expect(selectable(replyText!)).toBe(true);
+      const alert = host.querySelector('[role="alert"]');
+      expect(alert).not.toBeNull();
+      for (const p of alert!.querySelectorAll("p")) expect(selectable(p)).toBe(true);
+      // Every control stays out of a selection: copy, reply, retry, edit.
+      const buttons = [...host.querySelectorAll("button")];
+      expect(buttons.map(button => button.getAttribute("aria-label"))).toEqual(expect.arrayContaining(["Retry the same message", "Edit in composer"]));
+      for (const button of buttons) expect(selectable(button), button.getAttribute("aria-label") ?? button.textContent ?? "").toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
   it("draws a provider safety block once, as the provider's decision, with Edit and Learn more and no Retry", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const host = document.createElement("div");

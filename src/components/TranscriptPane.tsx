@@ -194,7 +194,7 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
 
     {exportState.status === "done" && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-code px-2 py-1.5 font-mono text-caption">
       <span className="text-muted-foreground">Wrote {exportState.result.lineCount} lines</span>
-      <Tip label={exportState.result.path}><span className="min-w-0 flex-1 truncate text-foreground">{exportState.result.path}</span></Tip>
+      <Tip label={exportState.result.path}><span className="min-w-0 flex-1 select-text truncate text-foreground">{exportState.result.path}</span></Tip>
       <Button
         variant="quiet"
         size="xs"
@@ -205,7 +205,7 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
         Copy path
       </Button>
     </div>}
-    {exportState.status === "error" && <p className="shrink-0 border-b border-border px-2 py-1.5 font-mono text-caption text-destructive">
+    {exportState.status === "error" && <p className="shrink-0 select-text border-b border-border px-2 py-1.5 font-mono text-caption text-destructive">
       {exportState.message}
     </p>}
 
@@ -251,12 +251,12 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
             {row.problem && <span className="text-caption text-destructive">{row.problem}</span>}
             <span className="ml-auto"><CopyJson value={row.event} label={`Copy event ${row.event.sequence} as JSON`} /></span>
           </div>
-          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words text-caption leading-relaxed text-foreground">{JSON.stringify(row.event, null, 2)}</pre>
+          <pre className="mt-1 max-h-56 select-text overflow-auto whitespace-pre-wrap break-words text-caption leading-relaxed text-foreground">{JSON.stringify(row.event, null, 2)}</pre>
         </div>}
       </div>)}
     </div>}
 
-    {view === "entries" && <div className="min-h-0 flex-1 overflow-y-auto font-mono text-caption leading-loose">
+    {view === "entries" && <div className="min-h-0 flex-1 select-text overflow-y-auto font-mono text-caption leading-loose">
       {entries.length === 0 && <p className="px-2 py-4 text-muted-foreground">No forest entries for this session yet.</p>}
       {entries.map(entry => <div key={entry.id} className="group flex items-baseline gap-2 border-b border-border/50 px-2 transition-colors hover:bg-accent">
         <span className={cn("w-1.5 shrink-0 self-stretch", activePath.has(entry.id) ? "bg-success/60" : "bg-transparent")} aria-hidden="true" />

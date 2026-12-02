@@ -420,7 +420,9 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   }
   return (
     <Dialog open onOpenChange={next => { if (!next && !typeaheadOpenRef.current) onClose?.(); }}>
-      <DialogPopup showCloseButton={false} initialFocus={inputRef} aria-label={`Aside with ${harnessLabel(session.harness)}`} className="h-[min(720px,84dvh)] max-w-2xl">
+      {/* Portaled outside the select-none app shell, so the floating aside
+          opts its chrome out of text selection itself. */}
+      <DialogPopup showCloseButton={false} initialFocus={inputRef} aria-label={`Aside with ${harnessLabel(session.harness)}`} className="h-[min(720px,84dvh)] max-w-2xl select-none">
         {panel}
       </DialogPopup>
     </Dialog>
