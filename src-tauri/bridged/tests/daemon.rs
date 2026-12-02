@@ -222,7 +222,7 @@ fn menu_settings_persist_and_unknown_usage_stays_unknown_over_the_socket() {
     let (group, _) = client.call(6, "usage/get_provider_usage_overviews", None);
     assert!(group.get("error").is_none());
     let rows = group["result"]["providers"].as_array().unwrap();
-    assert_eq!(rows.iter().map(|r| r["provider"].as_str().unwrap()).collect::<Vec<_>>(), vec!["codex", "claude", "cursor", "opencode"]);
+    assert_eq!(rows.iter().map(|r| r["provider"].as_str().unwrap()).collect::<Vec<_>>(), vec!["codex", "claude", "cursor", "opencode", "antigravity"]);
     for row in rows { assert!(row["today"]["tokens"]["value"].is_null()); }
     let (invalid_session, _) = client.call(7, "usage/save_opencode_usage_session", Some(json!({"cookie":"unrelated=secret","workspace":"wrk_fixture"})));
     assert!(invalid_session.get("error").is_some());
