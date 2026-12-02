@@ -18,7 +18,12 @@ import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 
 /**
- * Install and remove the built-in agent runtimes.
+ * The built-in coding agents: which copy runs, and what Bridge does about it.
+ *
+ * Bridge keeps every agent it installed current on its own (`agent_updates` in
+ * the core), so there is no Update button and no vocabulary for the person to
+ * learn: a row says whose copy runs, its version, and when Bridge is updating
+ * it.
  *
  * Holds no installation or ownership logic: every question this answers is
  * answered by a field in the `agents` RPC response. In particular removal is
@@ -45,12 +50,12 @@ import { Button } from "@/components/ui/button";
  * silently does nothing, would be worse than their absence.
  */
 
-/** How a backing is described, so a user runtime is never presented as Bridge's. */
+/** How a backing is described, so a person's own copy is never presented as Bridge's. */
 const SOURCE_LABEL: Record<ManagedAgentStatus["backing"], string> = {
-  managed: "Bridge-managed",
-  external: "Your own install (found on this computer)",
-  explicit: "Your own install (chosen location)",
-  bundled: "Shipped with Bridge",
+  managed: "Kept up to date by Bridge",
+  external: "Your own copy",
+  explicit: "Your own copy, at the location you chose",
+  bundled: "Comes with Bridge",
   none: "Not installed",
 };
 
@@ -83,11 +88,9 @@ function agentPill(status: ManagedAgentStatus, blocker: string | undefined): { l
 /** Source and version on one line, which is what a row has room for. */
 export function sourceLine(agent: ManagedAgentStatus): string {
   const source = agent.version ? `${SOURCE_LABEL[agent.backing]} · ${agent.version}` : SOURCE_LABEL[agent.backing];
-  // Naming the target version is the whole difference between "something is
-  // out of date" and a user knowing what pressing Update gets them.
-  return agent.updateAvailable && agent.pinnedVersion
-    ? `${source} · update to ${agent.pinnedVersion}`
-    : source;
+  // Bridge applies updates itself; the line names the release it is moving to
+  // while it does, and says nothing about one that is merely due.
+  return agent.updating && agent.pinnedVersion ? `${source} · updating to ${agent.pinnedVersion}` : source;
 }
 
 export type ManagedAgents = {
@@ -97,8 +100,6 @@ export type ManagedAgents = {
   errors: Record<string, string>;
   reload: () => void;
   install: (agent: ManagedAgentStatus) => void;
-  /** Same RPC as install — the engine reinstalls whenever the pin moved. */
-  update: (agent: ManagedAgentStatus) => void;
   repair: (agent: ManagedAgentStatus) => void;
   requestRemove: (agent: ManagedAgentStatus) => void;
   /** Rendered wherever the caller wants; null when nothing is being confirmed. */
@@ -129,6 +130,18 @@ export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged
   useEffect(() => {
     if (initialAgents) return;
     void load();
+  }, [initialAgents, load]);
+
+  // Bridge updates agents in the background and announces each change, so the
+  // list follows it instead of showing a version that is no longer running.
+  useEffect(() => {
+    if (initialAgents) return;
+    let active = true;
+    let off: (() => void) | undefined;
+    void bridgeApi.onAdaptersChanged(() => { void load(); })
+      .then(fn => { if (active) off = fn; else fn(); })
+      .catch(() => undefined);
+    return () => { active = false; off?.(); };
   }, [initialAgents, load]);
 
   /** Apply the status the operation returned rather than guessing the new one. */
@@ -170,7 +183,6 @@ export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged
     errors,
     reload: () => void load(),
     install: agent => void run(agent, "Installing", bridgeApi.installManagedAgent),
-    update: agent => void run(agent, "Updating", bridgeApi.installManagedAgent),
     repair: agent => void run(agent, "Repairing", bridgeApi.repairManagedAgent),
     requestRemove: agent => setConfirming(agent),
     confirmation: confirming
@@ -207,21 +219,14 @@ function needsRepair(agent: ManagedAgentStatus): boolean {
   return agent.state === "repairable" || agent.state === "broken";
 }
 
-/**
- * Whether Bridge pins a newer payload than the one it installed.
- *
- * The API answers this; the UI never compares version strings itself. A managed
- * payload stays receipt-valid forever, so without an Update action a runtime
- * installed months ago keeps winning over the current pin — which is how a
- * newly released provider model never shows up in the picker.
- */
-function hasUpdate(agent: ManagedAgentStatus): boolean {
-  return agent.updateAvailable && !needsRepair(agent);
+/** What a row is busy with: the person's own action, or Bridge's update. */
+function busyVerb(agent: ManagedAgentStatus, state: ManagedAgents): string | undefined {
+  return state.busy[agent.agentId] ?? (agent.updating ? "Updating" : undefined);
 }
 
 /** The action a runtime offers on a list row: Install, Repair, or nothing. */
 function RowAction({ agent, state }: { agent: ManagedAgentStatus; state: ManagedAgents }) {
-  const busy = state.busy[agent.agentId];
+  const busy = busyVerb(agent, state);
   if (busy) {
     return <span
       role="status"
@@ -233,7 +238,6 @@ function RowAction({ agent, state }: { agent: ManagedAgentStatus; state: Managed
   if (isAbsent(agent) && !canInstallManagedAgent(agent)) return <span className="text-xs text-muted-foreground">Manual install needed</span>;
   if (isAbsent(agent)) return <GhostButton onClick={() => state.install(agent)}>Install</GhostButton>;
   if (needsRepair(agent)) return canInstallManagedAgent(agent) ? <GhostButton onClick={() => state.repair(agent)}>Repair</GhostButton> : <span className="text-xs text-muted-foreground">Manual repair needed</span>;
-  if (hasUpdate(agent)) return <GhostButton onClick={() => state.update(agent)}>Update</GhostButton>;
   return null;
 }
 
@@ -248,8 +252,8 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
   const groups = useMemo(() => {
     const agents = state.agents ?? [];
     return [
-      { label: "Installed", note: "Found on your computer; sign-in is checked separately", agents: agents.filter(agent => !isAbsent(agent)) },
-      { label: "Available", note: "Choose an agent to see its installation options", agents: agents.filter(isAbsent) },
+      { label: "Installed", note: "Bridge keeps these up to date; sign-in is checked separately", agents: agents.filter(agent => !isAbsent(agent)) },
+      { label: "Available", note: "Bridge installs one when you add it", agents: agents.filter(isAbsent) },
     ].filter(group => group.agents.length > 0);
   }, [state.agents]);
 
@@ -313,7 +317,7 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
   const reasonId = useId();
   const agent = state.agents?.find(item => item.agentId === agentId);
   if (!agent) return null;
-  const busy = state.busy[agentId];
+  const busy = busyVerb(agent, state);
   const running = agent.state === "running";
   const pill = agentPill(agent, isAbsent(agent) ? undefined : blocker);
 
@@ -329,14 +333,6 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
         : <>
             {isAbsent(agent) && canInstallManagedAgent(agent) && <GhostButton onClick={() => state.install(agent)}>Install</GhostButton>}
             {needsRepair(agent) && canInstallManagedAgent(agent) && <GhostButton onClick={() => state.repair(agent)}>Repair</GhostButton>}
-            {hasUpdate(agent) && <GhostButton onClick={() => state.update(agent)}>Update</GhostButton>}
-            {/* Deliberately quiet: the agent already works, so a managed copy is
-                an opt-in, not a call to action. Making it the only button read
-                as "this needs installing" for an agent the user can already
-                chat with. */}
-            {!isAbsent(agent) && !needsRepair(agent) && agent.backing !== "managed" && canInstallManagedAgent(agent) && <TextButton onClick={() => state.install(agent)}>
-              Let Bridge manage its own copy
-            </TextButton>}
             {/* The one gate on removal: the API said whether this is Bridge's.
                 A state string the UI does not recognize can never open it. */}
             {agent.removable && <TextButton
@@ -352,16 +348,31 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
     {isAbsent(agent) && !canInstallManagedAgent(agent) && <SettingsRow label="Manual installation needed" description="Bridge has no supported download for this computer. Install the agent using the vendor's instructions, then check again." />}
     {needsRepair(agent) && !canInstallManagedAgent(agent) && <SettingsRow label="Manual repair needed" description="Bridge has no supported repair for this computer. Repair the installation using the vendor's instructions, then check again." />}
     {agent.executable && <SettingsRow label="Path" description={agent.executable} mono />}
-    {!isAbsent(agent) && !needsRepair(agent) && agent.backing !== "managed" && <SettingsRow
-      label="Nothing to install"
-      description="Bridge uses this copy. A managed copy is a separate download Bridge can update and remove on its own; yours stays where it is."
-    />}
+    {!isAbsent(agent) && !needsRepair(agent) && <SettingsRow label="Updates" description={updatesLine(agent)} />}
     {agent.removable && running && <SettingsRow label={<span id={reasonId}>Stop {agent.label} before removing it</span>} />}
     {/* Verbatim vendor guidance. Bridge surfaces it and owns none of it: there
         is no field to type a credential into anywhere here. */}
     {agent.vendorMessage && <SettingsRow label={<span className="text-warning" data-testid={`agent-vendor-${agent.agentId}`}>{agent.vendorMessage}</span>} />}
     {state.errors[agentId] && <SettingsRow label={<span role="alert" className="text-destructive">{state.errors[agentId]}</span>} />}
   </SettingsGroup>;
+}
+
+/** What happens to this agent's updates, in one sentence. */
+export function updatesLine(agent: ManagedAgentStatus): string {
+  switch (agent.backing) {
+    case "managed":
+      return "Bridge installs each new release when it comes out and switches to it once no chat is using the old one.";
+    case "explicit":
+      return "Bridge always runs the copy you chose and never changes it.";
+    case "external":
+      return canInstallManagedAgent(agent)
+        ? "Bridge runs your copy while it is current. When a newer release comes out, Bridge installs its own copy and keeps that one up to date; yours stays where it is."
+        : "Bridge runs your copy. Bridge has no download for this computer, so you update it yourself.";
+    case "bundled":
+      return "This copy comes with Bridge. Once you chat with it, Bridge keeps a current copy of its own.";
+    case "none":
+      return "Bridge installs it when you add it.";
+  }
 }
 
 /** The list on its own, for callers that want the runtimes and nothing else. */
@@ -433,7 +444,7 @@ function RemoveConfirmation({ agent, onCancel, onConfirm }: {
     >
       <div ref={dialog} className="u-glass-popover flex max-h-[84dvh] w-full max-w-md flex-col gap-2 overflow-y-auto rounded-float p-4">
         <h4 id={titleId} className="text-ui font-medium text-foreground">
-          Remove the Bridge-managed {agent.label}
+          Remove Bridge's copy of {agent.label}
           {agent.version ? ` ${agent.version}` : ""}?
         </h4>
         {agent.executable && (

@@ -104,7 +104,7 @@ describe("the runtime list", () => {
     await rendered.click(rendered.button("Refresh"));
     await rendered.click(rendered.button("Install"));
     await act(async () => release({ agents: [absent] }));
-    expect(rendered.text()).toContain("Bridge-managed");
+    expect(rendered.text()).toContain("Kept up to date by Bridge");
     expect(rendered.button("Install")).toBeNull();
     await rendered.unmount();
   });
@@ -181,27 +181,41 @@ describe("the runtime list", () => {
     }
   });
 
-  // A managed payload stays receipt-valid forever, so a runtime installed under
-  // an older pin kept winning silently and a newly released provider model never
-  // appeared. Update is the only surface that lets a user fix that.
-  it("a_payload_behind_its_pin_offers_update_and_names_the_target_version", async () => {
-    const install = vi.spyOn(bridgeApi, "installManagedAgent").mockResolvedValue({
-      agentId: "codex",
-      kind: "install",
-      outcome: "installed",
-      status: agent({ version: "0.155.1", pinnedVersion: "0.155.1", updateAvailable: false }),
-    });
-    const view = await render([agent({ updateAvailable: true, pinnedVersion: "0.155.1" })]);
-    expect(view.text()).toContain("update to 0.155.1");
+  // Bridge applies updates itself, so a row never asks the person to: an
+  // update that is due shows nothing, and one in progress says so with the
+  // release it moves to.
+  it("an_update_is_bridges_to_apply_and_shows_only_while_it_runs", async () => {
+    const install = vi.spyOn(bridgeApi, "installManagedAgent");
+    const due = await render([agent({ updateAvailable: true, pinnedVersion: "0.155.1" })]);
+    expect(due.button("Update")).toBeNull();
+    expect(due.text()).not.toMatch(/update to/i);
+    await due.unmount();
 
-    await view.click(view.button("Update"));
-    expect(install).toHaveBeenCalledTimes(1);
-    expect(install).toHaveBeenCalledWith("codex");
-    // The returned status is applied, so the offer clears rather than lingering
-    // over a runtime that is now current.
-    expect(view.button("Update")).toBeNull();
-    expect(view.text()).not.toContain("update to");
-    await view.unmount();
+    const running = await render([agent({ updateAvailable: true, updating: true, pinnedVersion: "0.155.1" })]);
+    expect(running.text()).toContain("updating to 0.155.1");
+    expect(running.host.querySelector('[data-testid="agent-busy-codex"]')?.textContent).toBe("Updating…");
+    expect(running.button("Update")).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    await running.unmount();
+  });
+
+  it("follows Bridge's background updates without a reload", async () => {
+    let announce: (() => void) | undefined;
+    vi.spyOn(bridgeApi, "onAdaptersChanged").mockImplementation(async handler => { announce = handler; return () => { announce = undefined; }; });
+    const list = vi.spyOn(bridgeApi, "listManagedAgents")
+      .mockResolvedValueOnce({ agents: [agent({ version: "0.147.0" })] })
+      .mockResolvedValue({ agents: [agent({ version: "0.155.1", pinnedVersion: "0.155.1" })] });
+    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+    function Live() { return <ManagedAgentRows state={useManagedAgents()} />; }
+    await act(async () => { root.render(<Live />); });
+    const rendered = view(host, root);
+    expect(rendered.text()).toContain("0.147.0");
+    await act(async () => { announce?.(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(rendered.text()).toContain("0.155.1");
+    await rendered.unmount();
+    expect(announce, "unmount stops listening").toBeUndefined();
   });
 
   it("an_up_to_date_or_unowned_runtime_offers_no_update", async () => {
@@ -399,9 +413,9 @@ describe("the runtime block of a harness detail page", () => {
       [{ state: "installed", backing: "managed", removable: true }, ["Remove"]],
       // Bridge owns drifted bytes: repair, and removal is still Bridge's to offer.
       [{ state: "repairable", backing: "managed", removable: true }, ["Repair", "Remove"]],
-      // The user's own copy: it already works, so the only affordance is a quiet
-      // opt-in to a managed copy, and never a Remove.
-      [{ state: "external", backing: "external", removable: false }, ["Let Bridge manage its own copy"]],
+      // The person's own copy: it already works and Bridge keeps it current, so
+      // there is nothing to press, and never a Remove.
+      [{ state: "external", backing: "external", removable: false }, []],
       // Unusable and Bridge's: repair it, or remove it.
       [{ state: "broken", backing: "managed", removable: true }, ["Repair", "Remove"]],
     ];
@@ -419,21 +433,27 @@ describe("the runtime block of a harness detail page", () => {
       // And it says whose it is, so a working runtime is never presented as
       // Bridge-managed.
       expect(view.host.querySelector('[data-testid="agent-source-codex"]')?.textContent)
-        .toMatch(backing === "bundled" ? /Bridge/ : /Your own install/);
+        .toMatch(backing === "bundled" ? /Bridge/ : /Your own copy/);
       await view.unmount();
     }
   });
 
   it("a_working_user_install_reads_as_settled_not_pending", async () => {
-    // It used to show "Install Bridge-managed copy" as its only button, which
-    // reads as "this needs installing" for an agent the user can already chat
-    // with. A working install states that it works and needs nothing.
+    // A working install states that it works, whose it is, and what Bridge does
+    // about updates, with nothing to press.
     const view = await renderDetail([agent({ state: "external", backing: "external", removable: false })]);
     expect(view.text()).toContain("Working");
-    expect(view.text()).toContain("Nothing to install");
-    expect(view.text()).toContain("Your own install");
-    expect(view.buttons()).toEqual(["Let Bridge manage its own copy"]);
+    expect(view.text()).toContain("Your own copy");
+    expect(view.text()).toContain("When a newer release comes out, Bridge installs its own copy");
+    expect(view.buttons()).toEqual([]);
     await view.unmount();
+
+    // Without a supported download for this computer, Bridge does not promise
+    // to install its own copy on future releases.
+    const unsupported = await renderDetail([agent({ state: "external", backing: "external", removable: false, pinnedVersion: null })]);
+    expect(unsupported.text()).toContain("you update it yourself");
+    expect(unsupported.text()).not.toContain("Bridge installs its own copy");
+    await unsupported.unmount();
   });
 
   it("removal_is_driven_by_the_removable_field_not_the_state_string", async () => {
@@ -513,16 +533,16 @@ describe("the runtime block of a harness detail page", () => {
   });
 
   it("install_success_applies_the_returned_status", async () => {
-    // The external to managed transition, driven by the result rather than a guess.
+    // The absent to installed transition, driven by the result rather than a guess.
     const installed = agent({ state: "ready", backing: "managed", removable: true, version: "0.147.0" });
     vi.spyOn(bridgeApi, "installManagedAgent").mockResolvedValue({
       agentId: "codex", kind: "install", outcome: "installed", status: installed,
     });
-    const view = await renderDetail([agent({ state: "external", backing: "external", removable: false })]);
-    await view.click(view.button("Let Bridge manage its own copy"));
+    const view = await renderDetail([agent({ state: "not_installed", backing: "none", removable: false, executable: undefined, version: undefined })]);
+    await view.click(view.button("Install"));
 
     expect(view.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Ready");
-    expect(view.host.querySelector('[data-testid="agent-source-codex"]')?.textContent).toContain("Bridge-managed");
+    expect(view.host.querySelector('[data-testid="agent-source-codex"]')?.textContent).toContain("Kept up to date by Bridge");
     // Now Bridge's, so removal is offered where it was not before.
     expect(view.button("Remove")).not.toBeNull();
     await view.unmount();

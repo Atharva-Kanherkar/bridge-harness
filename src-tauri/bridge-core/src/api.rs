@@ -10941,17 +10941,22 @@ mod tests {
 // the domain rather than each wiring its own.
 
 pub fn list_managed_agents(
+    core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ManagedAgentList, crate::managed_agents::ManagedAgentError> {
-    crate::managed_agents::list_managed_agents()
+    // Read under the lock, then let go of it: a status digests whole trees.
+    let explicit = crate::managed_agents::explicit_executables(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    crate::managed_agents::list_managed_agents_with(&explicit)
 }
 
 pub fn inspect_managed_agent(
+    core: &BridgeCore,
     agent_id: &str,
 ) -> Result<
     bridge_protocol::messages::ManagedAgentInspection,
     crate::managed_agents::ManagedAgentError,
 > {
-    crate::managed_agents::inspect_managed_agent(agent_id)
+    let explicit = crate::managed_agents::explicit_executable(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), agent_id);
+    crate::managed_agents::inspect_managed_agent_with(agent_id, explicit.as_deref())
 }
 
 /// Install or upgrade an agent's managed payload, then re-read its catalog.
@@ -10968,8 +10973,9 @@ pub fn install_managed_agent(
     bridge_protocol::messages::ManagedAgentOperationResult,
     crate::managed_agents::ManagedAgentError,
 > {
-    let result = crate::managed_agents::install_managed_agent(agent_id)?;
+    let mut result = crate::managed_agents::install_managed_agent(agent_id)?;
     core.adapter_registry.refresh_availability(agent_id);
+    with_configured_executable(core, agent_id, &mut result)?;
     Ok(result)
 }
 
@@ -10980,9 +10986,24 @@ pub fn repair_managed_agent(
     bridge_protocol::messages::ManagedAgentOperationResult,
     crate::managed_agents::ManagedAgentError,
 > {
-    let result = crate::managed_agents::repair_managed_agent(agent_id)?;
+    let mut result = crate::managed_agents::repair_managed_agent(agent_id)?;
     core.adapter_registry.refresh_availability(agent_id);
+    with_configured_executable(core, agent_id, &mut result)?;
     Ok(result)
+}
+
+/// The status an operation returns, read again with the executable the person
+/// configured, so a configured OpenCode is not shown as Bridge's copy.
+fn with_configured_executable(
+    core: &BridgeCore,
+    agent_id: &str,
+    result: &mut bridge_protocol::messages::ManagedAgentOperationResult,
+) -> Result<(), crate::managed_agents::ManagedAgentError> {
+    let explicit = crate::managed_agents::explicit_executable(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), agent_id);
+    if explicit.is_some() {
+        result.status = crate::managed_agents::status_with(agent_id, explicit.as_deref())?;
+    }
+    Ok(())
 }
 
 /// Takes the core because removal must first prove nothing is running against

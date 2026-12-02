@@ -64,3 +64,10 @@ path = "fuzz_targets/recovery_record.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "agent_updates"
+path = "fuzz_targets/agent_updates.rs"
+test = false
+doc = false
+bench = false

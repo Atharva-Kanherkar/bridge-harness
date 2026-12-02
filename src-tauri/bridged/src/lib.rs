@@ -435,6 +435,7 @@ impl Daemon {
         bridge_core::live_turn::start_learning_maintenance(core.clone());
         bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
         bridge_core::github_poll::start_github_poll_maintenance(core.clone());
+        bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
         bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
         bridge_core::workflow_trigger::start_workflow_maintenance(core.clone());
         bridge_core::import_job::start_import_maintenance(core.clone());

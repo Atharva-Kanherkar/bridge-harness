@@ -1228,15 +1228,17 @@ async fn write_workflow_settings(
 
 #[tauri::command]
 async fn list_managed_agents(
+    state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ManagedAgentList, managed_agents::ManagedAgentError> {
-    api::list_managed_agents()
+    api::list_managed_agents(&state)
 }
 
 #[tauri::command]
 async fn inspect_managed_agent(
     agent_id: String,
+    state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ManagedAgentInspection, managed_agents::ManagedAgentError> {
-    api::inspect_managed_agent(&agent_id)
+    api::inspect_managed_agent(&state, &agent_id)
 }
 
 #[tauri::command]
@@ -4360,6 +4362,7 @@ fn start_embedded(
     live_turn::start_learning_maintenance(core.clone());
     bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
     bridge_core::github_poll::start_github_poll_maintenance(core.clone());
+    bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
     bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
     bridge_core::workflow_trigger::start_workflow_maintenance(core.clone());
     bridge_core::import_job::start_import_maintenance(core.clone());

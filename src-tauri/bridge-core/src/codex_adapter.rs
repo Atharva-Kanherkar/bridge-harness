@@ -241,6 +241,71 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     result
 }
 
+/// Does this Codex executable speak the app-server protocol Bridge drives?
+///
+/// Starts `app-server` and asks `initialize`, the first thing every Codex
+/// session does, and nothing after it: no thread, no model call, no sign-in.
+/// Bounded by `timeout`, so a build that starts and never answers is refused
+/// rather than waited on. Used on a staged update before it may replace a copy
+/// that works, because a newer Codex that changed its protocol would otherwise
+/// pass a `--version` check and fail every chat.
+pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Duration) -> Result<(), BridgeError> {
+    let mut command = crate::adapters::supervised_command(binary, ["app-server", "--listen", "stdio://"]);
+    binary::hydrate_command_path(&mut command);
+    crate::adapters::configure_process_group(&mut command);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let pid = child.id();
+    let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let watchdog = {
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let (lock, signal) = &*done;
+            let guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (guard, _) = signal
+                .wait_timeout_while(guard, timeout, |finished| !*finished)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *guard {
+                return false;
+            }
+            drop(guard);
+            crate::adapters::terminate_process_group(pid);
+            true
+        })
+    };
+    let result = (|| {
+        let stdin = child.stdin.take().ok_or_else(|| BridgeError::Adapter("Codex app-server stdin unavailable".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| BridgeError::Adapter("Codex app-server stdout unavailable".into()))?;
+        let writer = Arc::new(Mutex::new(stdin));
+        let mut reader = BufReader::new(stdout);
+        write_value(&writer, &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"bridge","title":"Bridge","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}}))?;
+        let (response, _) = wait_for_response(&mut reader, 1)?;
+        if response.get("result").is_none() {
+            return Err(BridgeError::Invalid(format!("Codex app-server refused initialize: {}", response.get("error").cloned().unwrap_or(Value::Null))));
+        }
+        Ok(())
+    })();
+    {
+        let (lock, signal) = &*done;
+        let mut finished = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *finished = true;
+        signal.notify_one();
+    }
+    let timed_out = watchdog.join().unwrap_or(false);
+    // Best effort: the probe's whole group goes, whatever it answered.
+    crate::adapters::terminate_process_group(pid);
+    child.kill().ok();
+    child.wait().ok();
+    if result.is_err() && timed_out {
+        let waited = if timeout.as_secs() > 0 {
+            format!("{} s", timeout.as_secs())
+        } else {
+            format!("{} ms", timeout.as_millis())
+        };
+        return Err(BridgeError::Invalid(format!("Codex app-server did not answer initialize within {waited}")));
+    }
+    result
+}
+
 /// Which layer enforces a read-only Codex worker's OS boundary.
 ///
 /// Two Seatbelts cannot nest: the inner `sandbox_apply` is rejected with EPERM
@@ -1206,8 +1271,12 @@ impl Drop for CodexRuntime {
 /// A user-managed `codex` keeps working exactly as before when no managed
 /// payload is installed, and is never claimed or removed by Bridge.
 pub fn resolve_runtime() -> Option<std::path::PathBuf> {
-    crate::managed_runtime::managed_entrypoint("codex").or_else(|| binary::resolve("codex"))
-        .or_else(bundled_app_runtime)
+    crate::managed_runtime::managed_entrypoint("codex").or_else(unmanaged_runtime)
+}
+
+/// The person's own Codex: the one on PATH, else the CLI inside Codex.app.
+pub fn unmanaged_runtime() -> Option<std::path::PathBuf> {
+    binary::resolve("codex").or_else(bundled_app_runtime)
 }
 
 /// Finder launches do not inherit the Codex desktop app's augmented PATH.

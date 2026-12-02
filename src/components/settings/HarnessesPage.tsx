@@ -71,7 +71,7 @@ export function HarnessesPage(props: Shared & {
   const bridge = harnesses.find(item => item.id === "bridge");
   return <SettingsPage
     title={PAGES.codingAgents.label}
-    description="Use coding agents already on your computer, or let Bridge install a separate copy. Open an agent to manage sign-in and defaults for new chats."
+    description="Bridge installs your coding agents and keeps them up to date. Open an agent to manage sign-in and defaults for new chats."
   >
     <ManagedAgentRows state={managed} adapters={adapters} onOpen={onOpenDetail} onAuthenticationChanged={onAuthenticationChanged} />
     {harnesses.filter(harness => harness.id === "pi").map(harness => {

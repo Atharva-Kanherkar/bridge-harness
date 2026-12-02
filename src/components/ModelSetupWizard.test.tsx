@@ -52,9 +52,10 @@ describe("first-run choose and connect", () => {
 
   it("explains ownership and requires a choice with no skip path", async () => {
     await render();
-    expect(host.textContent).toContain("You manage its updates");
-    expect(host.textContent).toContain("a separate copy Bridge can update and remove");
-    expect(host.textContent).toContain("Your own install");
+    expect(host.textContent).toContain("Bridge uses your copy while it is current");
+    expect(host.textContent).toContain("Bridge installs it and keeps it up to date");
+    expect(host.textContent).not.toMatch(/managed|registry/i);
+    expect(host.textContent).toContain("Your own copy");
     expect(host.textContent).toContain("Not installed");
     expect(button("Continue").disabled).toBe(true);
     expect(host.textContent).not.toContain("Skip");
@@ -128,7 +129,7 @@ describe("first-run choose and connect", () => {
     expect(button("Start using Bridge").disabled).toBe(true);
     await click("Install with Bridge");
     expect(bridgeApi.installManagedAgent).toHaveBeenCalledWith("opencode");
-    expect(host.textContent).toContain("Bridge-managed");
+    expect(host.textContent).toContain("Kept up to date by Bridge");
     expect(button("Start using Bridge").disabled).toBe(true);
     adapters = [codex, { ...codex, id: "opencode", label: "OpenCode" }];
     await click("Check again"); await click("Start using Bridge");
@@ -250,6 +251,7 @@ describe("first-run choose and connect", () => {
     agents = [installed, claudeAgent];
     adapters = [{ ...codex, id: agent, label, available: false, authState, version: "0.3.209", unavailableReason: text, unavailableKind: kind }];
     const update = vi.fn();
+    const install = vi.spyOn(bridgeApi, "installManagedAgent").mockImplementation(async agentId => ({ agentId, kind: "install", outcome: "installed", status: agents.find(item => item.agentId === agentId)! }));
     await render({ onUpdateCodex: update }); await select(label); await click("Continue");
     const card = host.querySelector(`[data-testid="onboarding-agent-${agent}"]`)!;
     expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
@@ -260,7 +262,9 @@ describe("first-run choose and connect", () => {
     expect(button("Start using Bridge").disabled).toBe(true);
     const offersUpdate = [...card.querySelectorAll("button")].find(item => item.textContent === "Update Codex");
     expect(Boolean(offersUpdate)).toBe(text.includes("is incompatible with Bridge"));
-    if (offersUpdate) { await act(async () => { offersUpdate.click(); await flush(); }); expect(update).toHaveBeenCalledOnce(); }
+    // Bridge installs its own current Codex rather than sending the person to
+    // update theirs.
+    if (offersUpdate) { await act(async () => { offersUpdate.click(); await flush(); }); expect(install).toHaveBeenCalledWith("codex"); expect(update).not.toHaveBeenCalled(); }
   });
   // OpenCode reports "no models" and "not finished starting" while signed out
   // too, so those leave the sign-in in place; a runtime it cannot start does not.
@@ -281,7 +285,7 @@ describe("first-run choose and connect", () => {
     expect(card.textContent?.includes("cannot start yet")).toBe(!signIn);
     expect([...card.querySelectorAll("button")].some(item => item.textContent === "Check again")).toBe(true);
   });
-  it("updates the managed Codex that Bridge will launch instead of an external copy", async () => {
+  it("updates the Codex that Bridge will launch by installing its own current copy", async () => {
     const managedCodex: ManagedAgentStatus = { ...installed, backing: "managed", state: "ready", version: "0.150.0", pinnedVersion: "0.153.4", updateAvailable: true };
     agents = [managedCodex];
     adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];
@@ -338,8 +342,20 @@ describe("first-run choose and connect", () => {
     expect([...card.querySelectorAll("button")].some(item => item.textContent === `Sign in to ${label}`)).toBe(signIn);
     expect(card.textContent?.includes("cannot start yet")).toBe(!signIn);
   });
+  it("falls back to the vendor's updater only where Bridge has no Codex build", async () => {
+    agents = [{ ...installed, pinnedVersion: undefined }];
+    adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];
+    const externalUpdate = vi.fn();
+    const install = vi.spyOn(bridgeApi, "installManagedAgent");
+    await render({ onUpdateCodex: externalUpdate }); await select("Codex"); await click("Continue");
+    await click("Update Codex");
+    expect(externalUpdate).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it("Check again turns a fixed agent ready", async () => {
-    agents = [installed];
+    // No Codex build for this computer, so Bridge cannot install its own.
+    agents = [{ ...installed, pinnedVersion: undefined }];
     adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];
     await render(); await select("Codex"); await click("Continue");
     expect(button("Start using Bridge").disabled).toBe(true);
