@@ -555,6 +555,12 @@ const CADENCE: Duration = Duration::from_secs(6 * 60 * 60);
 /// A deferred agent is looked at again sooner.
 const DEFERRED_CADENCE: Duration = Duration::from_secs(10 * 60);
 
+/// How long the keeper waits after a pass: sooner when an agent was deferred
+/// behind a live session, otherwise until the next regular look.
+pub fn next_wait(deferred: bool) -> Duration {
+    if deferred { DEFERRED_CADENCE } else { CADENCE }
+}
+
 /// Whether the keeper may run in this process. `BRIDGE_AGENT_UPDATES=off`
 /// (or `0`, `false`) turns it off, for development and for CI.
 pub fn enabled_by_environment(value: Option<&str>) -> bool {
@@ -570,7 +576,7 @@ pub fn start_agent_update_maintenance(core: Arc<crate::runtime::BridgeCore>) {
         std::thread::sleep(FIRST_TICK);
         loop {
             let deferred = tick(&core);
-            std::thread::sleep(if deferred { DEFERRED_CADENCE } else { CADENCE });
+            std::thread::sleep(next_wait(deferred));
         }
     });
     if let Err(error) = spawned {
@@ -972,6 +978,13 @@ mod tests {
         remember_target("codex", "0.200.0");
         assert_eq!(target_for("codex").as_deref(), Some("0.200.0"));
         reset_for_tests();
+    }
+
+    #[test]
+    fn the_keeper_looks_every_six_hours_and_soon_after_a_deferral() {
+        assert_eq!(next_wait(false), Duration::from_secs(6 * 60 * 60));
+        assert_eq!(next_wait(true), Duration::from_secs(10 * 60));
+        assert_eq!(FIRST_TICK, Duration::from_secs(90));
     }
 
     #[test]
