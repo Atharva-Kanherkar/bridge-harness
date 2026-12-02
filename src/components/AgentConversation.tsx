@@ -99,7 +99,7 @@ interface ErrorContext {
 /// `TranscriptRow` wrapper: a CSS animation replays on every remount and cannot
 /// be told "only the row that just arrived", which is exactly what a transcript
 /// needs.
-const BUBBLE = "ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-bubble border border-border bg-bubble px-4 py-2.5 text-message text-foreground";
+const BUBBLE = "ml-auto w-fit max-w-[85%] select-text whitespace-pre-wrap break-words rounded-bubble border border-border bg-bubble px-4 py-2.5 text-message text-foreground";
 /// Transcript-level notice: a quiet card that reads as a margin note.
 const NOTICE = "mb-4 rounded-panel border border-border bg-card px-3 py-2 text-xs text-muted-foreground";
 /// A decision the user has to make — approvals, adoptions, stale bases.
@@ -109,7 +109,7 @@ const PANEL = "min-w-0 overflow-hidden rounded-panel border border-border bg-car
 /// border colours on one element leave the winner to stylesheet order.
 const PANEL_FAILED = "min-w-0 overflow-hidden rounded-panel border border-destructive/30 bg-destructive/5";
 /// Verbatim text — paths, commands, diffstats — sits in an inset code well.
-const WELL = "block rounded-md border border-border bg-code px-2.5 py-2 font-mono text-meta leading-relaxed whitespace-pre-wrap break-words overflow-x-auto text-foreground";
+const WELL = "block select-text rounded-md border border-border bg-code px-2.5 py-2 font-mono text-meta leading-relaxed whitespace-pre-wrap break-words overflow-x-auto text-foreground";
 
 /* ── Transcript motion ───────────────────────────────────────────────────
    Three moves, and only three: a row arriving rises 6px into place, a
@@ -1917,7 +1917,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   // neither, and reads in the quiet card. A real error is the one place a
   // full wash is warranted.
   const offerRetry = !degraded && described.retry;
-  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
+  return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 select-text gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
       initial={{ opacity: 0, scale: 0.6 }}

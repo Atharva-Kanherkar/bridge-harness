@@ -592,11 +592,11 @@ describe("existing markdown behavior is preserved", () => {
 describe("lists and quotes as GitHub draws them", () => {
   it("nests an indented list under its item and keeps the outer numbering", () => {
     const html = renderToStaticMarkup(<Markdown text={"1. Open the picker\n   - pick Claude\n   - set Thinking\n2. Shrink the window\n3. Check\n   1. four rows\n   2. it scrolls"} />);
-    expect(html).toBe('<div class="md"><ol><li>Open the picker<ul><li>pick Claude</li><li>set Thinking</li></ul></li><li>Shrink the window</li><li>Check<ol><li>four rows</li><li>it scrolls</li></ol></li></ol></div>');
+    expect(html).toBe('<div class="md select-text"><ol><li>Open the picker<ul><li>pick Claude</li><li>set Thinking</li></ul></li><li>Shrink the window</li><li>Check<ol><li>four rows</li><li>it scrolls</li></ol></li></ol></div>');
   });
 
   it("keeps counting across blank lines and from the number the list starts at", () => {
-    expect(renderToStaticMarkup(<Markdown text={"1. one\n\n2. two\n\n3. three"} />)).toBe('<div class="md"><ol><li>one</li><li>two</li><li>three</li></ol></div>');
+    expect(renderToStaticMarkup(<Markdown text={"1. one\n\n2. two\n\n3. three"} />)).toBe('<div class="md select-text"><ol><li>one</li><li>two</li><li>three</li></ol></div>');
     expect(renderToStaticMarkup(<Markdown text={"Then:\n\n4. four\n5. five"} />)).toContain('<ol start="4"><li>four</li><li>five</li></ol>');
   });
 
@@ -608,7 +608,7 @@ describe("lists and quotes as GitHub draws them", () => {
 
   it("renders the blocks inside a quote", () => {
     const html = renderToStaticMarkup(<Markdown text={"> ## v1.2\n>\n> - fixed a crash\n> - faster"} />);
-    expect(html).toBe('<div class="md"><blockquote><h2>v1.2</h2><ul><li>fixed a crash</li><li>faster</li></ul></blockquote></div>');
+    expect(html).toBe('<div class="md select-text"><blockquote><h2>v1.2</h2><ul><li>fixed a crash</li><li>faster</li></ul></blockquote></div>');
   });
 
   it("draws a GitHub alert as a labelled note instead of printing [!WARNING]", () => {
@@ -780,5 +780,18 @@ describe("storage agent blocks", () => {
     expect(html).toContain("Notes page");
     expect(html).toContain('aria-label="notes-context"');
     expect(html).not.toContain("````");
+  });
+});
+
+describe("Markdown selection", () => {
+  it("lets people select rendered text inside a non-selectable shell", () => {
+    const host = document.createElement("div");
+    host.className = "select-none";
+    host.innerHTML = renderToStaticMarkup(<Markdown text={"The **retry** loop races the timer.\n\n- first item\n\n```ts\nconst a = 1;\n```"} />);
+    const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
+    const md = host.querySelector(".md");
+    expect(md?.classList.contains("select-text")).toBe(true);
+    for (const el of host.querySelectorAll(".md p, .md li, .md pre")) expect(selectable(el), el.outerHTML.slice(0, 60)).toBe(true);
+    for (const button of host.querySelectorAll(".md button")) expect(selectable(button), button.outerHTML.slice(0, 60)).toBe(false);
   });
 });
