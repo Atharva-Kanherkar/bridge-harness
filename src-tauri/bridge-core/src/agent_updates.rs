@@ -779,6 +779,10 @@ mod tests {
         }
         let huge = format!(r#"{{"version":"1.0.0","pad":"{}"}}"#, "x".repeat(LATEST_MAX_BYTES as usize));
         assert!(parse_latest(huge.as_bytes()).is_err());
+        // Real documents are a few kilobytes (Codex's 3.5 KB, the Claude
+        // SDK's 4 KB); one many times that is still read.
+        let large = format!(r#"{{"version":"1.0.0","readme":"{}"}}"#, "x".repeat(512 * 1024));
+        assert_eq!(parse_latest(large.as_bytes()).unwrap(), "1.0.0");
     }
 
     fn lockfile(entries: &[(&str, &str, &str, &str)]) -> String {
