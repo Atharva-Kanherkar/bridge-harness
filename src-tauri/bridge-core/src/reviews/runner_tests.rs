@@ -22,6 +22,12 @@ enum PostPlan {
 #[derive(Default)]
 struct Script {
     prepare: Mutex<VecDeque<Result<Prepared, StepError>>>,
+    /// Prepare results for one job, by the head it was queued with
+    /// (`sha-<number>`). A tick runs the jobs it claims on threads of their
+    /// own, so two jobs reading the shared queue above take its entries in
+    /// whatever order their threads run; a test that gives each job its own
+    /// result puts it here.
+    prepare_for: Mutex<HashMap<String, Result<Prepared, StepError>>>,
     review: Mutex<HashMap<String, VecDeque<Result<PassOutcome, StepError>>>>,
     post: Mutex<VecDeque<PostPlan>>,
     gate_closed: AtomicBool,
@@ -94,6 +100,9 @@ impl ReviewSteps for Script {
         }
         if self.panic_on_prepare.load(Ordering::SeqCst) {
             panic!("worktree exploded");
+        }
+        if let Some(result) = self.prepare_for.lock().unwrap().remove(&job.head_sha) {
+            return result;
         }
         self.prepare
             .lock()
@@ -406,9 +415,12 @@ fn draft_mode_stops_at_drafted_and_releases_the_lease() {
 fn a_re_review_summary_says_what_it_covers_or_why_it_reviewed_everything() {
     let (_scratch, core, script) = fixture();
     let head = "b".repeat(40);
-    script.prepare.lock().unwrap().extend([
-        Ok(Prepared { head_sha: head.clone(), incremental: Incremental::Since("a".repeat(40)), ..Prepared::default() }),
-        Ok(Prepared { head_sha: head.clone(), incremental: Incremental::FellBack("c".repeat(40)), ..Prepared::default() }),
+    // Each job gets its own result: the two run in parallel, so a shared
+    // queue gave the fallback to the first job whenever the second's thread
+    // reached prepare first.
+    script.prepare_for.lock().unwrap().extend([
+        ("sha-1".to_owned(), Ok(Prepared { head_sha: head.clone(), incremental: Incremental::Since("a".repeat(40)), ..Prepared::default() })),
+        ("sha-2".to_owned(), Ok(Prepared { head_sha: head.clone(), incremental: Incremental::FellBack("c".repeat(40)), ..Prepared::default() })),
     ]);
     let first = queue(&core, 1, &["claude"]);
     let second = queue(&core, 2, &["claude"]);
@@ -780,7 +792,8 @@ fn a_moved_head_already_under_review_supersedes_the_job() {
         crate::reviews::start_with(&core, &params, head).unwrap().id
     };
     // The older job prepares and finds the PR at the head the newer one reviews.
-    script.prepare.lock().unwrap().push_back(Ok(Prepared { head_sha: "sha-2".into(), ..Prepared::default() }));
+    // Keyed to the older job, so the newer one cannot take it first.
+    script.prepare_for.lock().unwrap().insert("sha-1".into(), Ok(Prepared { head_sha: "sha-2".into(), ..Prepared::default() }));
     drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
     let retired = job(&core, &stale);
     assert_eq!(retired.status, Status::Cancelled);
