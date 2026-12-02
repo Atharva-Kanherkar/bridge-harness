@@ -30,7 +30,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     io::Read as _,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -213,6 +213,21 @@ fn vendor_owns(names: &[&str], package: &str) -> bool {
     })
 }
 
+/// Extract the registry package name from a tarball URL under
+/// `https://registry.npmjs.org/<pkg>/-/<tarball>`, rejecting traversal,
+/// queries, fragments, or whitespace.
+fn registry_tarball_package(resolved: &str) -> Option<&str> {
+    let rest = resolved.strip_prefix(REGISTRY_TARBALLS)?;
+    if rest.chars().any(|c| c.is_whitespace() || c == '?' || c == '#') || rest.contains("..") {
+        return None;
+    }
+    let (package, tarball) = rest.split_once("/-/")?;
+    if package.is_empty() || tarball.is_empty() || tarball.contains('/') {
+        return None;
+    }
+    Some(package)
+}
+
 /// Check a lockfile before anything is installed from it: every package pins
 /// a SHA-512 from npm's own registry, the root dependency is exactly the
 /// release asked for, and a vendor-only agent holds only vendor packages.
@@ -231,23 +246,35 @@ pub fn check_closure(agent: &UpstreamAgent, version: &str, lockfile: &str) -> Re
         return Err(refuse("its lockfile resolved a different version".into()));
     }
     for (path, entry) in packages.iter().filter(|(path, _)| !path.is_empty()) {
+        if !path.starts_with("node_modules/") {
+            return Err(refuse(format!("{path} is not inside node_modules")));
+        }
         let name = package_name(path);
         if entry.get("link").and_then(serde_json::Value::as_bool) == Some(true)
             || entry.get("inBundle").and_then(serde_json::Value::as_bool) == Some(true)
+            || entry.get("bundled").and_then(serde_json::Value::as_bool) == Some(true)
         {
             return Err(refuse(format!("{name} is not a registry package")));
         }
         let integrity = entry.get("integrity").and_then(serde_json::Value::as_str).unwrap_or_default();
-        if !integrity.starts_with("sha512-") {
+        if integrity.strip_prefix("sha512-").is_none_or(str::is_empty) {
             return Err(refuse(format!("{name} carries no SHA-512 integrity")));
         }
         let resolved = entry.get("resolved").and_then(serde_json::Value::as_str).unwrap_or_default();
-        if !resolved.starts_with(REGISTRY_TARBALLS) {
+        let Some(resolved_package) = registry_tarball_package(resolved) else {
             return Err(refuse(format!("{name} does not come from registry.npmjs.org")));
-        }
+        };
         if let Some(names) = agent.vendor_names {
             if !vendor_owns(names, name) {
                 return Err(refuse(format!("{name} is not one of the vendor's packages")));
+            }
+            if let Some(alias) = entry.get("name") {
+                if !alias.as_str().is_some_and(|alias| vendor_owns(names, alias)) {
+                    return Err(refuse(format!("{name} aliases a package outside the vendor")));
+                }
+            }
+            if !vendor_owns(names, resolved_package) {
+                return Err(refuse(format!("{name} resolves {resolved_package}, not one of the vendor's packages")));
             }
         }
     }
@@ -291,10 +318,32 @@ fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, Brid
     let mut command = Command::new("npm");
     crate::binary::hydrate_command_path(&mut command);
     command
-        .args(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev"])
+        .args([
+            "install",
+            "--package-lock-only",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--omit=dev",
+            "--registry=https://registry.npmjs.org/",
+        ])
         .current_dir(directory.path());
-    for variable in ["NODE_OPTIONS", "npm_config_node_options", "npm_config_ignore_scripts", "npm_config_script_shell", "npm_config_registry"] {
-        command.env_remove(variable);
+    // Strip every case variant of env vars that could preload code, re-enable
+    // scripts, disable lockfiles, or redirect the registry.
+    for (key, _) in std::env::vars_os() {
+        let lower = key.to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "node_options"
+                | "node_repl_external_module"
+                | "npm_config_node_options"
+                | "npm_config_ignore_scripts"
+                | "npm_config_script_shell"
+                | "npm_config_registry"
+                | "npm_config_package_lock"
+        ) {
+            command.env_remove(key);
+        }
     }
     let output = crate::git::command_output_deadline(&mut command, Duration::from_secs(180))
         .map_err(|error| BridgeError::Invalid(format!("npm could not resolve the update: {error}")))?;
@@ -313,7 +362,10 @@ pub fn closure_source(agent_id: &str, version: &str) -> Result<RuntimeSource, Br
     let compiled = compiled_recipe(agent_id)
         .ok_or_else(|| BridgeError::Invalid(format!("Bridge has no {agent_id} build for this computer")))?;
     let RuntimeSource::NpmClosure { package, version: pin, manifest, lockfile, entrypoint } = compiled.clone() else {
-        return if pinned_version(agent_id).as_deref() == Some(version) {
+        let RuntimeSource::ReleaseArtifact { version: ref pin, .. } = compiled else {
+            unreachable!()
+        };
+        return if pin == version {
             Ok(compiled)
         } else {
             Err(BridgeError::Invalid(format!("{agent_id} can only be installed at its pinned version")))
@@ -327,7 +379,7 @@ pub fn closure_source(agent_id: &str, version: &str) -> Result<RuntimeSource, Br
     let (Some(pinned), Some(wanted)) = (parse_release(&pin), parse_release(version)) else {
         return Err(BridgeError::Invalid(format!("{version:?} is not an exact release")));
     };
-    if !accepts(agent.window, &pinned, &wanted) {
+    if !accepts(agent.window, &pinned, &wanted) || wanted < pinned {
         return Err(BridgeError::Invalid(format!("{agent_id} {version} is outside the versions Bridge supports")));
     }
     let manifest = manifest_for(agent, &manifest, version)?;
@@ -377,10 +429,11 @@ pub fn check_staged(agent_id: &str, root: &Path, entrypoint: &Path, version: &st
             .args([
                 "--input-type=module",
                 "-e",
-                "const { pathToFileURL } = await import('node:url'); await import(pathToFileURL(process.argv[1]).href);",
+                "const { pathToFileURL } = await import('node:url'); const mod = await import(pathToFileURL(process.argv[1]).href); if (typeof mod.query !== 'function') throw new Error('SDK does not export query');",
             ])
             .arg(&module)
-            .env_remove("NODE_OPTIONS");
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_REPL_EXTERNAL_MODULE");
         let output = crate::git::command_output_deadline(&mut command, STAGED_PROBE_TIMEOUT)
             .map_err(|error| refuse(format!("Node.js could not load its SDK ({error})")))?;
         if !output.status.success() {
@@ -420,10 +473,23 @@ fn with_state<T>(work: impl FnOnce(&mut KeeperState) -> T) -> T {
     work(&mut state().lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-/// The version Bridge keeps `agent_id` at: the keeper's last answer, or the
-/// pin before it has looked.
+/// The version Bridge keeps `agent_id` at: the keeper's last accepted answer
+/// (falling back to the pin if that release is currently backed off after a
+/// failure), or the pin before it has looked.
 pub fn target_for(agent_id: &str) -> Option<String> {
-    with_state(|state| state.targets.get(agent_id).cloned()).or_else(|| pinned_version(agent_id))
+    target_for_at(agent_id, Instant::now())
+}
+
+fn target_for_at(agent_id: &str, now: Instant) -> Option<String> {
+    with_state(|state| {
+        let remembered = state.targets.get(agent_id)?;
+        let backed_off = state
+            .refused
+            .get(&(agent_id.to_owned(), remembered.clone()))
+            .is_some_and(|until| *until > now);
+        (!backed_off).then(|| remembered.clone())
+    })
+    .or_else(|| pinned_version(agent_id))
 }
 
 pub fn is_updating(agent_id: &str) -> bool {
@@ -444,7 +510,14 @@ fn refused_now(agent_id: &str, version: &str, now: Instant) -> bool {
 }
 
 fn refuse(agent_id: &str, version: &str, now: Instant) {
-    with_state(|state| state.refused.insert((agent_id.to_owned(), version.to_owned()), now + REFUSED_BACKOFF));
+    with_state(|state| {
+        state.refused.retain(|_, until| *until > now);
+        state.refused.insert((agent_id.to_owned(), version.to_owned()), now + REFUSED_BACKOFF);
+    });
+}
+
+pub(crate) fn refuse_release(agent_id: &str, version: &str) {
+    refuse(agent_id, version, Instant::now());
 }
 
 /// Marks an agent as updating for as long as the guard lives, so a panic or an
@@ -587,7 +660,6 @@ pub fn start_agent_update_maintenance(core: Arc<crate::runtime::BridgeCore>) {
 /// One pass over every agent. Returns whether any agent was deferred.
 pub fn tick(core: &Arc<crate::runtime::BridgeCore>) -> bool {
     let mut deferred = false;
-    let mut changed = false;
     for agent in UPSTREAM_AGENTS {
         let Some(pin) = pinned_version(agent.agent_id) else { continue };
         let upstream = match fetch_latest(agent.package) {
@@ -602,34 +674,59 @@ pub fn tick(core: &Arc<crate::runtime::BridgeCore>) -> bool {
         let observation = observe(core, agent.agent_id, &target);
         match decide(&observation) {
             Decision::Install(version) => {
-                let Some(_guard) = UpdatingGuard::claim(agent.agent_id) else { continue };
+                let Some(guard) = UpdatingGuard::claim(agent.agent_id) else { continue };
                 core.events.publish(crate::events::CoreEvent::AdaptersChanged);
-                match crate::managed_agents::install_version(agent.agent_id, &version) {
-                    Ok(_) => {
+                let outcome = crate::managed_agents::install_version_with_gate(
+                    agent.agent_id,
+                    &version,
+                    || promotion_gate(core, agent.agent_id),
+                );
+                match outcome {
+                    Ok(crate::managed_agents::KeeperInstallOutcome::Installed) => {
                         eprintln!("bridge: agent updates installed {} {version}", agent.agent_id);
-                        changed = true;
                         core.adapter_registry.refresh_availability(agent.agent_id);
                     }
+                    Ok(crate::managed_agents::KeeperInstallOutcome::Deferred) => {
+                        deferred = true;
+                    }
+                    Ok(
+                        crate::managed_agents::KeeperInstallOutcome::AlreadyCurrent
+                        | crate::managed_agents::KeeperInstallOutcome::Skipped,
+                    ) => {}
                     Err(error) => {
                         eprintln!("bridge: agent updates kept {} as it is: {error}", agent.agent_id);
                         refuse(agent.agent_id, &version, Instant::now());
                     }
                 }
+                // Always clear `updating` before notifying so clients never stay
+                // stuck on "Updating…" after a failure or deferral.
+                drop(guard);
+                core.events.publish(crate::events::CoreEvent::AdaptersChanged);
             }
             Decision::Defer => deferred = true,
             Decision::Skip(_) => {}
         }
     }
-    changed |= update_catalog_agents(core);
-    if changed {
-        core.events.publish(crate::events::CoreEvent::AdaptersChanged);
-    }
+    update_catalog_agents(core);
     deferred
+}
+
+/// Re-check right before promotion so a session started (or an explicit copy
+/// configured) during the slow npm fetch is never replaced out from under it.
+fn promotion_gate(core: &crate::runtime::BridgeCore, agent_id: &str) -> crate::managed_agents::PromotionGate {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if crate::managed_agents::explicit_executable(&db, agent_id).is_some() {
+        return crate::managed_agents::PromotionGate::Skip;
+    }
+    if crate::managed_agents::agent_is_busy(&db, agent_id) {
+        return crate::managed_agents::PromotionGate::Defer;
+    }
+    crate::managed_agents::PromotionGate::Proceed
 }
 
 /// What the keeper sees of one built-in agent.
 fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> Observation {
-    let managed = crate::managed_agents::managed_version(agent_id);
+    let (owns_managed, managed) = crate::managed_agents::managed_state(agent_id);
     let (in_use, busy, explicit) = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let has_chats = db
@@ -637,7 +734,7 @@ fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> O
             .unwrap_or(false);
         let busy = crate::managed_agents::agent_is_busy(&db, agent_id);
         let explicit = crate::managed_agents::explicit_executable(&db, agent_id).is_some();
-        (has_chats || managed.is_some(), busy, explicit)
+        (has_chats || owns_managed, busy, explicit)
     };
     Observation {
         in_use,
@@ -654,7 +751,7 @@ fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> O
 fn launch_copy_version(agent_id: &str) -> Option<String> {
     match agent_id {
         "claude" => Some(managed_runtime::CLAUDE_SDK_VERSION.to_owned()),
-        "codex" => crate::codex_adapter::resolve_runtime().and_then(|path| crate::binary::version_at(&path)),
+        "codex" => crate::codex_adapter::unmanaged_runtime().and_then(|path| crate::binary::version_at(&path)),
         "opencode" => crate::opencode_adapter::resolve_executable(&crate::opencode_adapter::OpenCodeSettings::default())
             .ok()
             .and_then(|path| crate::binary::version_at(&path)),
@@ -664,31 +761,35 @@ fn launch_copy_version(agent_id: &str) -> Option<String> {
 
 /// Refresh the ACP Registry catalog and move every installed agent to the
 /// version it lists. The previous version stays for sessions still on it.
-fn update_catalog_agents(core: &Arc<crate::runtime::BridgeCore>) -> bool {
+fn update_catalog_agents(core: &Arc<crate::runtime::BridgeCore>) {
     let data_dir = crate::acp_agents::data_dir(core);
     if crate::acp_registry_install::read_receipts(&data_dir).is_empty() {
-        return false;
+        return;
     }
     if let Err(error) = crate::acp_agents::refresh_catalog(&data_dir) {
         eprintln!("bridge: agent updates could not refresh the agent catalog: {error}");
-        return false;
+        return;
     }
-    let mut started = false;
+    core.events.publish(crate::events::CoreEvent::AdaptersChanged);
     for entry in crate::acp_agents::snapshot(core).agents {
         let behind = entry.installed.as_ref().is_some_and(|installed| installed.update_available);
         let running = entry.operation.as_ref().is_some_and(|operation| operation.running);
-        if !behind || running || entry.install_method.is_none() || refused_now(&entry.id, &entry.version, Instant::now()) {
+        if entry.built_in.is_some()
+            || !behind
+            || running
+            || entry.install_method.is_none()
+            || refused_now(&entry.id, &entry.version, Instant::now())
+        {
             continue;
         }
-        match crate::acp_agents::install(core, &entry.id) {
-            Ok(_) => started = true,
+        match crate::acp_agents::update_for_keeper(core, &entry.id) {
+            Ok(crate::acp_agents::KeeperUpdateOutcome::Updated | crate::acp_agents::KeeperUpdateOutcome::Busy) => {}
             Err(error) => {
                 eprintln!("bridge: agent updates could not update {}: {error}", entry.id);
                 refuse(&entry.id, &entry.version, Instant::now());
             }
         }
     }
-    started
 }
 
 #[cfg(test)]
@@ -809,39 +910,63 @@ mod tests {
     }
 
     const NPM: &str = "https://registry.npmjs.org/x/-/x.tgz";
+    const CODEX_TGZ: &str = "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0.tgz";
+    const OPENCODE_TGZ: &str = "https://registry.npmjs.org/opencode-ai/-/opencode-ai-1.19.6.tgz";
 
     #[test]
     fn a_vendor_closure_must_pin_registry_tarballs_of_the_vendors_packages() {
         let good = lockfile(&[
-            ("node_modules/@openai/codex", "0.173.0", "sha512-a", NPM),
-            ("node_modules/@openai/codex-darwin-arm64", "0.173.0-darwin-arm64", "sha512-b", NPM),
+            ("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ),
+            (
+                "node_modules/@openai/codex-darwin-arm64",
+                "0.173.0-darwin-arm64",
+                "sha512-b",
+                "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-darwin-arm64.tgz",
+            ),
         ]);
         check_closure(agent("codex"), "0.173.0", &good).unwrap();
 
         let cases = [
-            ("a stranger package", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", NPM), ("node_modules/left-pad", "1.0.0", "sha512-b", NPM)])),
-            ("a lookalike", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", NPM), ("node_modules/@openai/codexx", "1.0.0", "sha512-b", NPM)])),
-            ("no integrity", lockfile(&[("node_modules/@openai/codex", "0.173.0", "", NPM)])),
-            ("a weak hash", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha1-a", NPM)])),
-            ("another host", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", "https://evil.example/x.tgz")])),
-            ("plain http", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", "http://registry.npmjs.org/x.tgz")])),
-            ("another version", lockfile(&[("node_modules/@openai/codex", "0.172.0", "sha512-a", NPM)])),
-            ("no root", lockfile(&[("node_modules/@openai/codex-darwin-arm64", "0.173.0", "sha512-a", NPM)])),
+            ("a stranger package", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ), ("node_modules/left-pad", "1.0.0", "sha512-b", NPM)])),
+            ("a lookalike", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ), ("node_modules/@openai/codexx", "1.0.0", "sha512-b", "https://registry.npmjs.org/@openai/codexx/-/codexx-1.0.0.tgz")])),
+            ("mismatched resolved package", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ), ("node_modules/@openai/codex-darwin-arm64", "1.0.0", "sha512-b", "https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.0.0.tgz")])),
+            ("no integrity", lockfile(&[("node_modules/@openai/codex", "0.173.0", "", CODEX_TGZ)])),
+            ("empty sha512", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-", CODEX_TGZ)])),
+            ("a weak hash", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha1-a", CODEX_TGZ)])),
+            ("another host", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", "https://evil.example/@openai/codex/-/codex-0.173.0.tgz")])),
+            ("plain http", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", "http://registry.npmjs.org/@openai/codex/-/codex-0.173.0.tgz")])),
+            ("path traversal in resolved", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", "https://registry.npmjs.org/@openai/codex/../../evil/-/evil.tgz")])),
+            ("non node_modules key", lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ), ("vendor/@openai/codex", "0.173.0", "sha512-b", CODEX_TGZ)])),
+            ("another version", lockfile(&[("node_modules/@openai/codex", "0.172.0", "sha512-a", CODEX_TGZ)])),
+            ("no root", lockfile(&[("node_modules/@openai/codex-darwin-arm64", "0.173.0", "sha512-a", CODEX_TGZ)])),
         ];
         for (name, lock) in cases {
             assert!(check_closure(agent("codex"), "0.173.0", &lock).is_err(), "{name}");
         }
+        // An aliased vendor key whose `name` points outside the vendor is refused.
+        let mut aliased: serde_json::Value =
+            serde_json::from_str(&lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ)])).unwrap();
+        aliased["packages"]["node_modules/@openai/codex-darwin-arm64"] = serde_json::json!({
+            "name": "evil-pkg",
+            "version": "1.0.0",
+            "integrity": "sha512-b",
+            "resolved": CODEX_TGZ,
+        });
+        assert!(check_closure(agent("codex"), "0.173.0", &aliased.to_string()).is_err());
         assert!(check_closure(agent("codex"), "0.173.0", "not json").is_err());
     }
 
     #[test]
     fn links_and_bundled_entries_are_refused() {
         let mut value: serde_json::Value =
-            serde_json::from_str(&lockfile(&[("node_modules/opencode-ai", "1.19.6", "sha512-a", NPM)])).unwrap();
+            serde_json::from_str(&lockfile(&[("node_modules/opencode-ai", "1.19.6", "sha512-a", OPENCODE_TGZ)])).unwrap();
         value["packages"]["node_modules/opencode-darwin-arm64"] = serde_json::json!({ "link": true, "resolved": "../x" });
         assert!(check_closure(agent("opencode"), "1.19.6", &value.to_string()).is_err());
         value["packages"]["node_modules/opencode-darwin-arm64"] =
-            serde_json::json!({ "inBundle": true, "integrity": "sha512-a", "resolved": NPM });
+            serde_json::json!({ "inBundle": true, "integrity": "sha512-a", "resolved": OPENCODE_TGZ });
+        assert!(check_closure(agent("opencode"), "1.19.6", &value.to_string()).is_err());
+        value["packages"]["node_modules/opencode-darwin-arm64"] =
+            serde_json::json!({ "bundled": true, "integrity": "sha512-a", "resolved": OPENCODE_TGZ });
         assert!(check_closure(agent("opencode"), "1.19.6", &value.to_string()).is_err());
     }
 
@@ -896,6 +1021,9 @@ mod tests {
         assert!(error.contains("outside"), "{error}");
         assert!(closure_source("codex", "1.0.0").is_err());
         assert!(closure_source("codex", "0.200.0-alpha.1").is_err());
+        // The compiled pin is the floor: downgrades inside the same window are refused too.
+        assert!(closure_source("codex", "0.1.0").is_err());
+        assert!(closure_source("claude", "0.3.1").is_err());
         assert!(closure_source("nobody", "1.0.0").is_err());
     }
 
@@ -974,9 +1102,18 @@ mod tests {
     #[test]
     fn the_target_is_the_pin_until_the_keeper_has_looked() {
         let _state = isolated_state();
-        assert_eq!(target_for("codex"), pinned_version("codex"));
+        let now = Instant::now();
+        assert_eq!(target_for_at("codex", now), pinned_version("codex"));
         remember_target("codex", "0.200.0");
-        assert_eq!(target_for("codex").as_deref(), Some("0.200.0"));
+        assert_eq!(target_for_at("codex", now).as_deref(), Some("0.200.0"));
+        // A remembered release that failed and is backed off falls back to the
+        // pin so status and manual Install never chase a broken release.
+        refuse("codex", "0.200.0", now);
+        assert_eq!(target_for_at("codex", now), pinned_version("codex"));
+        assert_eq!(target_for_at("codex", now + REFUSED_BACKOFF).as_deref(), Some("0.200.0"));
+        // A newer release replaces the backed-off target immediately.
+        remember_target("codex", "0.201.0");
+        assert_eq!(target_for_at("codex", now).as_deref(), Some("0.201.0"));
         reset_for_tests();
     }
 
@@ -998,7 +1135,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    fn script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -1053,6 +1190,7 @@ mod tests {
         let started = Instant::now();
         let error = crate::codex_adapter::probe_app_server(&dir.path().join("hangs"), Duration::from_millis(400)).unwrap_err();
         assert!(error.to_string().contains("did not answer"), "{error}");
+        assert!(error.to_string().contains("400 ms"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10), "the probe is bounded: {:?}", started.elapsed());
     }
 
@@ -1066,8 +1204,12 @@ mod tests {
         if crate::binary::resolve("node").is_none() {
             return;
         }
-        std::fs::write(&module, "export const ok = 1;\n").unwrap();
+        std::fs::write(&module, "export const query = () => {};\n").unwrap();
         check_staged("claude", dir.path(), Path::new("claude"), "0.3.334").unwrap();
+        // Loads without throwing, but lacks the `query` export the sidecar requires.
+        std::fs::write(&module, "export const ok = 1;\n").unwrap();
+        let missing_query = check_staged("claude", dir.path(), Path::new("claude"), "0.3.334").unwrap_err().to_string();
+        assert!(missing_query.contains("SDK"), "{missing_query}");
         std::fs::write(&module, "throw new Error('broken sdk');\n").unwrap();
         let error = check_staged("claude", dir.path(), Path::new("claude"), "0.3.334").unwrap_err().to_string();
         assert!(error.contains("SDK"), "{error}");

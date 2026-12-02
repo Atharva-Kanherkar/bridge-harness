@@ -54,6 +54,6 @@ tmp="$shim"
 if [ -n "${MUTANTS_IN_PLACE:-}" ]; then tmp="${TMPDIR:-/tmp}"; fi
 TMPDIR="$tmp" cargo mutants --package bridge-core "${options[@]}" --timeout 600 \
   --output "$out" ${list[@]+"${list[@]}"} --in-diff "$diff" \
-  --exclude-re 'agent_updates\.rs.*\b(fetch_latest|generate_lockfile|tick|start_agent_update_maintenance|observe|launch_copy_version|update_catalog_agents)\b' \
+  --exclude-re 'agent_updates\.rs.*\b(fetch_latest|generate_lockfile|tick|start_agent_update_maintenance|observe|launch_copy_version|update_catalog_agents|promotion_gate)\b' \
   --exclude-re 'codex_adapter\.rs.*\b(unmanaged_runtime|resolve_runtime)\b' \
   -- --lib -- agent_updates:: managed_agents:: binary::

@@ -365,7 +365,9 @@ export function updatesLine(agent: ManagedAgentStatus): string {
     case "explicit":
       return "Bridge always runs the copy you chose and never changes it.";
     case "external":
-      return "Bridge runs your copy while it is current. When a newer release comes out, Bridge installs its own copy and keeps that one up to date; yours stays where it is.";
+      return canInstallManagedAgent(agent)
+        ? "Bridge runs your copy while it is current. When a newer release comes out, Bridge installs its own copy and keeps that one up to date; yours stays where it is."
+        : "Bridge runs your copy. Bridge has no download for this computer, so you update it yourself.";
     case "bundled":
       return "This copy comes with Bridge. Once you chat with it, Bridge keeps a current copy of its own.";
     case "none":

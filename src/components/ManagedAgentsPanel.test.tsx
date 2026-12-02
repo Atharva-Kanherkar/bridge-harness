@@ -447,6 +447,13 @@ describe("the runtime block of a harness detail page", () => {
     expect(view.text()).toContain("When a newer release comes out, Bridge installs its own copy");
     expect(view.buttons()).toEqual([]);
     await view.unmount();
+
+    // Without a supported download for this computer, Bridge does not promise
+    // to install its own copy on future releases.
+    const unsupported = await renderDetail([agent({ state: "external", backing: "external", removable: false, pinnedVersion: null })]);
+    expect(unsupported.text()).toContain("you update it yourself");
+    expect(unsupported.text()).not.toContain("Bridge installs its own copy");
+    await unsupported.unmount();
   });
 
   it("removal_is_driven_by_the_removable_field_not_the_state_string", async () => {

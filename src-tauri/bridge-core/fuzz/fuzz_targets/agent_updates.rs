@@ -51,13 +51,27 @@ fuzz_target!(|data: &[u8]| {
                 let packages = value["packages"].as_object().expect("it lists packages");
                 assert_eq!(packages[&format!("node_modules/{}", agent.package)]["version"].as_str(), Some(version));
                 for (path, entry) in packages.iter().filter(|(path, _)| !path.is_empty()) {
-                    assert!(entry["integrity"].as_str().is_some_and(|value| value.starts_with("sha512-")), "{path}");
-                    assert!(entry["resolved"].as_str().is_some_and(|value| value.starts_with("https://registry.npmjs.org/")), "{path}");
+                    assert!(path.starts_with("node_modules/"), "{path}");
+                    assert!(
+                        entry["integrity"]
+                            .as_str()
+                            .is_some_and(|value| value.strip_prefix("sha512-").is_some_and(|d| !d.is_empty())),
+                        "{path}"
+                    );
+                    let resolved = entry["resolved"].as_str().expect("resolved URL");
+                    let rest = resolved.strip_prefix("https://registry.npmjs.org/").expect("registry URL");
+                    let (resolved_pkg, tarball) = rest.split_once("/-/").expect("tarball path");
+                    assert!(!resolved_pkg.is_empty() && !tarball.is_empty() && !tarball.contains('/'));
                     assert_ne!(entry["link"].as_bool(), Some(true), "{path}");
                     assert_ne!(entry["inBundle"].as_bool(), Some(true), "{path}");
+                    assert_ne!(entry["bundled"].as_bool(), Some(true), "{path}");
                     if let Some(names) = vendor_names(agent_id) {
                         let name = path.rsplit_once("node_modules/").map_or(path.as_str(), |(_, name)| name);
                         assert!(vendor_owns(names, name), "{name} is not the vendor's");
+                        assert!(vendor_owns(names, resolved_pkg), "{resolved_pkg} is not the vendor's");
+                        if let Some(alias) = entry.get("name") {
+                            assert!(alias.as_str().is_some_and(|a| vendor_owns(names, a)), "{path} aliases {alias}");
+                        }
                     }
                 }
             }

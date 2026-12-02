@@ -255,17 +255,19 @@ pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Dur
     crate::adapters::configure_process_group(&mut command);
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let pid = child.id();
-    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let watchdog = {
-        let answered = Arc::clone(&answered);
+        let done = Arc::clone(&done);
         std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + timeout;
-            while std::time::Instant::now() < deadline {
-                if answered.load(std::sync::atomic::Ordering::Acquire) {
-                    return false;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+            let (lock, signal) = &*done;
+            let guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (guard, _) = signal
+                .wait_timeout_while(guard, timeout, |finished| !*finished)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *guard {
+                return false;
             }
+            drop(guard);
             crate::adapters::terminate_process_group(pid);
             true
         })
@@ -282,14 +284,24 @@ pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Dur
         }
         Ok(())
     })();
-    answered.store(true, std::sync::atomic::Ordering::Release);
+    {
+        let (lock, signal) = &*done;
+        let mut finished = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *finished = true;
+        signal.notify_one();
+    }
     let timed_out = watchdog.join().unwrap_or(false);
     // Best effort: the probe's whole group goes, whatever it answered.
     crate::adapters::terminate_process_group(pid);
     child.kill().ok();
     child.wait().ok();
-    if timed_out {
-        return Err(BridgeError::Invalid(format!("Codex app-server did not answer initialize within {} s", timeout.as_secs())));
+    if result.is_err() && timed_out {
+        let waited = if timeout.as_secs() > 0 {
+            format!("{} s", timeout.as_secs())
+        } else {
+            format!("{} ms", timeout.as_millis())
+        };
+        return Err(BridgeError::Invalid(format!("Codex app-server did not answer initialize within {waited}")));
     }
     result
 }
