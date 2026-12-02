@@ -6339,7 +6339,7 @@ pub fn verify_session_changes(
     });
     // A verifier that does not start closes this gate inside the launch, with
     // the reason the launch returned.
-    live_turn::launch_worker_outcome_for_attempt(core, session_id, &turn_id, &request, true, Some(&summary.attempt_id));
+    live_turn::launch_worker_outcome_for_attempt(core, session_id, &turn_id, &request, true, Some(&summary.attempt_id), None);
     let latest = completion::latest_summary(
         &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
         session_id,

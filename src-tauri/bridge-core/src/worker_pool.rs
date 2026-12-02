@@ -204,12 +204,14 @@ impl WorkerPool {
         let stale_before = (now - Duration::minutes(DISPATCH_LEASE_MINUTES)).to_rfc3339();
         let now_text = now.to_rfc3339();
         db.execute("UPDATE worker_queue SET queue_status='cancelled',blocked_at=NULL,last_error='parent session cancelled',updated_at=?1 WHERE queue_status IN ('queued','dispatching','blocked_on_human') AND parent_session_id IN (SELECT id FROM sessions WHERE status='cancelled')", rusqlite::params![now_text])?;
-        db.execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
+        db.execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,dispatched_session_id=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
 
         let pending = {
             let mut statement = db.prepare("SELECT id,parent_session_id,queue_status,expires_at,blocked_at,
-                CASE WHEN json_extract(request,'$.role')='verification'
-                     THEN json_extract(request,'$.bridgeVerificationAttemptId') END FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
+                CASE WHEN json_valid(request) THEN
+                    CASE WHEN json_extract(request,'$.role')='verification'
+                         THEN json_extract(request,'$.bridgeVerificationAttemptId') END
+                END FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((

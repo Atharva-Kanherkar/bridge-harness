@@ -3002,6 +3002,25 @@ fn verify_session_changes_closes_a_gate_whose_verifier_did_not_start() {
     assert_eq!(fresh.verdict, completion::CompletionVerdict::Verifying);
 }
 
+#[test]
+fn ordinary_verifier_launch_failure_closes_an_existing_person_started_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let gate = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        refused => panic!("{refused:?}"),
+    };
+    disable_harnesses(&core, &["claude", "opencode"]);
+    let outcome = launch_worker_outcome(&core, "parent", "direct-agent-review", &verification_request(), false);
+    assert!(matches!(outcome, WorkerLaunchOutcome::Failed(_)));
+    let closed = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(closed.attempt_id, gate.attempt_id);
+    assert_eq!(closed.verdict, completion::CompletionVerdict::Failed);
+    assert_eq!(latest_gate(&core).1.as_deref(), Some(completion::VERIFIER_LAUNCH_ESCALATION));
+}
+
 /// The verifier was queued behind other work and failed when its turn came:
 /// the gate it was started for is closed with that launch's reason instead of
 /// reading "Verifying" forever, and the next request opens a fresh one.
