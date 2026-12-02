@@ -1360,6 +1360,13 @@
       "resultSchema": "completion-summary.json"
     },
     {
+      "command": "reverify_superseded",
+      "domain": "completion",
+      "method": "completion/reverify_superseded",
+      "paramsSchema": "reverify-superseded-params.json",
+      "resultSchema": "completion-summary.json"
+    },
+    {
       "command": "waive_completion",
       "domain": "completion",
       "method": "completion/waive_completion",
@@ -2888,7 +2895,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 72
+    "minor": 74
   },
   "reserved": {
     "cancel": "$/cancel",

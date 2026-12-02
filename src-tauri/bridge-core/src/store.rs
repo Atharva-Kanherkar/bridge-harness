@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 117;
+const LATEST_SCHEMA_VERSION: i64 = 118;
 const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -961,6 +961,7 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // A project can be archived with its chats and restored: the
             // project's own mark, and which chats its archive put away.
             117 => migration_117_archived_projects(&transaction)?,
+            118 => add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

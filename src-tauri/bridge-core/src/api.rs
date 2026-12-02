@@ -6268,6 +6268,35 @@ pub fn create_completion_plan(
     Ok(summary)
 }
 
+pub(crate) fn reverify_adoption_snapshot(db: &rusqlite::Connection, session: &str) -> Result<String, BridgeError> {
+    Ok(db.query_row(
+        "SELECT json_group_array(json_array(session_id,state,head,updated_at)) FROM (SELECT session_id,state,head,updated_at FROM worker_worktree_adoptions WHERE parent_session_id=?1 ORDER BY session_id)",
+        params![session], |row| row.get(0),
+    )?)
+}
+
+pub fn reverify_superseded(
+    core: &Arc<BridgeCore>,
+    attempt_id: &str,
+) -> Result<completion::CompletionSummary, BridgeError> {
+    let (session, path, adoption_snapshot) = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session: String = db.query_row("SELECT session_id FROM eval_attempts WHERE id=?1 AND status='superseded'", params![attempt_id], |row| row.get(0))?;
+        let path = store::repository_path_for_session(&db, &session)?.ok_or_else(|| BridgeError::Invalid("task repository is unavailable for reverification".into()))?;
+        let snapshot = reverify_adoption_snapshot(&db, &session)?;
+        (session, path, snapshot)
+    };
+    let stamp = completion::repository_stamp(&path)?;
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if reverify_adoption_snapshot(&db, &session)? != adoption_snapshot {
+        return Err(BridgeError::Invalid("adoptions changed while measuring reverification; retry".into()));
+    }
+    let summary = completion::reverify_superseded(&db, attempt_id, &path, &stamp)?;
+    drop(db);
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(summary)
+}
+
 pub fn record_completion_check(
     core: &Arc<BridgeCore>,
     attempt_id: &str,
@@ -6297,6 +6326,24 @@ pub fn waive_completion(
     check_ids: &[String],
     reason: &str,
 ) -> Result<completion::CompletionSummary, BridgeError> {
+    let superseded_target = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session: Option<String> = db.query_row("SELECT session_id FROM eval_attempts WHERE id=?1 AND status='superseded' AND adoption_reverify=1", params![attempt_id], |r| r.get(0)).optional()?;
+        session.map(|session| {
+            let path = store::repository_path_for_session(&db, &session)?.ok_or_else(|| BridgeError::Invalid("task repository is unavailable for waiver".into()))?;
+            let snapshot = reverify_adoption_snapshot(&db, &session)?;
+            Ok::<_, BridgeError>((session, path, snapshot))
+        }).transpose()?
+    };
+    if let Some((session, path, snapshot)) = superseded_target {
+        let stamp = completion::repository_stamp(&path)?;
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let summary = completion::waive_superseded(&db, attempt_id, &path.to_string_lossy(), &stamp, &snapshot, check_ids, reason, "local_user")?;
+        completion::reconcile_parent_readiness(&db, &session)?;
+        drop(db);
+        core.events.publish(CoreEvent::StateChanged);
+        return Ok(summary);
+    }
     let (session_id, path) = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let target = completion_attempt_checkout(&db, attempt_id)?;
@@ -9511,6 +9558,30 @@ mod tests {
 
     fn session_count(core: &crate::runtime::BridgeCore) -> usize {
         crate::store::state(&core.db.lock().unwrap()).unwrap().sessions.len()
+    }
+
+    #[test]
+    fn semantic_reverification_keeps_the_stored_checks_unresolved_until_reviewed() {
+        let fixture = chat_fixture();
+        let old = super::create_completion_plan(
+            &fixture.core, "chat", vec!["Verify the user journey".into()],
+            vec!["src/dialog.tsx".into()], vec!["Review the accessibility behavior".into()],
+            None, false,
+        ).unwrap();
+        assert!(old.checks.iter().filter(|check| check.executor != super::completion::SHELL_EXECUTOR).count() >= 2);
+        fixture.core.db.lock().unwrap().execute(
+            "UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1",
+            params![old.attempt_id],
+        ).unwrap();
+
+        let fresh = super::reverify_superseded(&fixture.core, &old.attempt_id).unwrap();
+        assert_ne!(fresh.attempt_id, old.attempt_id);
+        assert_eq!(fresh.contract_id, old.contract_id);
+        for check in old.checks.iter().filter(|check| check.executor != super::completion::SHELL_EXECUTOR) {
+            let rerun = fresh.checks.iter().find(|run| run.check_id == check.check_id).unwrap();
+            assert_ne!(rerun.status, super::completion::CheckStatus::Passed);
+        }
+        assert!(!super::completion::completion_allows_ready(&fixture.core.db.lock().unwrap(), "chat").unwrap());
     }
 
     #[test]

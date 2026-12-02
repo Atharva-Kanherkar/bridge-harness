@@ -141,6 +141,13 @@
     "repository": {
       "$ref": "#/definitions/RepositoryStamp"
     },
+    "reverifyReason": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "totalRequired": {
       "$ref": "#/definitions/JsSafeU64"
     },

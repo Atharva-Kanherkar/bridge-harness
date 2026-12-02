@@ -391,6 +391,7 @@ typed_methods![
     // completion / verification
     (CreateCompletionPlan, CreateCompletionPlanParams, CompletionSummary),
     (RecordCompletionCheck, RecordCompletionCheckParams, CompletionSummary),
+    (ReverifySuperseded, ReverifySupersededParams, CompletionSummary),
     (WaiveCompletion, WaiveCompletionParams, CompletionSummary),
     (RegisterVerifierManifest, RegisterVerifierManifestParams, UnitResult),
     (VerifierCandidates, VerifierCandidatesParams, VerifierCandidatesResult),

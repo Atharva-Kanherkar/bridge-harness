@@ -203,6 +203,8 @@ pub struct CompletionSummary {
     pub checks: Vec<CheckRun>,
     pub markdown_committed: bool,
     pub waiver_reason: Option<String>,
+    #[serde(default)]
+    pub reverify_reason: Option<String>,
 }
 
 /// Mirrors `bridge_core::model::SessionForestSnapshot`.
@@ -413,6 +415,7 @@ mod tests {
                 }],
                 markdown_committed: true,
                 waiver_reason: None,
+                reverify_reason: None,
             }),
             entry_window: SessionEntryWindowSummary {
                 returned: safe_i64(2),

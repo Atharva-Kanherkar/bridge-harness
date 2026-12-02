@@ -256,6 +256,7 @@ methods![
     // completion / verification
     (CreateCompletionPlan, "completion", "create_completion_plan"),
     (RecordCompletionCheck, "completion", "record_completion_check"),
+    (ReverifySuperseded, "completion", "reverify_superseded"),
     (WaiveCompletion, "completion", "waive_completion"),
     (RegisterVerifierManifest, "completion", "register_verifier_manifest"),
     (VerifierCandidates, "completion", "verifier_candidates"),

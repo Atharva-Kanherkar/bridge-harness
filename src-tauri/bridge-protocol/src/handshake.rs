@@ -325,10 +325,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// branch, its commit, the base, the title, the body and the draft flag, then
 /// `github/github_open_pull_request`. Additive: older clients still pair with a 1.72
 /// daemon; an older daemon refuses a 1.72 client. See [`OPEN_PULL_REQUEST_MINOR`].
+///
+/// **1.74** adds `completion/reverify_superseded`; 1.73 is reserved.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 72,
+    minor: 74,
 };
+
+/// First minor supporting manual re-verification of superseded proofs.
+pub const REVERIFY_SUPERSEDED_MINOR: u32 = 74;
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
@@ -835,9 +840,20 @@ mod tests {
     }
 
     #[test]
+    fn reverify_superseded_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        for minor in [72, 73] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn open_pull_request_methods_are_additive_for_older_clients() {
         let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
-        assert_eq!(PROTOCOL_VERSION, open);
+        assert!(PROTOCOL_VERSION.accepts(open));
         for minor in [70, 71] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
