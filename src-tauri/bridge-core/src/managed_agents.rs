@@ -1101,6 +1101,8 @@ mod tests {
 
         let inspected = inspect_managed_agent_with("opencode", Some(&chosen)).unwrap();
         assert_eq!(inspected.status.backing, ManagedAgentBacking::Explicit);
+        // The person's own copy is reported as theirs, by its path.
+        assert_eq!(inspected.external_runtime.as_deref(), Some(chosen.to_str().unwrap()));
 
         // A configured path that is not an executable does not hide what else is
         // on the computer: the adapter says why it cannot start, and the row

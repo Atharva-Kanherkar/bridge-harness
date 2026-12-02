@@ -783,6 +783,11 @@ mod tests {
         // SDK's 4 KB); one many times that is still read.
         let large = format!(r#"{{"version":"1.0.0","readme":"{}"}}"#, "x".repeat(512 * 1024));
         assert_eq!(parse_latest(large.as_bytes()).unwrap(), "1.0.0");
+        // The cap is inclusive: a document of exactly the cap is read.
+        let frame = r#"{"version":"1.0.0","readme":""}"#.len();
+        let exact = format!(r#"{{"version":"1.0.0","readme":"{}"}}"#, "x".repeat(LATEST_MAX_BYTES as usize - frame));
+        assert_eq!(exact.len() as u64, LATEST_MAX_BYTES);
+        assert_eq!(parse_latest(exact.as_bytes()).unwrap(), "1.0.0");
     }
 
     fn lockfile(entries: &[(&str, &str, &str, &str)]) -> String {
