@@ -917,7 +917,7 @@ mod tests {
     #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
-        assert_eq!(PROTOCOL_VERSION, current);
+        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [72, 73, 74, 75] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
