@@ -13,8 +13,14 @@ const { chromium } = require(process.argv[2]);
       if (await review.first().isVisible({ timeout: 600 }).catch(() => false)) break;
     }
     await review.first().click();
-    await page.getByRole('button', { name: 'Open pull request', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Pull request title' }).waitFor();
+    const push = page.getByRole('button', { name: 'Push', exact: true });
+    if (await push.isEnabled()) {
+      await push.click();
+      await page.getByRole('button', { name: 'Confirm push', exact: true }).waitFor();
+    } else {
+      await page.getByRole('button', { name: 'All uncommitted', exact: true }).click();
+      await page.getByRole('button', { name: 'All uncommitted', exact: true }).waitFor();
+    }
     await page.screenshot({ path: process.argv[3], animations: 'disabled' });
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
