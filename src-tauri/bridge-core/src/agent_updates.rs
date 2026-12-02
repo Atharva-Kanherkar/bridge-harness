@@ -941,6 +941,9 @@ mod tests {
         assert!(!refused_now("codex", "0.174.0", now));
         assert!(!refused_now("opencode", "0.173.0", now));
         assert!(!refused_now("codex", "0.173.0", now + REFUSED_BACKOFF + Duration::from_secs(1)));
+        // A day, ending exactly when it says.
+        assert!(refused_now("codex", "0.173.0", now + Duration::from_secs(23 * 60 * 60)));
+        assert!(!refused_now("codex", "0.173.0", now + Duration::from_secs(24 * 60 * 60)));
         reset_for_tests();
     }
 
