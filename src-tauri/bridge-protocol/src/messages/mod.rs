@@ -290,7 +290,7 @@ typed_methods![
     (CreateWorkspaceSession, CreateWorkspaceSessionParams, BridgeState),
     (StartSession, StartSessionParams, BridgeState),
     (StartChat, StartChatParams, BridgeState),
-    (StartChatSession, StartChatParams, StartChatSessionResult),
+    (StartChatSession, StartChatSessionParams, StartChatSessionResult),
     (UpdateChatModel, UpdateChatModelParams, BridgeState),
     (
         CarrySessionHandoff,
@@ -490,7 +490,7 @@ typed_methods![
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
     (
         CreateConfiguredChatSession,
-        CreateConfiguredChatParams,
+        CreateConfiguredChatSessionParams,
         ConfiguredChatSessionResult
     ),
     (GetChatSettings, GetChatSettingsParams, ChatSessionSettings),

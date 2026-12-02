@@ -142,6 +142,32 @@ pub struct ConfiguredChatResult {
     pub configuration: ChatSessionSettings,
 }
 
+/// `sessions/create_configured_chat_session`: the same request as
+/// `sessions/create_configured_chat`, answered with the one chat it made.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateConfiguredChatSessionParams {
+    pub workspace_id: Option<String>,
+    pub overrides: ChatDefaults,
+    pub expected_revision: ChatDefaultsRevision,
+    pub title: Option<String>,
+    /// The first tool choice of the new chat. Absent keeps every tool.
+    #[serde(default)]
+    pub tool_selection: Option<ChatToolSelection>,
+}
+
+impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
+    fn from(params: CreateConfiguredChatSessionParams) -> Self {
+        Self {
+            workspace_id: params.workspace_id,
+            overrides: params.overrides,
+            expected_revision: params.expected_revision,
+            title: params.title,
+            tool_selection: params.tool_selection,
+        }
+    }
+}
+
 /// What the app reads after `sessions/create_configured_chat_session`: the new
 /// chat and its reviewed configuration, without the aggregate state.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

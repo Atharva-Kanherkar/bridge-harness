@@ -35,7 +35,7 @@ import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
-import { upsertSession } from "./sessionState";
+import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
@@ -2541,11 +2541,13 @@ function AppContent() {
         const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
-        let next = upsertSession(state, created);
+        // The state this render closed over is older than the awaits above,
+        // so the chat is added to whatever the app holds when this commits.
+        let next: BridgeState | undefined;
         // A faster speed picked before the first message. The chat has no
         // process yet, so this only records the choice its first turn starts on.
         if (!agent && draftSpeed && created.model && speedTiersOf(adapters, created.harness, created.model).some(tier => tier.id === draftSpeed)) {
-          next = await bridgeApi.updateChatModel(created.id, created.harness, created.model, undefined, undefined, draftSpeed).catch(() => next);
+          next = await bridgeApi.updateChatModel(created.id, created.harness, created.model, undefined, undefined, draftSpeed).catch(() => undefined);
         }
         bindNewChat(latency, created.id);
         setChatConfiguration({sessionId:created.id,value:result.configuration});
@@ -2574,7 +2576,8 @@ function AppContent() {
         // Tag the message with the created session so it can only land there, even if
         // another session became active while the create awaited.
         if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
-        setState(next);
+        const fresh = next;
+        setState(current => fresh ?? addSession(current, created));
         setNewChatDraft(null);
         if (created) {
           if (draft.workspaceId) worktreeBySessionRef.current.set(created.id, settings.createWorktree);

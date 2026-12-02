@@ -1040,7 +1040,7 @@ export interface BridgeMethodParams {
   "sessions/create_workspace_session": CreateWorkspaceSessionParams;
   "sessions/start_session": StartSessionParams;
   "sessions/start_chat": StartChatParams;
-  "sessions/start_chat_session": StartChatParams;
+  "sessions/start_chat_session": StartChatSessionParams;
   "sessions/update_chat_model": UpdateChatModelParams;
   "sessions/carry_session_handoff": CarrySessionHandoffParams;
   "sessions/prepare_turn": PrepareTurnParams;
@@ -1212,7 +1212,7 @@ export interface BridgeMethodParams {
   "config/save_app_preferences": SaveAppPreferencesParams;
   "sessions/resolve_chat_settings": ResolveChatSettingsParams;
   "sessions/create_configured_chat": CreateConfiguredChatParams;
-  "sessions/create_configured_chat_session": CreateConfiguredChatParams;
+  "sessions/create_configured_chat_session": CreateConfiguredChatSessionParams;
   "sessions/get_chat_settings": GetChatSettingsParams;
   "sessions/update_chat_options": UpdateChatOptionsParams;
   "sessions/get_chat_tools": GetChatToolsParams;
@@ -5752,6 +5752,10 @@ export interface StartChatParams {
   sessionId: string;
 }
 
+export interface StartChatSessionParams {
+  sessionId: string;
+}
+
 export interface StartChatSessionResult {
   session: Session;
 }
@@ -7125,6 +7129,14 @@ export interface ConfiguredChatResult {
   configuration: ChatSessionSettings;
   sessionId: string;
   state: BridgeState;
+}
+
+export interface CreateConfiguredChatSessionParams {
+  expectedRevision: ChatDefaultsRevision;
+  overrides: ChatDefaults;
+  title?: string | null;
+  toolSelection?: ChatToolSelection | null;
+  workspaceId?: string | null;
 }
 
 export interface ConfiguredChatSessionResult {

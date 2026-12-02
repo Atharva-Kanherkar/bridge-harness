@@ -558,7 +558,7 @@
       "command": "start_chat_session",
       "domain": "sessions",
       "method": "sessions/start_chat_session",
-      "paramsSchema": "start-chat-params.json",
+      "paramsSchema": "start-chat-session-params.json",
       "resultSchema": "start-chat-session-result.json"
     },
     {
@@ -789,7 +789,7 @@
       "command": "create_configured_chat_session",
       "domain": "sessions",
       "method": "sessions/create_configured_chat_session",
-      "paramsSchema": "create-configured-chat-params.json",
+      "paramsSchema": "create-configured-chat-session-params.json",
       "resultSchema": "configured-chat-session-result.json"
     },
     {

@@ -731,8 +731,10 @@ pub fn create_for_app(
     tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
 ) -> Result<ConfiguredChatSessionResult, BridgeError> {
     let (session_id, configuration) = create(core, params, tool_selection)?;
-    let session = store::session(&core.db.lock().unwrap(), &session_id)?
+    let db = core.try_db()?;
+    let session = store::session(&db, &session_id)?
         .ok_or_else(|| invalid("The created chat no longer exists"))?;
+    drop(db);
     Ok(ConfiguredChatSessionResult {
         session: crate::api::protocol_wire(session)?,
         configuration,
@@ -748,18 +750,15 @@ pub fn create_with_state(
 ) -> Result<ConfiguredChatResult, BridgeError> {
     let (session_id, configuration) = create(core, params, tool_selection)?;
     let mut timing = crate::latency::Marks::start();
-    let snapshot = store::state(&core.db.lock().unwrap())?;
+    let db = core.try_db()?;
+    let snapshot = store::state(&db)?;
     timing.mark("state");
     let state: BridgeState = crate::api::protocol_wire(snapshot)?;
     timing.mark("wire");
     let mut body = timing.to_json();
     body["sessions"] = serde_json::json!(state.sessions.len());
-    crate::latency::record(
-        &core.db.lock().unwrap(),
-        "latency.create_chat",
-        &session_id,
-        &body,
-    );
+    crate::latency::record(&db, "latency.create_chat", &session_id, &body);
+    drop(db);
     Ok(ConfiguredChatResult {
         session_id,
         state,

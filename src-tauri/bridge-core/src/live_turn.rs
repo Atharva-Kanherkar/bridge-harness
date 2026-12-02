@@ -1766,8 +1766,10 @@ pub fn start_chat_session(
 ) -> Result<bridge_protocol::messages::StartChatSessionResult, BridgeError> {
     let _lifecycle = core.claim_session_lifecycle(&session_id, "session start")?;
     start_chat_claimed(core, session_id.clone())?;
-    let session = store::session(&core.db.lock().unwrap(), &session_id)?
+    let db = core.try_db()?;
+    let session = store::session(&db, &session_id)?
         .ok_or_else(|| BridgeError::Invalid("This conversation is no longer available".into()))?;
+    drop(db);
     Ok(bridge_protocol::messages::StartChatSessionResult {
         session: crate::api::protocol_wire(session)?,
     })

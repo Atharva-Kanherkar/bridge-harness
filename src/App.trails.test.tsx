@@ -132,7 +132,7 @@ describe("Continue this trail in the App", () => {
     await wait(300);
     expect(create).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
-    const created = (await create.mock.results[0].value).sessionId;
+    const created = (await create.mock.results[0].value).session.id;
     expect(archive).toHaveBeenCalledWith(created);
     expect(dialog.isConnected).toBe(true);
     expect(dialog.textContent).toContain("no brief item");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { upsertSession } from "./sessionState";
+import { addSession, upsertSession } from "./sessionState";
 import type { Session } from "./types";
 
 const session = (id: string, status: Session["status"] = "idle"): Session => ({
@@ -39,5 +39,17 @@ describe("upsertSession", () => {
     expect(next.sessions[1]?.status).toBe("working");
     expect(next).not.toBe(base);
     expect(base.sessions[1]?.status).toBe("idle");
+  });
+});
+
+describe("addSession", () => {
+  it("adds the created chat to the state the app holds now, keeping chats that arrived meanwhile", () => {
+    const current = { projects: [], workspaces: [], sessions: [session("a"), session("arrived")], events: [] };
+    expect(addSession(current, session("new")).sessions.map(item => item.id)).toEqual(["a", "arrived", "new"]);
+  });
+
+  it("keeps the newer copy when a refresh already delivered the created chat", () => {
+    const current = { projects: [], workspaces: [], sessions: [session("new", "working")], events: [] };
+    expect(addSession(current, session("new", "idle"))).toBe(current);
   });
 });

@@ -171,3 +171,37 @@ fn lean_create_and_start_return_one_session_each() -> TestResult {
     assert!(start_bytes.len() < 10_000, "lean start: {} bytes", start_bytes.len());
     running.stop()
 }
+
+/// The send path is measured per call. The lean methods are what the app
+/// calls now, so they leave the same `latency.rpc` rows the legacy ones do.
+#[test]
+fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
+    let running = RunningDaemon::start()?;
+    let mut client = running.connect(bridge_protocol::PROTOCOL_VERSION.minor)?;
+    let create = client.call(
+        "sessions/create_configured_chat_session",
+        Some(json!({
+            "workspaceId": null,
+            "overrides": {"target": {"kind": "direct"}},
+            "expectedRevision": {"application": 0, "project": 0},
+            "title": null,
+        })),
+    )?;
+    let session_id = create["result"]["session"]["id"].as_str().ok_or("no session id")?;
+    client.call("sessions/start_chat_session", Some(json!({"sessionId": session_id})))?;
+    // A row is written after its response, before the next request is read.
+    client.call("state/get_app_state", None)?;
+    let methods: Vec<String> = {
+        let db = running.daemon.core.db.lock().map_err(|_| "store lock poisoned")?;
+        let mut rows = db.prepare(
+            "SELECT json_extract(body,'$.method') FROM events WHERE kind='latency.rpc' ORDER BY id",
+        )?;
+        let found = rows.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        found
+    };
+    assert_eq!(
+        methods,
+        ["sessions/create_configured_chat_session", "sessions/start_chat_session"]
+    );
+    running.stop()
+}

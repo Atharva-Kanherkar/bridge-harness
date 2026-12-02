@@ -14,7 +14,8 @@ Sibling methods at protocol 1.74 (`create_configured_chat_session`, `start_chat_
 
 ## Tests
 
-- `sessionState.test.ts` — upsert by id.
+- `sessionState.test.ts`: upsert by id; a created chat is added to the state the app holds now, and a copy a refresh already delivered is kept.
 - `chat_defaults` — no `store::state` inside create txn; lean paths build no aggregate state.
-- `bridged/tests/chat_session_response.rs` — legacy vs lean wire shapes and size bound.
+- `bridged/tests/chat_session_response.rs`: legacy vs lean wire shapes and size bound; the lean methods leave `latency.rpc` rows like the legacy ones.
 - `handshake::lean_chat_create_and_start_are_additive_over_1_73` — pairing.
+- The new chat is added with a functional state update, so a refresh that lands while create awaits is not overwritten by an older snapshot.

@@ -460,7 +460,7 @@ pub fn dispatch(
             reply(api::start_chat(core, p.session_id))
         }
         MethodName::StartChatSession => {
-            let p: wire::StartChatParams = decode(method, params)?;
+            let p: wire::StartChatSessionParams = decode(method, params)?;
             reply(api::start_chat_session(core, p.session_id))
         }
         MethodName::UpdateChatModel => {
@@ -992,8 +992,8 @@ pub fn dispatch(
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
         MethodName::CreateConfiguredChat => { let p:wire::CreateConfiguredChatParams=decode(method,params)?; reply(api::create_configured_chat(core,&p)) },
         MethodName::CreateConfiguredChatSession => {
-            let p: wire::CreateConfiguredChatParams = decode(method, params)?;
-            reply(api::create_configured_chat_session(core, &p))
+            let p: wire::CreateConfiguredChatSessionParams = decode(method, params)?;
+            reply(api::create_configured_chat_session(core, &p.into()))
         }
         MethodName::GetChatSettings => { let p:wire::GetChatSettingsParams=decode(method,params)?; reply(api::get_chat_settings(core,&p.session_id)) },
         MethodName::UpdateChatOptions => { let p:wire::UpdateChatOptionsParams=decode(method,params)?; reply(api::update_chat_options(core,&p)) },

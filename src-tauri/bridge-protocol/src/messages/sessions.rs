@@ -682,6 +682,13 @@ pub struct StartChatParams {
     pub session_id: String,
 }
 
+/// `sessions/start_chat_session`: the chat to start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartChatSessionParams {
+    pub session_id: String,
+}
+
 /// What the app reads after `sessions/start_chat_session`: the one chat that
 /// started, without the aggregate state.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
