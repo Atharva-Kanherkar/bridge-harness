@@ -4408,6 +4408,7 @@ function AppContent() {
                   activeProcessEntries={forest?.activeProcessEntries}
                   // A first page is not a window onto the chat: the full one is on its way.
                   entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
+                  olderPending={isPartialForest(forest)}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}
