@@ -16,7 +16,7 @@ async function mount(detailId: string | null, descriptor = adapter) {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   await act(async () => root.render(<HarnessesPage detailId={detailId} onOpenDetail={onOpen} onCloseDetail={() => undefined}
     harnesses={[harness]} adapters={[descriptor]} modelOptions={descriptor.models.map(model => ({ adapter: "pi", id: model.id, label: model.label }))}
-    managed={{ agents: [], listError: null, busy: {}, errors: {}, reload: vi.fn(), install: vi.fn(), update: vi.fn(), repair: vi.fn(), requestRemove: vi.fn(), confirmation: null }}
+    managed={{ agents: [], listError: null, busy: {}, errors: {}, reload: vi.fn(), install: vi.fn(), repair: vi.fn(), requestRemove: vi.fn(), confirmation: null }}
     busy={false} drafts={{}} onDraft={vi.fn()} onDiscard={vi.fn()} onSaveHarness={onSave} onResetHarness={vi.fn()}
     onCatalog={vi.fn()} onError={vi.fn()} onAuthenticationChanged={onRefresh} />));
   return { container, onOpen, onRefresh, onSave, unmount: () => act(async () => { root.unmount(); container.remove(); }) };

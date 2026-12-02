@@ -2815,6 +2815,7 @@ export interface ManagedAgentStatus {
   removable: boolean;
   state: string;
   updateAvailable: boolean;
+  updating?: boolean;
   vendorMessage?: string | null;
   version?: string | null;
 }

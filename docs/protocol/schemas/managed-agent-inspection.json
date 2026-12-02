@@ -140,7 +140,7 @@
           ]
         },
         "pinnedVersion": {
-          "description": "The version Bridge currently pins for this agent, when it has a recipe for this platform. Reported next to `version` so a client can say what an update would move to instead of only that one exists.",
+          "description": "The version Bridge keeps this agent at, when it has a recipe for this platform: the newest vendor release inside the agent's version window once Bridge has looked, and the version compiled into this build before that. Reported next to `version` so a client can say what an update moves to instead of only that one exists.",
           "type": [
             "string",
             "null"
@@ -164,7 +164,11 @@
           "type": "string"
         },
         "updateAvailable": {
-          "description": "True when Bridge owns this payload and the pinned recipe no longer matches what is installed.\n\nAn installed payload stays launchable and receipt-valid forever, so without this a runtime pinned months ago silently keeps winning over the current pin — which is how a new provider model never appears. Only ever true for a Bridge-managed payload: a runtime the user installed is not Bridge's to version.",
+          "description": "True when Bridge owns this payload and it is behind `pinned_version`.\n\nAn installed payload stays launchable and receipt-valid forever, so without this a runtime installed months ago silently keeps running, which is how a new provider model never appears. Only ever true for a Bridge-managed payload: a runtime the user installed is not Bridge's to version. Never true for a payload newer than the target, so it never offers a downgrade. Bridge applies the update itself; this says one is due, not that the person has to act.",
+          "type": "boolean"
+        },
+        "updating": {
+          "description": "True while Bridge is installing a newer release of this agent in the background. The copy that runs keeps running until the new one has passed its check.",
           "type": "boolean"
         },
         "vendorMessage": {

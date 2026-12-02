@@ -56,6 +56,17 @@ describe("AcpRegistryPanel", () => {
     await view.unmount();
   });
 
+  it("is titled More agents and never names the registry or the protocol", async () => {
+    const view = await mount();
+    expect(view.host.textContent).toContain("More agents");
+    expect(view.host.textContent).toContain("keeps them up to date");
+    // Bridge's own words only: an agent's description is its maker's text.
+    const chrome = view.host.cloneNode(true) as HTMLElement;
+    chrome.querySelectorAll('[data-testid^="acp-entry-"]').forEach(row => row.remove());
+    expect(chrome.textContent).not.toMatch(/registry|agent client protocol|\bACP\b/i);
+    await view.unmount();
+  });
+
   it("shows a registry agent Bridge already runs as built in, with no Add", async () => {
     const view = await mount();
     const claude = view.row("claude-acp");
@@ -90,12 +101,13 @@ describe("AcpRegistryPanel", () => {
     await view.unmount();
   });
 
-  it("offers an update and the agent's own sign-in for an installed agent", async () => {
+  it("never asks the person to update an added agent, and offers its own sign-in", async () => {
     const authenticate = vi.spyOn(bridgeApi, "authenticateAcpAgent");
     const view = await mount();
     const gemini = view.row("gemini");
-    expect(gemini?.getAttribute("data-state")).toBe("update");
-    expect(view.button("Update Gemini CLI to 0.71.1", gemini)).not.toBeNull();
+    // A newer listed version is Bridge's to apply in the background.
+    expect(gemini?.getAttribute("data-state")).toBe("installed");
+    expect([...(gemini?.querySelectorAll("button") ?? [])].some(button => /update/i.test(button.textContent ?? "") || /update/i.test(button.getAttribute("aria-label") ?? ""))).toBe(false);
     await view.click(view.button("Log in with Google", gemini));
     expect(authenticate).toHaveBeenCalledWith("gemini", "oauth-personal");
     await view.unmount();

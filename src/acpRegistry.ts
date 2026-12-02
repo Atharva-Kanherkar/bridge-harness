@@ -66,7 +66,6 @@ export const BUILT_IN_HARNESSES: ReadonlySet<string> = new Set(["bridge", "claud
 export type RegistryRowState =
   | "built_in"
   | "working"
-  | "update"
   | "broken"
   | "installed"
   | "available"
@@ -76,7 +75,6 @@ export type RegistryRowState =
 export function registryRowState(entry: AcpRegistryEntry): RegistryRowState {
   if (entry.builtIn) return "built_in";
   if (entry.operation?.running) return "working";
-  if (entry.installed?.updateAvailable && entry.installMethod) return "update";
   if (entry.installed?.problem) return "broken";
   if (entry.installed) return "installed";
   return entry.installMethod ? "available" : "unsupported";
@@ -90,9 +88,10 @@ export function operationLabel(kind: string): string {
   return "Installing";
 }
 
-/** The idle label of the control that started an operation, shown busy. */
+/** The label a row shows busy while an operation runs: the control that
+ *  started it, or, for an update Bridge started on its own, what it is doing. */
 export function busyLabel(entry: AcpRegistryEntry, kind: string): string {
-  if (kind === "update") return entry.installed?.version === entry.version ? "Reinstall" : `Update to ${entry.version}`;
+  if (kind === "update") return entry.installed?.version === entry.version ? "Reinstalling" : `Updating to ${entry.version}`;
   if (kind === "sign_in") return "Sign in";
   if (kind === "remove") return "Remove";
   return "Add";
