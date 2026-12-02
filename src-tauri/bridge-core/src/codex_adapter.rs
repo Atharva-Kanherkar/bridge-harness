@@ -284,9 +284,10 @@ pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Dur
     })();
     answered.store(true, std::sync::atomic::Ordering::Release);
     let timed_out = watchdog.join().unwrap_or(false);
-    let _ = crate::adapters::terminate_process_group(pid);
-    let _ = child.kill();
-    let _ = child.wait();
+    // Best effort: the probe's whole group goes, whatever it answered.
+    crate::adapters::terminate_process_group(pid);
+    child.kill().ok();
+    child.wait().ok();
     if timed_out {
         return Err(BridgeError::Invalid(format!("Codex app-server did not answer initialize within {} s", timeout.as_secs())));
     }

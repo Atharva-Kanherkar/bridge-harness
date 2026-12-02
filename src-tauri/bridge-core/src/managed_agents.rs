@@ -596,7 +596,8 @@ fn install_source(
         &staged.entrypoint,
         &pinned_version(&source),
     ) {
-        let _ = std::fs::remove_dir_all(&staging);
+        // Best effort: a staging leftover is replaced by the next fetch.
+        std::fs::remove_dir_all(&staging).ok();
         return Err(ManagedAgentError::Runtime(error));
     }
 

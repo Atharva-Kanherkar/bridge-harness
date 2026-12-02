@@ -562,13 +562,16 @@ pub fn start_agent_update_maintenance(core: Arc<crate::runtime::BridgeCore>) {
     if !enabled_by_environment(std::env::var("BRIDGE_AGENT_UPDATES").ok().as_deref()) {
         return;
     }
-    let _ = std::thread::Builder::new().name("agent-updates".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("agent-updates".into()).spawn(move || {
         std::thread::sleep(FIRST_TICK);
         loop {
             let deferred = tick(&core);
             std::thread::sleep(if deferred { DEFERRED_CADENCE } else { CADENCE });
         }
     });
+    if let Err(error) = spawned {
+        eprintln!("bridge: agent updates could not start: {error}");
+    }
 }
 
 /// One pass over every agent. Returns whether any agent was deferred.
