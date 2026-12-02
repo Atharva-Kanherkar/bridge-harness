@@ -313,8 +313,9 @@ fn status_from_payload(
             .as_ref()
             .map(|resolution| resolution.path().display().to_string()),
         version: receipt_of(payload).map(|receipt| receipt.version.clone()),
-        pinned_version: recipe_for(agent_id).ok().as_ref().map(pinned_version),
-        update_available: !payload_matches_pin(agent_id, payload),
+        pinned_version: recipe_for(agent_id).ok().and_then(|_| crate::agent_updates::target_for(agent_id)),
+        update_available: payload_behind_target(agent_id, payload),
+        updating: crate::agent_updates::is_updating(agent_id),
         vendor_message: None,
         process_id: None,
         consecutive_failures: 0,
@@ -460,8 +461,47 @@ fn classify(
 /// result says what happened rather than handing back an id for a job that does
 /// not exist.
 fn perform_install(agent_id: &str, repair: bool) -> Result<ManagedAgentOperationOutcome> {
+    let pinned = recipe_for(agent_id)?;
+    // A person's Install moves to the version Bridge keeps the agent at. When
+    // that newer release cannot be resolved right now, the compiled pin is
+    // still a good install, and the keeper moves it on later.
+    let source = crate::agent_updates::target_for(agent_id)
+        .filter(|target| *target != pinned_version(&pinned))
+        .and_then(|target| crate::agent_updates::closure_source(agent_id, &target).ok())
+        .unwrap_or(pinned);
+    install_source(agent_id, source, repair)
+}
+
+/// Install one agent at an exact release, as the keeper does. The release is
+/// resolved and checked by [`crate::agent_updates::closure_source`].
+pub fn install_version(agent_id: &str, version: &str) -> Result<ManagedAgentOperationOutcome> {
+    label_for(agent_id)?;
+    let source = crate::agent_updates::closure_source(agent_id, version).map_err(ManagedAgentError::Runtime)?;
+    install_source(agent_id, source, false)
+}
+
+/// The version of the payload Bridge keeps for this agent, when it holds one
+/// that is intact.
+pub fn managed_version(agent_id: &str) -> Option<String> {
+    let payload = store().ok()?.status(agent_id).ok()?;
+    match &payload {
+        ManagedPayloadStatus::Installed { .. } => receipt_of(&payload).map(|receipt| receipt.version.clone()),
+        _ => None,
+    }
+}
+
+/// A session on this agent is alive, so its files must not change under it.
+pub(crate) fn agent_is_busy(db: &Connection, agent_id: &str) -> bool {
+    // A read that fails is treated as busy: waiting is always safe.
+    live_process_for(db, agent_id).unwrap_or(true)
+}
+
+fn install_source(
+    agent_id: &str,
+    source: managed_runtime::RuntimeSource,
+    repair: bool,
+) -> Result<ManagedAgentOperationOutcome> {
     let store = store()?;
-    let source = recipe_for(agent_id)?;
     let existing = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
     if !repair && receipt_matches_pin(receipt_of(&existing), &source) {
         return Ok(ManagedAgentOperationOutcome::AlreadyCurrent);
@@ -480,6 +520,17 @@ fn perform_install(agent_id: &str, repair: bool) -> Result<ManagedAgentOperation
             _ => ManagedAgentError::Runtime(error),
         },
     )?;
+
+    // The staged copy has to run before it may replace one that does.
+    if let Err(error) = crate::agent_updates::check_staged(
+        agent_id,
+        &staged.source_path,
+        &staged.entrypoint,
+        &pinned_version(&source),
+    ) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(ManagedAgentError::Runtime(error));
+    }
 
     let recipe = PayloadRecipe {
         agent_id: agent_id.to_owned(),
@@ -540,21 +591,22 @@ fn receipt_matches_pin(
     })
 }
 
-/// Is the payload Bridge owns for this agent the one Bridge currently pins?
+/// Is the payload Bridge owns for this agent behind the version Bridge keeps
+/// it at?
 ///
-/// True when Bridge owns nothing: an agent with no managed payload has no
-/// update to offer — installing a first copy is a different action, and the
-/// panel already offers it.
-fn payload_matches_pin(agent_id: &str, payload: &ManagedPayloadStatus) -> bool {
-    if matches!(payload, ManagedPayloadStatus::NotInstalled) {
-        return true;
-    }
+/// False when Bridge owns nothing: an agent with no managed payload has no
+/// update, and installing a first copy is a different action. False for a
+/// payload newer than the target, too: "different" is not "behind", and
+/// treating it as behind offered an Update that installed an older release.
+fn payload_behind_target(agent_id: &str, payload: &ManagedPayloadStatus) -> bool {
+    let Some(receipt) = receipt_of(payload) else { return false };
     // No recipe for this platform means Bridge cannot say the payload is behind
     // one. Reporting an update it could not perform would be a dead button.
-    let Ok(source) = recipe_for(agent_id) else {
-        return true;
-    };
-    receipt_matches_pin(receipt_of(payload), &source)
+    if recipe_for(agent_id).is_err() {
+        return false;
+    }
+    crate::agent_updates::target_for(agent_id)
+        .is_some_and(|target| crate::agent_updates::is_behind(Some(&receipt.version), &target))
 }
 
 fn source_label(source: &managed_runtime::RuntimeSource) -> String {
@@ -683,7 +735,11 @@ mod tests {
     /// Uses a real built-in agent id, because `status_of` refuses anything else
     /// before it reaches storage — a fixture id would test nothing.
     fn install_fixture(store: &ManagedPayloadStore, fixture: &Path, agent_id: &str) -> PathBuf {
-        let source = fixture.join(format!("{agent_id}-tree"));
+        install_fixture_at(store, fixture, agent_id, "9.9.9")
+    }
+
+    fn install_fixture_at(store: &ManagedPayloadStore, fixture: &Path, agent_id: &str, version: &str) -> PathBuf {
+        let source = fixture.join(format!("{agent_id}-{version}-tree"));
         std::fs::create_dir_all(source.join("bin")).unwrap();
         std::fs::write(
             source.join("bin/agent"),
@@ -702,7 +758,7 @@ mod tests {
         let entrypoint = PathBuf::from("bin/agent");
         let recipe = PayloadRecipe {
             agent_id: agent_id.into(),
-            version: "9.9.9".into(),
+            version: version.into(),
             platform: "darwin-aarch64".into(),
             source: format!("fixture://{agent_id}"),
             expected_sha256: crate::managed_payload::source_digest(
@@ -862,12 +918,12 @@ mod tests {
     /// released models never reached the picker and no surface said why.
     #[test]
     fn a_payload_behind_its_pin_reports_an_update_naming_the_pinned_version() {
+        let _state = crate::agent_updates::isolated_state();
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("managed-runtimes");
         let store = ManagedPayloadStore::new(&root);
-        // The fixture installs version 9.9.9 from `fixture://…`, which is by
-        // construction neither the pinned version nor the pinned source.
-        install_fixture(&store, fixture.path(), "claude");
+        // 0.0.1 is behind every pin.
+        install_fixture_at(&store, fixture.path(), "claude", "0.0.1");
         let _root = exclusive_managed_root(&root);
 
         let listed = list_managed_agents().unwrap();
@@ -876,16 +932,17 @@ mod tests {
             .iter()
             .find(|agent| agent.agent_id == "claude")
             .expect("claude is a built-in agent");
-        assert_eq!(claude.version.as_deref(), Some("9.9.9"));
+        assert_eq!(claude.version.as_deref(), Some("0.0.1"));
         assert!(
             claude.update_available,
-            "an installed payload that is not the pinned one is an update, not a current install"
+            "an installed payload behind the pin is an update, not a current install"
         );
         assert_eq!(
             claude.pinned_version.as_deref(),
             Some(crate::managed_runtime::CLAUDE_SDK_VERSION),
             "the status has to name what an update would move to"
         );
+        assert!(!claude.updating, "nothing is installing");
 
         for agent in &listed.agents {
             if agent.agent_id == "claude" {
@@ -896,6 +953,54 @@ mod tests {
                 "an agent Bridge owns no payload for has no update to offer: {agent:?}"
             );
         }
+    }
+
+    /// "Not the pin" was read as "behind the pin", so a payload newer than the
+    /// pin (one the keeper installed, or one left by a newer build) offered an
+    /// Update that installed an older release.
+    #[test]
+    fn a_payload_newer_than_the_pin_never_offers_a_downgrade() {
+        let _state = crate::agent_updates::isolated_state();
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+        install_fixture_at(&store, fixture.path(), "claude", "9.9.9");
+        let _root = exclusive_managed_root(&root);
+
+        let claude = list_managed_agents()
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id == "claude")
+            .unwrap();
+        assert_eq!(claude.version.as_deref(), Some("9.9.9"));
+        assert!(!claude.update_available, "{claude:?}");
+    }
+
+    /// Once the keeper has found a newer release, the status names it, and a
+    /// payload at the pin reads as behind it.
+    #[test]
+    fn the_status_names_the_release_the_keeper_keeps_the_agent_at() {
+        let _state = crate::agent_updates::isolated_state();
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+        install_fixture_at(&store, fixture.path(), "claude", crate::managed_runtime::CLAUDE_SDK_VERSION);
+        let _root = exclusive_managed_root(&root);
+        let claude = || {
+            list_managed_agents().unwrap().agents.into_iter().find(|agent| agent.agent_id == "claude").unwrap()
+        };
+        assert!(!claude().update_available, "at the pin, before the keeper looks");
+
+        crate::agent_updates::remember_target_for_tests("claude", "0.3.9999");
+        assert!(claude().update_available);
+        assert_eq!(claude().pinned_version.as_deref(), Some("0.3.9999"));
+
+        let guard = crate::agent_updates::UpdatingGuard::claim("claude").unwrap();
+        assert!(claude().updating);
+        drop(guard);
+        assert!(!claude().updating);
+        crate::agent_updates::reset_for_tests();
     }
 
     #[test]

@@ -270,20 +270,28 @@ pub struct ManagedAgentStatus {
     /// The version of the copy that would actually launch, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The version Bridge currently pins for this agent, when it has a recipe
-    /// for this platform. Reported next to `version` so a client can say what an
-    /// update would move to instead of only that one exists.
+    /// The version Bridge keeps this agent at, when it has a recipe for this
+    /// platform: the newest vendor release inside the agent's version window
+    /// once Bridge has looked, and the version compiled into this build
+    /// before that. Reported next to `version` so a client can say what an
+    /// update moves to instead of only that one exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned_version: Option<String>,
-    /// True when Bridge owns this payload and the pinned recipe no longer
-    /// matches what is installed.
+    /// True when Bridge owns this payload and it is behind `pinned_version`.
     ///
     /// An installed payload stays launchable and receipt-valid forever, so
-    /// without this a runtime pinned months ago silently keeps winning over the
-    /// current pin — which is how a new provider model never appears. Only ever
-    /// true for a Bridge-managed payload: a runtime the user installed is not
-    /// Bridge's to version.
+    /// without this a runtime installed months ago silently keeps running,
+    /// which is how a new provider model never appears. Only ever true for a
+    /// Bridge-managed payload: a runtime the user installed is not Bridge's to
+    /// version. Never true for a payload newer than the target, so it never
+    /// offers a downgrade. Bridge applies the update itself; this says one is
+    /// due, not that the person has to act.
     pub update_available: bool,
+    /// True while Bridge is installing a newer release of this agent in the
+    /// background. The copy that runs keeps running until the new one has
+    /// passed its check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub updating: bool,
     /// A vendor-owned message, such as a login requirement, carried verbatim.
     /// Never a Bridge failure and never credential state.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -376,6 +384,7 @@ mod tests {
             version: Some("0.147.0".into()),
             pinned_version: Some("0.148.0".into()),
             update_available: true,
+            updating: false,
             vendor_message: None,
             process_id: None,
             consecutive_failures: 0,
@@ -549,6 +558,17 @@ mod tests {
         // The post-operation status travels with the result.
         assert_eq!(value["status"]["state"], json!("not_installed"));
         assert_eq!(value["status"]["removable"], json!(false));
+    }
+
+    #[test]
+    fn updating_is_sent_only_while_true_and_optional_from_an_older_daemon() {
+        let idle = serde_json::to_value(status()).unwrap();
+        assert!(idle.get("updating").is_none());
+        let busy = serde_json::to_value(ManagedAgentStatus { updating: true, ..status() }).unwrap();
+        assert_eq!(busy["updating"], json!(true));
+        // A daemon from before the field sends none, and it reads as idle.
+        let older: ManagedAgentStatus = serde_json::from_value(idle).unwrap();
+        assert!(!older.updating);
     }
 
     #[test]

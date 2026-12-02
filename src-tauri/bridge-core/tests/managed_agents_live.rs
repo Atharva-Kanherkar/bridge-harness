@@ -287,3 +287,61 @@ fn a_live_process_blocks_removal_of_a_real_payload() {
     managed_agents::uninstall_managed_agent(&db, agent_id).expect("removal after the process ends");
     assert!(!installation.exists());
 }
+
+/// The keeper's whole path against the real registry: ask npm for `latest`,
+/// resolve a closure for it, check that closure, install it to staging, run the
+/// staged binary, and only then promote it over the pinned install.
+///
+/// ```text
+/// cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core \
+///   --test managed_agents_live keeper_ -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "network, npm, and several hundred megabytes"]
+fn keeper_moves_codex_from_its_pin_to_npm_latest() {
+    use bridge_core::agent_updates;
+    let scratch = tempfile::tempdir().expect("scratch");
+    let _root = exclusive_managed_root(scratch.path().join("managed"));
+
+    managed_agents::install_managed_agent("codex").expect("the pin installs");
+    let pinned = managed_agents::managed_version("codex").expect("a managed codex");
+    assert_eq!(Some(pinned.as_str()), agent_updates::pinned_version("codex").as_deref());
+
+    let latest = agent_updates::fetch_latest("@openai/codex").expect("npm answers");
+    let target = agent_updates::target_version(agent_updates::VersionWindow::SameMajor, &pinned, Some(&latest));
+    eprintln!("codex pin {pinned}, npm latest {latest}, target {target}");
+    if target == pinned {
+        eprintln!("npm has nothing newer than the pin; nothing to move to");
+        return;
+    }
+    let started = Instant::now();
+    managed_agents::install_version("codex", &target).expect("the keeper installs the newer release");
+    eprintln!("codex {target} resolved, checked and promoted in {:.1}s", started.elapsed().as_secs_f64());
+
+    assert_eq!(managed_agents::managed_version("codex").as_deref(), Some(target.as_str()));
+    let entrypoint = managed_runtime::managed_entrypoint("codex").expect("the promoted entrypoint");
+    let reported = std::process::Command::new(&entrypoint).arg("--version").output().expect("it runs");
+    let reported = String::from_utf8_lossy(&reported.stdout);
+    assert!(reported.contains(&target), "the promoted binary reports {reported:?}");
+
+    // A second pass is a no-op: the receipt already names this release.
+    let again = managed_agents::install_version("codex", &target).expect("converges");
+    eprintln!("second pass: {again:?}");
+}
+
+#[test]
+#[ignore = "network, npm, node, and several hundred megabytes"]
+fn keeper_installs_the_newest_claude_sdk_inside_its_minor() {
+    use bridge_core::agent_updates;
+    let scratch = tempfile::tempdir().expect("scratch");
+    let _root = exclusive_managed_root(scratch.path().join("managed"));
+
+    let pinned = agent_updates::pinned_version("claude").expect("a claude pin");
+    let latest = agent_updates::fetch_latest("@anthropic-ai/claude-agent-sdk").expect("npm answers");
+    let target = agent_updates::target_version(agent_updates::VersionWindow::SameMinor, &pinned, Some(&latest));
+    eprintln!("claude sdk pin {pinned}, npm latest {latest}, target {target}");
+    let started = Instant::now();
+    managed_agents::install_version("claude", &target).expect("the SDK closure installs and loads");
+    eprintln!("claude {target} installed and checked in {:.1}s", started.elapsed().as_secs_f64());
+    assert_eq!(managed_agents::managed_version("claude").as_deref(), Some(target.as_str()));
+}

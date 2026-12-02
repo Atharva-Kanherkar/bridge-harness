@@ -433,6 +433,13 @@ pub(crate) fn forget_version(binary: &Path) {
 /// How long `--version` may take before it counts as unreadable.
 const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// `--version` from an executable that is not launched yet, such as a staged
+/// update, never cached: the file is about to move, and a cached answer for a
+/// path that later holds different bytes would be wrong.
+pub(crate) fn probe_version_uncached(binary: &Path, timeout: std::time::Duration) -> Option<String> {
+    version_at_with_path(binary, hydrated_command_path_for(Some(binary)), timeout)
+}
+
 /// Run `binary --version` with `path` as the child's `PATH`, bounded by `timeout`.
 fn version_at_with_path(binary: &Path, path: Option<OsString>, timeout: std::time::Duration) -> Option<String> {
     let mut command = Command::new(binary);
