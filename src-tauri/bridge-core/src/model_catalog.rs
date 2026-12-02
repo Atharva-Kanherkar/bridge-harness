@@ -12,6 +12,7 @@ use crate::{
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
+    cmp::Reverse,
     collections::BTreeMap,
     fs,
     io::{Read, Write},
@@ -213,17 +214,102 @@ pub fn normalize(
             speed_tiers: candidate.speed_tiers,
         })
         .collect::<Vec<_>>();
-    models.sort_by(|left, right| {
-        tier_rank(left.tier)
-            .cmp(&tier_rank(right.tier))
-            .then_with(|| {
-                left.label
-                    .to_ascii_lowercase()
-                    .cmp(&right.label.to_ascii_lowercase())
-            })
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    sort_newest_first(&mut models);
     models
+}
+
+/// Stable models first. `Unknown` ranks with them: Cursor and ACP harnesses
+/// leave every model but their default without a lifecycle, and ranking those
+/// apart would split a family around its default.
+fn lifecycle_rank(lifecycle: ModelLifecycle) -> u8 {
+    match lifecycle {
+        ModelLifecycle::Stable | ModelLifecycle::Unknown => 0,
+        ModelLifecycle::Preview => 1,
+        ModelLifecycle::Deprecated => 2,
+    }
+}
+
+/// Splits a label into its family and version. The version is the first run
+/// of digits and dots in the model name, as integers: `Opus 5.5` is `[5, 5]`
+/// and `Opus 4.10` is `[4, 10]`, so versions compare as numbers, and trailing
+/// zero parts are dropped so `5.0` equals `5`. The family is the text before
+/// the version, folded to lowercase words (`GPT-5.3 Codex` is `gpt`); a label
+/// with no version is its own family (`Opus` joins `Opus 4.6`). OpenCode
+/// labels read `Provider · Model`: the provider stays in the family, but only
+/// the model part is searched for a version, so `302.AI` is not one.
+fn family_and_version(label: &str) -> (String, Option<Vec<u32>>) {
+    let (scope, name) = label.rsplit_once(" · ").unwrap_or(("", label));
+    let Some(start) = name.find(|character: char| character.is_ascii_digit()) else {
+        return (fold_family(scope, name), None);
+    };
+    let run = &name[start..];
+    let end = run
+        .find(|character: char| !(character.is_ascii_digit() || character == '.'))
+        .unwrap_or(run.len());
+    let mut version = run[..end]
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<u32>().unwrap_or(u32::MAX))
+        .collect::<Vec<_>>();
+    while version.len() > 1 && version.last() == Some(&0) {
+        version.pop();
+    }
+    (fold_family(scope, &name[..start]), Some(version))
+}
+
+fn fold_family(scope: &str, name: &str) -> String {
+    scope
+        .split(|character: char| !character.is_alphanumeric())
+        .chain(name.split(|character: char| !character.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Puts a harness's models newest first: by lifecycle, then by family (the
+/// family with the newest version first), then by version descending, with an
+/// unversioned label after its family's versions. Label and id break ties, so
+/// any input order gives the same output. Tier plays no part: it would split a
+/// family and sink the strongest, usually newest, models to the bottom.
+fn sort_newest_first(models: &mut Vec<ModelOption>) {
+    let parsed = models
+        .iter()
+        .map(|model| {
+            let (family, version) = family_and_version(&model.label);
+            (lifecycle_rank(model.lifecycle), family, version)
+        })
+        .collect::<Vec<_>>();
+    let mut newest = BTreeMap::<(u8, &str), Option<&[u32]>>::new();
+    for (lifecycle, family, version) in &parsed {
+        let slot = newest.entry((*lifecycle, family.as_str())).or_insert(None);
+        if version.as_deref() > *slot {
+            *slot = version.as_deref();
+        }
+    }
+    let mut keyed = std::mem::take(models)
+        .into_iter()
+        .zip(&parsed)
+        .map(|(model, (lifecycle, family, version))| {
+            let family_newest = newest
+                .get(&(*lifecycle, family.as_str()))
+                .copied()
+                .flatten()
+                .map(<[u32]>::to_vec);
+            let key = (
+                *lifecycle,
+                Reverse(family_newest),
+                family.clone(),
+                Reverse(version.clone()),
+                model.label.to_lowercase(),
+                model.label.clone(),
+                model.id.clone(),
+            );
+            (key, model)
+        })
+        .collect::<Vec<_>>();
+    keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    models.extend(keyed.into_iter().map(|(_, model)| model));
 }
 
 /// Feed an already parsed provider catalog through the same normalization
@@ -302,7 +388,7 @@ fn failed(
         let fetched_at = DateTime::parse_from_rfc3339(&cached.fetched_at)
             .expect("validated cache timestamp")
             .with_timezone(&Utc);
-        let models = cached
+        let mut models = cached
             .models
             .into_iter()
             .map(|mut model| {
@@ -310,6 +396,8 @@ fn failed(
                 model
             })
             .collect();
+        // A cache written by an older build holds that build's order.
+        sort_newest_first(&mut models);
         return ResolvedCatalog {
             models,
             diagnostics: ModelCatalogDiagnostics {
@@ -435,6 +523,135 @@ mod tests {
         )
     }
 
+    fn labelled(label: &str, tier: CapabilityTier) -> CatalogCandidate {
+        CatalogCandidate::stable(label.to_ascii_lowercase().replace(' ', "-"), label, tier, 0)
+    }
+
+    fn labels(models: &[ModelOption]) -> Vec<&str> {
+        models.iter().map(|model| model.label.as_str()).collect()
+    }
+
+    fn ordered(labels_in: &[&str]) -> Vec<String> {
+        normalize(
+            ModelCatalogSource::RuntimeApi,
+            labels_in
+                .iter()
+                .map(|label| labelled(label, CapabilityTier::Standard)),
+        )
+        .into_iter()
+        .map(|model| model.label)
+        .collect()
+    }
+
+    /// Every ordering of `items`, by Heap's algorithm.
+    fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+        fn heap<T: Clone>(size: usize, items: &mut Vec<T>, out: &mut Vec<Vec<T>>) {
+            if size <= 1 {
+                out.push(items.clone());
+                return;
+            }
+            for index in 0..size {
+                heap(size - 1, items, out);
+                let swap = if size % 2 == 0 { index } else { 0 };
+                items.swap(swap, size - 1);
+            }
+        }
+        let mut out = Vec::new();
+        heap(items.len(), &mut items.to_vec(), &mut out);
+        out
+    }
+
+    #[test]
+    fn family_and_version_reads_dotted_integers() {
+        let version = |label: &str| family_and_version(label).1;
+        assert_eq!(version("Opus 5.5"), Some(vec![5, 5]));
+        assert_eq!(version("Opus 4.10"), Some(vec![4, 10]));
+        assert_eq!(version("Opus 5"), Some(vec![5]));
+        assert_eq!(version("Opus 5.0"), Some(vec![5]));
+        assert_eq!(version("GPT-5.3 Codex"), Some(vec![5, 3]));
+        assert_eq!(version("o3"), Some(vec![3]));
+        assert_eq!(version("Claude Opus"), None);
+        assert_eq!(
+            family_and_version("GPT-5.3 Codex"),
+            ("gpt".to_owned(), Some(vec![5, 3]))
+        );
+        assert_eq!(family_and_version("Opus").0, family_and_version("Opus 4.6").0);
+        assert_eq!(
+            family_and_version("302.AI · Model 1"),
+            ("302 ai model".to_owned(), Some(vec![1]))
+        );
+        assert_eq!(
+            family_and_version("Anthropic · Claude Opus 4.6"),
+            ("anthropic claude opus".to_owned(), Some(vec![4, 6]))
+        );
+    }
+
+    #[test]
+    fn sorts_versions_newest_first_within_a_family() {
+        assert_eq!(
+            ordered(&["Opus 4.6", "Opus 5.5", "Opus 5", "Opus 4.8"]),
+            ["Opus 5.5", "Opus 5", "Opus 4.8", "Opus 4.6"]
+        );
+        assert_eq!(ordered(&["Fable 5.1", "Fable 5.2"]), ["Fable 5.2", "Fable 5.1"]);
+    }
+
+    #[test]
+    fn compares_versions_numerically() {
+        assert_eq!(ordered(&["Opus 4.9", "Opus 4.10"]), ["Opus 4.10", "Opus 4.9"]);
+    }
+
+    #[test]
+    fn keeps_a_family_together_across_tiers() {
+        // By tier, Sonnet (Standard) sat between the Fast and Strong Opus.
+        let models = normalize(
+            ModelCatalogSource::RuntimeApi,
+            [
+                labelled("Opus 4.5", CapabilityTier::Fast),
+                labelled("Sonnet 4.5", CapabilityTier::Standard),
+                labelled("Opus 4.6", CapabilityTier::Strong),
+            ],
+        );
+        assert_eq!(labels(&models), ["Opus 4.6", "Opus 4.5", "Sonnet 4.5"]);
+    }
+
+    #[test]
+    fn orders_preview_and_deprecated_after_stable() {
+        assert_eq!(
+            ordered(&["Opus 4 (deprecated)", "Opus 5.5 Preview", "Opus 5"]),
+            ["Opus 5", "Opus 5.5 Preview", "Opus 4 (deprecated)"]
+        );
+    }
+
+    #[test]
+    fn unknown_lifecycle_sorts_with_stable() {
+        let mut older = labelled("Opus 4.6", CapabilityTier::Standard);
+        older.lifecycle = ModelLifecycle::Unknown;
+        let mut newer = labelled("Opus 5.5", CapabilityTier::Standard);
+        newer.lifecycle = ModelLifecycle::Unknown;
+        let models = normalize(
+            ModelCatalogSource::RuntimeApi,
+            [older, labelled("Opus 5", CapabilityTier::Standard), newer],
+        );
+        assert_eq!(labels(&models), ["Opus 5.5", "Opus 5", "Opus 4.6"]);
+    }
+
+    #[test]
+    fn unversioned_labels_follow_their_versioned_family() {
+        assert_eq!(ordered(&["Opus", "Opus 4.6"]), ["Opus 4.6", "Opus"]);
+        assert_eq!(
+            ordered(&["GPT Sol", "GPT-5.3 Codex", "GPT-6.1 Sol"]),
+            ["GPT-6.1 Sol", "GPT-5.3 Codex", "GPT Sol"]
+        );
+    }
+
+    #[test]
+    fn opencode_provider_names_do_not_read_as_versions() {
+        assert_eq!(
+            ordered(&["302.AI · Model 1", "Anthropic · Claude Opus 4.6"]),
+            ["Anthropic · Claude Opus 4.6", "302.AI · Model 1"]
+        );
+    }
+
     #[test]
     fn normalization_is_deterministic_and_deduplicated() {
         let left = normalize(
@@ -459,6 +676,46 @@ mod tests {
             left.iter().filter(|model| model.default_for_tier).count(),
             1
         );
+
+        // Equal family and version leave only label and id to decide.
+        let mut twin = labelled("Opus 5", CapabilityTier::Fast);
+        twin.id = "opus-5-twin".into();
+        let catalog = vec![
+            labelled("Opus 4.6", CapabilityTier::Strong),
+            labelled("Opus 5", CapabilityTier::Standard),
+            twin,
+            labelled("Opus", CapabilityTier::Standard),
+            labelled("Fable 5.2", CapabilityTier::Strong),
+            labelled("Opus 5.5 Preview", CapabilityTier::Strong),
+        ];
+        let expected = normalize(ModelCatalogSource::RuntimeApi, catalog.clone());
+        assert_eq!(
+            labels(&expected),
+            ["Fable 5.2", "Opus 5", "Opus 5", "Opus 4.6", "Opus", "Opus 5.5 Preview"]
+        );
+        assert_eq!(expected[1].id, "opus-5");
+        for shuffled in permutations(&catalog) {
+            assert_eq!(normalize(ModelCatalogSource::RuntimeApi, shuffled), expected);
+        }
+    }
+
+    #[test]
+    fn order_leaves_tier_defaults_alone() {
+        let models = normalize(
+            ModelCatalogSource::RuntimeApi,
+            [
+                CatalogCandidate::stable("opus-4-6", "Opus 4.6", CapabilityTier::Strong, 3),
+                CatalogCandidate::stable("opus-5-5", "Opus 5.5", CapabilityTier::Strong, 1),
+                CatalogCandidate::stable("haiku", "Haiku 4.5", CapabilityTier::Fast, 1),
+            ],
+        );
+        assert_eq!(labels(&models), ["Opus 5.5", "Opus 4.6", "Haiku 4.5"]);
+        let defaults = models
+            .iter()
+            .filter(|model| model.default_for_tier)
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(defaults, ["opus-4-6", "haiku"]);
     }
 
     #[test]
@@ -546,5 +803,35 @@ mod tests {
         )
         .is_err());
         assert_eq!(read_cache(&path, "h", now).unwrap().models, resolved.models);
+    }
+
+    #[test]
+    fn last_known_good_cache_is_reordered() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("catalog.json");
+        let now = Utc::now();
+        let live = resolve(
+            "h",
+            Ok(vec![
+                labelled("Opus 4.6", CapabilityTier::Strong),
+                labelled("Opus 5.5", CapabilityTier::Strong),
+            ]),
+            &[],
+            None,
+            now,
+        );
+        // An older build wrote the catalog oldest first.
+        let mut old_order = live.models.clone();
+        old_order.reverse();
+        write_cache(&path, "h", &old_order, now).unwrap();
+        let cached = resolve(
+            "h",
+            Err("offline".into()),
+            &[],
+            Some(&path),
+            now + Duration::minutes(1),
+        );
+        assert_eq!(cached.diagnostics.source, ModelCatalogSource::LastKnownGood);
+        assert_eq!(labels(&cached.models), ["Opus 5.5", "Opus 4.6"]);
     }
 }

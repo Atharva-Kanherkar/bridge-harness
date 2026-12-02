@@ -3230,6 +3230,85 @@ mod tests {
         assert!(models.iter().any(|model| model.id == "claude-opus-4-8"));
     }
 
+    fn tier_defaults(models: &[crate::model::ModelOption]) -> Vec<&str> {
+        let mut defaults = models
+            .iter()
+            .filter(|model| model.default_for_tier)
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>();
+        defaults.sort_unstable();
+        defaults
+    }
+
+    #[test]
+    fn claude_sdk_catalogue_lists_newest_first() {
+        // The SDK's own order: its default first, then aliases, then older
+        // releases oldest first.
+        let line = r#"{"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday, complex tasks"},
+            {"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","description":"For your toughest challenges"},
+            {"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest for quick answers"},
+            {"value":"claude-fable-5-1","displayName":"Fable 5.1"},
+            {"value":"claude-opus-4-6","displayName":"Opus 4.6"},
+            {"value":"claude-opus-4-7","displayName":"Opus 4.7"},
+            {"value":"claude-opus-4-8","displayName":"Opus 4.8"},
+            {"value":"claude-opus-5","displayName":"Opus 5"}
+        ]}"#
+        .replace('\n', "");
+        let discovered = claude_adapter::parse_discovered_models(&line).unwrap();
+        let resolved = model_catalog::resolve(
+            "claude",
+            Ok(runtime_candidates_with_fallbacks(discovered, &claude_fallback_candidates())),
+            &claude_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = resolved.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            ["Haiku 5.5", "Opus 5.5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Fable 5.2", "Fable 5.1"]
+        );
+        // Promotion is untouched: the SDK default still wins Strong.
+        assert_eq!(tier_defaults(&resolved.models), ["claude-haiku-5-5", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn codex_catalogue_lists_newest_first() {
+        let curated = model_catalog::resolve(
+            "codex",
+            Err("Codex discovery has not completed".into()),
+            &codex_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = curated.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["GPT-6.1 Sol", "GPT-5.3 Codex", "GPT Luna", "GPT Sol", "GPT Terra"]);
+        assert_eq!(tier_defaults(&curated.models), ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6.1-sol"]);
+
+        let rows = serde_json::json!([
+            {"id": "gpt-5.1-codex-mini", "displayName": "gpt-5.1-codex-mini"},
+            {"id": "gpt-5.1-codex", "displayName": "gpt-5.1-codex"},
+            {"id": "gpt-5.2", "displayName": "gpt-5.2", "isDefault": true},
+            {"id": "gpt-5", "displayName": "gpt-5"},
+            {"id": "gpt-5.10", "displayName": "gpt-5.10"},
+        ]);
+        let discovered = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(codex_adapter::discovered_model_from_row)
+            .collect::<Vec<_>>();
+        let live = model_catalog::resolve(
+            "codex",
+            Ok(runtime_candidates_with_fallbacks(discovered, &codex_fallback_candidates())),
+            &codex_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = live.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["gpt-5.10", "gpt-5.2", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5"]);
+    }
+
     #[test]
     fn discovered_effort_levels_flow_onto_the_selectable_model() {
         let fallback = claude_fallback_candidates();

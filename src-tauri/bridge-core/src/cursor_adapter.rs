@@ -2331,10 +2331,11 @@ mod tests {
                 .iter()
                 .map(|model| (model.id.as_str(), model.label.as_str()))
                 .collect::<Vec<_>>(),
+            // Newest first: versioned families by version, unversioned last.
             [
-                ("cheetah", "Cheetah"),
                 ("claude-4.5-sonnet", "Claude 4.5 Sonnet"),
                 ("composer-1", "Composer 1"),
+                ("cheetah", "Cheetah"),
             ]
         );
     }
