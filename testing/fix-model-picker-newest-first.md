@@ -8,7 +8,10 @@ inside capability tiers. It should list them newest first.
 The one sort in `bridge_core::model_catalog::normalize` decides the order for
 every harness. After this change it orders models by:
 
-1. Lifecycle: Stable, then Preview, then Deprecated.
+1. Lifecycle: Stable and Unknown together, then Preview, then Deprecated.
+   Unknown means the provider gave no lifecycle; Cursor and ACP harnesses
+   mark every model but their default that way, so ranking it apart from
+   Stable would split a family around the default.
 2. Family, with the family holding the newest version first. A family's
    newest version is taken within its lifecycle group. Ties between families
    break on the family name, ascending.
@@ -63,6 +66,8 @@ Invariants:
 - `keeps_a_family_together_across_tiers`: one family in Fast and Strong tiers
   with another family between them by tier stays contiguous.
 - `orders_preview_and_deprecated_after_stable`.
+- `unknown_lifecycle_sorts_with_stable`: a Stable default and Unknown
+  siblings of one family stay in version order.
 - `unversioned_labels_follow_their_versioned_family`: `Opus`, `Opus 4.6`
   give `Opus 4.6, Opus`.
 - `opencode_provider_names_do_not_read_as_versions`: `302.AI · Model 1`
