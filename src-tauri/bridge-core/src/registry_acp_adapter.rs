@@ -219,6 +219,11 @@ impl State {
         self.announce();
     }
 
+    /// The agent answers but nothing has told Bridge which models it offers.
+    fn needs_session_check(&self) -> bool {
+        matches!(self.outcome(), Some(Ok(profile)) if !profile.session_opened && profile.models.is_empty())
+    }
+
     fn remember(&self, profile: &RegistryProfile) {
         let Some(path) = &self.remembered else { return };
         let remembered = RememberedModels {
@@ -333,8 +338,16 @@ impl RegistryAcpAdapter {
         let state = self.state.clone();
         let name: String = format!("{}-discover", receipt.agent_id).chars().take(30).collect();
         drop(thread::Builder::new().name(name).spawn(move || {
-            let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.record_discovery(discover(&receipt));
+            {
+                let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.record_discovery(discover(&receipt));
+            }
+            // `initialize` never lists models. With nothing remembered and no
+            // session proved this run, the picker would offer only the agent's
+            // default, so open one session (no prompt) to learn them.
+            if state.needs_session_check() {
+                drop(run_setup(&receipt, &state));
+            }
         }));
     }
 
@@ -1159,6 +1172,46 @@ mod tests {
         let cwd = workspace.path().to_string_lossy().into_owned();
         adapter.start(request(&cwd, None)).unwrap().runtime.stop(ShutdownReason::Completed);
         assert_eq!(levels(&adapter, "carbon"), ["low", "medium", "high"]);
+    }
+
+    fn eventually(adapter: &RegistryAcpAdapter, done: impl Fn(&RegistryAcpAdapter) -> bool) {
+        for _ in 0..400 {
+            if done(adapter) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the adapter never settled");
+    }
+
+    #[test]
+    fn a_first_start_with_nothing_remembered_learns_the_models_without_a_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
+
+        let adapter = RegistryAcpAdapter::new(receipt.clone(), None);
+        eventually(&adapter, |adapter| !adapter.descriptor().models.is_empty() && !adapter.checking());
+        assert!(adapter.signed_in(), "the session that listed the models proves sign-in");
+        assert_eq!(adapter.descriptor().default_model.as_deref(), Some("neon"));
+        assert!(receipt.install_dir.join(REMEMBERED_MODELS_FILE).is_file(), "the next restart starts from them");
+    }
+
+    #[test]
+    fn a_restart_with_remembered_models_opens_no_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
+        RegistryAcpAdapter::idle(receipt.clone(), None).prepare_setup().unwrap();
+        let before = set_log(&config).len();
+
+        let restarted = RegistryAcpAdapter::new(receipt, None);
+        settled(&restarted);
+        thread::sleep(Duration::from_millis(500));
+        assert!(!restarted.checking() && !restarted.signed_in(), "remembered models need no session check");
+        assert_eq!(set_log(&config).len(), before, "no model was switched to probe again");
     }
 
     #[test]
