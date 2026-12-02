@@ -71,7 +71,7 @@ function spyCreates() {
   return {
     chat: vi.spyOn(bridgeApi, "createChat"),
     workspace: vi.spyOn(bridgeApi, "createWorkspaceSession"),
-    configured: vi.spyOn(bridgeApi, "createConfiguredChat"),
+    configured: vi.spyOn(bridgeApi, "createConfiguredChatSession"),
   };
 }
 const totalCreates = (s: ReturnType<typeof spyCreates>) => s.chat.mock.calls.length + s.workspace.mock.calls.length + s.configured.mock.calls.length;
@@ -171,11 +171,11 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => pressEnter(composerField()!));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
 
-    const result: Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>> = await creates.configured.mock.results[0].value;
+    const result: Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>> = await creates.configured.mock.results[0].value;
     const target = result.configuration.settings.target;
     expect(target.kind).toBe("agent");
     if (target.kind !== "agent") throw new Error("expected specialist target");
-    expect(dispatch).toHaveBeenCalledWith(result.sessionId, target.agentId, "#389 needs investigation");
+    expect(dispatch).toHaveBeenCalledWith(result.session.id, target.agentId, "#389 needs investigation");
   });
 
   it("an empty submit creates nothing and keeps the draft open", async () => {
@@ -216,7 +216,7 @@ describe("deferred new-chat creation (#350)", () => {
       .find(button => (button.getAttribute("aria-label") ?? "").startsWith("Chat model:"));
     expect(modelButton, "the draft exposes an interactive model picker").toBeTruthy();
 
-    const configured = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const configured = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     const updateModel = vi.spyOn(bridgeApi, "updateChatModel");
     await act(async () => modelButton!.click());
     const opus = [...container.querySelectorAll<HTMLButtonElement>("button")]
@@ -318,9 +318,8 @@ describe("deferred new-chat creation (#350)", () => {
     const params=creates.configured.mock.calls[0][0];
     expect(params.workspaceId).toBe("demo-1");
     expect(params.overrides.target).toEqual({kind:"direct"});
-    const result:Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>>=await creates.configured.mock.results[0].value;
-    const created=result.state.sessions.find(s=>s.id===result.sessionId);
-    expect(created?.kind).toBe("direct");
+    const result:Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>>=await creates.configured.mock.results[0].value;
+    expect(result.session.kind).toBe("direct");
 
   });
   it("starts a new chat on the extra account picked in the draft", async () => {
@@ -343,8 +342,8 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => pressEnter(composerField()!));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
     expect(creates.configured.mock.calls[0][0].overrides.model).toMatchObject({ harness: "claude", account: "personal" });
-    const result: Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>> = await creates.configured.mock.results[0].value;
-    expect(result.state.sessions.find(session => session.id === result.sessionId)?.account).toBe("personal");
+    const result: Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>> = await creates.configured.mock.results[0].value;
+    expect(result.session.account).toBe("personal");
     await act(async () => { await bridgeApi.resetHarnessConfig("claude"); });
   });
   it("drops the draft's account when a specialist is chosen, since it runs on your own login", async () => {
@@ -372,9 +371,9 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => pressEnter(composerField()!));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
     expect(creates.configured.mock.calls[0][0].overrides.model?.account).toBeUndefined();
-    const result: Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>> = await creates.configured.mock.results[0].value;
+    const result: Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>> = await creates.configured.mock.results[0].value;
     expect(result.configuration.settings.model.account ?? null).toBeNull();
-    expect(result.state.sessions.find(session => session.id === result.sessionId)?.account ?? null).toBeNull();
+    expect(result.session.account ?? null).toBeNull();
     await act(async () => { await bridgeApi.resetHarnessConfig("claude"); });
   });
   it("starts with saved project settings and keeps access edits local to the draft",async()=>{
@@ -392,7 +391,7 @@ describe("deferred new-chat creation (#350)", () => {
     const full=[...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(b=>b.textContent==="Full access")!;
     await act(async()=>full.click());expect(saveGlobal).not.toHaveBeenCalled();
     const creates=spyCreates();await type(composerField()!,"project preference");await act(async()=>pressEnter(composerField()!));
-    const result:Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>>=await creates.configured.mock.results[0].value;
+    const result:Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>>=await creates.configured.mock.results[0].value;
     expect(result.configuration.settings).toMatchObject({target:{kind:"direct"},access:"full",activeTurnInput:"queue"});
     expect((await bridgeApi.getChatDefaults(projectId)).project?.defaults.access).toBe("ask");
   });

@@ -290,6 +290,7 @@ typed_methods![
     (CreateWorkspaceSession, CreateWorkspaceSessionParams, BridgeState),
     (StartSession, StartSessionParams, BridgeState),
     (StartChat, StartChatParams, BridgeState),
+    (StartChatSession, StartChatParams, StartChatSessionResult),
     (UpdateChatModel, UpdateChatModelParams, BridgeState),
     (
         CarrySessionHandoff,
@@ -487,6 +488,11 @@ typed_methods![
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
+    (
+        CreateConfiguredChatSession,
+        CreateConfiguredChatParams,
+        ConfiguredChatSessionResult
+    ),
     (GetChatSettings, GetChatSettingsParams, ChatSessionSettings),
     (UpdateChatOptions, UpdateChatOptionsParams, ChatSessionSettings),
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),

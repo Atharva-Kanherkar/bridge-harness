@@ -1,7 +1,7 @@
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
-import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ChatSessionSettings, UpdateChatOptionsParams } from "./protocol/generated/protocol";
+import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
@@ -2309,6 +2309,13 @@ export const bridgeApi = {
     mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
+  createConfiguredChatSession: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatSessionResult> => {
+    if (hasBackend()) return call("sessions/create_configured_chat_session", params);
+    const legacy = await bridgeApi.createConfiguredChat(params);
+    const session = legacy.state.sessions.find(item => item.id === legacy.sessionId);
+    if (!session) throw new Error("The host did not return the created chat");
+    return { session, configuration: legacy.configuration };
+  },
   chatSettings: async (sessionId: string): Promise<ChatSessionSettings> => {
     if (hasBackend()) return call("sessions/get_chat_settings",{sessionId});
     const session=mockState.sessions.find(s=>s.id===sessionId);if(!session) throw new Error("Chat no longer exists");
@@ -4435,6 +4442,13 @@ export const bridgeApi = {
     const session = mockState.sessions.find(item => item.id === sessionId);
     if (session) { session.status = "working"; session.stopReason = null; session.startedAt = new Date().toISOString(); session.endedAt = null; session.providerSessionId = session.providerSessionId ?? `mock-${crypto.randomUUID()}`; session.restorationMode = "fresh"; appendAgent(session.id, "session.started", { status: "working" }); }
     emitState(); return snapshot();
+  },
+  startChatSession: async (sessionId: string): Promise<StartChatSessionResult> => {
+    if (hasBackend()) return call("sessions/start_chat_session", { sessionId });
+    await bridgeApi.startChat(sessionId);
+    const session = mockState.sessions.find(item => item.id === sessionId);
+    if (!session) throw new Error("This conversation is no longer available");
+    return { session };
   },
   startSession: async (workspaceId: string, harness?: Harness | null, model?: string | null): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/start_session", { workspaceId, harness: harness ?? null, model: model ?? null });

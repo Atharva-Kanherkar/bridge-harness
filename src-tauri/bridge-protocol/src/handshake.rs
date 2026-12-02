@@ -331,10 +331,22 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/delete_cloud_data`. None carries a token, an owner id or a record
 /// payload. Additive: a 1.72 client still pairs with a 1.73 daemon; a 1.72
 /// daemon refuses a 1.73 client, which needs the new methods.
+///
+/// **1.74 adds lean create and start for the app**: sibling methods
+/// `sessions/create_configured_chat_session` and `sessions/start_chat_session`
+/// return the one `Session` that changed (and the reviewed configuration on
+/// create) instead of the aggregate `BridgeState`. The existing
+/// `sessions/create_configured_chat` and `sessions/start_chat` results are
+/// unchanged for older clients and for callers that still need the full state.
+/// Additive: a 1.73 client still pairs with a 1.74 daemon; a 1.73 daemon
+/// refuses a 1.74 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 73,
+    minor: 74,
 };
+
+/// The first minor with the lean chat create and start methods.
+pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
@@ -797,7 +809,6 @@ mod tests {
     fn sync_devices_and_cloud_data_deletion_are_additive_over_1_72() {
         let before = ProtocolVersion { major: 1, minor: 72 };
         let devices = ProtocolVersion { major: 1, minor: 73 };
-        assert_eq!(PROTOCOL_VERSION, devices);
         assert!(devices.accepts(before), "a 1.72 client never calls the device or delete methods");
         assert!(
             !before.accepts(devices),
@@ -808,6 +819,31 @@ mod tests {
             !devices.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.73 preserves the 1.65 multi-step workflow boundary"
         );
+    }
+
+    #[test]
+    fn lean_chat_create_and_start_are_additive_over_1_73() {
+        let before = ProtocolVersion { major: 1, minor: 73 };
+        let lean = ProtocolVersion {
+            major: 1,
+            minor: CHAT_SESSION_RESPONSE_MINOR,
+        };
+        assert_eq!(PROTOCOL_VERSION, lean);
+        assert!(
+            lean.accepts(before),
+            "a 1.73 client never calls create_configured_chat_session or start_chat_session"
+        );
+        assert!(
+            !before.accepts(lean),
+            "a 1.74 client needs sessions/create_configured_chat_session and sessions/start_chat_session"
+        );
+        assert!(lean.accepts(lean));
+        for method in [
+            "sessions/create_configured_chat_session",
+            "sessions/start_chat_session",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]

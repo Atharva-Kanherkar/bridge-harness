@@ -107,7 +107,7 @@ afterEach(() => {
 describe("Continue this trail in the App", () => {
   it("stops before creating the chat when a chosen item left the trail, keeping the text", { timeout: 20_000 }, async () => {
     await mountApp();
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     const send = vi.spyOn(bridgeApi, "submitInput");
     const dialog = await openContinue();
     mockRemoveTrailMember("trail-archive", { kind: "note", ref: "note-plan" });
@@ -126,7 +126,7 @@ describe("Continue this trail in the App", () => {
     vi.spyOn(bridgeApi, "carryTrailBrief").mockRejectedValue(new Error("The trail has no brief item “note:note-plan”. Reload the trail and try again."));
     const send = vi.spyOn(bridgeApi, "submitInput");
     const archive = vi.spyOn(bridgeApi, "archiveChat");
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     const dialog = await openContinue();
     await click(byLabel("Start chat", dialog));
     await wait(300);
@@ -145,7 +145,7 @@ describe("Continue this trail in the App", () => {
     try {
       await mountApp();
       vi.spyOn(bridgeApi, "carryTrailBrief").mockResolvedValue(undefined as never);
-      const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+      const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
       const dialog = await openContinue();
       await click(buttons(dialog).find(item => item.getAttribute("role") === "radio" && item.textContent?.includes("Claude")));
       await click(byLabel("Start chat", dialog));

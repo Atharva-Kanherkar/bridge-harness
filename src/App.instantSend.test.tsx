@@ -125,7 +125,7 @@ describe("sending a message reacts before the daemon answers", () => {
     const held = deferred<{ text: string; interceptions: [] }>();
     vi.spyOn(bridgeApi, "prepareTurn").mockReturnValue(held.promise);
     const submit = vi.spyOn(bridgeApi, "submitInput");
-    const start = vi.spyOn(bridgeApi, "startChat");
+    const start = vi.spyOn(bridgeApi, "startChatSession");
     const interrupt = vi.spyOn(bridgeApi, "interruptTurn");
     await send("cancel before launch");
     expect(composer()!.value).toBe("");
@@ -146,8 +146,8 @@ describe("sending a message reacts before the daemon answers", () => {
     await act(async () => { await bridgeApi.stopSession(chat.id); });
     await settle(4);
     const gate = deferred<void>();
-    const realStart = bridgeApi.startChat.bind(bridgeApi);
-    const start = vi.spyOn(bridgeApi, "startChat").mockImplementation(async id => { await gate.promise; return realStart(id); });
+    const realStart = bridgeApi.startChatSession.bind(bridgeApi);
+    const start = vi.spyOn(bridgeApi, "startChatSession").mockImplementation(async id => { await gate.promise; return realStart(id); });
     const submit = vi.spyOn(bridgeApi, "submitInput");
     const realInterrupt = bridgeApi.interruptTurn.bind(bridgeApi);
     const interrupt = vi.spyOn(bridgeApi, "interruptTurn").mockImplementation(id => realInterrupt(id));
