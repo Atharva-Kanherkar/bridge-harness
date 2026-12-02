@@ -142,6 +142,15 @@ pub struct ConfiguredChatResult {
     pub configuration: ChatSessionSettings,
 }
 
+/// What the app reads after `sessions/create_configured_chat_session`: the new
+/// chat and its reviewed configuration, without the aggregate state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfiguredChatSessionResult {
+    pub session: super::state::Session,
+    pub configuration: ChatSessionSettings,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetChatSettingsParams {

@@ -1585,6 +1585,11 @@ async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_p
     tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
+#[tauri::command]
 async fn get_chat_settings(session_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatSessionSettings, BridgeError> { api::get_chat_settings(state.inner(),&session_id) }
 #[tauri::command]
 async fn update_chat_options(session_id:String,expected_revision:u32,access:bridge_protocol::messages::ChatAccess,active_turn_input:bridge_protocol::messages::ActiveTurnInput,state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatSessionSettings, BridgeError> {
@@ -2801,6 +2806,15 @@ async fn start_chat(
 ) -> Result<BridgeState, BridgeError> {
     let core = state.inner().clone();
     blocking("Chat start", move || api::start_chat(&core, session_id)).await
+}
+
+#[tauri::command]
+async fn start_chat_session(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::StartChatSessionResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Chat start", move || api::start_chat_session(&core, session_id)).await
 }
 
 #[tauri::command]
@@ -4584,6 +4598,7 @@ pub fn run() -> i32 {
             save_app_preferences,
             resolve_chat_settings,
             create_configured_chat,
+            create_configured_chat_session,
             get_chat_settings,
             update_chat_options,
             get_chat_tools,
@@ -4725,6 +4740,7 @@ pub fn run() -> i32 {
             resolve_slash_command,
             start_session,
             start_chat,
+            start_chat_session,
             open_terminal,
             create_terminal,
             get_terminal_snapshot,

@@ -682,6 +682,14 @@ pub struct StartChatParams {
     pub session_id: String,
 }
 
+/// What the app reads after `sessions/start_chat_session`: the one chat that
+/// started, without the aggregate state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartChatSessionResult {
+    pub session: Session,
+}
+
 /// `sessions/record_client_latency`: what one send cost as the person saw it,
 /// measured in the webview: milliseconds from the Send click to each boundary
 /// it crossed (each request answered, the first frame, the first output

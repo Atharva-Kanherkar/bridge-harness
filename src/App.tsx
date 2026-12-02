@@ -35,6 +35,7 @@ import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import { upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
@@ -2535,18 +2536,17 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChat({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {})});
         markFlight(latency, "create_configured_chat");
-        let next = result.state;
-        const created = next.sessions.find(item => item.id === result.sessionId);
-        if (!created) throw new Error("The host did not return the created chat");
+        const created = result.session;
+        let next = upsertSession(state, created);
         // A faster speed picked before the first message. The chat has no
         // process yet, so this only records the choice its first turn starts on.
         if (!agent && draftSpeed && created.model && speedTiersOf(adapters, created.harness, created.model).some(tier => tier.id === draftSpeed)) {
           next = await bridgeApi.updateChatModel(created.id, created.harness, created.model, undefined, undefined, draftSpeed).catch(() => next);
         }
-        bindNewChat(latency, result.sessionId);
-        setChatConfiguration({sessionId:result.sessionId,value:result.configuration});
+        bindNewChat(latency, created.id);
+        setChatConfiguration({sessionId:created.id,value:result.configuration});
         const firstMessage = agent && !mention ? `#${agent.agentId} ${text}` : text;
         // Carry before selecting: the welcome-message effect fires on session-id
         // change, and the brief must be in the forest before the first cold start
@@ -3290,7 +3290,8 @@ function AppContent() {
       if (!liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
-        setState(await bridgeApi.startChat(target.id));
+        const started = await bridgeApi.startChatSession(target.id);
+        setState(current => upsertSession(current, started.session));
         markFlight(latency, "start_chat");
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
@@ -3515,7 +3516,8 @@ function AppContent() {
       if (!localOnly && !liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
-        setState(await bridgeApi.startChat(target.id));
+        const started = await bridgeApi.startChatSession(target.id);
+        setState(current => upsertSession(current, started.session));
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
       // One call whatever the session is doing. The backend decides between

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
-import type { ConfiguredChatResult } from "./protocol/generated/protocol";
+import type { ConfiguredChatSessionResult } from "./protocol/generated/protocol";
 import type { Workspace } from "./types";
 
 let container: HTMLDivElement;
@@ -125,7 +125,7 @@ describe("new project folder flow (#351)", () => {
   });
 
   it("opens a direct-chat draft when that project choice is selected", async () => {
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     localStorage.setItem("bridge.chat.lastWorkspaceId", "demo-1");
     await openProjects();
     await settle();
@@ -146,16 +146,16 @@ describe("new project folder flow (#351)", () => {
 
     expect(create).toHaveBeenCalledOnce();
     expect(create.mock.calls[0]![0]).toMatchObject({ workspaceId: null, overrides: { target: { kind: "direct" } } });
-    const created: ConfiguredChatResult = await create.mock.results[0]!.value;
+    const created: ConfiguredChatSessionResult = await create.mock.results[0]!.value;
     expect(created.configuration.settings.target).toEqual({ kind: "direct" });
-    expect(created.state.sessions.find(item => item.id === created.sessionId)?.workspaceId).toBeNull();
+    expect(created.session.workspaceId).toBeNull();
   });
 });
 
 describe("welcome composer resolves a pasted repo directly (#288)", () => {
   it("clones a bare repo URL, clears the composer, and starts the next message in that workspace", async () => {
     const clone = vi.spyOn(bridgeApi, "cloneWorkspaceRepo");
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     const composer = container.querySelector<HTMLTextAreaElement>("textarea")!;
 
     await typeAndSubmit(composer, "https://github.com/rimo/bridge-harness");
@@ -175,9 +175,9 @@ describe("welcome composer resolves a pasted repo directly (#288)", () => {
 
     expect(create).toHaveBeenCalledOnce();
     expect(create.mock.calls[0]![0].workspaceId).toBe(cloned!.id);
-    const created: ConfiguredChatResult = await create.mock.results[0]!.value;
+    const created: ConfiguredChatSessionResult = await create.mock.results[0]!.value;
     expect(created.configuration.settings.createWorktree).toBe(false);
-    expect(created.state.sessions.find(item => item.id === created.sessionId)?.workspaceId).toBe(cloned!.id);
+    expect(created.session.workspaceId).toBe(cloned!.id);
   });
 
   it("leaves an ordinary message alone", async () => {

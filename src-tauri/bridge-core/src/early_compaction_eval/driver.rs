@@ -227,7 +227,7 @@ fn create_chat(core: &Arc<BridgeCore>, target: &Target) -> Result<String, String
     let deadline = Instant::now() + CREATE_LIMIT;
     loop {
         match crate::chat_defaults::create(core, &params, None) {
-            Ok(created) => return Ok(created.session_id),
+            Ok((session_id, _)) => return Ok(session_id),
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_secs(5)),
             Err(error) => return Err(format!("the chat did not start: {error}")),
         }

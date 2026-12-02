@@ -40,10 +40,10 @@ pub(super) fn create(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
 ) -> Result<String, BridgeError> {
-    Ok(api::create_configured_chat(core, params)?.session_id)
+    Ok(api::create_configured_chat_session(core, params)?.session.id)
 }
 
 pub(super) fn start(core: &Arc<BridgeCore>, session: String) -> Result<(), BridgeError> {
-    api::start_chat(core, session)?;
+    api::start_chat_session(core, session)?;
     Ok(())
 }

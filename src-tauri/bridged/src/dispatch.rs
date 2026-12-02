@@ -459,6 +459,10 @@ pub fn dispatch(
             let p: wire::StartChatParams = decode(method, params)?;
             reply(api::start_chat(core, p.session_id))
         }
+        MethodName::StartChatSession => {
+            let p: wire::StartChatParams = decode(method, params)?;
+            reply(api::start_chat_session(core, p.session_id))
+        }
         MethodName::UpdateChatModel => {
             let p: wire::UpdateChatModelParams = decode(method, params)?;
             reply(api::update_chat_selection(core, &p.session_id, &p.harness.into(), p.model.as_deref(), p.effort.as_deref(), p.account.as_deref(), p.speed.as_deref()))
@@ -987,6 +991,10 @@ pub fn dispatch(
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
         MethodName::CreateConfiguredChat => { let p:wire::CreateConfiguredChatParams=decode(method,params)?; reply(api::create_configured_chat(core,&p)) },
+        MethodName::CreateConfiguredChatSession => {
+            let p: wire::CreateConfiguredChatParams = decode(method, params)?;
+            reply(api::create_configured_chat_session(core, &p))
+        }
         MethodName::GetChatSettings => { let p:wire::GetChatSettingsParams=decode(method,params)?; reply(api::get_chat_settings(core,&p.session_id)) },
         MethodName::UpdateChatOptions => { let p:wire::UpdateChatOptionsParams=decode(method,params)?; reply(api::update_chat_options(core,&p)) },
         MethodName::GetChatTools => { let p:wire::GetChatToolsParams=decode(method,params)?; reply(api::get_chat_tools(core,&p)) },
