@@ -865,8 +865,9 @@ describe("the dock in the session view", () => {
     expect(lens!.querySelector('[aria-label="Context pressure"]')).not.toBeNull();
     expect([...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Context")).toBeUndefined();
     await click(lens!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
-    await settle(3);
-    expect(document.body.querySelector('[role="dialog"][aria-label="Context lens"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[role="dialog"][aria-label="Context lens"]')).toBeNull();
+    });
   });
 
   it("lets Escape restore an expanded pane before it leaves fullscreen", async () => {
