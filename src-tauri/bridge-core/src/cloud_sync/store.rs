@@ -86,6 +86,30 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
+/// Migration 118: records pulled from a team or organization owner, kept with
+/// the owner they came from. They are read only here: nothing gathers local
+/// changes for them or pushes them, and no collection's own store is written
+/// from them, so a team's rule never turns into the person's own. When the
+/// cloud stops serving the owner they are dropped with its cursors.
+pub(crate) fn install_shared_records(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_shared_records (
+            owner_id TEXT NOT NULL,
+            owner_kind TEXT NOT NULL CHECK (owner_kind IN ('team', 'org')),
+            collection TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            rev INTEGER NOT NULL,
+            locked INTEGER NOT NULL DEFAULT 0,
+            payload TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (owner_id, collection, record_id)
+        );",
+    )?;
+    Ok(())
+}
+
 /// Migration 116: what changed locally, for the real collections. Triggers
 /// write it, so every write path is caught (the API, the taste learner, score
 /// recompute, import, and records applied from a pull), and a collection
@@ -366,6 +390,103 @@ pub(crate) fn forget_cloud_data(tx: &Transaction<'_>, person_id: &str, owner_id:
         tx.execute(&format!("DELETE FROM {table} WHERE owner_id IN ({owners})"), params![person_id, owner_id])?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- shared owners
+
+/// One record pulled from a team or organization owner.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SharedRecord {
+    pub owner_id: String,
+    pub owner_kind: String,
+    pub collection: String,
+    pub record_id: String,
+    pub scope_key: String,
+    pub schema_version: u32,
+    pub rev: u64,
+    pub locked: bool,
+    pub payload: serde_json::Value,
+    pub updated_at: String,
+}
+
+pub(crate) fn put_shared(db: &Connection, record: &SharedRecord) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_shared_records(owner_id, owner_kind, collection, record_id, scope_key, schema_version, rev, locked, payload, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(owner_id, collection, record_id) DO UPDATE SET
+            owner_kind = excluded.owner_kind, scope_key = excluded.scope_key,
+            schema_version = excluded.schema_version, rev = excluded.rev, locked = excluded.locked,
+            payload = excluded.payload, updated_at = excluded.updated_at",
+        params![
+            record.owner_id,
+            record.owner_kind,
+            record.collection,
+            record.record_id,
+            record.scope_key,
+            record.schema_version,
+            i64::try_from(record.rev).unwrap_or(i64::MAX),
+            record.locked,
+            record.payload.to_string(),
+            record.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn drop_shared(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "DELETE FROM sync_shared_records WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+        params![owner_id, collection, record_id],
+    )?;
+    Ok(())
+}
+
+/// The team and organization owners this person synced on this install.
+pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT DISTINCT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org') ORDER BY owner_id",
+    )?;
+    let owners = statement.query_map([person_id], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(owners)
+}
+
+/// The cloud no longer serves this owner to this install: drop every local
+/// copy of its records and all the bookkeeping for it.
+pub(crate) fn forget_owner(tx: &Transaction<'_>, owner_id: &str) -> Result<(), BridgeError> {
+    for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE owner_id = ?1"), [owner_id])?;
+    }
+    Ok(())
+}
+
+/// The records this person holds from team and organization owners, for one
+/// collection.
+pub(crate) fn shared_records(db: &Connection, person_id: &str, collection: &str) -> Result<Vec<SharedRecord>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT r.owner_id, r.owner_kind, r.collection, r.record_id, r.scope_key, r.schema_version, r.rev, r.locked, r.payload, r.updated_at
+         FROM sync_shared_records r
+         JOIN sync_state s ON s.owner_id = r.owner_id AND s.collection = r.collection
+         WHERE r.collection = ?2 AND s.person_id = ?1
+         ORDER BY r.owner_id, r.record_id",
+    )?;
+    let rows = statement
+        .query_map(params![person_id, collection], |row| {
+            let payload: String = row.get(8)?;
+            Ok(SharedRecord {
+                owner_id: row.get(0)?,
+                owner_kind: row.get(1)?,
+                collection: row.get(2)?,
+                record_id: row.get(3)?,
+                scope_key: row.get(4)?,
+                schema_version: row.get(5)?,
+                rev: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
+                locked: row.get(7)?,
+                payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+                updated_at: row.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 // ---------------------------------------------------------------- cursors

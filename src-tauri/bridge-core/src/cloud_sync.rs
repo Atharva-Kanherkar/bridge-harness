@@ -9,11 +9,15 @@
 //! Records are owned by an owner (a person, a team or an organization), never
 //! by a person directly: cursors, the outbox and record revs are all keyed by
 //! owner, and only the owners the signed-in person belongs to are touched.
+//! A team's or organization's records are pulled into a table of their own,
+//! never pushed, and dropped when the cloud stops listing that owner;
+//! `effective` resolves them with the person's own.
 
 mod client;
 pub mod collection;
 mod config;
 mod devices;
+pub mod effective;
 pub(crate) mod engine;
 pub(crate) mod settings;
 mod status;
