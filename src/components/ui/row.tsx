@@ -14,7 +14,7 @@ import { pendingClass } from "@/components/ui/skeleton";
  * that is the line.
  */
 export const rowVariants = cva(
-  "relative flex w-full min-w-0 cursor-default items-center text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40",
+  "relative flex w-full min-w-0 cursor-default select-none items-center text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40",
   {
     defaultVariants: { size: "default", tone: "default", shape: "rounded" },
     variants: {
