@@ -2351,7 +2351,7 @@ pub(crate) fn waive_superseded(
         return Err(BridgeError::Invalid("waiver requires scoped checks, a reason, and a human actor".into()));
     }
     let (session, plan_id, family): (String, String, Option<String>) = db.query_row(
-        "SELECT a.session_id,a.plan_id,a.implementer_family FROM eval_attempts a WHERE a.id=?1 AND a.status='superseded' AND a.adoption_reverify=1 AND a.escalation IS NOT NULL AND a.id=(SELECT b.id FROM eval_attempts b WHERE b.session_id=a.session_id ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1)",
+        "SELECT a.session_id,a.plan_id,a.implementer_family FROM eval_attempts a WHERE a.id=?1 AND a.status='superseded' AND a.adoption_reverify=1 AND a.id=(SELECT b.id FROM eval_attempts b WHERE b.session_id=a.session_id ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1)",
         params![attempt_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     )?;
     if crate::api::reverify_adoption_snapshot(db, &session)? != adoption_snapshot {
@@ -3798,6 +3798,23 @@ mod tests {
         let reason: String = db.query_row("SELECT escalation FROM eval_attempts WHERE id=?1", params![old], |row| row.get(0)).unwrap();
         assert!(reason.contains("contract"));
         assert_eq!(latest_summary(&db, "s").unwrap().unwrap().reverify_reason, Some(reason));
+    }
+
+    #[test]
+    fn superseded_proof_can_be_waived_before_automatic_reverification() {
+        let (_fixture, repo) = repository();
+        let db = fixture();
+        wire_workspace_to(&db, &repo);
+        let contract = contract();
+        let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+        let stamp = repository_stamp(Path::new(&repo)).unwrap();
+        let old = create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
+        db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+        let ids: Vec<String> = plan.checks.iter().filter(|check| check.required).map(|check| check.id.clone()).collect();
+        let snapshot = crate::api::reverify_adoption_snapshot(&db, "s").unwrap();
+        let summary = waive_superseded(&db, &old, &repo, &stamp, &snapshot, &ids, "manual review", "user").unwrap();
+        assert_eq!(summary.verdict, CompletionVerdict::Waived);
+        assert!(reconcile_parent_readiness(&db, "s").unwrap());
     }
 
     #[test]
