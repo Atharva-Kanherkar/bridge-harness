@@ -857,6 +857,17 @@ mod tests {
         }
     }
 
+    /// Cursor ships one pinned release artifact with no channel Bridge can
+    /// verify, so it installs at its pin and at nothing else.
+    #[test]
+    fn a_release_artifact_installs_only_at_its_pin() {
+        let Some(pin) = pinned_version("cursor") else { return };
+        assert_eq!(Some(closure_source("cursor", &pin).unwrap()), compiled_recipe("cursor"));
+        let error = closure_source("cursor", "2099.01.01-0000000").unwrap_err().to_string();
+        assert!(error.contains("pinned version"), "{error}");
+        assert!(upstream_for("cursor").is_none(), "nothing follows Cursor upstream");
+    }
+
     #[test]
     fn a_version_outside_the_window_is_refused_before_npm_runs() {
         let error = closure_source("claude", "0.4.0").unwrap_err().to_string();
