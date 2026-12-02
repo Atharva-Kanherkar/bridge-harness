@@ -43,6 +43,33 @@ export function isToolItem(item: ConversationItem): boolean {
   return TOOL_TYPES.has(item.type);
 }
 
+/** Who answers a permission on the person's standing say-so, not in the moment. */
+const STANDING_ACTORS: ReadonlySet<string> = new Set(["policy", "workflow"]);
+
+/**
+ * The states of a standing answer that let the call go ahead: born settling
+ * (`live_turn.rs` stamps it before anyone can see it), then allowed once or for
+ * the session.
+ */
+const ALLOWING_STATES: ReadonlySet<string> = new Set(["settling", "allowed_once", "allowed_for_session"]);
+
+/**
+ * A permission Bridge granted on its own, because a setting or a workflow had
+ * already answered it.
+ *
+ * It is not news: the person decided when they turned auto-approve on, and the
+ * call's own row already says what ran. Claude and Codex in Full access never
+ * ask at all; ACP agents ask before nearly every call, so drawing the answer
+ * put a card between every command and broke the run into one group per call.
+ * Anything a person still has to see keeps its card: an open ask, a human
+ * answer, a refusal, a decision that could not be delivered.
+ */
+export function isStandingApproval(item: ConversationItem): boolean {
+  if (item.type !== "permission") return false;
+  const actor = item.data.resolvedBy;
+  return typeof actor === "string" && STANDING_ACTORS.has(actor) && ALLOWING_STATES.has(item.status ?? "");
+}
+
 /** Stable across re-renders, across the live-to-durable merge, and across the
  *  moment the run finishes: the identity of the call that opened it. */
 function groupKey(first: ConversationItem): string {
@@ -154,6 +181,8 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
       rawItems.push(item);
       continue;
     }
+    // No row, and no seam: the run it fell inside carries on past it.
+    if (isStandingApproval(item)) continue;
     // A turn is the outer bound of a run. Work from two turns is two runs
     // however few rows separate them.
     if (turn !== undefined && item.turn !== turn) closeGroup();
