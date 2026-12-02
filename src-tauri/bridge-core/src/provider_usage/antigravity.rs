@@ -85,24 +85,26 @@ fn run(binary: &Path) -> Result<Run, String> {
     let mut child = command
         .spawn()
         .map_err(|_| "Cannot start the Antigravity CLI.".to_string())?;
-    let mut stdout = child.stdout.take().expect("usage stdout is piped");
-    let mut stderr = child.stderr.take().expect("usage stderr is piped");
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        child.kill().ok();
+        return Err("Cannot start the Antigravity CLI.".into());
+    };
     let (send, receive) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut output = String::new();
         let result = (&mut stdout).take(OUTPUT_LIMIT + 1).read_to_string(&mut output).map(|_| output);
-        let _ = send.send(result);
+        send.send(result).ok();
     });
     let errors = std::thread::spawn(move || {
         let mut output = String::new();
-        let _ = (&mut stderr).take(OUTPUT_LIMIT).read_to_string(&mut output);
+        (&mut stderr).take(OUTPUT_LIMIT).read_to_string(&mut output).ok();
         output
     });
     let result = receive.recv_timeout(TIMEOUT);
     crate::adapters::terminate_process_group(child.id());
-    let _ = child.kill();
+    child.kill().ok();
     let status = child.wait().ok();
-    let _ = reader.join();
+    reader.join().ok();
     let errors = errors.join().unwrap_or_default();
     let output = match result {
         Ok(Ok(output)) if output.len() as u64 <= OUTPUT_LIMIT => output,
