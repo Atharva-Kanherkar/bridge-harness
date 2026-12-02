@@ -5558,9 +5558,10 @@ const mockManagedAgents: ManagedAgentList = {
     {
       agentId: "claude", label: "Claude Code", state: "ready", backing: "managed", removable: true,
       executable: "/managed-runtimes/agents/claude/installations/a1b2c3/payload/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
-      // Deliberately behind the pin: mock mode is where the Update action is
-      // developed and reviewed, so one runtime has to have an update waiting.
-      version: "0.3.209", pinnedVersion: "0.3.322", updateAvailable: true, consecutiveFailures: 0,
+      // Deliberately mid-update: mock mode is where the background update is
+      // developed and reviewed, so one agent shows Bridge moving it to a newer
+      // release.
+      version: "0.3.322", pinnedVersion: "0.3.334", updateAvailable: true, updating: true, consecutiveFailures: 0,
     },
     {
       agentId: "codex", label: "Codex", state: "external", backing: "external", removable: false,
@@ -5622,9 +5623,9 @@ function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind):
     return Promise.resolve({ agentId, kind, outcome: "removed", status });
   }
   const status: ManagedAgentStatus = {
-    // An install lands the pinned version, so the update it answered is gone.
+    // An install lands the version Bridge keeps the agent at, so nothing is due.
     ...structuredClone(agent), state: "ready", backing: "managed", removable: true,
-    version: agent.pinnedVersion ?? "0.0.0-mock", updateAvailable: false,
+    version: agent.pinnedVersion ?? "0.0.0-mock", updateAvailable: false, updating: false,
   };
   Object.assign(agent, status);
   return Promise.resolve({ agentId, kind, outcome: kind === "repair" ? "repaired" : "installed", status });
