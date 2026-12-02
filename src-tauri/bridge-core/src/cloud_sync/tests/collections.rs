@@ -418,8 +418,26 @@ fn a_taste_payload_carries_no_evidence_rationale_session_or_score() {
     assert_eq!(trust["evidence_count"], 3);
     assert_eq!(rule["path_globs"], json!(["src/gen/**"]));
     let text = format!("{rule}{trust}");
-    for never in ["sig_1", "sess_secret", "src/gen/client.rs", "3.5", "9000"] {
+    for never in ["sig_1", "sess_secret", "src/gen/client.rs"] {
         assert!(!text.contains(never), "{never} left the Mac: {text}");
+    }
+    // The score and confidence are numbers, so they are looked for as values:
+    // as text, "3.5" also matched a timestamp such as `…T09:31:23.505…` in
+    // `valid_from`, and the test failed whenever the clock read that way.
+    let mut values = Vec::new();
+    leaf_values(&rule, &mut values);
+    leaf_values(&trust, &mut values);
+    for never in [json!(3.5), json!(9000)] {
+        assert!(!values.contains(&never), "{never} left the Mac: {text}");
+    }
+}
+
+/// Every scalar in a JSON document, at any depth.
+fn leaf_values(value: &Value, out: &mut Vec<Value>) {
+    match value {
+        Value::Object(fields) => fields.values().for_each(|field| leaf_values(field, out)),
+        Value::Array(items) => items.iter().for_each(|item| leaf_values(item, out)),
+        scalar => out.push(scalar.clone()),
     }
 }
 
