@@ -464,6 +464,13 @@
       "resultSchema": "session-forest-digest-result.json"
     },
     {
+      "command": "get_earlier_entries",
+      "domain": "sessions",
+      "method": "sessions/get_earlier_entries",
+      "paramsSchema": "get-earlier-entries-params.json",
+      "resultSchema": "get-earlier-entries-result.json"
+    },
+    {
       "command": "get_context_breakdown",
       "domain": "sessions",
       "method": "sessions/get_context_breakdown",
@@ -2923,7 +2930,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 74
+    "minor": 75
   },
   "reserved": {
     "cancel": "$/cancel",

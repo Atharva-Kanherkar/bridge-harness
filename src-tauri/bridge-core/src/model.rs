@@ -848,6 +848,20 @@ pub struct SessionForestSnapshot {
     pub entry_window: SessionEntryWindowSummary,
 }
 
+/// The page of a branch just older than an entry the client holds: how a
+/// reader scrolls past the snapshot's window. Mirrors
+/// `bridge_protocol::messages::GetEarlierEntriesResult`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierSessionEntries {
+    /// Oldest first, ending at the parent of the entry asked about.
+    pub entries: Vec<SessionEntry>,
+    /// Whether the oldest entry returned still has a parent.
+    pub has_more: bool,
+    /// Entries whose payload had oversized strings shortened for display.
+    pub trimmed_payloads: i64,
+}
+
 /// How much of a session's history the snapshot actually carries.
 ///
 /// A snapshot is a bounded frame, not the whole ledger, so the UI has to be

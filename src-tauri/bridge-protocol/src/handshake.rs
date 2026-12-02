@@ -340,9 +340,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// unchanged for older clients and for callers that still need the full state.
 /// Additive: a 1.73 client still pairs with a 1.74 daemon; a 1.73 daemon
 /// refuses a 1.74 client, which needs the new methods.
+///
+/// **1.75 pages a chat back past its snapshot window**:
+/// `sessions/get_earlier_entries { sessionId, beforeEntryId, limit? }` returns
+/// the entries just before one the client holds, on that entry's own branch.
+/// Additive: a 1.74 client still pairs and never calls it; a 1.74 daemon
+/// refuses a 1.75 client, which needs it to scroll past 1,500 entries.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 74,
+    minor: 75,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -806,6 +812,16 @@ mod tests {
     }
 
     #[test]
+    fn earlier_entries_are_additive_over_1_74() {
+        let before = ProtocolVersion { major: 1, minor: 74 };
+        let earlier = ProtocolVersion { major: 1, minor: 75 };
+        assert_eq!(PROTOCOL_VERSION, earlier);
+        assert!(earlier.accepts(before), "a 1.74 client never calls sessions/get_earlier_entries");
+        assert!(!before.accepts(earlier), "a 1.75 client needs sessions/get_earlier_entries");
+        assert!(MethodName::parse("sessions/get_earlier_entries").is_some());
+    }
+
+    #[test]
     fn sync_devices_and_cloud_data_deletion_are_additive_over_1_72() {
         let before = ProtocolVersion { major: 1, minor: 72 };
         let devices = ProtocolVersion { major: 1, minor: 73 };
@@ -828,7 +844,6 @@ mod tests {
             major: 1,
             minor: CHAT_SESSION_RESPONSE_MINOR,
         };
-        assert_eq!(PROTOCOL_VERSION, lean);
         assert!(
             lean.accepts(before),
             "a 1.73 client never calls create_configured_chat_session or start_chat_session"

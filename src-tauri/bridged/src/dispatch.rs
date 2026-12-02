@@ -401,6 +401,10 @@ pub fn dispatch(
             let p: wire::GetSessionForestDigestParams = decode(method, params)?;
             reply(api::get_session_forest_digest(core, &p.session_id))
         }
+        MethodName::GetEarlierEntries => {
+            let p: wire::GetEarlierEntriesParams = decode(method, params)?;
+            reply(api::get_earlier_entries(core, &p.session_id, &p.before_entry_id, p.limit))
+        }
         MethodName::GetContextBreakdown => {
             let p: wire::GetContextBreakdownParams = decode(method, params)?;
             reply(api::get_context_breakdown(core, &p.session_id))

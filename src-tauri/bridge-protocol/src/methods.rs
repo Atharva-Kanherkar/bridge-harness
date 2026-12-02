@@ -111,6 +111,7 @@ methods![
     (ListSessions, "sessions", "list_sessions"),
     (GetSessionForest, "sessions", "get_session_forest"),
     (GetSessionForestDigest, "sessions", "get_session_forest_digest"),
+    (GetEarlierEntries, "sessions", "get_earlier_entries"),
     (GetContextBreakdown, "sessions", "get_context_breakdown"),
     (GetContextBreakdownDigest, "sessions", "get_context_breakdown_digest"),
     (GetContextWindows, "sessions", "get_context_windows"),

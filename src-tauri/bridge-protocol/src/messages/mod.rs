@@ -273,6 +273,7 @@ typed_methods![
     (ListSessions, ListSessionsParams, ListSessionsResult),
     (GetSessionForest, GetSessionForestParams, SessionForestSnapshot),
     (GetSessionForestDigest, GetSessionForestDigestParams, SessionForestDigestResult),
+    (GetEarlierEntries, GetEarlierEntriesParams, GetEarlierEntriesResult),
     (GetContextBreakdown, GetContextBreakdownParams, ContextBreakdownResult),
     (
         GetContextBreakdownDigest,
