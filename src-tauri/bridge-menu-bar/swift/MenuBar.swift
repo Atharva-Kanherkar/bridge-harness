@@ -96,7 +96,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
         state.selectProvider = { [weak self] id in
-            guard let index = ["codex", "claude", "cursor", "opencode"].firstIndex(of: id) else { return }
+            guard let index = ["codex", "claude", "cursor", "opencode", "antigravity"].firstIndex(of: id) else { return }
             if let self = self, self.statusProvider != nil {
                 self.menuProvider = id
                 self.update(self.state.presentation, visible: self.visibilityRequested)
@@ -283,7 +283,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         tracking = true
         breakdown.parentTracking = true
         if let provider = statusProvider,
-           let index = ["codex", "claude", "cursor", "opencode"].firstIndex(of: provider) {
+           let index = ["codex", "claude", "cursor", "opencode", "antigravity"].firstIndex(of: provider) {
             callback(Int32(100 + index))
         }
         callback(4)

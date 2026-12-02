@@ -186,16 +186,18 @@ pub enum MenuBarProvider {
     Claude,
     Cursor,
     OpenCode,
+    Antigravity,
 }
 
 impl MenuBarProvider {
-    pub const ALL: [Self; 4] = [Self::Codex, Self::Claude, Self::Cursor, Self::OpenCode];
+    pub const ALL: [Self; 5] = [Self::Codex, Self::Claude, Self::Cursor, Self::OpenCode, Self::Antigravity];
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Cursor => "cursor",
             Self::OpenCode => "opencode",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -274,6 +276,9 @@ pub struct MenuBarSettings {
     pub cursor_enabled: bool,
     #[serde(default)]
     pub opencode_enabled: bool,
+    /// Runs the official `agy usage` on refresh. Off by default.
+    #[serde(default)]
+    pub antigravity_enabled: bool,
     #[serde(default)]
     pub selected_provider: MenuBarProvider,
     /// Unique favorites in tab order. Pinning never enables account collection.
@@ -315,6 +320,7 @@ impl Default for MenuBarSettings {
             claude_enabled: false,
             cursor_enabled: false,
             opencode_enabled: false,
+            antigravity_enabled: false,
             selected_provider: MenuBarProvider::Codex,
             pinned_providers: default_pinned_providers(),
             opencode_workspace: None,
@@ -346,6 +352,7 @@ impl MenuBarSettings {
             MenuBarProvider::Claude => self.claude_enabled,
             MenuBarProvider::Cursor => self.cursor_enabled,
             MenuBarProvider::OpenCode => self.opencode_enabled,
+            MenuBarProvider::Antigravity => self.antigravity_enabled,
         }
     }
 }
@@ -380,6 +387,7 @@ mod tests {
         }
         assert!(!settings.provider_visible(MenuBarProvider::Cursor));
         assert!(!settings.provider_visible(MenuBarProvider::OpenCode));
+        assert!(!settings.provider_visible(MenuBarProvider::Antigravity));
         assert!(settings.opencode_workspace.is_none());
         assert_eq!(settings.quota_display_mode, MenuBarQuotaDisplayMode::Used);
         assert!(settings.open_to_overview && settings.show_history);

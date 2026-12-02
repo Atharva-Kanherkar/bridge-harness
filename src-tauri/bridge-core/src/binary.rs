@@ -455,7 +455,7 @@ fn version_at_with_path(binary: &Path, path: Option<OsString>, timeout: std::tim
         .filter(|value| !value.is_empty())
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }

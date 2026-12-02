@@ -3014,13 +3014,14 @@ export type MenuBarIconStyle = "bridge" | "meter";
 
 export type MenuBarLayoutToken = "icon" | "provider" | "used" | "remaining" | "weeklyUsed" | "weeklyRemaining" | "fiveHourUsed" | "fiveHourRemaining" | "reset" | "todayCost" | "dot" | "space";
 
-export type MenuBarProvider = "codex" | "claude" | "cursor" | "opencode";
+export type MenuBarProvider = "codex" | "claude" | "cursor" | "opencode" | "antigravity";
 
 export type MenuBarQuotaDisplayMode = "used" | "remaining";
 
 export type MenuBarQuotaWindow = "auto" | "session" | "weekly";
 
 export interface MenuBarSettings {
+  antigravityEnabled?: boolean;
   claudeEnabled?: boolean;
   codexEnabled: boolean;
   cursorEnabled?: boolean;

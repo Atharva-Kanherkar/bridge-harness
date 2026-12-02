@@ -1,6 +1,6 @@
 import type { MenuBarProvider } from "../../protocol/generated/protocol";
 
-export const favoriteProviders: MenuBarProvider[] = ["codex", "claude", "cursor", "opencode"];
+export const favoriteProviders: MenuBarProvider[] = ["codex", "claude", "cursor", "opencode", "antigravity"];
 
 export const defaultFavorites: MenuBarProvider[] = ["codex", "claude"];
 

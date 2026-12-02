@@ -24,7 +24,7 @@ use std::{
 pub struct UsageOverviewService {
     refresh: Mutex<ProviderRefreshState>,
     redeem: Mutex<()>,
-    providers: [Mutex<ProviderRefreshState>; 3],
+    providers: [Mutex<ProviderRefreshState>; 4],
     /// One gate per extra account, keyed by its cache id.
     pub(crate) accounts: Mutex<std::collections::HashMap<String, Arc<Mutex<ProviderRefreshState>>>>,
     history: Mutex<Option<CachedSummary>>,
@@ -46,12 +46,18 @@ impl ProviderRefreshState {
     }
 
     pub(crate) fn should_skip(&self, interactive: bool, requested_at: Instant) -> bool {
+        self.should_skip_within(interactive, requested_at, 15)
+    }
+
+    /// Like [`Self::should_skip`], but a background refresh waits at least
+    /// `floor_seconds` after the last read of any kind.
+    fn should_skip_within(&self, interactive: bool, requested_at: Instant, floor_seconds: u64) -> bool {
         if interactive {
             // Preserve a user click waiting on background work, but one manual
             // pass satisfies every other click that arrived while it ran.
             self.manual_completed_at.is_some_and(|at| at >= requested_at)
         } else {
-            self.completed_at.is_some_and(|at| at.elapsed().as_secs() < 15)
+            self.completed_at.is_some_and(|at| at.elapsed().as_secs() < floor_seconds)
         }
     }
 }
@@ -1080,7 +1086,9 @@ fn cache_provider_result(
             // rejected credentials must not leave another login's quota bars
             // behind. Local token history remains independently available.
             usage: prior.usage.filter(|_| !matches!(provider,
-                bridge_protocol::messages::MenuBarProvider::Claude | bridge_protocol::messages::MenuBarProvider::OpenCode
+                bridge_protocol::messages::MenuBarProvider::Claude
+                    | bridge_protocol::messages::MenuBarProvider::OpenCode
+                    | bridge_protocol::messages::MenuBarProvider::Antigravity
             )).map(|mut q| {
                 let retain = provider == bridge_protocol::messages::MenuBarProvider::Cursor
                     && error.retry_account_scope.as_deref().is_some_and(|scope| {
@@ -1116,7 +1124,7 @@ fn refresh_provider(
     let mut last = core.usage_overview.providers[index]
         .lock()
         .map_err(|_| BridgeError::Invalid("Provider refresh unavailable".into()))?;
-    if last.should_skip(interactive, requested_at) {
+    if last.should_skip_within(interactive, requested_at, background_floor(provider)) {
         return Ok(());
     }
     let prior = load_provider(&core.db.lock().unwrap(), provider.id())?;
@@ -1144,6 +1152,20 @@ fn refresh_provider(
     }
     Ok(())
 }
+/// Seconds a background refresh waits after the last read of `provider`.
+/// Antigravity's terms allow running the official CLI for the person, not an
+/// unattended high-frequency polling loop, so its quota is read in the
+/// background at most every fifteen minutes; pressing refresh still reads it
+/// at once.
+fn background_floor(provider: bridge_protocol::messages::MenuBarProvider) -> u64 {
+    match provider {
+        bridge_protocol::messages::MenuBarProvider::Antigravity => ANTIGRAVITY_BACKGROUND_SECONDS,
+        _ => 15,
+    }
+}
+
+const ANTIGRAVITY_BACKGROUND_SECONDS: u64 = 15 * 60;
+
 /// History uses the same Cursor collector and refresh gate as the Menu Bar.
 /// The provider preference is authoritative; listing sources never authenticates.
 pub(crate) fn refresh_cursor_history(core: &BridgeCore) -> Result<(), BridgeError> {
@@ -1678,6 +1700,26 @@ mod provider_tests {
         assert!(gate.should_skip(true, requested), "one repair satisfies queued clicks");
         assert!(!gate.should_skip(true, completed + std::time::Duration::from_secs(1)),
             "a later explicit refresh must still be allowed");
+    }
+
+    #[test]
+    fn antigravity_background_reads_wait_fifteen_minutes_but_clicks_do_not() {
+        use bridge_protocol::messages::MenuBarProvider;
+        let five_minutes_ago = Instant::now() - std::time::Duration::from_secs(5 * 60);
+        let gate = ProviderRefreshState { completed_at: Some(five_minutes_ago), manual_completed_at: Some(five_minutes_ago) };
+        assert!(gate.should_skip_within(false, Instant::now(), background_floor(MenuBarProvider::Antigravity)));
+        assert!(!gate.should_skip_within(false, Instant::now(), background_floor(MenuBarProvider::Claude)));
+        assert!(!gate.should_skip_within(true, Instant::now(), background_floor(MenuBarProvider::Antigravity)),
+            "an explicit refresh always reads");
+        let sixteen_minutes_ago = Instant::now() - std::time::Duration::from_secs(16 * 60);
+        let stale = ProviderRefreshState { completed_at: Some(sixteen_minutes_ago), manual_completed_at: None };
+        assert!(!stale.should_skip_within(false, Instant::now(), background_floor(MenuBarProvider::Antigravity)));
+    }
+
+    #[test]
+    fn every_non_codex_provider_has_its_own_refresh_gate() {
+        let service = UsageOverviewService::default();
+        assert_eq!(service.providers.len(), bridge_protocol::messages::MenuBarProvider::ALL.len() - 1);
     }
 }
 

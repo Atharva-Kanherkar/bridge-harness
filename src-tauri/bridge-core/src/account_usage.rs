@@ -25,8 +25,10 @@ use std::{
 };
 
 /// Providers whose extra accounts have limits Bridge can show, in the order
-/// the default rows appear.
-const PROVIDERS: [MenuBarProvider; 4] = MenuBarProvider::ALL;
+/// the default rows appear. Antigravity has no extra accounts: its limits come
+/// only from the person's own `agy` sign-in.
+const PROVIDERS: [MenuBarProvider; 4] =
+    [MenuBarProvider::Codex, MenuBarProvider::Claude, MenuBarProvider::Cursor, MenuBarProvider::OpenCode];
 
 /// The cache row for one account. Matches the account's sign-in terminal id.
 pub(crate) fn cache_id(provider: &str, account: &str) -> String {
