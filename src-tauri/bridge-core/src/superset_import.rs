@@ -441,6 +441,8 @@ pub fn copy_chat(org: &Organization, chat: &Chat, items: &[Item], reference: &st
 
 /// An agent configuration as an inert setup item: never its values.
 pub fn config_setup(config: &AgentConfig, reference: &str) -> BundleSetup {
+    let args = crate::import_flags::strip_args(&config.args);
+    let warnings = args.warning().into_iter().collect();
     BundleSetup {
         key: config.id.clone(),
         kind: CandidateKind::ProviderInstance,
@@ -451,11 +453,12 @@ pub fn config_setup(config: &AgentConfig, reference: &str) -> BundleSetup {
         config: Some(json!({
             "agent": config.preset,
             "command": config.command,
-            "args": config.args,
+            "args": args.kept,
             "envNames": config.env_names,
         })),
         source_ref: reference.to_owned(),
         source_label: format!("Superset/agent/{}", config.label),
+        warnings,
     }
 }
 

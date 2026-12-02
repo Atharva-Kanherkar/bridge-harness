@@ -478,13 +478,39 @@ fn workspaces_and_projects_merge_by_real_path() {
 #[test]
 fn setup_and_preferences_import_inert() {
     let mut bundle = TransferBundle::new(source("t3code"));
-    bundle.setup.push(BundleSetup { key: "s".into(), kind: CandidateKind::Script, scope: "project".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/r/t3.json".into(), source_label: "t3.json".into() });
-    bundle.setup.push(BundleSetup { key: "s".into(), kind: CandidateKind::Script, scope: "project".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/r/t3.json".into(), source_label: "t3.json".into() });
+    bundle.setup.push(BundleSetup { key: "s".into(), kind: CandidateKind::Script, scope: "project".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/r/t3.json".into(), source_label: "t3.json".into(), warnings: Vec::new() });
+    bundle.setup.push(BundleSetup { key: "s".into(), kind: CandidateKind::Script, scope: "project".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/r/t3.json".into(), source_label: "t3.json".into(), warnings: Vec::new() });
     bundle.preferences.push(BundlePreference { key: "m".into(), name: "defaultModel".into(), value: json!("claude-opus-5-5"), bridge_setting: Some("defaultModel".into()), source_ref: "/r/settings.json".into() });
     let db = database();
     let commit = import(&db, vec![bundle]);
     assert_eq!(commit.imported, 2, "duplicate setup collapses to one: {commit:?}");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM import_setup_candidates WHERE activation_state='disabled'"), 2);
+}
+
+#[test]
+fn a_setup_warning_reaches_the_import_result() {
+    let mut bundle = TransferBundle::new(source("superset"));
+    bundle.setup.push(BundleSetup {
+        key: "cfg".into(),
+        kind: CandidateKind::ProviderInstance,
+        scope: "global".into(),
+        project_key: None,
+        name: "Claude (work key)".into(),
+        body: None,
+        config: Some(json!({ "args": ["--verbose"] })),
+        source_ref: "/superset/host.db#agent-config:cfg".into(),
+        source_label: "Superset/agent/Claude (work key)".into(),
+        warnings: vec![BundleWarning {
+            code: "permission_bypass_flag_dropped".into(),
+            message: "Bridge dropped 1 permission-bypass flag from the imported arguments: --dangerously-skip-permissions".into(),
+        }],
+    });
+    let lowered = lower(&resolve(vec![bundle]).unwrap());
+    let candidate = &lowered.candidates[0];
+    assert_eq!(candidate.diagnostics.len(), 1);
+    assert_eq!(candidate.diagnostics[0].code, "permission_bypass_flag_dropped");
+    assert_eq!(candidate.diagnostics[0].severity, "warning");
+    assert_eq!(candidate.diagnostics[0].source_label.as_deref(), Some("Superset/agent/Claude (work key)"));
 }
 
 #[test]
@@ -940,10 +966,10 @@ fn setup_is_deduplicated_per_project_and_keeps_its_project() {
     let mut bundle = TransferBundle::new(source("conductor"));
     for (key, root) in [("a", "/nonexistent/api"), ("b", "/nonexistent/web")] {
         bundle.projects.push(BundleProject { key: key.into(), name: key.into(), repo_root: root.into(), remote_url: None });
-        bundle.setup.push(BundleSetup { key: format!("setup-{key}"), kind: CandidateKind::Script, scope: "project".into(), project_key: Some(key.into()), name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: format!("{root}/conductor.json"), source_label: format!("{key}/conductor.json") });
+        bundle.setup.push(BundleSetup { key: format!("setup-{key}"), kind: CandidateKind::Script, scope: "project".into(), project_key: Some(key.into()), name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: format!("{root}/conductor.json"), source_label: format!("{key}/conductor.json"), warnings: Vec::new() });
     }
     // The same script at global scope is a third, separate item.
-    bundle.setup.push(BundleSetup { key: "setup-global".into(), kind: CandidateKind::Script, scope: "global".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/home/conductor.json".into(), source_label: "conductor.json".into() });
+    bundle.setup.push(BundleSetup { key: "setup-global".into(), kind: CandidateKind::Script, scope: "global".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/home/conductor.json".into(), source_label: "conductor.json".into(), warnings: Vec::new() });
     let resolved = resolve(vec![bundle]).unwrap();
     assert_eq!(resolved.setup.len(), 3);
     let projects: Vec<Option<String>> = resolved.setup.iter().map(|(_, item)| item.project_key.clone()).collect();
@@ -1064,7 +1090,7 @@ fn setup_bundle(roots: &[&str]) -> TransferBundle {
     for (index, root) in roots.iter().enumerate() {
         let key = format!("p{index}");
         bundle.projects.push(BundleProject { key: key.clone(), name: key.clone(), repo_root: (*root).into(), remote_url: None });
-        bundle.setup.push(BundleSetup { key: format!("s{index}"), kind: CandidateKind::Script, scope: "project".into(), project_key: Some(key), name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: format!("{root}/conductor.json"), source_label: format!("{root}/conductor.json") });
+        bundle.setup.push(BundleSetup { key: format!("s{index}"), kind: CandidateKind::Script, scope: "project".into(), project_key: Some(key), name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: format!("{root}/conductor.json"), source_label: format!("{root}/conductor.json"), warnings: Vec::new() });
     }
     bundle
 }

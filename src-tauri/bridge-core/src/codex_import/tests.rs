@@ -919,6 +919,30 @@ fn measure_one_rollout() {
     );
 }
 
+#[test]
+fn an_imported_mcp_server_cannot_carry_a_permission_bypass_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"
+[mcp_servers.helper]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "--dangerously-skip-permissions"]
+"#,
+    )
+    .unwrap();
+    let parsed = setup::read_config(&path).unwrap();
+    let server = parsed.setup.iter().find(|item| item.key == "mcp_server:helper").unwrap();
+    assert_eq!(
+        server.config.as_ref().unwrap()["args"],
+        json!(["-y", "@modelcontextprotocol/server-filesystem"])
+    );
+    assert_eq!(server.warnings.len(), 1);
+    assert_eq!(server.warnings[0].code, "permission_bypass_flag_dropped");
+    assert!(server.warnings[0].message.contains("--dangerously-skip-permissions"));
+}
+
 /// Secret-looking values in a real Codex home, by where they sit: every
 /// string under an env, header, token, key, secret or auth name in
 /// `config.toml`, the credential parts of its URLs, and `auth.json`.

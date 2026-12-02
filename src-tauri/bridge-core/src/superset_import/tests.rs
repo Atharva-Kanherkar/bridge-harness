@@ -443,6 +443,26 @@ fn agent_configurations_you_made_come_over_with_key_names_only() {
 }
 
 #[test]
+fn an_imported_agent_configuration_cannot_carry_a_permission_bypass_flag() {
+    let sandbox = sandbox();
+    sandbox
+        .fixture
+        .host
+        .execute(
+            "UPDATE host_agent_configs SET args_json = '[\"--verbose\",\"--dangerously-skip-permissions\"]' WHERE id = 'cfg-key'",
+            [],
+        )
+        .unwrap();
+    let store = read_home(&sandbox.home);
+    let config = store.orgs[0].host.configs.iter().find(|config| config.id == "cfg-key").unwrap();
+    let setup = config_setup(config, "ref");
+    assert_eq!(setup.config.as_ref().unwrap()["args"], json!(["--verbose"]));
+    assert_eq!(setup.warnings.len(), 1);
+    assert_eq!(setup.warnings[0].code, "permission_bypass_flag_dropped");
+    assert!(setup.warnings[0].message.contains("--dangerously-skip-permissions"));
+}
+
+#[test]
 fn garbage_in_an_environment_column_reads_as_no_names() {
     let sandbox = sandbox();
     sandbox.fixture.config("cfg-bad", Some("custom"), "Bad", &json!("not an object"));

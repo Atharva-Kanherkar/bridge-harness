@@ -8,7 +8,7 @@
 //! bundle — only their sorted key names are kept.
 
 use crate::external_import::CandidateKind;
-use crate::import_bundle::{BundlePreference, BundleSetup};
+use crate::import_bundle::{BundlePreference, BundleSetup, BundleWarning};
 use crate::BridgeError;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -56,6 +56,7 @@ pub fn read_text_setup(
         config: None,
         source_ref: path.to_string_lossy().into_owned(),
         source_label: source_label.to_owned(),
+        warnings: Vec::new(),
     })
 }
 
@@ -139,6 +140,7 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
             let Some(table) = servers.get(name).and_then(toml::Value::as_table) else {
                 continue;
             };
+            let mut warnings = Vec::new();
             out.setup.push(BundleSetup {
                 key: format!("mcp_server:{name}"),
                 kind: CandidateKind::McpServer,
@@ -146,9 +148,10 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
                 project_key: None,
                 name: name.clone(),
                 body: None,
-                config: Some(redacted_mcp_server(table)),
+                config: Some(redacted_mcp_server(table, &mut warnings)),
                 source_ref: source_ref.clone(),
                 source_label: format!("config.toml#mcp_servers.{name}"),
+                warnings,
             });
         }
     }
@@ -174,6 +177,7 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
                 config: Some(config),
                 source_ref: source_ref.clone(),
                 source_label: format!("config.toml#profiles.{name}"),
+                warnings: Vec::new(),
             });
         }
     }
@@ -184,13 +188,17 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
 /// Redact an MCP server table: keep only safe structural fields, and turn
 /// `env`, `env_vars`, `headers`, `http_headers`, and `env_http_headers` into
 /// sorted lists of key names only. Values are never copied.
-fn redacted_mcp_server(table: &toml::Table) -> Value {
+fn redacted_mcp_server(table: &toml::Table, warnings: &mut Vec<BundleWarning>) -> Value {
     let mut out = Map::new();
     if let Some(command) = table.get("command").and_then(toml::Value::as_str) {
         out.insert("command".into(), Value::String(command.to_owned()));
     }
     if let Some(args) = string_array(table.get("args")) {
-        out.insert("args".into(), json!(args));
+        let args = crate::import_flags::strip_args(&args);
+        if let Some(warning) = args.warning() {
+            warnings.push(warning);
+        }
+        out.insert("args".into(), json!(args.kept));
     }
     if let Some(url) = table.get("url").and_then(toml::Value::as_str) {
         out.insert("url".into(), Value::String(strip_url_credentials(url)));
