@@ -4490,10 +4490,11 @@ fn handle_agent_value_timed(
     }
 
     if let Some(limit) = observed_root_limit {
-        let descriptors = state.adapter_registry.descriptors();
-        let decision = crate::limit_recovery::observe_with_descriptors(
-            &state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-            &descriptors,
+        // Takes the store lock itself, and only around its reads and its
+        // write: each failover candidate is prepared with the lock dropped.
+        let decision = crate::limit_recovery::observe_with_registry(
+            &state.db,
+            &state.adapter_registry,
             session_id,
             limit.kind,
             &limit.signal,
