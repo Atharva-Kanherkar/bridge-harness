@@ -693,6 +693,7 @@ mod tests {
                 auth_state: AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: self.capabilities.clone(),
+                unavailable_kind: self.unavailable_reason.as_ref().map(|_| crate::model::UnavailableKind::CannotStart),
                 unavailable_reason: self.unavailable_reason.clone(),
                 models: vec![],
                 default_model: None,

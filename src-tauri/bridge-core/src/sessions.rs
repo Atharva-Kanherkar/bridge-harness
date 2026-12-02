@@ -2753,6 +2753,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: None,
                 capabilities: Vec::new(),
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![
                     ModelOption {
@@ -2931,6 +2932,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: None,
                 capabilities: Vec::new(),
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![
                     ModelOption {

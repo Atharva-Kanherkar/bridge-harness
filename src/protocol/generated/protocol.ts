@@ -1862,6 +1862,7 @@ export interface AdapterDescriptor {
   modelCatalog?: ModelCatalogDiagnostics;
   models: ModelOption[];
   sandboxModes?: SandboxMode[];
+  unavailableKind?: UnavailableKind | null;
   unavailableReason?: string | null;
   version?: string | null;
 }
@@ -4270,6 +4271,8 @@ export interface TurnImage {
   base64Data: string;
   mediaType: string;
 }
+
+export type UnavailableKind = "cannot_start" | "not_ready";
 
 export interface UnreadablePersonalApp {
   id: string;

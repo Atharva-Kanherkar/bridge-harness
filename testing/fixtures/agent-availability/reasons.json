@@ -1,18 +1,18 @@
 {
-  "about": "Every sentence an agent descriptor gives as unavailable_reason for Codex, Claude Code and OpenCode. {path} is an absolute executable path, {version} the agent's own --version output. Rust (agent_availability::tests) asserts the backend builds exactly these; Vitest (src/agentAvailability.test.ts) feeds them to friendlyError, isCodexVersionError and the setup wizard.",
+  "about": "Every sentence an agent descriptor gives as unavailable_reason for Codex, Claude Code and OpenCode, with the unavailable_kind it is sent with (cannot_start: signing in cannot help; not_ready: the agent starts, and signing in may help). {path} is an absolute executable path, {version} the agent's own --version output. Rust (agent_availability::tests) asserts the backend builds exactly these; Vitest (src/agentAvailability.test.ts, src/components/ModelSetupWizard.test.tsx) feeds them to friendlyError, isCodexVersionError and the setup wizard.",
   "reasons": {
-    "codex_not_installed": { "agent": "codex", "label": "Codex", "text": "Codex binary is not installed", "example": {} },
-    "codex_version_unreadable": { "agent": "codex", "label": "Codex", "text": "Bridge found Codex at {path} but could not read its version.", "example": { "path": "/opt/homebrew/bin/codex" } },
-    "codex_version_incompatible": { "agent": "codex", "label": "Codex", "text": "Codex {version} is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", "example": { "version": "codex-cli 0.150.0" } },
-    "claude_sidecar_missing": { "agent": "claude", "label": "Claude Code", "text": "Claude Agent SDK sidecar not found (set BRIDGE_CLAUDE_SIDECAR or ship sidecar/claude-agent/index.mjs next to the app)", "example": {} },
-    "claude_node_missing": { "agent": "claude", "label": "Claude Code", "text": "Claude Code needs Node.js 18 or newer. No node was found on PATH.", "example": {} },
-    "claude_node_unreadable": { "agent": "claude", "label": "Claude Code", "text": "Claude Code needs Node.js 18 or newer. Bridge could not read the version of the node at {path}.", "example": { "path": "/Users/someone/.nodenv/shims/node" } },
-    "claude_node_too_old": { "agent": "claude", "label": "Claude Code", "text": "Claude Code needs Node.js 18 or newer. The node at {path} is {version}.", "example": { "path": "/Users/someone/.nvm/versions/node/v16.20.2/bin/node", "version": "v16.20.2" } },
-    "opencode_not_installed": { "agent": "opencode", "label": "OpenCode", "text": "OpenCode binary is not installed", "example": {} },
-    "opencode_configured_missing": { "agent": "opencode", "label": "OpenCode", "text": "Configured OpenCode executable is missing or not executable: {path}", "example": { "path": "/Users/someone/tools/opencode" } },
-    "opencode_version_unreadable": { "agent": "opencode", "label": "OpenCode", "text": "Bridge found OpenCode at {path} but could not read its version.", "example": { "path": "/usr/local/bin/opencode" } },
-    "opencode_version_incompatible": { "agent": "opencode", "label": "OpenCode", "text": "OpenCode {version} is incompatible with Bridge. Upgrade to OpenCode 1.18.3 or newer.", "example": { "version": "1.17.0" } },
-    "opencode_no_models": { "agent": "opencode", "label": "OpenCode", "text": "OpenCode has no connected provider models selected", "example": {} },
-    "opencode_starting": { "agent": "opencode", "label": "OpenCode", "text": "OpenCode has not finished starting", "example": {} }
+    "codex_not_installed": { "agent": "codex", "label": "Codex", "kind": "cannot_start", "text": "Codex binary is not installed", "example": {} },
+    "codex_version_unreadable": { "agent": "codex", "label": "Codex", "kind": "cannot_start", "text": "Bridge found Codex at {path} but could not read its version.", "example": { "path": "/opt/homebrew/bin/codex" } },
+    "codex_version_incompatible": { "agent": "codex", "label": "Codex", "kind": "cannot_start", "text": "Codex {version} is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", "example": { "version": "codex-cli 0.150.0" } },
+    "claude_sidecar_missing": { "agent": "claude", "label": "Claude Code", "kind": "cannot_start", "text": "Claude Agent SDK sidecar not found (set BRIDGE_CLAUDE_SIDECAR or ship sidecar/claude-agent/index.mjs next to the app)", "example": {} },
+    "claude_node_missing": { "agent": "claude", "label": "Claude Code", "kind": "cannot_start", "text": "Claude Code needs Node.js 18 or newer. No node was found on PATH.", "example": {} },
+    "claude_node_unreadable": { "agent": "claude", "label": "Claude Code", "kind": "cannot_start", "text": "Claude Code needs Node.js 18 or newer. Bridge could not read the version of the node at {path}.", "example": { "path": "/Users/someone/.nodenv/shims/node" } },
+    "claude_node_too_old": { "agent": "claude", "label": "Claude Code", "kind": "cannot_start", "text": "Claude Code needs Node.js 18 or newer. The node at {path} is {version}.", "example": { "path": "/Users/someone/.nvm/versions/node/v16.20.2/bin/node", "version": "v16.20.2" } },
+    "opencode_not_installed": { "agent": "opencode", "label": "OpenCode", "kind": "cannot_start", "text": "OpenCode binary is not installed", "example": {} },
+    "opencode_configured_missing": { "agent": "opencode", "label": "OpenCode", "kind": "cannot_start", "text": "Configured OpenCode executable is missing or not executable: {path}", "example": { "path": "/Users/someone/tools/opencode" } },
+    "opencode_version_unreadable": { "agent": "opencode", "label": "OpenCode", "kind": "cannot_start", "text": "Bridge found OpenCode at {path} but could not read its version.", "example": { "path": "/usr/local/bin/opencode" } },
+    "opencode_version_incompatible": { "agent": "opencode", "label": "OpenCode", "kind": "cannot_start", "text": "OpenCode {version} is incompatible with Bridge. Upgrade to OpenCode 1.18.3 or newer.", "example": { "version": "1.17.0" } },
+    "opencode_no_models": { "agent": "opencode", "label": "OpenCode", "kind": "not_ready", "text": "OpenCode has no connected provider models selected", "example": {} },
+    "opencode_starting": { "agent": "opencode", "label": "OpenCode", "kind": "not_ready", "text": "OpenCode has not finished starting", "example": {} }
   }
 }

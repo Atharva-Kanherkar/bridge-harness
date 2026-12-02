@@ -684,6 +684,7 @@ mod tests {
             auth_state: crate::model::AuthState::Unknown,
             version: Some("1".into()),
             capabilities: vec!["tools".into()],
+            unavailable_kind: None,
             unavailable_reason: None,
             models: vec![
                 ModelOption {

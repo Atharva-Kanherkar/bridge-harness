@@ -6,22 +6,36 @@
 //! [`AgentAvailability`], and the descriptor copies it. Sign-in is not part of
 //! this answer: a signed-out agent can start and is still available; its
 //! `auth_state` says it needs a sign-in.
+//!
+//! The answer also says which kind of problem the reason names
+//! ([`UnavailableKind`]), set in the same call that writes the sentence, so a
+//! screen deciding whether signing in can help never reads the English.
+
+pub use crate::model::UnavailableKind;
 
 /// What an adapter knows about starting its agent: the version it found, and
-/// the reason it cannot start, if there is one.
+/// the reason it cannot start, if there is one, with that reason's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAvailability {
     pub version: Option<String>,
     pub unavailable_reason: Option<String>,
+    /// Set exactly when `unavailable_reason` is.
+    pub unavailable_kind: Option<UnavailableKind>,
 }
 
 impl AgentAvailability {
     pub fn ready(version: Option<String>) -> Self {
-        Self { version, unavailable_reason: None }
+        Self { version, unavailable_reason: None, unavailable_kind: None }
     }
 
+    /// It cannot start whatever the person signs in to.
     pub fn blocked(reason: impl Into<String>, version: Option<String>) -> Self {
-        Self { version, unavailable_reason: Some(reason.into()) }
+        Self { version, unavailable_reason: Some(reason.into()), unavailable_kind: Some(UnavailableKind::CannotStart) }
+    }
+
+    /// It starts but is not ready to chat yet; signing in may help.
+    pub fn not_ready(reason: impl Into<String>, version: Option<String>) -> Self {
+        Self { version, unavailable_reason: Some(reason.into()), unavailable_kind: Some(UnavailableKind::NotReady) }
     }
 
     /// Able to start: no reason was found against it.
@@ -35,7 +49,7 @@ pub(crate) mod tests {
     //! Provider by state. Fake executables live in a temporary directory each
     //! row creates; the environment (which `node`, which runtime, which home)
     //! is passed in, so nothing here changes the process `PATH` or `HOME`.
-    use super::AgentAvailability;
+    use super::{AgentAvailability, UnavailableKind};
     use crate::model::AuthState;
     use serde_json::Value;
     use std::path::{Path, PathBuf};
@@ -64,6 +78,20 @@ pub(crate) mod tests {
         reason(key, None, None)
     }
 
+    /// The fixture's kind for `key`.
+    fn kind(key: &str) -> UnavailableKind {
+        serde_json::from_value(reasons()["reasons"][key]["kind"].clone()).unwrap_or_else(|_| panic!("no fixture kind for {key}"))
+    }
+
+    /// What a row expects for a fixture sentence: the sentence and its kind.
+    fn why(key: &str, path: Option<&Path>, version: Option<&str>) -> Option<(String, UnavailableKind)> {
+        Some((reason(key, path, version), kind(key)))
+    }
+
+    fn why_text(key: &str) -> Option<(String, UnavailableKind)> {
+        why(key, None, None)
+    }
+
     /// A shell script that prints `stdout` and exits with `code`.
     #[cfg(unix)]
     pub(crate) fn script(directory: &Path, name: &str, stdout: &str, code: i32) -> PathBuf {
@@ -88,15 +116,16 @@ pub(crate) mod tests {
     struct Row {
         name: &'static str,
         available: bool,
-        reason: Option<String>,
+        /// The reason and its kind, or `None` for an agent that can start.
+        reason: Option<(String, UnavailableKind)>,
         /// `None` where the rows' inputs do not decide it.
         auth: Option<AuthState>,
         version: Option<String>,
     }
 
     fn check(row: Row, availability: AgentAvailability, auth: Option<AuthState>) {
-        // The invariant: available exactly when there is no reason, and a
-        // reason is a sentence.
+        // The invariant: available exactly when there is no reason, a reason
+        // is a sentence, and a kind comes exactly with a reason.
         match &availability.unavailable_reason {
             None => assert!(availability.available(), "{}", row.name),
             Some(reason) => {
@@ -104,8 +133,11 @@ pub(crate) mod tests {
                 assert!(!reason.trim().is_empty(), "{}: an unavailable agent needs a reason", row.name);
             }
         }
+        assert_eq!(availability.unavailable_kind.is_some(), availability.unavailable_reason.is_some(), "{}: a kind exactly when a reason", row.name);
         assert_eq!(availability.available(), row.available, "{}: available", row.name);
-        assert_eq!(availability.unavailable_reason, row.reason, "{}: reason", row.name);
+        let (reason, kind) = row.reason.map_or((None, None), |(reason, kind)| (Some(reason), Some(kind)));
+        assert_eq!(availability.unavailable_reason, reason, "{}: reason", row.name);
+        assert_eq!(availability.unavailable_kind, kind, "{}: kind", row.name);
         assert_eq!(auth, row.auth, "{}: auth_state", row.name);
         assert_eq!(availability.version, row.version, "{}: version", row.name);
     }
@@ -118,19 +150,19 @@ pub(crate) mod tests {
             /// `--version` output and exit code; `None` for no runtime at all.
             runtime: Option<(&'static str, i32)>,
             signed_in: bool,
-            expect: fn(&Path) -> (bool, Option<String>, Option<String>),
+            expect: fn(&Path) -> (bool, Option<(String, UnavailableKind)>, Option<String>),
         }
         let cases = [
             Case { name: "codex not installed", runtime: None, signed_in: true,
-                expect: |_| (false, Some(reason_text("codex_not_installed")), None) },
+                expect: |_| (false, why_text("codex_not_installed"), None) },
             Case { name: "codex too old", runtime: Some(("codex-cli 0.150.0", 0)), signed_in: true,
-                expect: |_| (false, Some(reason("codex_version_incompatible", None, Some("codex-cli 0.150.0"))), Some("codex-cli 0.150.0".into())) },
+                expect: |_| (false, why("codex_version_incompatible", None, Some("codex-cli 0.150.0")), Some("codex-cli 0.150.0".into())) },
             Case { name: "codex prerelease of the minimum is too old", runtime: Some(("codex-cli 0.153.4-alpha.1", 0)), signed_in: true,
-                expect: |_| (false, Some(reason("codex_version_incompatible", None, Some("codex-cli 0.153.4-alpha.1"))), Some("codex-cli 0.153.4-alpha.1".into())) },
+                expect: |_| (false, why("codex_version_incompatible", None, Some("codex-cli 0.153.4-alpha.1")), Some("codex-cli 0.153.4-alpha.1".into())) },
             Case { name: "codex version probe crashes", runtime: Some(("boom", 3)), signed_in: true,
-                expect: |temp| (false, Some(reason("codex_version_unreadable", Some(&temp.join("codex")), None)), None) },
+                expect: |temp| (false, why("codex_version_unreadable", Some(&temp.join("codex")), None), None) },
             Case { name: "codex version probe prints nothing", runtime: Some(("", 0)), signed_in: true,
-                expect: |temp| (false, Some(reason("codex_version_unreadable", Some(&temp.join("codex")), None)), None) },
+                expect: |temp| (false, why("codex_version_unreadable", Some(&temp.join("codex")), None), None) },
             Case { name: "codex not signed in", runtime: Some(("codex-cli 0.160.0", 0)), signed_in: false,
                 expect: |_| (true, None, Some("codex-cli 0.160.0".into())) },
             Case { name: "codex healthy", runtime: Some(("codex-cli 0.153.4", 0)), signed_in: true,
@@ -162,23 +194,23 @@ pub(crate) mod tests {
             node: Option<(&'static str, i32)>,
             sdk_readable: bool,
             signed_in: bool,
-            expect: fn(&Path) -> (bool, Option<String>, Option<String>),
+            expect: fn(&Path) -> (bool, Option<(String, UnavailableKind)>, Option<String>),
         }
         let cases = [
             Case { name: "claude sidecar missing", sidecar_missing: true, node: Some(("v22.3.0", 0)), sdk_readable: true, signed_in: true,
-                expect: |_| (false, Some(reason_text("claude_sidecar_missing")), None) },
+                expect: |_| (false, why_text("claude_sidecar_missing"), None) },
             Case { name: "claude node missing", sidecar_missing: false, node: None, sdk_readable: true, signed_in: true,
-                expect: |_| (false, Some(reason_text("claude_node_missing")), Some("0.3.322".into())) },
+                expect: |_| (false, why_text("claude_node_missing"), Some("0.3.322".into())) },
             Case { name: "claude node missing, SDK unreadable", sidecar_missing: false, node: None, sdk_readable: false, signed_in: true,
-                expect: |_| (false, Some(reason_text("claude_node_missing")), None) },
+                expect: |_| (false, why_text("claude_node_missing"), None) },
             Case { name: "claude node version probe crashes", sidecar_missing: false, node: Some(("boom", 1)), sdk_readable: true, signed_in: true,
-                expect: |temp| (false, Some(reason("claude_node_unreadable", Some(&temp.join("node")), None)), Some("0.3.322".into())) },
+                expect: |temp| (false, why("claude_node_unreadable", Some(&temp.join("node")), None), Some("0.3.322".into())) },
             Case { name: "claude node prints no version", sidecar_missing: false, node: Some(("not a version", 0)), sdk_readable: true, signed_in: true,
-                expect: |temp| (false, Some(reason("claude_node_unreadable", Some(&temp.join("node")), None)), Some("0.3.322".into())) },
+                expect: |temp| (false, why("claude_node_unreadable", Some(&temp.join("node")), None), Some("0.3.322".into())) },
             Case { name: "claude node too old", sidecar_missing: false, node: Some(("v16.20.2", 0)), sdk_readable: true, signed_in: true,
-                expect: |temp| (false, Some(reason("claude_node_too_old", Some(&temp.join("node")), Some("v16.20.2"))), Some("0.3.322".into())) },
+                expect: |temp| (false, why("claude_node_too_old", Some(&temp.join("node")), Some("v16.20.2")), Some("0.3.322".into())) },
             Case { name: "claude node v9 is older than v18", sidecar_missing: false, node: Some(("v9.11.2", 0)), sdk_readable: true, signed_in: true,
-                expect: |temp| (false, Some(reason("claude_node_too_old", Some(&temp.join("node")), Some("v9.11.2"))), Some("0.3.322".into())) },
+                expect: |temp| (false, why("claude_node_too_old", Some(&temp.join("node")), Some("v9.11.2")), Some("0.3.322".into())) },
             Case { name: "claude node 18 prerelease passes", sidecar_missing: false, node: Some(("v18.0.0-pre", 0)), sdk_readable: true, signed_in: true,
                 expect: |_| (true, None, Some("0.3.322".into())) },
             Case { name: "claude node nightly passes", sidecar_missing: false, node: Some(("v23.0.0-nightly20240101abcdef", 0)), sdk_readable: true, signed_in: true,
@@ -233,23 +265,23 @@ pub(crate) mod tests {
             models_ready: bool,
             catalog_present: bool,
             catalog_error: Option<&'static str>,
-            expect: fn(&Path) -> (bool, Option<String>, Option<String>),
+            expect: fn(&Path) -> (bool, Option<(String, UnavailableKind)>, Option<String>),
         }
         let cases = [
             Case { name: "opencode not installed", runtime: Runtime::Missing, models_ready: true, catalog_present: false, catalog_error: None,
-                expect: |_| (false, Some(reason_text("opencode_not_installed")), None) },
+                expect: |_| (false, why_text("opencode_not_installed"), None) },
             Case { name: "opencode configured path missing beside a copy on PATH", runtime: Runtime::ConfiguredGone, models_ready: true, catalog_present: true, catalog_error: None,
-                expect: |temp| (false, Some(reason("opencode_configured_missing", Some(&temp.join("gone/opencode")), None)), None) },
+                expect: |temp| (false, why("opencode_configured_missing", Some(&temp.join("gone/opencode")), None), None) },
             Case { name: "opencode too old with cached models", runtime: Runtime::OnPath("1.17.0", 0), models_ready: true, catalog_present: false, catalog_error: None,
-                expect: |_| (false, Some(reason("opencode_version_incompatible", None, Some("1.17.0"))), Some("1.17.0".into())) },
+                expect: |_| (false, why("opencode_version_incompatible", None, Some("1.17.0")), Some("1.17.0".into())) },
             Case { name: "opencode version probe crashes", runtime: Runtime::OnPath("boom", 2), models_ready: true, catalog_present: false, catalog_error: None,
-                expect: |temp| (false, Some(reason("opencode_version_unreadable", Some(&temp.join("opencode")), None)), None) },
+                expect: |temp| (false, why("opencode_version_unreadable", Some(&temp.join("opencode")), None), None) },
             Case { name: "opencode has no connected models (not signed in)", runtime: Runtime::OnPath("1.20.0", 0), models_ready: false, catalog_present: true, catalog_error: None,
-                expect: |_| (false, Some(reason_text("opencode_no_models")), Some("1.20.0".into())) },
+                expect: |_| (false, why_text("opencode_no_models"), Some("1.20.0".into())) },
             Case { name: "opencode still starting", runtime: Runtime::OnPath("1.20.0", 0), models_ready: false, catalog_present: false, catalog_error: None,
-                expect: |_| (false, Some(reason_text("opencode_starting")), Some("1.20.0".into())) },
+                expect: |_| (false, why_text("opencode_starting"), Some("1.20.0".into())) },
             Case { name: "opencode discovery failed", runtime: Runtime::OnPath("1.20.0", 0), models_ready: false, catalog_present: false, catalog_error: Some("OpenCode server did not answer"),
-                expect: |_| (false, Some("OpenCode server did not answer".into()), Some("1.20.0".into())) },
+                expect: |_| (false, Some(("OpenCode server did not answer".into(), UnavailableKind::NotReady)), Some("1.20.0".into())) },
             Case { name: "opencode healthy", runtime: Runtime::OnPath("1.20.0", 0), models_ready: true, catalog_present: true, catalog_error: None,
                 expect: |_| (true, None, Some("1.20.0".into())) },
         ];
@@ -265,10 +297,7 @@ pub(crate) mod tests {
                 Runtime::OnPath(version, code) => choose_executable(None, &[], Some(script(temp.path(), "opencode", version, code))),
             };
             let runtime = runtime_availability_of(resolved, crate::binary::version_at);
-            let availability = AgentAvailability {
-                version: runtime.version.clone(),
-                unavailable_reason: opencode_availability(&runtime, case.models_ready, case.catalog_present, case.catalog_error),
-            };
+            let availability = opencode_availability(&runtime, case.models_ready, case.catalog_present, case.catalog_error);
             let (available, why, version) = (case.expect)(temp.path());
             check(Row { name: case.name, available, reason: why, auth: None, version }, availability, None);
         }
@@ -307,6 +336,19 @@ pub(crate) mod tests {
             "opencode_configured_missing", "opencode_no_models", "opencode_not_installed", "opencode_starting",
             "opencode_version_incompatible", "opencode_version_unreadable",
         ]);
+    }
+
+    /// Signing in can only help with OpenCode's two readiness sentences; every
+    /// other sentence in the fixture is one the agent cannot start past.
+    #[test]
+    fn the_fixture_gives_every_sentence_its_kind() {
+        let fixture = reasons();
+        for (key, entry) in fixture["reasons"].as_object().unwrap() {
+            let expected = if key == "opencode_no_models" || key == "opencode_starting" { "not_ready" } else { "cannot_start" };
+            assert_eq!(entry["kind"], expected, "{key}");
+        }
+        assert_eq!(serde_json::to_value(UnavailableKind::CannotStart).unwrap(), "cannot_start");
+        assert_eq!(serde_json::to_value(UnavailableKind::NotReady).unwrap(), "not_ready");
     }
 
     #[test]
