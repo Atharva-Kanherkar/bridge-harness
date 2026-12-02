@@ -241,6 +241,58 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     result
 }
 
+/// Does this Codex executable speak the app-server protocol Bridge drives?
+///
+/// Starts `app-server` and asks `initialize`, the first thing every Codex
+/// session does, and nothing after it: no thread, no model call, no sign-in.
+/// Bounded by `timeout`, so a build that starts and never answers is refused
+/// rather than waited on. Used on a staged update before it may replace a copy
+/// that works, because a newer Codex that changed its protocol would otherwise
+/// pass a `--version` check and fail every chat.
+pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Duration) -> Result<(), BridgeError> {
+    let mut command = crate::adapters::supervised_command(binary, ["app-server", "--listen", "stdio://"]);
+    binary::hydrate_command_path(&mut command);
+    crate::adapters::configure_process_group(&mut command);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let pid = child.id();
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watchdog = {
+        let answered = Arc::clone(&answered);
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + timeout;
+            while std::time::Instant::now() < deadline {
+                if answered.load(std::sync::atomic::Ordering::Acquire) {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            crate::adapters::terminate_process_group(pid);
+            true
+        })
+    };
+    let result = (|| {
+        let stdin = child.stdin.take().ok_or_else(|| BridgeError::Adapter("Codex app-server stdin unavailable".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| BridgeError::Adapter("Codex app-server stdout unavailable".into()))?;
+        let writer = Arc::new(Mutex::new(stdin));
+        let mut reader = BufReader::new(stdout);
+        write_value(&writer, &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"bridge","title":"Bridge","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}}))?;
+        let (response, _) = wait_for_response(&mut reader, 1)?;
+        if response.get("result").is_none() {
+            return Err(BridgeError::Invalid(format!("Codex app-server refused initialize: {}", response.get("error").cloned().unwrap_or(Value::Null))));
+        }
+        Ok(())
+    })();
+    answered.store(true, std::sync::atomic::Ordering::Release);
+    let timed_out = watchdog.join().unwrap_or(false);
+    let _ = crate::adapters::terminate_process_group(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    if timed_out {
+        return Err(BridgeError::Invalid(format!("Codex app-server did not answer initialize within {} s", timeout.as_secs())));
+    }
+    result
+}
+
 /// Which layer enforces a read-only Codex worker's OS boundary.
 ///
 /// Two Seatbelts cannot nest: the inner `sandbox_apply` is rejected with EPERM

@@ -358,6 +358,12 @@ pub fn check_staged(agent_id: &str, root: &Path, entrypoint: &Path, version: &st
     if agent.binary_reports_package_version && first_version(&reported).map(|found| found.to_string()).as_deref() != Some(version) {
         return Err(refuse(format!("it reports {reported:?}")));
     }
+    // Codex changes its app-server protocol between 0.x releases, so a staged
+    // Codex has to answer the handshake Bridge's adapter opens every chat with.
+    if agent_id == "codex" {
+        crate::codex_adapter::probe_app_server(&binary, STAGED_PROBE_TIMEOUT)
+            .map_err(|error| refuse(format!("Bridge could not talk to it ({error})")))?;
+    }
     if agent_id == "claude" {
         let module = root.join(managed_runtime::claude_sdk_module());
         let node = crate::binary::resolve("node").ok_or_else(|| refuse("Node.js was not found".into()))?;
@@ -954,13 +960,27 @@ mod tests {
         path
     }
 
+    /// A fake Codex: `--version` prints `version`, and `app-server` answers
+    /// (or does not answer) `initialize` as `server` says.
+    #[cfg(unix)]
+    fn fake_codex(dir: &Path, name: &str, version: &str, server: &str) {
+        script(
+            dir,
+            name,
+            &format!(
+                "if [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\nif [ \"$1\" = app-server ]; then read line; {server}; fi\nexit 9"
+            ),
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_staged_binary_must_run_and_report_its_release() {
         let dir = tempfile::tempdir().unwrap();
-        script(dir.path(), "good", "echo 'codex-cli 0.173.0'");
-        script(dir.path(), "old", "echo 'codex-cli 0.172.0'");
-        script(dir.path(), "silent", "exit 0");
+        let answers = r#"echo '{"id":1,"result":{"userAgent":"codex"}}'"#;
+        fake_codex(dir.path(), "good", "codex-cli 0.173.0", answers);
+        fake_codex(dir.path(), "old", "codex-cli 0.172.0", answers);
+        fake_codex(dir.path(), "silent", "", answers);
         script(dir.path(), "broken", "echo 'codex-cli 0.173.0'; exit 3");
         check_staged("codex", dir.path(), Path::new("good"), "0.173.0").unwrap();
         for name in ["old", "silent", "broken", "missing"] {
@@ -968,6 +988,26 @@ mod tests {
         }
         // An agent Bridge does not keep current has nothing to check.
         check_staged("cursor", dir.path(), Path::new("missing"), "1").unwrap();
+    }
+
+    /// A newer Codex that changed its protocol passes `--version` and fails
+    /// every chat, so the handshake is part of the check.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_codex_must_answer_the_app_server_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_codex(dir.path(), "refuses", "codex-cli 0.173.0", r#"echo '{"id":1,"error":{"code":-32600,"message":"unknown method"}}'"#);
+        fake_codex(dir.path(), "garbles", "codex-cli 0.173.0", "echo 'not json'");
+        fake_codex(dir.path(), "hangs", "codex-cli 0.173.0", "sleep 600");
+        fake_codex(dir.path(), "quits", "codex-cli 0.173.0", "exit 0");
+        for name in ["refuses", "garbles", "quits"] {
+            let error = check_staged("codex", dir.path(), Path::new(name), "0.173.0").unwrap_err().to_string();
+            assert!(error.contains("could not talk to it"), "{name}: {error}");
+        }
+        let started = Instant::now();
+        let error = crate::codex_adapter::probe_app_server(&dir.path().join("hangs"), Duration::from_millis(400)).unwrap_err();
+        assert!(error.to_string().contains("did not answer"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10), "the probe is bounded: {:?}", started.elapsed());
     }
 
     #[cfg(unix)]
