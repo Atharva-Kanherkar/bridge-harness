@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatConversationItems, chatOverview, checksRow, divergencePhrase, formatTurnDuration, overviewPath, summarizeTurnChanges, turnHistory, turnTitle } from "./chatOverview";
+import { chatConversationItems, chatOverview, checksRow, divergencePhrase, formatTurnDuration, overviewPath, summarizeTurnChanges, turnHistory, turnTitle, WORKER_CHECKS_DETAIL } from "./chatOverview";
 import { turnChangesByTurn } from "./turnChanges";
 import { asWireKind } from "./transcript/wire";
 import type { AgentEvent, BaseBranchDivergence, CompletionSummary } from "./types";
@@ -67,7 +67,7 @@ describe("chat overview rows", () => {
       branch: "bridge/retry-budget",
       divergence: divergence({ ahead: 2 }),
       changes: { files: 4, additions: 86, deletions: 12 },
-      completion: completion({}),
+      completion: completion({ reviewed: true }),
       items: [],
       turnActive: false,
     });
@@ -83,6 +83,30 @@ describe("chat overview rows", () => {
     expect(chatOverview({ changes: { files: 0, additions: 0, deletions: 0 }, items: [], turnActive: false }).rows).toEqual([{ kind: "changes", files: 0, additions: 0, deletions: 0 }]);
     expect(chatOverview({ changes: { files: 0, additions: 0, deletions: 0 }, items: [], turnActive: false }).headline).toBe("No uncommitted changes");
     expect(chatOverview({ changes: null, items: [], turnActive: false }).rows).toEqual([]);
+  });
+
+  it("offers Verify on the checks row only when there is something new to verify", () => {
+    const dirty = { files: 2, additions: 1, deletions: 1 };
+    // Changes and no checks yet: a pending row the action can sit on.
+    expect(chatOverview({ changes: dirty, items: [], turnActive: false }).rows.at(-1)).toEqual({ kind: "checks", tone: "pending", label: "Not verified", detail: "No checks have run on these changes", verifiable: true });
+    // A worker's chat keeps the row and says where its changes get verified.
+    expect(chatOverview({ changes: dirty, items: [], turnActive: false, worker: true }).rows.at(-1)).toMatchObject({ label: "Not verified", detail: WORKER_CHECKS_DETAIL });
+    expect(WORKER_CHECKS_DETAIL).toBe("Verified from the chat that started this worker");
+    // Commits ahead of the base count as changes too.
+    expect(chatOverview({ changes: { files: 0, additions: 0, deletions: 0 }, divergence: divergence({ ahead: 1 }), items: [], turnActive: false }).rows.at(-1)).toMatchObject({ kind: "checks", verifiable: true });
+    // A settled gate can be asked again; a running one, a running turn or a clean tree cannot.
+    expect(chatOverview({ changes: dirty, completion: completion({ reviewed: true }), items: [], turnActive: false }).rows.at(-1)).toMatchObject({ label: "Verified", verifiable: true });
+    expect(chatOverview({ changes: dirty, completion: completion({ verdict: "verifying" }), items: [], turnActive: false }).rows.at(-1)).not.toHaveProperty("verifiable");
+    expect(chatOverview({ changes: dirty, items: [], turnActive: true }).rows.at(-1)).not.toHaveProperty("verifiable");
+    expect(chatOverview({ changes: { files: 0, additions: 0, deletions: 0 }, divergence: divergence({ ahead: 0 }), items: [], turnActive: false }).rows.some(row => row.kind === "checks")).toBe(false);
+  });
+
+  it("reads Verify's visibility from the base the gate measures, not the upstream", () => {
+    const clean = { files: 0, additions: 0, deletions: 0 };
+    // Pushed to its own remote copy: level with the upstream, ahead of main.
+    expect(chatOverview({ changes: clean, divergence: divergence({ ahead: 0, baseRef: "origin/feature", defaultBaseAhead: 3 }), items: [], turnActive: false }).rows.at(-1)).toMatchObject({ kind: "checks", verifiable: true });
+    // Merged into main: nothing left to verify, whatever the upstream says.
+    expect(chatOverview({ changes: clean, divergence: divergence({ ahead: 2, defaultBaseAhead: 0 }), items: [], turnActive: false }).rows.some(row => row.kind === "checks")).toBe(false);
   });
 
   it("says Working while a turn is in flight, ahead of every other headline", () => {

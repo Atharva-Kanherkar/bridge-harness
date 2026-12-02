@@ -9,6 +9,7 @@
  */
 
 import { alignTurns, isToolItem, mergeConversationProjections, reduceConversation, toolCallDisplay, type ConversationItem } from "./conversation";
+import { completionVerdict } from "./completionVerdict";
 import { parseReplyPrompt } from "./replyTo";
 import { turnChangesByTurn, type TurnChanges as TurnFileChanges } from "./turnChanges";
 import { projectSessionConversationCached } from "./transcript/projectionCache";
@@ -20,7 +21,7 @@ export type OverviewRow =
   | { kind: "where"; path: string; display: string; detail?: string }
   | { kind: "branch"; name: string; detail?: string }
   | { kind: "changes"; files: number; additions: number; deletions: number }
-  | { kind: "checks"; tone: OverviewTone; label: string; detail?: string };
+  | { kind: "checks"; tone: OverviewTone; label: string; detail?: string; verifiable?: boolean };
 
 /** Files a turn's own edit calls touched. Counts are absent when no call reported any. */
 export type TurnChanges = { files: number; additions?: number; deletions?: number };
@@ -53,7 +54,12 @@ export type ChatOverviewInput = {
   completion?: CompletionSummary | null;
   items: readonly ConversationItem[];
   turnActive: boolean;
+  /** A worker's chat: the chat that started it verifies the branch, so this one never offers Verify. */
+  worker?: boolean;
 };
+
+/** Why a worker's own chat has no Verify: its changes are checked from the chat that started it. */
+export const WORKER_CHECKS_DETAIL = "Verified from the chat that started this worker";
 
 export type ChatOverviewModel = {
   headline?: string;
@@ -77,15 +83,6 @@ export function divergencePhrase(divergence: BaseBranchDivergence | null | undef
   return `Up to date with ${baseRef}`;
 }
 
-const VERDICT: Record<CompletionSummary["verdict"], { label: string; tone: OverviewTone }> = {
-  verified: { label: "Verified", tone: "passed" },
-  waived: { label: "Verified with waiver", tone: "waived" },
-  changes_requested: { label: "Changes requested", tone: "failed" },
-  failed: { label: "Verification failed", tone: "failed" },
-  superseded: { label: "Evidence superseded", tone: "pending" },
-  verifying: { label: "Verifying", tone: "pending" },
-};
-
 /** A check run settled one way or the other, read the way the transcript's check rows read it. */
 function settledCheck(item: ConversationItem): "passed" | "failed" | undefined {
   const call = toolCallDisplay(item);
@@ -100,13 +97,13 @@ function settledCheck(item: ConversationItem): "passed" | "failed" | undefined {
  */
 export function checksRow(completion: CompletionSummary | null | undefined, items: readonly ConversationItem[]): Extract<OverviewRow, { kind: "checks" }> | undefined {
   if (completion) {
-    const verdict = VERDICT[completion.verdict];
+    const verdict = completionVerdict(completion);
     const failing = completion.checks.find(check => check.required && check.status === "failed");
     const counts = `${completion.passedRequired} of ${completion.totalRequired} required checks passed`;
     return {
       kind: "checks",
       tone: verdict.tone,
-      label: verdict.label,
+      label: verdict.title,
       detail: failing ? `${failing.command || failing.checkId} failed · ${counts}` : counts,
     };
   }
@@ -227,7 +224,15 @@ export function chatOverview(input: ChatOverviewInput): ChatOverviewModel {
   const branch = input.divergence && !input.divergence.unavailableReason && input.divergence.branch ? input.divergence.branch : input.branch;
   if (branch) rows.push({ kind: "branch", name: branch, detail: divergencePhrase(input.divergence) });
   if (input.changes) rows.push({ kind: "changes", ...input.changes });
-  const checks = checksRow(input.completion, input.items);
+  // Something to verify: uncommitted edits, or commits the default branch
+  // lacks. The count is the one the gate itself measures from, so a branch
+  // pushed to its own remote copy still has something to verify.
+  const changed = (input.changes?.files ?? 0) > 0
+    || (!!input.divergence && !input.divergence.unavailableReason && (input.divergence.defaultBaseAhead ?? input.divergence.ahead) > 0);
+  let checks = checksRow(input.completion, input.items);
+  if (!checks && changed) checks = { kind: "checks", tone: "pending", label: "Not verified", detail: input.worker ? WORKER_CHECKS_DETAIL : "No checks have run on these changes" };
+  // A gate already running, or a turn still writing, has nothing new to verify.
+  if (checks && changed && !input.turnActive && input.completion?.verdict !== "verifying") checks = { ...checks, verifiable: true };
   if (checks) rows.push(checks);
   return { headline: headline(input, checks), rows, turns: turnHistory(input.items, input.turnActive, input.path) };
 }

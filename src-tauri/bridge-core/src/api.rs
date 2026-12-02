@@ -4539,7 +4539,7 @@ fn resolve_legacy_approval(
                 core.events.publish(CoreEvent::StateChanged);
                 return Ok(());
             }
-            live_turn::WorkerLaunchOutcome::Failed => {
+            live_turn::WorkerLaunchOutcome::Failed(_) => {
                 let db = core.db.lock().unwrap();
                 live_turn::record_approved_launch_failure(
                     &db,
@@ -6291,6 +6291,61 @@ pub fn create_completion_plan(
     Ok(summary)
 }
 
+/// A person's "Verify these changes": open a gate over the chat's changes, or
+/// say plainly why not. A new full gate then starts the built-in verification
+/// agent through the ordinary worker launch, so depth, concurrency, approvals
+/// and write scope apply exactly as they would to any delegated verifier. A
+/// launch that fails closes the gate with its reason.
+pub fn verify_session_changes(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    checks_only: bool,
+) -> Result<completion::VerifySessionChangesResult, BridgeError> {
+    let turn_id = live_turn::direct_agent_turn_id();
+    let descriptors = core.adapter_registry.descriptors();
+    // Resolved only once every other refusal has passed, inside the probe: a
+    // chat with nothing to verify is told so, not that an agent is missing.
+    let mut request = None;
+    let gate = completion::open_session_gate(&core.db, session_id, checks_only, |db, implementer| {
+        let agent = agent_config::resolve_worker_agent(db, "bridge-verification")?;
+        let verifier = request.insert(live_turn::configured_worker_request(
+            &agent,
+            format!(
+                "Review this chat's changes for the {} check. {} Read the diff against the base and report anything that blocks it as a risk; do not change any file.",
+                completion::VERIFY_REVIEW_CHECK,
+                completion::VERIFY_REVIEW_CRITERION,
+            ),
+        )?);
+        learning_router::different_family_verifier_available(
+            db, session_id, &turn_id, verifier, &descriptors, implementer,
+        )
+    })?;
+    let (summary, created, base_commit) = match gate {
+        completion::SessionGate::Refused { reason, message } => {
+            return Ok(completion::VerifySessionChangesResult::Refused { reason, message });
+        }
+        completion::SessionGate::Opened { summary, created, base_commit } => (summary, created, base_commit),
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    let (true, Some(mut request)) = (created, request) else {
+        return Ok(completion::VerifySessionChangesResult::Opened { completion: summary });
+    };
+    request.known_facts.push(match base_commit {
+        Some(base) => format!("The changes are the commits after {base} plus the working tree."),
+        None => "The changes are the uncommitted edits in the working tree.".into(),
+    });
+    // A verifier that does not start closes this gate inside the launch, with
+    // the reason the launch returned.
+    live_turn::launch_worker_outcome_for_attempt(core, session_id, &turn_id, &request, true, Some(&summary.attempt_id));
+    let latest = completion::latest_summary(
+        &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        session_id,
+    )?;
+    Ok(completion::VerifySessionChangesResult::Opened {
+        completion: latest.unwrap_or(summary),
+    })
+}
+
 pub fn record_completion_check(
     core: &Arc<BridgeCore>,
     attempt_id: &str,
@@ -6745,7 +6800,11 @@ pub fn workspace_base_divergence(
         store::base_branch_path_for_session(&core.db.lock().unwrap(), session_id)
     })?
     .ok_or_else(|| BridgeError::Invalid("this session has no connected repository".into()))?;
-    let divergence = git::base_branch_divergence(&path, fetch);
+    let mut divergence = git::base_branch_divergence(&path, fetch);
+    // The count "Verify these changes" measures, so the overview offers Verify
+    // for a pushed branch whose upstream is only its own remote copy.
+    let default_base = git::default_base_divergence(&path);
+    divergence.default_base_ahead = default_base.base_ref.is_some().then_some(default_base.ahead);
     cache_base_divergence(core, session_id, &divergence);
     Ok(divergence)
 }

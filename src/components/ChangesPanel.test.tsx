@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionChangesResult, Workspace, WorkspaceChangesResult, WorkspaceFileChange } from "../types";
+import type { CompletionSummary, SessionChangesResult, Workspace, WorkspaceChangesResult, WorkspaceFileChange } from "../types";
 import { CHANGES_POLL_MS, ChangesPanel, STATS_REFRESH_DEBOUNCE_MS, sameChangeset, sinceLabel } from "./ChangesPanel";
 import { bridgeApi } from "../api";
 
@@ -458,6 +458,141 @@ describe("ChangesPanel in the dock", () => {
       await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" chatSignal="3:2:41:2" />);
       await act(async () => { await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40)); });
       expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    describe("Verify these changes", () => {
+      const verifyButton = () => [...container.querySelectorAll<HTMLButtonElement>("[data-changes-actions] button")].find(node => node.textContent?.includes("Verify these changes"));
+      const checksOnly = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Run checks only");
+
+      it("sits in the action row under the diff basis and keeps one expander", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const onVerify = vi.fn().mockResolvedValue({ kind: "opened", completion: {} });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={onVerify} />);
+        const row = container.querySelector("[data-changes-actions]")!;
+        expect(row.previousElementSibling!.textContent).toContain("3 turns in this chat");
+        expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+        await click(verifyButton()!);
+        expect(onVerify).toHaveBeenCalledWith(false);
+        expect(container.querySelector("[data-verify-refusal]")).toBeNull();
+      });
+
+      it("is disabled while the request is in flight", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const pending = deferred<unknown>();
+        const onVerify = vi.fn(() => pending.promise);
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={onVerify as never} />);
+        await click(verifyButton()!);
+        expect(verifyButton()!.disabled).toBe(true);
+        await act(async () => pending.resolve({ kind: "opened", completion: {} }));
+        expect(verifyButton()!.disabled).toBe(false);
+      });
+
+      it("shows a refusal inline and offers checks only when no other family can review", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const onVerify = vi.fn()
+          .mockResolvedValueOnce({ kind: "refused", reason: "no_eligible_verifier", message: "Review needs an agent from another model family, and none is available. The build and test checks can run alone." })
+          .mockResolvedValueOnce({ kind: "opened", completion: {} });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={onVerify} />);
+        await click(verifyButton()!);
+        expect(container.querySelector("[data-verify-refusal=no_eligible_verifier]")!.textContent).toContain("The build and test checks can run alone.");
+        expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+        await click(checksOnly()!);
+        expect(onVerify).toHaveBeenLastCalledWith(true);
+        expect(container.querySelector("[data-verify-refusal]")).toBeNull();
+      });
+
+      const gate = (over: Partial<CompletionSummary> = {}): CompletionSummary => ({
+        attemptId: "gate-1", contractId: "contract-1", verdict: "verifying", markdownCommitted: false, waiverReason: null,
+        repository: { head: "abc", dirtyDigest: "d" }, passedRequired: 0, totalRequired: 3, reviewed: false, checks: [], ...over,
+      });
+      const statusLine = () => container.querySelector("[data-changes-actions] [data-verify-status]");
+
+      it("says what the click opened, with a way to the card", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const card = document.createElement("section");
+        card.dataset.verificationCard = "gate-2";
+        card.tabIndex = -1;
+        document.body.append(card);
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={vi.fn().mockResolvedValue({ kind: "opened", completion: gate({ attemptId: "gate-2" }) })} />);
+        expect(container.textContent).toContain("Checks every commit on this branch and every uncommitted edit against the base branch, whichever view is shown.");
+        await click(verifyButton()!);
+        expect(statusLine()!.getAttribute("role")).toBe("status");
+        expect(statusLine()!.textContent).toContain("Verification started.");
+        await click([...statusLine()!.querySelectorAll("button")].find(node => node.textContent === "Show the card")!);
+        expect(document.activeElement).toBe(card);
+        card.remove();
+      });
+
+      it("says the gate was already running when the host returns the one the chat shows", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const current = gate({ attemptId: "gate-1", verdict: "verified", reviewed: true });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" completion={current} onVerify={vi.fn().mockResolvedValue({ kind: "opened", completion: current })} />);
+        await click(verifyButton()!);
+        expect(statusLine()!.textContent).toContain("These changes were already checked.");
+      });
+
+      it("holds the button while the chat's gate is verifying, and says so", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const onVerify = vi.fn();
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" completion={gate()} onVerify={onVerify} />);
+        expect(verifyButton()!.disabled).toBe(true);
+        expect(statusLine()!.textContent).toContain("These changes are being verified.");
+        expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+      });
+
+      it("keeps Verify on the All uncommitted view, saying it checks the whole branch", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("src/mine.ts"), fileChange("other/agent.ts")]));
+        const onVerify = vi.fn().mockResolvedValue({ kind: "opened", completion: gate() });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={onVerify} />);
+        await click([...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "All uncommitted")!);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        expect(container.textContent).toContain("2 files changed");
+        expect(container.querySelector("[data-changes-actions]")!.textContent).toContain("Checks every commit on this branch and every uncommitted edit against the base branch, whichever view is shown.");
+        // One disclosure per file row; Verify adds none.
+        expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(2);
+        await click(verifyButton()!);
+        expect(onVerify).toHaveBeenCalledWith(false);
+      });
+
+      it("offers Verify for commits the base branch lacks on a clean tree", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult({ additions: 0, deletions: 0, changes: changesResult([]) }));
+        vi.spyOn(bridgeApi, "workspaceBaseDivergence").mockResolvedValue({ ahead: 0, behind: 0, baseRef: "origin/feature", defaultBaseAhead: 2, dirty: false, fetchAttempted: false, fetched: false });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" visible onVerify={vi.fn()} />);
+        expect(verifyButton()).toBeDefined();
+      });
+
+      it("offers checks only when more than one family changed the checkout", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        const onVerify = vi.fn()
+          .mockResolvedValueOnce({ kind: "refused", reason: "mixed_authors", message: "Claude and Codex have both changed this checkout." })
+          .mockResolvedValueOnce({ kind: "opened", completion: gate({ attemptId: "gate-3" }) });
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={onVerify} />);
+        await click(verifyButton()!);
+        expect(container.querySelector("[data-verify-refusal=mixed_authors]")!.textContent).toContain("Claude and Codex");
+        await click(checksOnly()!);
+        expect(onVerify).toHaveBeenLastCalledWith(true);
+        expect(statusLine()!.textContent).toContain("The checks started.");
+        expect(statusLine()!.textContent).toContain("more than one model family");
+      });
+
+      it("offers nothing to verify without a chat", async () => {
+        vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("a.ts")]));
+        await mount(<ChangesPanel workspace={workspace()} onVerify={vi.fn()} />);
+        expect(container.querySelector("[data-changes-actions]")).toBeNull();
+      });
+
+      it("offers nothing to verify when the chat changed nothing", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult({ additions: 0, deletions: 0, changes: changesResult([]) }));
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" onVerify={vi.fn()} />);
+        expect(container.querySelector("[data-changes-actions]")).toBeNull();
+      });
+
+      it("offers nothing to verify without a handler", async () => {
+        vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+        await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" />);
+        expect(container.querySelector("[data-changes-actions]")).toBeNull();
+      });
     });
 
     it("offers no scope switch without a chat", async () => {

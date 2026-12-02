@@ -27,7 +27,7 @@ import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, VerifySessionChangesResult, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
@@ -3409,6 +3409,11 @@ export const bridgeApi = {
     const forest = Object.values(mockForests).find(item => item.completion?.attemptId === attemptId); if (!forest?.completion) throw new Error("Completion attempt not found");
     const index = forest.completion.checks.findIndex(check => check.checkId === run.checkId); if (index < 0) throw new Error("Completion check not found"); forest.completion.checks[index] = structuredClone(run); forest.completion.passedRequired = forest.completion.checks.filter(check => check.required && check.status === "passed").length; return structuredClone(forest.completion);
   },
+  /** Opens a completion gate for the chat's own changes, or says why it cannot. The host derives the paths. */
+  verifySessionChanges: async (sessionId: string, checksOnly = false): Promise<VerifySessionChangesResult> => {
+    if (hasBackend()) return call("completion/verify_session_changes", { sessionId, checksOnly });
+    return mockVerifySessionChanges(sessionId, checksOnly);
+  },
   waiveCompletion: async (attemptId: string, checkIds: string[], reason: string): Promise<CompletionSummary> => {
     if (hasBackend()) return call("completion/waive_completion", { attemptId, checkIds, reason });
     const forest = Object.values(mockForests).find(item => item.completion?.attemptId === attemptId); if (!forest?.completion) throw new Error("Completion attempt not found"); const unresolved = forest.completion.checks.filter(check => check.required && check.status !== "passed").map(check => check.checkId); if (!unresolved.every(checkId => checkIds.includes(checkId))) throw new Error("Waiver must cover every unresolved required check"); forest.completion.verdict = "waived"; forest.completion.waiverReason = reason; return structuredClone(forest.completion);
@@ -5036,6 +5041,51 @@ const mockGithubConnect = (remoteUrl: string): GithubConnectResult => {
   const [owner = "bridge", name = "harness"] = remoteUrl.replace(/\.git$/, "").replace(/\/$/, "").split(/[/:]/).slice(-2);
   return { repository: { host: "github.com", owner, name }, initialized: false, replacedRemote: false };
 };
+// Browser-mode "Verify these changes". A worker chat refuses `not_top_level`.
+// A request that the chat's latest mock gate already answers (still verifying
+// or verified; a full request needs its review planned) returns that gate;
+// otherwise it opens a fresh gate that stays `verifying`. Append `?mockVerifyNoReviewer` to the URL to
+// act as if no agent from another model family is signed in: every full
+// request refuses `no_eligible_verifier`, and "Run checks only" settles at
+// once as checks that passed with no review. The mock cannot show
+// `nothing_changed`, `turn_running`, `no_project` or `mixed_authors`.
+let mockVerifyGates = 0;
+function mockVerifySessionChanges(sessionId: string, checksOnly: boolean): VerifySessionChangesResult {
+  const session = mockState.sessions.find(item => item.id === sessionId);
+  if (session && (session.parentSessionId || (session.depth ?? 0) > 0)) {
+    return { kind: "refused", reason: "not_top_level", message: "Only a top-level chat can ask to verify its changes; a worker cannot." };
+  }
+  const noReviewer = typeof location !== "undefined" && new URLSearchParams(location.search).has("mockVerifyNoReviewer");
+  if (noReviewer && !checksOnly) {
+    return { kind: "refused", reason: "no_eligible_verifier", message: "Review needs an agent from another model family, and none is available. The build and test checks can run alone." };
+  }
+  // Only a gate this mock opened stands for the same tree; a fixture gate
+  // stands for an older one and gives way.
+  const latest = mockForests[sessionId]?.completion;
+  const answers = latest?.attemptId.startsWith("verify-")
+    && (latest.verdict === "verifying" || latest.verdict === "verified")
+    && (checksOnly || latest.checks.some(check => check.checkId === "scrutiny-review"));
+  if (latest && answers) return { kind: "opened", completion: structuredClone(latest) };
+  const settled = noReviewer && checksOnly;
+  const shell = (checkId: string, command: string): CompletionSummary["checks"][number] => ({
+    checkId, kind: "deterministic", required: true, status: settled ? "passed" : "running", executor: "bridge.shell", command,
+    verifierFamily: null, detail: null, outputDigest: settled ? "mock" : null, artifactRefs: [],
+  });
+  const checks = [shell("build", "bun run build"), shell("tests", "bun run test")];
+  if (!checksOnly) checks.push({ checkId: "scrutiny-review", kind: "scrutiny", required: true, status: "pending", executor: "bridge.worker", command: null, verifierFamily: null, detail: null, outputDigest: null, artifactRefs: [] });
+  const stamp = `${Date.now()}-${++mockVerifyGates}`;
+  const completion: CompletionSummary = {
+    attemptId: `verify-${sessionId}-${stamp}`, contractId: `verify-contract-${sessionId}-${stamp}`,
+    verdict: settled ? "verified" : "verifying", repository: { head: "307729bf075c", dirtyDigest: "mock" },
+    passedRequired: settled ? checks.length : 0, totalRequired: checks.length,
+    markdownCommitted: false, waiverReason: null, reviewed: false, checks,
+    implementerFamily: session?.harness ?? null,
+  };
+  mockForest(sessionId);
+  mockForests[sessionId].completion = completion;
+  return { kind: "opened", completion: structuredClone(completion) };
+}
+
 // Browser-mode chat PRs. Each attached PR runs a simulated CI: checks start
 // queued, move through running, and settle a few seconds apart, so the card's
 // live states are visible in `bun run dev` without GitHub. Append

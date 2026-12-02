@@ -823,6 +823,10 @@ pub fn dispatch(
                 p.markdown_committed,
             ))
         }
+        MethodName::VerifySessionChanges => {
+            let p: wire::VerifySessionChangesParams = decode(method, params)?;
+            reply(api::verify_session_changes(core, &p.session_id, p.checks_only))
+        }
         MethodName::RecordCompletionCheck => {
             let p: wire::RecordCompletionCheckParams = decode(method, params)?;
             let run = into_core(method, &p.run)?;

@@ -92,6 +92,12 @@ pub struct BaseBranchDivergence {
     pub fetched: bool,
     pub dirty: bool,
     pub unavailable_reason: Option<String>,
+    /// Commits ahead of the default branch that "Verify these changes"
+    /// measures from. That base skips the branch's own remote copy, so a
+    /// pushed branch still counts what it has over `main`. Set only by
+    /// `workspace/base_divergence`; absent when no default branch resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_base_ahead: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -162,6 +168,52 @@ pub struct DiscardWorkerWorktreeParams {
 pub struct RecordCompletionCheckParams {
     pub attempt_id: String,
     pub run: CheckRun,
+}
+
+/// A person asks Bridge to check a chat's own changes. The client sends no
+/// paths: core derives them from Git against the chat's base branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifySessionChangesParams {
+    pub session_id: String,
+    /// Run the build and test checks without the different-family review.
+    #[serde(default)]
+    pub checks_only: bool,
+}
+
+/// Why `completion/verify_session_changes` opened nothing. A refusal writes
+/// nothing: no contract, plan, attempt or status change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifySessionChangesRefusal {
+    /// The chat has no project, or its checkout is not a Git repository with a commit.
+    NoProject,
+    /// No commits past the base and a clean working tree.
+    NothingChanged,
+    /// A turn is running in this chat or in a running session on the same checkout.
+    TurnRunning,
+    /// Only a top-level chat can ask; a worker cannot.
+    NotTopLevel,
+    /// No agent from another model family can review. Only a full request refuses this way.
+    NoEligibleVerifier,
+    /// Agents from more than one family changed this checkout, so no single
+    /// outside reviewer can be chosen. Only a full request refuses this way.
+    MixedAuthors,
+    /// No build or test command was found for the changed files, so a
+    /// checks-only request would have nothing to run.
+    NoChecksAvailable,
+    /// No remote default branch and no local `main` or `master`, so the
+    /// commits this branch adds cannot be told apart from its history.
+    NoBaseBranch,
+}
+
+/// The gate that was opened, or was already open for this tree, or a typed
+/// refusal with a message a person can read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VerifySessionChangesResult {
+    Opened { completion: crate::messages::CompletionSummary },
+    Refused { reason: VerifySessionChangesRefusal, message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -247,6 +299,72 @@ mod tests {
             "absent options stay off the wire"
         );
         assert_eq!(round_trip(&plan), plan);
+    }
+
+    #[test]
+    fn verify_session_changes_params_default_to_the_full_gate() {
+        let params: VerifySessionChangesParams =
+            serde_json::from_value(json!({"sessionId": "s-1"})).unwrap();
+        assert!(!params.checks_only, "an absent checksOnly asks for the review too");
+        let checks_only = VerifySessionChangesParams { session_id: "s-1".into(), checks_only: true };
+        assert_eq!(
+            serde_json::to_value(&checks_only).unwrap(),
+            json!({"sessionId": "s-1", "checksOnly": true})
+        );
+        assert_eq!(round_trip(&checks_only), checks_only);
+        assert!(
+            serde_json::from_value::<VerifySessionChangesParams>(
+                json!({"sessionId": "s-1", "changedPaths": ["a"]})
+            )
+            .is_err(),
+            "the client never sends paths"
+        );
+    }
+
+    #[test]
+    fn verify_session_changes_result_is_tagged_by_kind() {
+        let summary = crate::messages::CompletionSummary {
+            attempt_id: "a-1".into(),
+            contract_id: "c-1".into(),
+            verdict: crate::messages::CompletionVerdict::Verifying,
+            repository: crate::messages::RepositoryStamp {
+                head: "abc".into(),
+                dirty_digest: "sha256:d".into(),
+            },
+            passed_required: 0u64.try_into().unwrap(),
+            total_required: 2u64.try_into().unwrap(),
+            checks: vec![check_run()],
+            markdown_committed: false,
+            waiver_reason: None,
+            reviewed: Some(false),
+            implementer_family: Some("codex".into()),
+        };
+        let opened = VerifySessionChangesResult::Opened { completion: summary };
+        let wire = serde_json::to_value(&opened).unwrap();
+        assert_eq!(wire["kind"], json!("opened"));
+        assert_eq!(wire["completion"]["reviewed"], json!(false));
+        assert_eq!(round_trip(&opened), opened);
+
+        let refused = VerifySessionChangesResult::Refused {
+            reason: VerifySessionChangesRefusal::NoEligibleVerifier,
+            message: "review needs another family".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            json!({"kind": "refused", "reason": "no_eligible_verifier", "message": "review needs another family"})
+        );
+        assert_eq!(round_trip(&refused), refused);
+        for (reason, wire) in [
+            (VerifySessionChangesRefusal::NoProject, "no_project"),
+            (VerifySessionChangesRefusal::NothingChanged, "nothing_changed"),
+            (VerifySessionChangesRefusal::TurnRunning, "turn_running"),
+            (VerifySessionChangesRefusal::NotTopLevel, "not_top_level"),
+            (VerifySessionChangesRefusal::MixedAuthors, "mixed_authors"),
+            (VerifySessionChangesRefusal::NoChecksAvailable, "no_checks_available"),
+            (VerifySessionChangesRefusal::NoBaseBranch, "no_base_branch"),
+        ] {
+            assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
+        }
     }
 
     #[test]

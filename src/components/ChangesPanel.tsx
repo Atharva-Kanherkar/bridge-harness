@@ -2,7 +2,7 @@ import { PaneState } from "@/components/ui/pane";
 import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, useMemo, type ReactNode } from "react";
 import { Check, ChevronDown, Code2, Quote, FileDiff, FolderGit2, CircleAlert } from "lucide-react";
-import type { RiskTier, SessionChangesResult, SessionChangesUnavailable, Workspace, WorkspaceChangesResult, WorkspaceFileChange } from "../types";
+import type { CompletionSummary, RiskTier, SessionChangesResult, SessionChangesUnavailable, Workspace, WorkspaceChangesResult, WorkspaceFileChange } from "../types";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Tip } from "@/components/ui/tooltip";
 import { PatchView, type HunkRange } from "./DiffView";
 import { useResetOnChange } from "../useResetOnChange";
+import { useVerifyChanges, VerifyButton, VerifyRefusalNote, VerifyStatusNote, type VerifyChanges } from "./VerifyChanges";
 
 const InlineFileEditor = lazy(() => import("./editor/InlineFileEditor").then(module => ({ default: module.InlineFileEditor })));
 
@@ -191,7 +192,7 @@ function ChangeFileRow({ file, viewed, expanded, workspaceId, onToggleViewed, on
   </div>;
 }
 
-export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved }: {
+export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved, onVerify, completion }: {
   workspace: Workspace;
   /** The chat on screen. With it the pane opens on what this chat's turns
    *  changed; without it only the folder's uncommitted changes exist. */
@@ -204,6 +205,11 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   onOpenFile?: (path: string) => void;
   /** A file was saved from an inline editor, so the workspace stats are stale. */
   onSaved?: () => void;
+  /** Opens a gate for the chat's own changes. Only a top-level chat can ask;
+   *  the host leaves this out for a worker. */
+  onVerify?: VerifyChanges;
+  /** The chat's latest gate, so a running one holds the button. */
+  completion?: CompletionSummary | null;
 }) {
   const [scope, setScope] = useState<ChangesScope>(sessionId ? "chat" : "folder");
   // What was loaded, and for which scope: switching scopes must never show
@@ -218,6 +224,20 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   const [showLowSignal, setShowLowSignal] = useState(false);
   const requestGeneration = useRef(0);
   const statsSeen = useRef<string>();
+  const verify = useVerifyChanges(sessionId ? onVerify : undefined, sessionId ?? "", completion?.attemptId);
+  // Commits the default branch lacks: Verify covers them even on a clean
+  // tree. Read with no fetch, while the pane is open, and again when the
+  // tree's stats move.
+  const [aheadOfBase, setAheadOfBase] = useState(0);
+  const canVerify = !!sessionId && !!onVerify;
+  useEffect(() => {
+    if (!canVerify || !visible || !sessionId) return;
+    let cancelled = false;
+    bridgeApi.workspaceBaseDivergence(sessionId, false)
+      .then(next => { if (!cancelled) setAheadOfBase(next.unavailableReason ? 0 : next.defaultBaseAhead ?? next.ahead); })
+      .catch(() => { if (!cancelled) setAheadOfBase(0); });
+    return () => { cancelled = true; };
+  }, [canVerify, visible, sessionId, workspace.dirtyFiles, workspace.additions, workspace.deletions, chatSignal]);
 
   /** Re-read the changeset in place. Saving from an expanded row calls this,
    *  so the diff under the editor catches up without collapsing the review. */
@@ -336,6 +356,10 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     : changes.repositoryState === "unborn"
       ? `${workspace.branch} · before first commit (against empty repository)`
       : `${workspace.branch} · uncommitted vs HEAD${changes.baseCommit ? ` (${changes.baseCommit.slice(0, 8)})` : ""}`;
+  const gateVerifying = completion?.verdict === "verifying";
+  // The answer to the last click, else a running gate's own line.
+  const verifyStatus = verify.status
+    ?? (gateVerifying && completion ? { message: "These changes are being verified.", attemptId: completion.attemptId } : null);
   const emptyHeading = chatScope ? "No changes from this chat" : changes.repositoryState === "unborn" ? "No changes before first commit" : "Workspace is clean";
 
   return <div className="@container/changes h-full w-full overflow-y-auto px-3 py-4 sm:px-4">
@@ -347,6 +371,19 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     <p className="mb-2 font-mono text-caption text-muted-foreground">
       {diffBasis}
     </p>
+    {/* What can be done with these changes. Verify is the first action; the
+        row is where committing and opening a pull request would sit. */}
+    {canVerify && (changes.files.length > 0 || aheadOfBase > 0) && <div data-changes-actions className="mb-3">
+      {/* A gate already verifying holds the button: a second click would
+          only return the same gate. */}
+      {/* Below the button: above, the tip covers the heading and the branch
+          line that say what is being verified. The request covers the whole
+          branch in either scope, so the line says so in both. */}
+      <VerifyButton pending={verify.pending} disabled={gateVerifying} tooltipSide="bottom" onClick={() => void verify.run(false)} />
+      <p className="mt-1 text-caption text-muted-foreground">Checks every commit on this branch and every uncommitted edit against the base branch, whichever view is shown.</p>
+      {verifyStatus && <VerifyStatusNote className="mt-1" status={verifyStatus} />}
+    </div>}
+    {canVerify && verify.refusal && <VerifyRefusalNote className="mb-3" refusal={verify.refusal} pending={verify.pending} onChecksOnly={() => void verify.run(true)} />}
     {/* The turn cards in the chat show what this chat's agent edited; this
         pane is the folder's git state. Without the line, "3 files" in the
         chat and "241 files" here read as the same claim disagreeing. */}

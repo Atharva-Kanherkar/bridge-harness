@@ -60,6 +60,7 @@ import type { EarlierHistory } from "../earlierHistory";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { completionVerdict } from "../completionVerdict";
 
 /** What the transcript needs to page in history past the snapshot window. */
 export type EarlierHistoryControl = Pick<EarlierHistory, "available" | "loading" | "failed" | "load">;
@@ -1412,15 +1413,16 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
   // A neutral card; the verdict's colour lives in its title and icons. Only a
   // real failure earns a red outline and wash.
   const shell = failedVerdict ? PANEL_FAILED : PANEL;
-  const title = summary.verdict === "verified" ? "Verified" : summary.verdict === "waived" ? "Verified with waiver" : summary.verdict === "changes_requested" ? "Changes requested" : summary.verdict === "superseded" ? "Evidence superseded" : summary.verdict === "failed" ? "Verification failed" : "Verifying";
+  const { title, note } = completionVerdict(summary);
   const statusIcon = (status: string) => status === "passed" ? <Check size={12} className="mt-0.5 shrink-0 text-success" aria-hidden="true"/> : status === "failed" ? <X size={12} className="mt-0.5 shrink-0 text-destructive" aria-hidden="true"/> : status === "skipped" || status === "blocked" || status === "stale" ? <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warning" aria-hidden="true"/> : <Circle size={10} className="mt-1 shrink-0 text-muted-foreground" aria-hidden="true"/>;
-  return <section aria-label="Completion verification" className={shell}>
+  return <section aria-label="Completion verification" data-verification-card={summary.attemptId} tabIndex={-1} className={cn(shell, "outline-none")}>
     <details className="group/verification">
       <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-ui [&::-webkit-details-marker]:hidden">
         <ChevronRight size={14} className="shrink-0 text-muted-foreground transition-transform group-open/verification:rotate-90" aria-hidden="true" />
         <strong className="font-semibold text-foreground">{title}</strong>
         <span className="text-caption text-muted-foreground">{summary.passedRequired} of {summary.totalRequired} required checks passed</span>
         <span className="ml-auto text-caption text-muted-foreground">Proof and checks</span>
+        {note && <span className="basis-full pl-5.5 text-caption text-muted-foreground">{note}</span>}
       </summary>
       <div className="space-y-2 border-t border-border px-4 py-3">
         <p className="break-all font-mono text-caption text-muted-foreground">Revision {summary.repository.head.slice(0, 12)} · {summary.repository.dirtyDigest === "clean" ? "clean" : `tree ${summary.repository.dirtyDigest.slice(0, 8)}`}</p>

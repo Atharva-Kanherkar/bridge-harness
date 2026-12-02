@@ -29,6 +29,14 @@
         "null"
       ]
     },
+    "defaultBaseAhead": {
+      "description": "Commits ahead of the default branch that \"Verify these changes\" measures from. That base skips the branch's own remote copy, so a pushed branch still counts what it has over `main`. Set only by `workspace/base_divergence`; absent when no default branch resolves.",
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "dirty": {
       "type": "boolean"
     },

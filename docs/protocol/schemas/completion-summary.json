@@ -132,6 +132,13 @@
     "contractId": {
       "type": "string"
     },
+    "implementerFamily": {
+      "description": "The model family (harness id) recorded as having made the change, when known. Absent from hosts before 1.70.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "markdownCommitted": {
       "type": "boolean"
     },
@@ -140,6 +147,14 @@
     },
     "repository": {
       "$ref": "#/definitions/RepositoryStamp"
+    },
+    "reviewed": {
+      "default": null,
+      "description": "True when a check that is not a shell or system check passed with a recorded verifier family, and that family is another than the implementer's (or the check was planned to need another family): someone other than the author read the change. A `verified` verdict without it means no independent review ran. Derived when the summary is read. Absent from hosts before 1.70.",
+      "type": [
+        "boolean",
+        "null"
+      ]
     },
     "totalRequired": {
       "$ref": "#/definitions/JsSafeU64"

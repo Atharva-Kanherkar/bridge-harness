@@ -1438,6 +1438,19 @@ async fn get_context_breakdown_digest(
 }
 
 #[tauri::command]
+async fn verify_session_changes(
+    session_id: String,
+    checks_only: Option<bool>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<completion::VerifySessionChangesResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Verifying session changes", move || {
+        api::verify_session_changes(&core, &session_id, checks_only.unwrap_or(false))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn create_completion_plan(
     session_id: String,
     acceptance_criteria: Vec<String>,
@@ -4588,6 +4601,7 @@ pub fn run() -> i32 {
             get_context_windows,
             replay_session_events,
             create_completion_plan,
+            verify_session_changes,
             record_completion_check,
             waive_completion,
             workspace_base_divergence,

@@ -207,6 +207,8 @@ struct Script {
     startup: Vec<Value>,
     /// The lines that the reader of the next launch reads before it waits.
     output: Vec<Value>,
+    /// The harnesses report the capabilities a worker route needs.
+    routable: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -254,7 +256,11 @@ impl HarnessAdapter for Live {
     fn descriptor(&self) -> AdapterDescriptor {
         serde_json::from_value(json!({
             "id": self.id, "label": self.id, "available": true, "authState": "unknown",
-            "capabilities": ["messages", "briefings"],
+            "capabilities": if self.script.lock().unwrap().routable {
+                json!(["messages", "briefings", "tools", "commands"])
+            } else {
+                json!(["messages", "briefings"])
+            },
             "sandboxModes": ["read_only", "workspace_write", "danger_full_access"],
             "defaultModel": "standard",
             "models": [
@@ -2766,6 +2772,420 @@ fn start_session_skips_an_aside_with_a_pending_fork() {
     assert!(warm_thread(&core, aside).is_none());
     let started = new_session_of(&core, "w", "claude", &[aside]);
     assert!(warm_thread(&core, &started).is_some());
+}
+
+/// A repository at `dir/repo` with one commit, owned by workspace `w`, and a
+/// top-level chat `parent` on `harness` in it.
+fn verification_repo(core: &BridgeCore, dir: &std::path::Path, harness: &str) -> std::path::PathBuf {
+    let repo = dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("lib.txt"), "one\n").unwrap();
+    for args in [&["init", "-q"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start"]] {
+        assert!(crate::git::git_command(&repo).args(args).status().unwrap().success());
+    }
+    let db = core.db.lock().unwrap();
+    db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", params![repo.to_string_lossy()]).unwrap();
+    db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task',?1,'idle','now')", params![repo.to_string_lossy()]).unwrap();
+    db.execute(
+        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind) VALUES('parent','w',?1,'Parent','idle','reported',0,'orchestrator')",
+        params![harness],
+    )
+    .unwrap();
+    repo
+}
+
+fn verification_request() -> delegation::DelegationRequest {
+    delegation::DelegationRequest {
+        schema_version: delegation::SCHEMA_VERSION,
+        role: delegation::WorkerRole::Verification,
+        objective: "Review the change".into(),
+        acceptance_criteria: vec!["The change is reviewed".into()],
+        known_facts: vec![],
+        decisions: vec![], evidence_ids: vec![], relevant_files: vec![],
+        owned_paths: vec![], write_mode: delegation::WorkerRole::Verification.default_write_mode(),
+        capability_tier: crate::model::CapabilityTier::Standard,
+        effort: delegation::Effort::Medium, network_access: false,
+        writable_output_paths: vec![], verification: vec![],
+        output_contract: delegation::WorkerRole::Verification.output_contract(),
+        harness: None, model: None,
+    }
+}
+
+/// Stage a file whose name makes the change high risk, so the plan asks for a
+/// review from another model family.
+fn stage_high_risk_file(repo: &std::path::Path) {
+    std::fs::write(repo.join("auth.txt"), "token\n").unwrap();
+    assert!(crate::git::git_command(repo).args(["add", "auth.txt"]).status().unwrap().success());
+}
+
+fn disable_harnesses(core: &BridgeCore, ids: &[&str]) {
+    let db = core.db.lock().unwrap();
+    for id in ids {
+        let mut config = agent_config::state(&db).unwrap().harnesses.into_iter().find(|item| item.id == *id).unwrap();
+        config.enabled = false;
+        agent_config::save_harness(&db, config).unwrap();
+    }
+}
+
+/// The status and escalation of the chat's newest gate.
+fn latest_gate(core: &BridgeCore) -> (String, Option<String>) {
+    core.db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status,escalation FROM eval_attempts WHERE session_id='parent' ORDER BY started_at DESC,rowid DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// The `exclusions` of every router candidate on `harness` in the chat's first
+/// decision.
+fn exclusions_of(core: &BridgeCore, harness: &str) -> Vec<Value> {
+    let decision: String = core
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT decision FROM router_decisions WHERE parent_session_id='parent' ORDER BY rowid LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let decision: Value = serde_json::from_str(&decision).unwrap();
+    let found = decision["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|candidate| candidate["candidate"]["harness"] == json!(harness))
+        .map(|candidate| candidate["exclusions"].clone())
+        .collect::<Vec<_>>();
+    assert!(!found.is_empty(), "{harness} is installed: {decision:#}");
+    found
+}
+
+fn count(core: &BridgeCore, sql: &str) -> i64 {
+    core.db.lock().unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+/// A verifier the person started by hand (`#verifier`), on a chat that edited
+/// its checkout itself and has only a terminal gate. The fresh gate tells the router
+/// who made the change, so it must exist before the route is chosen; routed
+/// first, the chat's own family was a candidate for reviewing its own work.
+#[test]
+fn a_hand_started_verifier_is_routed_after_its_gate_exists() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    stage_high_risk_file(&repo);
+    let old_gate = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        refused => panic!("{refused:?}"),
+    };
+    completion::close_gate_after_launch_failure(&core.db.lock().unwrap(), "parent", &old_gate.attempt_id, "old review failed").unwrap();
+    let outcome = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &verification_request(), false);
+    assert!(!matches!(outcome, WorkerLaunchOutcome::Failed(_)), "another family can review");
+    let implementer: Option<String> = core
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT implementer_family FROM eval_attempts WHERE session_id='parent' ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(implementer.as_deref(), Some("codex"), "the chat's own edits opened the gate");
+    assert!(completion::open_gate_needs_other_family(&core.db.lock().unwrap(), "parent").unwrap());
+    for exclusions in exclusions_of(&core, "codex") {
+        assert!(
+            exclusions.as_array().unwrap().contains(&json!("same_as_implementer")),
+            "the implementer's family reviewed its own change: {exclusions:#}"
+        );
+    }
+}
+
+/// A low-risk change whose plan asks for no other family: recording the gate
+/// first must not take the chat's own family off the verifier's route, or a
+/// person with one harness could no longer verify at all.
+#[test]
+fn a_low_risk_self_recorded_gate_still_routes_to_the_only_harness() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    disable_harnesses(&core, &["claude", "opencode"]);
+    let outcome = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &verification_request(), false);
+    assert!(!matches!(outcome, WorkerLaunchOutcome::Failed(_)), "the only harness was refused");
+    assert!(!completion::open_gate_needs_other_family(&core.db.lock().unwrap(), "parent").unwrap());
+    for exclusions in exclusions_of(&core, "codex") {
+        assert!(
+            !exclusions.as_array().unwrap().contains(&json!("same_as_implementer")),
+            "a plan without a cross-family check keeps the implementer eligible: {exclusions:#}"
+        );
+    }
+    assert_eq!(latest_gate(&core).0, "verifying");
+}
+
+/// The launch recorded a gate from the chat's own edits and then failed: the
+/// gate must close with the reason instead of reading "Verifying" until its
+/// deadline.
+#[test]
+fn a_launch_that_fails_after_self_recording_closes_its_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    stage_high_risk_file(&repo);
+    disable_harnesses(&core, &["claude", "opencode"]);
+    let outcome = launch_worker_outcome(&core, "parent", "direct-agent-ordering", &verification_request(), false);
+    assert!(matches!(outcome, WorkerLaunchOutcome::Failed(_)), "no other family is enabled");
+    let (status, escalation) = latest_gate(&core);
+    assert_eq!(status, "failed");
+    assert_eq!(escalation.as_deref(), Some(completion::VERIFIER_LAUNCH_ESCALATION));
+    let summary = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert!(
+        summary.checks.iter().any(|check| check.status == completion::CheckStatus::Blocked
+            && check.detail.as_deref().is_some_and(|detail| detail.starts_with("The reviewer could not start: "))),
+        "{:?}",
+        summary.checks
+    );
+}
+
+fn opened(result: completion::VerifySessionChangesResult) -> completion::CompletionSummary {
+    match result {
+        completion::VerifySessionChangesResult::Opened { completion } => completion,
+        completion::VerifySessionChangesResult::Refused { reason, message } => panic!("refused {reason:?}: {message}"),
+    }
+}
+
+/// The person's "Verify these changes", end to end: the first request opens a
+/// gate and launches exactly one verifier; a second request returns the same
+/// gate and launches nothing.
+#[test]
+fn verify_session_changes_launches_one_verifier_and_reuses_its_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let first = opened(crate::api::verify_session_changes(&core, "parent", false).unwrap());
+    assert_eq!(first.verdict, completion::CompletionVerdict::Verifying);
+    assert!(first.checks.iter().any(|check| check.check_id == completion::VERIFY_REVIEW_CHECK));
+    assert_eq!(verbs(&asked(&script)), [("start", None)], "one verifier started");
+    let workers = "SELECT COUNT(*) FROM worker_runtime WHERE parent_session_id='parent'";
+    assert_eq!(count(&core, workers), 1);
+    for exclusions in exclusions_of(&core, "codex") {
+        assert!(exclusions.as_array().unwrap().contains(&json!("same_as_implementer")), "{exclusions:#}");
+    }
+
+    let second = opened(crate::api::verify_session_changes(&core, "parent", false).unwrap());
+    assert_eq!(second.attempt_id, first.attempt_id);
+    assert!(asked(&script).is_empty(), "a second request launches nothing");
+    assert_eq!(count(&core, workers), 1);
+}
+
+/// The verifier could not start: the gate the request opened is closed with
+/// the launch's reason on its review, and the next request opens a fresh one.
+#[test]
+fn verify_session_changes_closes_a_gate_whose_verifier_did_not_start() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    script.lock().unwrap().start_error = Some("the reviewer's login expired".into());
+    let failed = opened(crate::api::verify_session_changes(&core, "parent", false).unwrap());
+    assert_eq!(failed.verdict, completion::CompletionVerdict::Failed, "{failed:?}");
+    let review = failed.checks.iter().find(|check| check.check_id == completion::VERIFY_REVIEW_CHECK).unwrap();
+    assert_eq!(review.status, completion::CheckStatus::Blocked);
+    let detail = review.detail.as_deref().unwrap();
+    assert!(detail.starts_with("The reviewer could not start: ") && detail.contains("login expired"), "{review:?}");
+    assert_eq!(latest_gate(&core).1.as_deref(), Some(completion::VERIFIER_LAUNCH_ESCALATION));
+
+    script.lock().unwrap().start_error = None;
+    asked(&script);
+    let fresh = opened(crate::api::verify_session_changes(&core, "parent", false).unwrap());
+    assert_ne!(fresh.attempt_id, failed.attempt_id);
+    assert_eq!(fresh.verdict, completion::CompletionVerdict::Verifying);
+}
+
+/// The verifier was queued behind other work and failed when its turn came:
+/// the gate it was started for is closed with that launch's reason instead of
+/// reading "Verifying" forever, and the next request opens a fresh one.
+#[test]
+fn a_queued_verifier_that_fails_to_start_closes_its_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let gate = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        refused @ completion::SessionGate::Refused { .. } => panic!("{refused:?}"),
+    };
+    let mut queued_request = serde_json::to_value(verification_request()).unwrap();
+    queued_request["bridgeVerificationAttemptId"] = json!(gate.attempt_id);
+    core.db.lock().unwrap().execute(
+        "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,expires_at,created_at,updated_at)
+         VALUES('q-verify','parent','w','turn-1',?1,'m','queued',?3,?2,?2)",
+        params![queued_request.to_string(), chrono::Utc::now().to_rfc3339(), (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()],
+    ).unwrap();
+    disable_harnesses(&core, &["claude", "opencode"]);
+    assert_eq!(count(&core, "SELECT COUNT(*) FROM sessions WHERE id='parent' AND status='waiting'"), 1);
+    assert!(dispatch_one_queued_worker(&core, "w"), "the queued verifier is claimed");
+    let (status, escalation) = latest_gate(&core);
+    assert_eq!((status.as_str(), escalation.as_deref()), ("failed", Some(completion::VERIFIER_LAUNCH_ESCALATION)));
+    let closed = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(closed.attempt_id, gate.attempt_id);
+    let review = closed.checks.iter().find(|check| check.check_id == completion::VERIFY_REVIEW_CHECK).unwrap();
+    assert_eq!(review.status, completion::CheckStatus::Blocked);
+    assert!(review.detail.as_deref().unwrap().starts_with("The reviewer could not start: "), "{review:?}");
+
+    let fresh = completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap();
+    assert!(matches!(&fresh, completion::SessionGate::Opened { created: true, summary, .. } if summary.attempt_id != gate.attempt_id), "{fresh:?}");
+}
+
+#[test]
+fn an_unbound_queued_verifier_cannot_adopt_the_current_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let gate = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        other => panic!("{other:?}"),
+    };
+    core.db.lock().unwrap().execute(
+        "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,expires_at,created_at,updated_at) VALUES('q-unbound','parent','w','turn-old',?1,'m','queued',?3,?2,?2)",
+        params![serde_json::to_string(&verification_request()).unwrap(), chrono::Utc::now().to_rfc3339(), (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()],
+    ).unwrap();
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='idle' WHERE id='parent'", []).unwrap();
+    assert!(dispatch_one_queued_worker(&core, "w"));
+    let current = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(current.attempt_id, gate.attempt_id);
+    assert_eq!(current.verdict, completion::CompletionVerdict::Verifying);
+    assert!(asked(&script).is_empty());
+    assert_queued_verifier_launch_rejection(&core, "The queued verifier has no associated verification attempt.");
+}
+
+#[test]
+fn an_old_queued_verifier_cannot_close_a_new_gate() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let old = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        other => panic!("{other:?}"),
+    };
+    let mut request = serde_json::to_value(verification_request()).unwrap();
+    request["bridgeVerificationAttemptId"] = json!(old.attempt_id);
+    core.db.lock().unwrap().execute(
+        "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,expires_at,created_at,updated_at) VALUES('q-old','parent','w','turn-old',?1,'m','queued',?3,?2,?2)",
+        params![request.to_string(), chrono::Utc::now().to_rfc3339(), (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()],
+    ).unwrap();
+    completion::close_gate_after_launch_failure(&core.db.lock().unwrap(), "parent", &old.attempt_id, "old failed").unwrap();
+    let new = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, .. } => summary,
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(old.attempt_id, new.attempt_id);
+    disable_harnesses(&core, &["claude", "opencode"]);
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='idle' WHERE id='parent'", []).unwrap();
+    assert!(dispatch_one_queued_worker(&core, "w"));
+    let current = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(current.attempt_id, new.attempt_id);
+    assert_eq!(current.verdict, completion::CompletionVerdict::Verifying);
+    assert_queued_verifier_launch_rejection(&core, "The verification attempt was superseded.");
+}
+
+fn assert_queued_verifier_launch_rejection(core: &Arc<BridgeCore>, reason: &str) {
+    let db = core.db.lock().unwrap();
+    let count: usize = db.query_row(
+        "SELECT COUNT(*) FROM session_entries WHERE session_id='parent' AND kind='delegation.rejected' AND instr(payload, ?1)>0",
+        params![reason],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 1, "one launch rejection should explain {reason}");
+}
+
+/// An already-failed reviewer bound to an older gate, followed by a fresh gate.
+fn stale_reviewer(core: &Arc<BridgeCore>, dir: &Path, script: &Shared) -> (String, String) {
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(core, dir, "codex");
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    let old = opened(crate::api::verify_session_changes(core, "parent", false).unwrap());
+    let child: String = {
+        let db = core.db.lock().unwrap();
+        let child: String = db.query_row("SELECT session_id FROM worker_runtime WHERE parent_session_id='parent'", [], |row| row.get(0)).unwrap();
+        let bound: Option<String> = db.query_row("SELECT verification_attempt_id FROM worker_completion_inputs WHERE child_session_id=?1", [&child], |row| row.get(0)).unwrap();
+        assert_eq!(bound.as_deref(), Some(old.attempt_id.as_str()));
+        db.execute("UPDATE worker_runtime SET lifecycle_state='failed' WHERE session_id=?1", [&child]).unwrap();
+        let mut settings = crate::worker_settings::load(&db, "w").unwrap();
+        settings.automatic_retry = true;
+        settings.provider_failover = true;
+        crate::worker_settings::save(&db, "w", &settings).unwrap();
+        completion::close_gate_after_launch_failure(&db, "parent", &old.attempt_id, "old reviewer failed").unwrap();
+        child
+    };
+    let new = match completion::open_session_gate(&core.db, "parent", false, |_, _| Ok(true)).unwrap() {
+        completion::SessionGate::Opened { summary, created: true, .. } => summary,
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(old.attempt_id, new.attempt_id);
+    assert_eq!(new.verdict, completion::CompletionVerdict::Verifying);
+    assert_eq!(asked(script).len(), 1, "the original reviewer started");
+    (child, new.attempt_id)
+}
+
+fn assert_new_gate_untouched(core: &BridgeCore, script: &Shared, attempt: &str) {
+    let current = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(current.attempt_id, attempt);
+    assert_eq!(current.verdict, completion::CompletionVerdict::Verifying);
+    assert!(asked(script).is_empty(), "a stale reviewer must not launch a replacement");
+    assert_eq!(count(core, "SELECT COUNT(*) FROM worker_runtime WHERE parent_session_id='parent'"), 1);
+    assert_eq!(count(core, "SELECT COUNT(*) FROM worker_queue WHERE parent_session_id='parent' AND queue_status='queued'"), 0);
+}
+
+#[test]
+fn retry_of_stale_reviewer_does_not_touch_new_gate() {
+    let (dir, core, script) = live();
+    let (child, attempt) = stale_reviewer(&core, dir.path(), &script);
+    assert!(retry_worker_task(&core, &child).is_err());
+    assert_new_gate_untouched(&core, &script, &attempt);
+}
+
+#[test]
+fn failover_of_stale_reviewer_does_not_touch_new_gate() {
+    let (dir, core, script) = live();
+    let (child, attempt) = stale_reviewer(&core, dir.path(), &script);
+    assert!(!matches!(fail_over_exhausted_worker(&core, &child, "provider_limit"), FailoverOutcome::Relaunched { .. }));
+    assert_new_gate_untouched(&core, &script, &attempt);
+}
+
+#[test]
+fn crash_relaunch_of_stale_reviewer_does_not_touch_new_gate() {
+    let (dir, core, script) = live();
+    let (child, attempt) = stale_reviewer(&core, dir.path(), &script);
+    let result = synthetic_failure_result("reviewer", None, SyntheticFailure::Exited);
+    assert!(!relaunch_crashed_worker(&core, &child, &result));
+    assert_new_gate_untouched(&core, &script, &attempt);
+}
+
+/// A refusal is an answer, not an attempt: no router decision, no event.
+#[test]
+fn a_refused_verify_writes_no_router_decision_or_event() {
+    let (dir, core, script) = live();
+    script.lock().unwrap().routable = true;
+    let repo = verification_repo(&core, dir.path(), "codex");
+    let footprint = |core: &BridgeCore| {
+        ["router_decisions", "events", "session_entries", "eval_attempts"]
+            .map(|table| count(core, &format!("SELECT COUNT(*) FROM {table}")))
+    };
+    let before = footprint(&core);
+    let refused = crate::api::verify_session_changes(&core, "parent", false).unwrap();
+    assert!(matches!(refused, completion::VerifySessionChangesResult::Refused { reason: completion::VerifyRefusal::NothingChanged, .. }), "{refused:?}");
+    assert_eq!(footprint(&core), before);
+
+    std::fs::write(repo.join("lib.txt"), "two\n").unwrap();
+    disable_harnesses(&core, &["claude", "opencode"]);
+    let before = footprint(&core);
+    let refused = crate::api::verify_session_changes(&core, "parent", false).unwrap();
+    assert!(matches!(refused, completion::VerifySessionChangesResult::Refused { reason: completion::VerifyRefusal::NoEligibleVerifier, .. }), "{refused:?}");
+    assert_eq!(footprint(&core), before, "the probe wrote something");
+    assert!(asked(&script).is_empty());
 }
 
 /// A chat whose folder is `path`, in a workspace on `branch` when given one.

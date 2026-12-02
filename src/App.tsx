@@ -67,6 +67,7 @@ import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelec
 import { validateBrowserSelectionPage } from "./browserRuntime";
 import { AsideChat } from "./components/AsideChat";
 import { ChangesPanel } from "./components/ChangesPanel";
+import { canVerifySession } from "./components/VerifyChanges";
 import { GitHubPane } from "./components/GitHubPane";
 import { useChatPullRequests, useSidebarPullRequests } from "./components/ChatPullRequests";
 import { ChatWorkShelf } from "./components/WorkShelf";
@@ -3726,6 +3727,22 @@ function AppContent() {
       return next;
     });
   }, [session?.id]);
+  // A person asks for a gate on the chat's own changes. An opened gate is the
+  // chat's completion from here on; a refusal is shown where they asked.
+  const verifySessionChanges = useCallback(async (checksOnly: boolean) => {
+    const sessionId = session?.id;
+    if (!sessionId) throw new Error("Open a chat to verify its changes.");
+    const result = await bridgeApi.verifySessionChanges(sessionId, checksOnly);
+    if (result.kind === "opened") {
+      setForest(current => {
+        if (!current || current.sessionId !== sessionId) return current;
+        const next = { ...current, completion: result.completion };
+        forestCacheRef.current.set(sessionId, next);
+        return next;
+      });
+    }
+    return result;
+  }, [session?.id]);
   const resolveAdoption = useCallback(async (childSessionId: string, decision: "adopt" | "discard") => {
     if (decision === "adopt") await bridgeApi.adoptWorkerWorktree(childSessionId);
     else await bridgeApi.discardWorkerWorktree(childSessionId, "Discarded from the workspace panel");
@@ -4661,7 +4678,7 @@ function AppContent() {
                 onFix={draftPullRequestFix}
                 onOpenGithub={hasRepo && workspace ? (number, tab) => openGithubPane({ kind: "pull", number, tab }) : undefined}
                 onEscape={() => (document.querySelector<HTMLElement>("[data-work-shelf-open]") ?? composerRef.current)?.focus()}
-                overview={<ChatOverview session={session} workspace={hasRepo ? workspace : undefined} projectName={projectName} entries={forest?.entries} activeLeafId={forest?.head?.activeEntryId ?? null} events={sessionEvents} completion={forest?.completion} turnActive={turnActive} visible={dock.open && dock.pane === "work" && !fullscreen} onOpenPane={pane => dispatchDock({ type: "open-pane", pane })} onOpenTurn={revealEntryInConversation} />}
+                overview={<ChatOverview session={session} workspace={hasRepo ? workspace : undefined} projectName={projectName} entries={forest?.entries} activeLeafId={forest?.head?.activeEntryId ?? null} events={sessionEvents} completion={forest?.completion} turnActive={turnActive} visible={dock.open && dock.pane === "work" && !fullscreen} onOpenPane={pane => dispatchDock({ type: "open-pane", pane })} onOpenTurn={revealEntryInConversation} onVerify={canVerifySession(session) ? verifySessionChanges : undefined} />}
               />;
               if (pane === "tasks") return <TasksPane
                 key={session.id}
@@ -4713,7 +4730,7 @@ function AppContent() {
                  Without the key a save would aim the old path at the new
                  workspace. */
               if (pane === "github") return <GitHubPane key={workspace.id} workspaceId={workspace.id} workspaceBranch={workspace.branch ?? null} sessionId={session?.id} intent={githubIntent} onJumpToFile={jumpToReviewComment} />;
-              if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => void refreshWorkspaceStats(workspace.id)} />;
+              if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => void refreshWorkspaceStats(workspace.id)} completion={forest?.completion} onVerify={canVerifySession(session) ? verifySessionChanges : undefined} />;
               if (pane === "code") return <Suspense fallback={<PanelLoading label="Loading editor"/>}><CodePanel key={workspace.id} workspaceId={workspace.id} visible={dock.open && dock.pane === "code"} reveal={codeReveal} driftSignal={`${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}`} onSaved={() => void refreshWorkspaceStats(workspace.id)}/></Suspense>;
               return <Suspense fallback={<PanelLoading label="Loading terminal"/>}><TerminalPane key={workspace.id} workspaceId={workspace.id} workspacePath={workspace.path ?? undefined} visible={dock.open && dock.pane === "terminal" && !fullscreen} onActivity={setTerminalActivity}/></Suspense>;
             }}
