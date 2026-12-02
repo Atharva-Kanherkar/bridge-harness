@@ -1228,15 +1228,17 @@ async fn write_workflow_settings(
 
 #[tauri::command]
 async fn list_managed_agents(
+    state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ManagedAgentList, managed_agents::ManagedAgentError> {
-    api::list_managed_agents()
+    api::list_managed_agents(&state)
 }
 
 #[tauri::command]
 async fn inspect_managed_agent(
     agent_id: String,
+    state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ManagedAgentInspection, managed_agents::ManagedAgentError> {
-    api::inspect_managed_agent(&agent_id)
+    api::inspect_managed_agent(&state, &agent_id)
 }
 
 #[tauri::command]

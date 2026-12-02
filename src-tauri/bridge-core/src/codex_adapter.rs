@@ -1206,8 +1206,12 @@ impl Drop for CodexRuntime {
 /// A user-managed `codex` keeps working exactly as before when no managed
 /// payload is installed, and is never claimed or removed by Bridge.
 pub fn resolve_runtime() -> Option<std::path::PathBuf> {
-    crate::managed_runtime::managed_entrypoint("codex").or_else(|| binary::resolve("codex"))
-        .or_else(bundled_app_runtime)
+    crate::managed_runtime::managed_entrypoint("codex").or_else(unmanaged_runtime)
+}
+
+/// The person's own Codex: the one on PATH, else the CLI inside Codex.app.
+pub fn unmanaged_runtime() -> Option<std::path::PathBuf> {
+    binary::resolve("codex").or_else(bundled_app_runtime)
 }
 
 /// Finder launches do not inherit the Codex desktop app's augmented PATH.

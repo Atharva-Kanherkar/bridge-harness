@@ -29,7 +29,7 @@ use bridge_protocol::messages::{
     ManagedAgentStatus,
 };
 use rusqlite::Connection;
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, path::Path};
 
 /// The built-in integrations, with the label a client shows.
 ///
@@ -220,15 +220,40 @@ fn repair_reason(status: &ManagedPayloadStatus) -> Option<RepairReason> {
 /// Takes the caller's payload observation rather than looking it up again, so a
 /// status and the resolution beside it always describe the same snapshot of the
 /// tree — and so the tree is digested once per question instead of twice.
-fn resolution_of(agent_id: &str, payload: &ManagedPayloadStatus) -> Option<RuntimeResolution> {
-    managed_runtime::resolve_runtime(
-        agent_id,
-        None,
-        payload,
-        &[],
-        system_runtime(agent_id),
-    )
-    .ok()
+/// What would launch, resolved the way the agent's adapter resolves it: an
+/// executable the person configured first, when it is one, then Bridge's copy,
+/// then their own.
+///
+/// The configured path used to be left out, so a configured OpenCode was shown
+/// as whichever `opencode` was on PATH, with that copy's path and version.
+fn resolution_of(agent_id: &str, payload: &ManagedPayloadStatus, explicit: Option<&Path>) -> Option<RuntimeResolution> {
+    let system = system_runtime(agent_id);
+    managed_runtime::resolve_runtime(agent_id, explicit, payload, &[], system.clone())
+        .ok()
+        // A configured path that is not an executable stops the adapter with
+        // its own reason; the row still says what else is on the computer.
+        .or_else(|| managed_runtime::resolve_runtime(agent_id, None, payload, &[], system).ok())
+}
+
+/// The executable the person configured for an agent, if any. Only OpenCode
+/// takes one today.
+pub fn explicit_executable(db: &Connection, agent_id: &str) -> Option<std::path::PathBuf> {
+    match agent_id {
+        "opencode" => crate::agent_config::opencode_settings(crate::agent_config::harness_config(db, "opencode").as_ref())
+            .ok()
+            .and_then(|settings| settings.executable_path)
+            .map(std::path::PathBuf::from),
+        _ => None,
+    }
+}
+
+/// Every configured executable, read once so the slow status work that
+/// follows never holds the database.
+pub fn explicit_executables(db: &Connection) -> std::collections::HashMap<String, std::path::PathBuf> {
+    BUILT_IN_AGENTS
+        .iter()
+        .filter_map(|(agent_id, _)| explicit_executable(db, agent_id).map(|path| ((*agent_id).to_owned(), path)))
+        .collect()
 }
 
 /// A user's own install of `agent_id`, resolved the way that agent's adapter
@@ -243,6 +268,9 @@ fn resolution_of(agent_id: &str, payload: &ManagedPayloadStatus) -> Option<Runti
 fn system_runtime(agent_id: &str) -> Option<std::path::PathBuf> {
     match agent_id {
         "cursor" => crate::cursor_adapter::system_executable(),
+        // Codex also launches the CLI inside Codex.app when PATH has none;
+        // leaving that out showed a working Codex as not installed.
+        "codex" => crate::codex_adapter::unmanaged_runtime(),
         other => crate::binary::resolve(other),
     }
 }
@@ -276,19 +304,20 @@ fn backing_of(resolution: Option<&RuntimeResolution>) -> ManagedAgentBacking {
 /// Reads the payload once. Every caller here either already holds an observation
 /// or wants exactly one, so the lookup is the caller's to make — see
 /// [`status_from_payload`].
-fn status_of(agent_id: &str) -> Result<ManagedAgentStatus> {
+fn status_of(agent_id: &str, explicit: Option<&Path>) -> Result<ManagedAgentStatus> {
     let store = store()?;
     let payload = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
-    status_from_payload(agent_id, &payload)
+    status_from_payload(agent_id, &payload, explicit)
 }
 
 /// One agent's status, derived from a payload observation the caller already has.
 fn status_from_payload(
     agent_id: &str,
     payload: &ManagedPayloadStatus,
+    explicit: Option<&Path>,
 ) -> Result<ManagedAgentStatus> {
     let label = label_for(agent_id)?;
-    let resolution = resolution_of(agent_id, payload);
+    let resolution = resolution_of(agent_id, payload, explicit);
     let backing = backing_of(resolution.as_ref());
 
     // Ownership and launchability are separate questions. Bridge owns a drifted
@@ -348,20 +377,32 @@ pub fn backend_backing(agent_id: &str) -> crate::backend_binding::BackendBacking
 
 /// Every built-in integration and its current state.
 pub fn list_managed_agents() -> Result<ManagedAgentList> {
+    list_managed_agents_with(&std::collections::HashMap::new())
+}
+
+/// Every built-in integration, with the executables the person configured.
+pub fn list_managed_agents_with(
+    explicit: &std::collections::HashMap<String, std::path::PathBuf>,
+) -> Result<ManagedAgentList> {
     let mut agents = Vec::with_capacity(BUILT_IN_AGENTS.len());
     for (agent_id, _) in BUILT_IN_AGENTS {
-        agents.push(status_of(agent_id)?);
+        agents.push(status_of(agent_id, explicit.get(agent_id).map(std::path::PathBuf::as_path))?);
     }
     Ok(ManagedAgentList { agents })
 }
 
 /// One agent's receipt summary and detected external runtime, reported separately.
 pub fn inspect_managed_agent(agent_id: &str) -> Result<ManagedAgentInspection> {
+    inspect_managed_agent_with(agent_id, None)
+}
+
+/// One agent's inspection, with the executable the person configured for it.
+pub fn inspect_managed_agent_with(agent_id: &str, explicit: Option<&Path>) -> Result<ManagedAgentInspection> {
     let store = store()?;
     // One observation answers all three questions below. Reading the payload per
     // question digested the same tree four times for one call.
     let payload = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
-    let status = status_from_payload(agent_id, &payload)?;
+    let status = status_from_payload(agent_id, &payload, explicit)?;
     let receipt = receipt_of(&payload).map(|receipt| ManagedAgentReceiptSummary {
         schema_version: receipt.schema_version,
         agent_id: receipt.agent_id.clone(),
@@ -377,7 +418,7 @@ pub fn inspect_managed_agent(agent_id: &str) -> Result<ManagedAgentInspection> {
         receipt,
         // Reported so a user can see the copy they already have. Visible is not
         // removable: uninstall refuses this path with its own code.
-        external_runtime: external_candidate(agent_id, &payload),
+        external_runtime: external_candidate(agent_id, &payload, explicit),
     })
 }
 
@@ -414,12 +455,27 @@ fn result_of(
     kind: ManagedAgentOperationKind,
     outcome: ManagedAgentOperationOutcome,
 ) -> Result<ManagedAgentOperationResult> {
+    result_with(agent_id, kind, outcome, None)
+}
+
+fn result_with(
+    agent_id: &str,
+    kind: ManagedAgentOperationKind,
+    outcome: ManagedAgentOperationOutcome,
+    explicit: Option<&Path>,
+) -> Result<ManagedAgentOperationResult> {
     Ok(ManagedAgentOperationResult {
         agent_id: agent_id.to_owned(),
         kind,
         outcome,
-        status: status_of(agent_id)?,
+        status: status_of(agent_id, explicit)?,
     })
+}
+
+/// One agent's status, with the executable the person configured for it.
+pub fn status_with(agent_id: &str, explicit: Option<&Path>) -> Result<ManagedAgentStatus> {
+    label_for(agent_id)?;
+    status_of(agent_id, explicit)
 }
 
 /// Translate a payload-engine failure into the condition a caller can act on.
@@ -667,22 +723,24 @@ pub fn uninstall_managed_agent(
     agent_id: &str,
 ) -> Result<ManagedAgentOperationResult> {
     label_for(agent_id)?;
+    let explicit = explicit_executable(db, agent_id);
     let store = store()?;
     let payload = store.status(agent_id).map_err(ManagedAgentError::Runtime)?;
 
     if matches!(payload, ManagedPayloadStatus::NotInstalled) {
         // Nothing of Bridge's here. If a runtime is nonetheless resolvable it is
         // the user's, and saying so is more useful than "already absent".
-        if let Some(candidate) = external_candidate(agent_id, &payload) {
+        if let Some(candidate) = external_candidate(agent_id, &payload, explicit.as_deref()) {
             return Err(ManagedAgentError::ExternalNotManaged {
                 agent_id: agent_id.to_owned(),
                 candidate,
             });
         }
-        return result_of(
+        return result_with(
             agent_id,
             ManagedAgentOperationKind::Uninstall,
             ManagedAgentOperationOutcome::AlreadyAbsent,
+            explicit.as_deref(),
         );
     }
 
@@ -695,16 +753,17 @@ pub fn uninstall_managed_agent(
     store
         .uninstall(agent_id)
         .map_err(|error| classify(agent_id, error, repair_reason(&payload)))?;
-    result_of(
+    result_with(
         agent_id,
         ManagedAgentOperationKind::Uninstall,
         ManagedAgentOperationOutcome::Removed,
+        explicit.as_deref(),
     )
 }
 
 /// A user-managed runtime, if one is resolvable without a managed payload.
-fn external_candidate(agent_id: &str, payload: &ManagedPayloadStatus) -> Option<String> {
-    match resolution_of(agent_id, payload)? {
+fn external_candidate(agent_id: &str, payload: &ManagedPayloadStatus, explicit: Option<&Path>) -> Option<String> {
+    match resolution_of(agent_id, payload, explicit)? {
         RuntimeResolution::External(path) | RuntimeResolution::Explicit(path) => {
             Some(path.display().to_string())
         }
@@ -1001,6 +1060,54 @@ mod tests {
         drop(guard);
         assert!(!claude().updating);
         crate::agent_updates::reset_for_tests();
+    }
+
+    /// A configured OpenCode was shown as whichever `opencode` was on PATH,
+    /// with that copy's path, because the status never asked for the path the
+    /// person chose. The adapter launches the configured one.
+    #[cfg(unix)]
+    #[test]
+    fn a_configured_executable_is_the_copy_the_status_reports() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempfile::tempdir().unwrap();
+        let _root = exclusive_managed_root(&fixture.path().join("managed-runtimes"));
+        let chosen = fixture.path().join("my-opencode");
+        std::fs::write(&chosen, "#!/bin/sh\necho 1.19.6\n").unwrap();
+        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let explicit = std::collections::HashMap::from([("opencode".to_owned(), chosen.clone())]);
+        let opencode = list_managed_agents_with(&explicit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.backing, ManagedAgentBacking::Explicit, "{opencode:?}");
+        assert_eq!(opencode.executable.as_deref(), Some(chosen.to_str().unwrap()));
+        assert!(!opencode.removable, "the person's chosen copy is never Bridge's to remove");
+
+        let inspected = inspect_managed_agent_with("opencode", Some(&chosen)).unwrap();
+        assert_eq!(inspected.status.backing, ManagedAgentBacking::Explicit);
+
+        // A configured path that is not an executable does not hide what else is
+        // on the computer: the adapter says why it cannot start, and the row
+        // still reads as it did before.
+        let gone = fixture.path().join("gone");
+        let fallback = status_with("opencode", Some(&gone)).unwrap();
+        assert_ne!(fallback.backing, ManagedAgentBacking::Explicit);
+        assert_eq!(fallback, status_with("opencode", None).unwrap());
+    }
+
+    #[test]
+    fn the_configured_executable_is_read_from_opencode_settings_only() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        assert!(explicit_executables(&db).is_empty());
+        let mut opencode = crate::agent_config::harness_config(&db, "opencode").expect("a default OpenCode config");
+        opencode.advanced = serde_json::json!({ "executablePath": "  /opt/custom/opencode  " });
+        crate::agent_config::save_harness(&db, opencode).unwrap();
+        assert_eq!(explicit_executable(&db, "opencode"), Some(std::path::PathBuf::from("/opt/custom/opencode")));
+        assert_eq!(explicit_executable(&db, "codex"), None);
+        assert_eq!(explicit_executables(&db).len(), 1);
     }
 
     #[test]

@@ -617,7 +617,7 @@ fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> O
             .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE harness=?1)", [agent_id], |row| row.get::<_, bool>(0))
             .unwrap_or(false);
         let busy = crate::managed_agents::agent_is_busy(&db, agent_id);
-        let explicit = explicit_executable(&db, agent_id).is_some();
+        let explicit = crate::managed_agents::explicit_executable(&db, agent_id).is_some();
         (has_chats || managed.is_some(), busy, explicit)
     };
     Observation {
@@ -627,17 +627,6 @@ fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> O
         target: Some(target.to_owned()),
         busy,
         refused: refused_now(agent_id, target, Instant::now()),
-    }
-}
-
-/// An executable the person configured for this agent, if any.
-fn explicit_executable(db: &rusqlite::Connection, agent_id: &str) -> Option<PathBuf> {
-    match agent_id {
-        "opencode" => crate::agent_config::opencode_settings(crate::agent_config::harness_config(db, "opencode").as_ref())
-            .ok()
-            .and_then(|settings| settings.executable_path)
-            .map(PathBuf::from),
-        _ => None,
     }
 }
 

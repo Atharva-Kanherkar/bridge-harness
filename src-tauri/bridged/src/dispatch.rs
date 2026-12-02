@@ -1391,11 +1391,11 @@ pub fn dispatch(
         MethodName::MarketplaceCatalog => encode(api::marketplace_catalog()),
         MethodName::MarketplaceAppAuthStates => reply(api::marketplace_app_auth_states()),
         MethodName::ListManagedAgents => {
-            reply_managed(api::list_managed_agents())
+            reply_managed(api::list_managed_agents(core))
         }
         MethodName::InspectManagedAgent => {
             let p: wire::InspectManagedAgentParams = decode(method, params)?;
-            reply_managed(api::inspect_managed_agent(&p.agent_id))
+            reply_managed(api::inspect_managed_agent(core, &p.agent_id))
         }
         MethodName::InstallManagedAgent => {
             let p: wire::InstallManagedAgentParams = decode(method, params)?;

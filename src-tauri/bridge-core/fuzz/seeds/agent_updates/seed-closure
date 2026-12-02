@@ -1,0 +1,2 @@
+0.173.0
+{"lockfileVersion": 3, "packages": {"": {"name": "p"}, "node_modules/@openai/codex": {"version": "0.173.0", "integrity": "sha512-a", "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0.tgz"}, "node_modules/@openai/codex-darwin-arm64": {"version": "0.173.0-darwin-arm64", "integrity": "sha512-b", "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-darwin-arm64.tgz"}}}
