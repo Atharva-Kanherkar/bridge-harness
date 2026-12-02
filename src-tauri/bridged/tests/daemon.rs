@@ -1474,3 +1474,108 @@ fn daemon_shutdown_unblocks_a_non_reading_client_without_waiting_for_write_timeo
     assert!(!socket_path.exists(), "shutdown removes the socket file");
     drop(slow);
 }
+
+fn test_config(data_dir: &Path) -> DaemonConfig {
+    DaemonConfig {
+        data_dir: data_dir.to_path_buf(),
+        socket_path: None,
+        health_addr: None,
+        browser_extension_path: data_dir.join("no-extension"),
+        handshake_timeout: Duration::from_millis(400),
+    }
+}
+
+/// Bytes that are not a SQLite database at all.
+fn write_damaged_store(data_dir: &Path) -> std::io::Result<Vec<u8>> {
+    let bytes: Vec<u8> = (0..32 * 1024_u32)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    std::fs::write(data_dir.join("bridge.db"), &bytes)?;
+    Ok(bytes)
+}
+
+#[test]
+fn a_damaged_database_stops_the_daemon_until_a_person_chooses_recovery() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data_dir = fixture.path();
+    // A seeded store exported as a history snapshot: what a restore puts back.
+    let source = tempfile::tempdir().unwrap();
+    seed_data_dir(source.path());
+    let seeded = bridge_core::store::open(&source.path().join("bridge.db")).unwrap();
+    bridge_core::store::export_history_snapshot(&seeded, &data_dir.join("history-snapshots")).unwrap();
+    drop(seeded);
+    let damaged = write_damaged_store(data_dir).unwrap();
+
+    match Daemon::start(test_config(data_dir)) {
+        Err(error @ StartupError::DatabaseDamaged { .. }) => {
+            assert_eq!(error.exit_code(), bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE);
+            assert!(error.to_string().contains("--recover-database"), "{error}");
+        }
+        Err(other) => panic!("a damaged database must be reported as damaged, got {other}"),
+        Ok(_) => panic!("a damaged database must not start"),
+    }
+    assert_eq!(std::fs::read(data_dir.join("bridge.db")).unwrap(), damaged, "nothing was changed");
+
+    let (daemon, listener) = Daemon::start_with_recovery(
+        test_config(data_dir),
+        Some(bridge_core::database_recovery::RecoveryChoice::RestoreSnapshot),
+    )
+    .expect("the daemon starts after a restore");
+    let daemon = std::sync::Arc::new(daemon);
+    let serve_daemon = daemon.clone();
+    let accept_loop = std::thread::spawn(move || {
+        bridged::serve(&serve_daemon, listener).expect("accept loop serves");
+    });
+    let running = RunningDaemon {
+        socket_path: daemon.socket_path.clone(),
+        token: daemon.state.auth_token.clone(),
+        daemon,
+        accept_loop: Some(accept_loop),
+    };
+    let mut client = Client::connect(&running.socket_path);
+    let handshake = client.handshake(&running.token);
+    assert!(handshake["result"].is_object(), "{handshake}");
+    // The restored store is the one served: the seeded harness setting is back.
+    let seeded_path = source.path().join("missing-opencode").to_string_lossy().into_owned();
+    let (config, _) = client.call(1, "config/get_config_state", None);
+    assert!(config["result"].is_object(), "{config}");
+    assert!(
+        config["result"].to_string().contains(&seeded_path),
+        "the seeded opencode path is served after the restore: {config}"
+    );
+
+    let aside: Vec<PathBuf> = std::fs::read_dir(data_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("bridge.db.damaged-"))
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(std::fs::read(&aside[0]).unwrap(), damaged, "the damaged file keeps its bytes");
+    drop(client);
+    running.stop();
+}
+
+#[test]
+fn the_daemon_binary_exits_with_the_damaged_code_and_names_the_flag() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data_dir = fixture.path();
+    let damaged = write_damaged_store(data_dir).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bridged"))
+        .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE)),
+        "{output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--recover-database restore-snapshot"), "{stderr}");
+    assert!(stderr.contains("--recover-database start-fresh"), "{stderr}");
+    assert_eq!(
+        std::fs::read(data_dir.join("bridge.db")).unwrap(),
+        damaged,
+        "the daemon never recovers by itself"
+    );
+}
