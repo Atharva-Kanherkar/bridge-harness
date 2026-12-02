@@ -26,6 +26,8 @@ Policy: chrome is non-selectable by default; content opts back in.
     line-number gutter stays `select-none`
   - transcript error cards (the error text people paste into issues)
   - observability transcript pane stream, entries and export path
+  - alert messages (`AlertDescription`), since error text in alerts is what
+    people paste into bug reports; alert titles stay chrome
 - The composer's invisible height mirror and its suggestion overlay carry
   `select-none`, so the placeholder text they hold can never be part of a
   selection. The composer `textarea` keeps native selection (explicit
@@ -59,6 +61,9 @@ Edge cases:
 - `src/components/Markdown.test.tsx`: the `.md` root carries `select-text`.
 - `src/components/DiffView.test.tsx`: the patch body carries `select-text`
   and the gutter stays `select-none`.
+- `src/components/ui/selection.test.tsx`: `Button`, `RowButton` and
+  `BlockAction` labels resolve to `select-none` inside `select-text` content;
+  `AlertDescription` resolves to `select-text` inside a `select-none` shell.
 - `src/designSystem.test.ts`: `index.css` base layer keeps the editing
   surface rule (`input`, `textarea`, `[contenteditable]`, `.cm-editor`,
   `.note-editor` -> `user-select: text`).
