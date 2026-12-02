@@ -320,19 +320,29 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// refuses a turn whose worktree is gone and could not be restored from its
 /// branch. Additive: a 1.70 client still pairs and shows the chat as stopped.
 ///
-/// **1.72 adds sync devices and cloud data deletion**:
+/// **1.72 lets a person open a pull request for a chat's branch**:
+/// `github/github_prepare_open_pull_request` for a single-use approval bound to the
+/// branch, its commit, the base, the title, the body and the draft flag, then
+/// `github/github_open_pull_request`. Additive: older clients still pair with a 1.72
+/// daemon; an older daemon refuses a 1.72 client. See [`OPEN_PULL_REQUEST_MINOR`].
+///
+/// **1.73 adds sync devices and cloud data deletion**:
 /// `sync/list_sync_devices`, `sync/revoke_sync_device` and
 /// `sync/delete_cloud_data`. None carries a token, an owner id or a record
-/// payload. Additive: a 1.71 client still pairs with a 1.72 daemon; a 1.71
-/// daemon refuses a 1.72 client, which needs the new methods.
+/// payload. Additive: a 1.72 client still pairs with a 1.73 daemon; a 1.72
+/// daemon refuses a 1.73 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 72,
+    minor: 73,
 };
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
 pub const SESSION_PUSH_MINOR: u32 = 69;
+
+/// The first minor with the open-pull-request methods. Not a minimum-client
+/// boundary: the methods are additive, so older clients pair.
+pub const OPEN_PULL_REQUEST_MINOR: u32 = 72;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -784,19 +794,19 @@ mod tests {
     }
 
     #[test]
-    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_71() {
-        let before = ProtocolVersion { major: 1, minor: 71 };
-        let devices = ProtocolVersion { major: 1, minor: 72 };
+    fn sync_devices_and_cloud_data_deletion_are_additive_over_1_72() {
+        let before = ProtocolVersion { major: 1, minor: 72 };
+        let devices = ProtocolVersion { major: 1, minor: 73 };
         assert_eq!(PROTOCOL_VERSION, devices);
-        assert!(devices.accepts(before), "a 1.71 client never calls the device or delete methods");
+        assert!(devices.accepts(before), "a 1.72 client never calls the device or delete methods");
         assert!(
             !before.accepts(devices),
-            "a 1.72 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
+            "a 1.73 client needs sync/list_sync_devices, sync/revoke_sync_device and sync/delete_cloud_data"
         );
         assert!(devices.accepts(devices));
         assert!(
             !devices.accepts(ProtocolVersion { major: 1, minor: 64 }),
-            "1.72 preserves the 1.65 multi-step workflow boundary"
+            "1.73 preserves the 1.65 multi-step workflow boundary"
         );
     }
 
@@ -844,6 +854,20 @@ mod tests {
         assert!(
             !marked.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.71 preserves the 1.65 multi-step workflow boundary"
+        );
+    }
+
+    #[test]
+    fn open_pull_request_methods_are_additive_for_older_clients() {
+        let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
+        for minor in [70, 71] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
+            assert!(!before.accepts(open), "a 1.72 client needs github/github_open_pull_request");
+        }
+        assert!(
+            open.accepts(ProtocolVersion { major: 1, minor: 67 }),
+            "a 1.67 client still pairs; its GitHub writes are refused at decode"
         );
     }
 

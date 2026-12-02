@@ -205,6 +205,9 @@ fn installed(registry: &AdapterRegistry, receipt: &AgentReceipt, listed: Option<
         signed_in: registry
             .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::signed_in)
             .unwrap_or(false),
+        checking: registry
+            .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::checking)
+            .unwrap_or(false),
         problem: registry
             .with_registry_agent(&receipt.agent_id, RegistryAcpAdapter::problem)
             .flatten(),

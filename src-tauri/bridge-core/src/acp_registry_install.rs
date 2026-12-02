@@ -26,7 +26,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::OsString,
     fs,
     io::{Read, Seek, Write},
     path::{Component, Path, PathBuf},
@@ -48,6 +49,7 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 200_000;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const MAX_RECEIPT_BYTES: u64 = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_SYMLINK_HOPS: usize = 40;
 const RECEIPT_SCHEMA: u32 = 1;
 
 /// Agent directories with an install, update, or removal in flight. One
@@ -866,7 +868,8 @@ impl SafeTree {
         self.file(relative, &mut input, mode)
     }
 
-    /// Every symlink that resolves must resolve inside the root.
+    /// Every symlink — existing or dangling — must stay inside the root, and
+    /// symlink loops are refused.
     fn verify(&self) -> Result<(), BridgeError> {
         let mut pending = vec![self.root.clone()];
         while let Some(directory) = pending.pop() {
@@ -874,20 +877,86 @@ impl SafeTree {
                 let path = entry?.path();
                 let metadata = fs::symlink_metadata(&path)?;
                 if metadata.file_type().is_symlink() {
-                    if let Ok(resolved) = path.canonicalize() {
-                        if !resolved.starts_with(&self.canonical_root) {
-                            return Err(BridgeError::Invalid(format!(
-                                "refusing an archive symlink that resolves outside the install directory: {}",
-                                path.strip_prefix(&self.root).unwrap_or(&path).display()
-                            )));
-                        }
-                    }
+                    self.verify_symlink(&path)?;
                 } else if metadata.is_dir() {
                     pending.push(path);
                 }
             }
         }
         Ok(())
+    }
+
+    fn verify_symlink(&self, path: &Path) -> Result<(), BridgeError> {
+        let display_path = path.strip_prefix(&self.root).unwrap_or(path);
+        let outside = || {
+            BridgeError::Invalid(format!(
+                "refusing an archive symlink that resolves outside the install directory: {}",
+                display_path.display()
+            ))
+        };
+        let mut current_rel: Vec<OsString> = display_path
+            .parent()
+            .into_iter()
+            .flat_map(Path::components)
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(part.to_os_string()),
+                _ => None,
+            })
+            .collect();
+        let mut pending = VecDeque::new();
+        push_link_steps(&mut pending, &fs::read_link(path)?);
+        let mut hops: usize = 1;
+        while let Some(step) = pending.pop_front() {
+            match step {
+                LinkStep::Escape => return Err(outside()),
+                LinkStep::Parent => {
+                    if current_rel.pop().is_none() {
+                        return Err(outside());
+                    }
+                }
+                LinkStep::Normal(part) => {
+                    current_rel.push(part);
+                    let mut disk_path = self.canonical_root.clone();
+                    for segment in &current_rel {
+                        disk_path.push(segment);
+                    }
+                    match fs::symlink_metadata(&disk_path) {
+                        Ok(metadata) if metadata.file_type().is_symlink() => {
+                            hops += 1;
+                            if hops > MAX_SYMLINK_HOPS {
+                                return Err(BridgeError::Invalid(format!(
+                                    "refusing an archive symlink loop: {}",
+                                    display_path.display()
+                                )));
+                            }
+                            current_rel.pop();
+                            push_link_steps(&mut pending, &fs::read_link(&disk_path)?);
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+enum LinkStep {
+    Parent,
+    Normal(OsString),
+    Escape,
+}
+
+fn push_link_steps(pending: &mut VecDeque<LinkStep>, target: &Path) {
+    for component in target.components().rev() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => pending.push_front(LinkStep::Parent),
+            Component::Normal(part) => pending.push_front(LinkStep::Normal(part.to_os_string())),
+            Component::RootDir | Component::Prefix(_) => pending.push_front(LinkStep::Escape),
+        }
     }
 }
 
@@ -1593,6 +1662,72 @@ mod tests {
         tree.file(Path::new("y"), &mut &b"data"[..], None).unwrap();
         assert!(fs::symlink_metadata(root.path().join("y")).unwrap().is_file());
         assert!(fs::read_dir(root.path().join("a")).unwrap().all(|entry| entry.unwrap().file_name() == "s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_escaping_symlinks_and_loops_are_refused() {
+        // Dangling symlink that climbs outside the root through another link.
+        let root = tempfile::tempdir().unwrap();
+        let mut tree = SafeTree::new(root.path()).unwrap();
+        tree.dir(Path::new("a")).unwrap();
+        tree.symlink(Path::new("a/s"), Path::new("..")).unwrap();
+        tree.symlink(Path::new("x"), Path::new("a/s/../nonexistent_outside")).unwrap();
+        let error = tree.verify().unwrap_err().to_string();
+        assert!(error.contains("resolves outside"), "{error}");
+
+        // Dangling symlink that stays inside the root is allowed.
+        let root = tempfile::tempdir().unwrap();
+        let mut tree = SafeTree::new(root.path()).unwrap();
+        tree.dir(Path::new("a")).unwrap();
+        tree.symlink(Path::new("a/s"), Path::new("..")).unwrap();
+        tree.symlink(Path::new("a/dangling"), Path::new("s/missing_inside")).unwrap();
+        tree.verify().unwrap();
+
+        // A symlink loop is refused rather than silently ignored.
+        let root = tempfile::tempdir().unwrap();
+        let mut tree = SafeTree::new(root.path()).unwrap();
+        tree.dir(Path::new("a")).unwrap();
+        tree.symlink(Path::new("a/one"), Path::new("two")).unwrap();
+        tree.symlink(Path::new("a/two"), Path::new("one")).unwrap();
+        let error = tree.verify().unwrap_err().to_string();
+        assert!(error.contains("symlink loop"), "{error}");
+
+        // An absolute symlink on disk is also refused by verify() directly.
+        let root = tempfile::tempdir().unwrap();
+        let tree = SafeTree::new(root.path()).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.path().join("abs")).unwrap();
+        let error = tree.verify().unwrap_err().to_string();
+        assert!(error.contains("resolves outside"), "{error}");
+
+        // Randomized symlink-chain fuzz: any chain whose resolved target stays
+        // within root passes, and any chain that climbs out is refused.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let mut tree = SafeTree::new(root.path()).unwrap();
+            let depth = (next() % 3) as usize + 1;
+            let mut dir = PathBuf::new();
+            for level in 0..depth {
+                dir.push(format!("d{level}"));
+                tree.dir(&dir).unwrap();
+            }
+            let climbs_to_root = vec![".."; depth].join("/");
+            let link_to_root = dir.join("to_root");
+            tree.symlink(&link_to_root, Path::new(&climbs_to_root)).unwrap();
+            let extra_up = (next() % 2) == 0;
+            let tail = if extra_up { "../escaped_missing" } else { "./inside_missing" };
+            let target = link_to_root.join(tail);
+            tree.symlink(Path::new("probe"), &target).unwrap();
+            let outcome = tree.verify();
+            assert_eq!(outcome.is_err(), extra_up, "case {case} depth={depth} extra_up={extra_up}: {outcome:?}");
+        }
     }
 
     #[test]

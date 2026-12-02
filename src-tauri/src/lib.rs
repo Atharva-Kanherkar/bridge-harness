@@ -20,6 +20,7 @@ pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
 mod preview_isolation;
+mod recovery_prompt;
 
 use bridge_core::api;
 use bridge_core::managed_agents;
@@ -3830,6 +3831,40 @@ async fn push_session_branch(
     blocking("Push chat branch", move || api::push_session_branch(&core, &session_id, &approval_id)).await
 }
 
+#[tauri::command]
+async fn github_prepare_open_pull_request(
+    session_id: String,
+    title: String,
+    body: String,
+    draft: Option<bool>,
+    base: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::GithubPrepareOpenPullRequestResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Prepare pull request", move || {
+        api::prepare_open_pull_request(&core, &session_id, &title, &body, draft.unwrap_or(false), base.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn github_open_pull_request(
+    session_id: String,
+    approval_id: String,
+    title: String,
+    body: String,
+    draft: Option<bool>,
+    base: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::GithubOpenPullRequestResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Open pull request", move || {
+        let request = api::OpenPullRequestRequest { title: &title, body: &body, draft: draft.unwrap_or(false), base: &base };
+        api::open_pull_request(&core, &session_id, &approval_id, &request)
+    })
+    .await
+}
+
 /// Which runtime host this app process runs behind, decided once in setup.
 /// The invoke handler reads it on every command: embedded commands run the
 /// `bridge_core::api` bodies in-process; daemon mode proxies the same wire
@@ -3988,6 +4023,7 @@ fn linux_default_data_dir() -> Option<PathBuf> {
 fn select_host(
     app: &tauri::App,
     host: &std::sync::OnceLock<HostMode>,
+    damaged: &std::sync::Mutex<Option<recovery_prompt::DamagedStart>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data = daemon_host::desktop_data_dir(
         app.path().app_data_dir()?,
@@ -4079,28 +4115,83 @@ fn select_host(
     } else {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension")
     };
-    let mode = match daemon_host::host_preference()? {
-        daemon_host::HostPreference::EmbeddedOnly => {
-            setup_embedded(app, data, extension_path)?;
-            HostMode::Embedded
+    match start_host(app, &data, &extension_path) {
+        Ok(mode) => {
+            let _ = host.set(mode);
+            Ok(())
         }
-        preference => match start_daemon_host(app.handle().clone(), data.clone(), extension_path.clone()) {
-            Ok(proxy) => HostMode::Daemon(proxy),
-            // Auto keeps the migration promise: a machine where the daemon
-            // cannot run still gets a working app on the embedded runtime.
-            Err(error) if preference == daemon_host::HostPreference::Auto => {
-                eprintln!("bridge: daemon host unavailable ({error}); running embedded");
-                setup_embedded(app, data, extension_path)?;
-                HostMode::Embedded
-            }
-            Err(error) => {
-                eprintln!("bridge: {error}");
-                return Err(error.into());
-            }
+        // The host stays unset: the recovery prompt shown at Ready starts it
+        // once a person has chosen, or quits.
+        Err(HostStartError::Damaged { detail, recover_with }) => {
+            diagnostics::record(&format!("Bridge's database is damaged: {detail}"));
+            *damaged.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with });
+            Ok(())
+        }
+        Err(HostStartError::Other(error)) => Err(error),
+    }
+}
+
+/// Start the host `BRIDGE_DESKTOP_HOST` selects.
+fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::path::Path) -> Result<HostMode, HostStartError> {
+    let preference = daemon_host::host_preference().map_err(|error| HostStartError::Other(error.into()))?;
+    let (data, extension_path) = (data.to_path_buf(), extension_path.to_path_buf());
+    match preference {
+        daemon_host::HostPreference::EmbeddedOnly => {
+            setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+        }
+        preference => match start_daemon_host(app.handle().clone(), data.clone(), extension_path.clone(), None) {
+            Ok(proxy) => Ok(HostMode::Daemon(proxy)),
+            Err(error) => match after_daemon_failure(preference, &error) {
+                AfterDaemonFailure::PromptRecovery => Err(HostStartError::Damaged {
+                    detail: error.to_string(),
+                    recover_with: recovery_prompt::RecoveryHost::Daemon,
+                }),
+                AfterDaemonFailure::RunEmbedded => {
+                    eprintln!("bridge: daemon host unavailable ({error}); running embedded");
+                    setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+                }
+                AfterDaemonFailure::Fail => {
+                    eprintln!("bridge: {error}");
+                    Err(HostStartError::Other(error.into()))
+                }
+            },
         },
-    };
-    let _ = host.set(mode);
-    Ok(())
+    }
+}
+
+/// What setup does after the daemon host failed to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterDaemonFailure {
+    /// Ask a person how to recover the damaged database; the daemon then
+    /// recovers it.
+    PromptRecovery,
+    /// Run the embedded host instead.
+    RunEmbedded,
+    /// Show today's "Bridge could not start".
+    Fail,
+}
+
+fn after_daemon_failure(preference: daemon_host::HostPreference, error: &daemon_host::LaunchError) -> AfterDaemonFailure {
+    match (error, preference) {
+        // A damaged database is not a reason to try the other host: it would
+        // open the same file. In every preference the daemon recovers it,
+        // once a person has chosen how.
+        (daemon_host::LaunchError::DatabaseDamaged(_), _) => AfterDaemonFailure::PromptRecovery,
+        // Auto keeps the migration promise: a machine where the daemon cannot
+        // run still gets a working app on the embedded runtime.
+        (daemon_host::LaunchError::Other(_), daemon_host::HostPreference::Auto) => AfterDaemonFailure::RunEmbedded,
+        (daemon_host::LaunchError::Other(_), _) => AfterDaemonFailure::Fail,
+    }
+}
+
+/// Why a host did not start.
+pub(crate) enum HostStartError {
+    /// `bridge.db` is damaged. `recover_with` is the host that found it, and
+    /// the one that recovers it.
+    Damaged { detail: String, recover_with: recovery_prompt::RecoveryHost },
+    /// Everything else: today's "Bridge could not start".
+    Other(Box<dyn std::error::Error>),
 }
 
 /// Attach to (or start) a `bridged` serving the app's data directory, then
@@ -4111,12 +4202,16 @@ fn start_daemon_host(
     app: AppHandle,
     data_dir: PathBuf,
     browser_extension: PathBuf,
-) -> Result<Arc<DaemonHostRuntime>, String> {
+    recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let mut launcher = daemon_host::Launcher::new(
         data_dir,
         browser_extension,
         daemon_host::find_bridged_binary(),
     );
+    if let Some(choice) = recovery {
+        launcher = launcher.with_recovery(choice);
+    }
     let clients = launcher.ensure()?;
     eprintln!("bridge: attached to bridged (desktop runs as a daemon client)");
     let proxy = Arc::new(daemon_host::DaemonProxy::default());
@@ -4143,7 +4238,7 @@ fn start_daemon_host(
                 |kind, payload| batcher.emit(kind, payload),
             );
         })
-        .map_err(|error| format!("could not start the daemon supervisor: {error}"))?;
+        .map_err(|error| daemon_host::LaunchError::Other(format!("could not start the daemon supervisor: {error}")))?;
     Ok(Arc::new(DaemonHostRuntime {
         proxy,
         stop,
@@ -4155,10 +4250,10 @@ fn start_daemon_host(
 /// the fallback while the migration is in flight; never runs concurrently
 /// with a daemon on the same data directory (the lease enforces that).
 fn setup_embedded(
-    app: &tauri::App,
+    app: &AppHandle,
     data: PathBuf,
     extension_path: PathBuf,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), HostStartError> {
     // Embedded mode is one of the two allowed owners of a data
     // directory (the other is the bridged daemon), never both at
     // once. Acquire the exclusive lease before touching any store;
@@ -4169,16 +4264,27 @@ fn setup_embedded(
     )
     .map_err(|error| {
         eprintln!("bridge: {error}");
-        Box::<dyn std::error::Error>::from(error.to_string())
+        HostStartError::Other(error.to_string().into())
     })?;
-    app.manage(lease);
+    start_embedded(app, data, extension_path, lease)
+}
+
+/// Boot the in-process runtime under a lease this process already holds.
+/// A damaged database hands the lease back inside the error, so recovery
+/// runs under it and the next attempt boots under it too.
+fn start_embedded(
+    app: &AppHandle,
+    data: PathBuf,
+    extension_path: PathBuf,
+    lease: bridge_core::ownership::DataDirLease,
+) -> Result<(), HostStartError> {
     // The Tauri compatibility adapter: subscribe BEFORE boot so
     // boot-time events (adapter discovery) cannot be missed, then
     // forward every core event to the webview with unchanged names
     // and payloads.
     let events = bridge_core::events::EventBus::new();
     let mut receiver = events.subscribe();
-    let forwarder = app.handle().clone();
+    let forwarder = app.clone();
     // Same coalescing as the daemon path: the batcher is the only thing
     // between the bus and the webview, so both hosts deliver a turn the same
     // way.
@@ -4206,13 +4312,27 @@ fn setup_embedded(
                 }
                 Err(bridge_core::events::ReceiveError::Closed) => break,
             }
-        })?;
-    let core = BridgeCore::boot(BootConfig {
+        })
+        .map_err(|error| HostStartError::Other(error.into()))?;
+    let core = match BridgeCore::boot(BootConfig {
         data_dir: data,
         browser_extension_path: extension_path,
         events: Some(events),
-    })
-    .map_err(Box::<dyn std::error::Error>::from)?;
+    }) {
+        Ok(core) => core,
+        Err(error @ BridgeError::DatabaseDamaged(_)) => {
+            return Err(HostStartError::Damaged {
+                detail: error.to_string(),
+                recover_with: recovery_prompt::RecoveryHost::Embedded(lease),
+            });
+        }
+        Err(error) => {
+            // As before: the lease stays held while the failure is shown.
+            app.manage(lease);
+            return Err(HostStartError::Other(error.into()));
+        }
+    };
+    app.manage(lease);
     start_health_server(
         core.database_path.clone(),
         core.adapter_registry.descriptors(),
@@ -4273,6 +4393,11 @@ pub fn run() -> i32 {
     let host: Arc<std::sync::OnceLock<HostMode>> = Arc::new(std::sync::OnceLock::new());
     let setup_slot = host.clone();
     let exit_host = host.clone();
+    // Filled in setup when the database is damaged; taken at Ready to ask
+    // a person what to do.
+    let damaged: Arc<std::sync::Mutex<Option<recovery_prompt::DamagedStart>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let setup_damaged = damaged.clone();
     let embedded_commands: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             health,
@@ -4687,7 +4812,9 @@ pub fn run() -> i32 {
             session_changes,
             commit_session_changes,
             prepare_push_session_branch,
-            push_session_branch
+            push_session_branch,
+            github_prepare_open_pull_request,
+            github_open_pull_request
         ]);
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -4739,7 +4866,7 @@ pub fn run() -> i32 {
             // Tauri panics on a setup Err inside tao's non-unwinding Cocoa
             // did_finish_launching callback. Preserve the actual error and
             // show it once Ready arrives, outside the setup callback.
-            let result = diagnostics::native_boundary(|| select_host(app, &setup_slot))
+            let result = diagnostics::native_boundary(|| select_host(app, &setup_slot, &setup_damaged))
                 .and_then(|result| result.map_err(|error| error.to_string()));
             // The menu-bar meter is best-effort: neither the panel nor the
             // tray may fail startup. The panel is built hidden and up front so
@@ -4820,7 +4947,7 @@ pub fn run() -> i32 {
                 // Invokes cannot arrive before setup finishes; refuse rather
                 // than panic if that assumption ever breaks.
                 None => {
-                    invoke.resolver.reject("Bridge is still starting");
+                    invoke.resolver.reject(recovery_prompt::not_ready_message());
                     true
                 }
             }
@@ -4836,26 +4963,29 @@ pub fn run() -> i32 {
     diagnostics::install(app.path().app_log_dir().ok());
     app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Ready) {
+            let damaged_start = damaged
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             if packaged_smoke {
                 start_packaged_smoke(app, exit_host.get());
+            } else if let Some(start) = damaged_start {
+                recovery_prompt::show(app.clone(), exit_host.clone(), start);
             } else if let Some(HostMode::Failed(message)) = exit_host.get() {
-                use tauri_plugin_dialog::DialogExt;
-                let mut detail = message.clone();
-                if let Some(path) = diagnostics::path() {
-                    detail.push_str(&format!("\n\nDetails: {}", path.display()));
-                }
-                let handle = app.clone();
-                app.dialog()
-                    .message(detail)
-                    .title("Bridge could not start")
-                    .kind(tauri_plugin_dialog::MessageDialogKind::Error)
-                    .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCustom(
-                        "Quit".into(),
-                    ))
-                    .show(move |_| handle.exit(1));
+                show_startup_failure(app, message);
+            }
+        }
+        // An in-process database recovery is never cut off by a quit: the
+        // quit is held off and carried out once the recovery has ended.
+        if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+            if recovery_prompt::EMBEDDED_RECOVERY.should_prevent_exit() {
+                api.prevent_exit();
             }
         }
         if matches!(event, tauri::RunEvent::Exit) {
+            // Quit from the app menu, Cmd-Q or the Dock reaches here with no
+            // ExitRequested before it, and the process ends once this returns.
+            recovery_prompt::EMBEDDED_RECOVERY.wait_for_recovery();
             menu_bar::shutdown();
             bridge_core::provider_usage::shutdown();
             if let Some(HostMode::Daemon(runtime)) = exit_host.get() {
@@ -4865,9 +4995,28 @@ pub fn run() -> i32 {
     })
 }
 
+/// Today's startup failure: the error, the log path, and Quit.
+fn show_startup_failure(app: &AppHandle, message: &str) {
+    use tauri_plugin_dialog::DialogExt;
+    let mut detail = message.to_owned();
+    if let Some(path) = diagnostics::path() {
+        detail.push_str(&format!("\n\nDetails: {}", path.display()));
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(detail)
+        .title("Bridge could not start")
+        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCustom(
+            "Quit".into(),
+        ))
+        .show(move |_| handle.exit(1));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use bridge_core::live_turn::{
         agent_event_changes_bridge_state, begin_pressure_compaction, cross_harness_reuse_marker,
         deliver_sanitized_turn, deliver_worker_objective, persist_prompt_compilation,
@@ -4887,6 +5036,21 @@ mod tests {
     use std::process::Command;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// A damaged database never sends the app to the embedded host, which
+    /// would open the same file; other daemon failures fall back in auto
+    /// mode only.
+    #[test]
+    fn host_after_a_damaged_database_is_recovery_never_the_embedded_host() {
+        use daemon_host::{HostPreference, LaunchError};
+        let damaged = LaunchError::DatabaseDamaged("bridged exited during startup (exit status: 65)".into());
+        let other = LaunchError::Other("no daemon binary is available to start".into());
+        for preference in [HostPreference::Auto, HostPreference::DaemonOnly] {
+            assert_eq!(after_daemon_failure(preference, &damaged), AfterDaemonFailure::PromptRecovery, "{preference:?}");
+        }
+        assert_eq!(after_daemon_failure(HostPreference::Auto, &other), AfterDaemonFailure::RunEmbedded);
+        assert_eq!(after_daemon_failure(HostPreference::DaemonOnly, &other), AfterDaemonFailure::Fail);
+    }
 
     #[test]
     fn packaged_smoke_requires_exact_opt_in() {

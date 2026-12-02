@@ -241,7 +241,7 @@ proptest! {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let fixture = Fixture::newest(dir.path());
-        fill(&fixture, &specs, true, 38);
+        fill(&fixture, &specs, true, 39);
         fixture.binding("t1", "w0", "claude", Some("11111111-1111-4111-8111-111111111111"), None);
         for mutation in &mutations {
             apply(&fixture, mutation);

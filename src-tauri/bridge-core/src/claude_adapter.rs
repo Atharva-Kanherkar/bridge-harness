@@ -22,6 +22,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod failure;
+
 /// Where the Node module-compile cache for the Claude sidecar lives, so its
 /// SDK module load warms across launches (Node 22+; `NODE_COMPILE_CACHE`).
 /// Unregistered (e.g. in tests) means every launch skips the env var —
@@ -45,7 +47,7 @@ pub const FAST_MODE_SPEED: &str = "fast";
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
     crate::runtime::assert_not_holding_db_for_process("adapter");
-    let node = binary::resolve("node").ok_or_else(|| BridgeError::Invalid("Node.js is required to discover Claude models".into()))?;
+    let node = node_executable().ok_or_else(|| BridgeError::Invalid(NODE_MISSING.into()))?;
     let sidecar = sidecar_entry()?;
     let mut command = Command::new(node);
     binary::hydrate_command_path(&mut command);
@@ -329,12 +331,7 @@ fn launch(
         crate::credential_policy::active().credential_policy,
         |key| crate::provider_accounts::launch_variable("claude", account.is_some(), key, |key| std::env::var(key).ok()),
     )?;
-    let node = binary::resolve("node").ok_or_else(|| {
-        BridgeError::Invalid(
-            "Node.js is required to run Claude (expected `node` on PATH). Install Node 18+ to use Claude models."
-                .into(),
-        )
-    })?;
+    let node = node_executable().ok_or_else(|| BridgeError::Invalid(NODE_MISSING.into()))?;
     let sidecar = sidecar_entry()?;
     let session_id = resume_session_id
         .map(str::to_owned)
@@ -656,7 +653,7 @@ pub fn auth_state() -> AuthState {
 }
 
 #[cfg(test)]
-fn auth_state_from_home(home: Option<PathBuf>, keychain: AuthState) -> AuthState {
+pub(crate) fn auth_state_from_home(home: Option<PathBuf>, keychain: AuthState) -> AuthState {
     auth_state_from_environment(
         home,
         &crate::capability_projection::CapabilityEnvironment::default(),
@@ -745,10 +742,7 @@ pub(crate) fn sidecar_entry() -> Result<PathBuf, BridgeError> {
         .into_iter()
         .find(|candidate| candidate.exists())
         .ok_or_else(|| {
-            BridgeError::Invalid(
-                "Claude Agent SDK sidecar not found (set BRIDGE_CLAUDE_SIDECAR or ship sidecar/claude-agent/index.mjs next to the app)"
-                    .into(),
-            )
+            BridgeError::Invalid(SIDECAR_MISSING.into())
         })
 }
 
@@ -880,7 +874,7 @@ fn classify_usage_label(head: &str) -> String {
 }
 
 pub fn supports_native_resume() -> bool {
-    binary::resolve("node").is_some() && sidecar_entry().is_ok()
+    node_executable().is_some() && sidecar_entry().is_ok()
 }
 
 /// The stream-json user frame for a turn: one text block, then one Anthropic
@@ -1275,19 +1269,6 @@ impl Drop for ClaudeRuntime {
     }
 }
 
-pub fn binary_version() -> Option<String> {
-    sidecar_entry().ok()?;
-    // The version is the certification subject: the Claude Agent SDK actually
-    // installed, resolved the same way the sidecar resolves its import. The
-    // Node runtime that hosts it is not what the conformance suite ran
-    // against — reporting "Agent SDK (Node v26)" certifies nothing, which is
-    // exactly how the briefing gate treated it. The Node string survives only
-    // as the fallback for an install whose SDK package cannot be read, where
-    // staying uncertified is the correct reading.
-    installed_sdk_version()
-        .or_else(|| binary::version("node").map(|version| format!("Agent SDK (Node {version})")))
-}
-
 /// The installed Claude Agent SDK's own version, from its package manifest.
 /// The managed payload wins when present, then the bundled sidecar — the same
 /// order the sidecar uses to resolve the module it imports.
@@ -1368,11 +1349,103 @@ pub fn managed_sdk_module() -> Option<PathBuf> {
     module.is_file().then_some(module)
 }
 
-pub fn unavailable_reason() -> Option<String> {
-    if binary::resolve("node").is_none() {
-        return Some("Node.js 18+ is required to run Claude models".into());
+/// The oldest Node major the Agent SDK sidecar runs on.
+const MINIMUM_NODE_MAJOR: u64 = 18;
+
+pub(crate) const SIDECAR_MISSING: &str = "Claude Agent SDK sidecar not found (set BRIDGE_CLAUDE_SIDECAR or ship sidecar/claude-agent/index.mjs next to the app)";
+pub(crate) const NODE_MISSING: &str = "Claude Code needs Node.js 18 or newer. No node was found on PATH.";
+
+pub(crate) fn node_unreadable_message(node: &Path) -> String {
+    format!("Claude Code needs Node.js 18 or newer. Bridge could not read the version of the node at {}.", node.display())
+}
+
+pub(crate) fn node_too_old_message(node: &Path, version: &str) -> String {
+    format!("Claude Code needs Node.js 18 or newer. The node at {} is {version}.", node.display())
+}
+
+/// The `node` every Claude process runs under: chats, resume, model discovery,
+/// the usage probe, and the availability check. One resolver, so the check
+/// describes the executable that will run.
+pub(crate) fn node_executable() -> Option<PathBuf> {
+    binary::resolve("node")
+}
+
+/// Whether Claude can start, and the version to report, decided once.
+pub fn availability() -> crate::agent_availability::AgentAvailability {
+    availability_from(
+        sidecar_entry().map_err(|error| error.to_string()),
+        installed_sdk_version,
+        node_executable(),
+        node_version,
+    )
+}
+
+/// [`availability`] with its inputs passed in. Checks stop at the first
+/// failure: the sidecar, then `node` present, readable, and 18 or newer.
+/// Sign-in is not checked; that is `auth_state`.
+pub(crate) fn availability_from(
+    sidecar: Result<PathBuf, String>,
+    sdk_version: impl FnOnce() -> Option<String>,
+    node: Option<PathBuf>,
+    node_version: impl FnOnce(&Path) -> Option<String>,
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    if let Err(reason) = sidecar {
+        return AgentAvailability::blocked(reason, None);
     }
-    sidecar_entry().err().map(|error| error.to_string())
+    // The version is the certification subject: the Agent SDK actually
+    // installed. The Node string is only the fallback for an install whose SDK
+    // package cannot be read, where staying uncertified is the right reading.
+    let sdk = sdk_version();
+    let Some(node) = node else {
+        return AgentAvailability::blocked(NODE_MISSING, sdk);
+    };
+    let Some((node_version, major)) = node_version(&node).and_then(|version| node_major(&version).map(|major| (version, major))) else {
+        return AgentAvailability::blocked(node_unreadable_message(&node), sdk);
+    };
+    let version = sdk.or_else(|| Some(format!("Agent SDK (Node {node_version})")));
+    if major < MINIMUM_NODE_MAJOR {
+        return AgentAvailability::blocked(node_too_old_message(&node, &node_version), version);
+    }
+    AgentAvailability::ready(version)
+}
+
+/// The major of `node --version` output (`v22.3.0`, `v18.0.0-pre`), as a
+/// number. `None` when the output does not start with one.
+fn node_major(version: &str) -> Option<u64> {
+    let digits: String = version.trim().strip_prefix('v').unwrap_or(version.trim()).chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+fn node_probe() -> &'static binary::VersionCache {
+    static PROBE: std::sync::OnceLock<binary::VersionCache> = std::sync::OnceLock::new();
+    PROBE.get_or_init(binary::VersionCache::default)
+}
+
+fn node_version(node: &Path) -> Option<String> {
+    node_version_with(node_probe(), node, probe_node_version)
+}
+
+pub(crate) fn node_version_with(memo: &binary::VersionCache, node: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
+    memo.read_with(node, probe)
+}
+
+/// Invalidate even an in-flight probe when setup asks to check Node again.
+pub(crate) fn forget_node_version() {
+    node_probe().clear();
+}
+
+/// Run `<node> --version`, bounded at ten seconds.
+pub(crate) fn probe_node_version(node: &Path) -> Option<String> {
+    let mut command = Command::new(node);
+    command.arg("--version").env_remove("NODE_OPTIONS");
+    binary::hydrate_command_path(&mut command);
+    let output = crate::git::command_output_deadline(&mut command, std::time::Duration::from_secs(10)).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 fn write_value(writer: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), BridgeError> {

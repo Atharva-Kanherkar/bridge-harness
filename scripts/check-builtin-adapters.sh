@@ -42,6 +42,10 @@ run_exact "$prefix::built_in_contract_matches_adapter_descriptors"
 run_exact "$prefix::compatibility_report_is_deterministic_and_schema_versioned"
 run_exact "$prefix::representative_provider_streams_match_normalized_snapshots"
 
+# The lifecycle capabilities each harness advertises to the host
+# (HostCapabilities) must agree with the contract above.
+run_exact "harness_lifecycle::tests::the_built_in_capabilities_agree_with_their_contracts"
+
 # Pi's native RPC and permission boundary have their own supervised fixture.
 run_exact "pi_adapter::tests::fake_pi_user_journey_streams_permissions_settlement_interrupt_resume_and_shutdown"
 run_exact "pi_adapter::tests::catalog_and_execution_policy_fail_closed"

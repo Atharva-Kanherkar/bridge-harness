@@ -101,6 +101,8 @@ import type {
   CommitSessionChangesResult,
   PreparePushSessionBranchResult,
   PushSessionBranchResult,
+  GithubPrepareOpenPullRequestResult,
+  GithubOpenPullRequestResult,
   GithubReviewResult,
   GithubCheckoutResult,
   GithubConnectResult,
@@ -665,6 +667,27 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(27, "session-interrupted", "file_change.completed", { itemId: "tool-cut-off", status: "completed", title: "ledger.sql", data: { path: "migrations/ledger.sql", additions: 24, deletions: 0 } })
   ]
 };
+
+/**
+ * `?mockFirstRun` starts the browser mock as a new install: no projects,
+ * workspaces, chats or events, and model setup not done, so the setup wizard
+ * shows first and the first-run guide after it. Every folder connected then is
+ * a Git repository. With `?mockFirstRun=plain` the default demo folder is a
+ * plain folder and any other folder is a repository, so both paths can be seen.
+ * A turn in this scenario records one file change, and a chat's changes are
+ * only what its turns recorded.
+ */
+function mockFirstRunScenario(): "repository" | "plain" | null {
+  if (typeof location === "undefined") return null;
+  const params = new URLSearchParams(location.search);
+  if (!params.has("mockFirstRun")) return null;
+  return params.get("mockFirstRun") === "plain" ? "plain" : "repository";
+}
+/** The folder mock mode's folder picker answers with. */
+export const MOCK_DEMO_FOLDER = "/Users/you/Developer/project";
+/** A second demo folder, for "Choose another folder". */
+export const MOCK_OTHER_DEMO_FOLDER = "/Users/you/Developer/another-project";
+if (mockFirstRunScenario()) mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
 
 
 function agentEvent(id: number, sessionId: string, kind: string, fields: Partial<AgentEvent> = {}): AgentEvent {
@@ -4390,6 +4413,16 @@ export const bridgeApi = {
   connectWorkspaceFolder: async (workspaceId: string, path: string): Promise<BridgeState> => {
     if (hasBackend()) return call("workspaces/connect_workspace_folder", { workspaceId, path });
     const workspace = mockState.workspaces.find(item => item.id === workspaceId); if (workspace) { workspace.path = path; workspace.branch = "main"; }
+    const firstRun = mockFirstRunScenario();
+    if (workspace && firstRun) {
+      // The core links a repository to a project and accepts a plain folder without one.
+      if (firstRun === "plain" && path === MOCK_DEMO_FOLDER) { workspace.projectId = null; workspace.branch = null; }
+      else {
+        const projectId = crypto.randomUUID();
+        mockState.projects.push({ id: projectId, name: path.split("/").filter(Boolean).pop() ?? "project", path, createdAt: new Date().toISOString() });
+        workspace.projectId = projectId;
+      }
+    }
     emitState(); return snapshot();
   },
   cloneWorkspaceRepo: async (url: string, destination?: string): Promise<BridgeState> => {
@@ -4431,6 +4464,7 @@ export const bridgeApi = {
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
     const assistantItemId = `assistant-${nextEventId}`;
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });
+    if (mockFirstRunScenario()) appendAgent(sessionId, "file_change.completed", { itemId: `edit-${nextEventId}`, status: "completed", title: "README.md", data: { path: "README.md", additions: 3, deletions: 1, durationMs: 300, patch: MOCK_FIRST_RUN_PATCH } });
     appendAgent(sessionId, "message.completed", { itemId: assistantItemId, role: "assistant", status: "completed", text: "I’ll handle that through the normalized adapter layer. The GUI remains provider-neutral, and no agent TUI is rendered." });
     session.status = "ready"; session.activeTurnId = null; emitState();
     // Core writes this row when a top-level chat's turn completes.
@@ -4698,6 +4732,20 @@ export const bridgeApi = {
   /** Runs the prepared push once; a missing, used, expired or foreign approval is refused. */
   pushSessionBranch: (sessionId: string, approvalId: string): Promise<PushSessionBranchResult> =>
     hasBackend() ? call("workspaces/push_session_branch", { sessionId, approvalId }) : Promise.resolve(mockPushSessionBranch(sessionId, approvalId)),
+  /** Checks a pull request for the chat's own branch can be opened and issues a
+   *  single-use approval bound to the branch, its commit, the base, the title,
+   *  the body and the draft flag. Without `base`, the remote's default branch.
+   *  Person-initiated only; never offered to an agent. */
+  prepareOpenPullRequest: (sessionId: string, title: string, body: string, draft: boolean, base?: string): Promise<GithubPrepareOpenPullRequestResult> =>
+    hasBackend()
+      ? call("github/github_prepare_open_pull_request", { sessionId, title, body, draft, base })
+      : Promise.resolve(mockPrepareOpenPullRequest(sessionId, title, body, draft, base)),
+  /** Opens the prepared pull request once, sending the approved title, body,
+   *  draft flag and base again; an open one for the branch is linked instead. */
+  openPullRequest: (sessionId: string, approvalId: string, title: string, body: string, draft: boolean, base: string): Promise<GithubOpenPullRequestResult> =>
+    hasBackend()
+      ? call("github/github_open_pull_request", { sessionId, approvalId, title, body, draft, base })
+      : Promise.resolve(mockOpenPullRequest(sessionId, approvalId, title, body, draft, base)),
   listWorkspaceTree: (workspaceId: string): Promise<string[]> =>
     hasBackend() ? call("workspaces/list_workspace_tree", { workspaceId }) : Promise.resolve(mockTreePaths()),
   // `async` rather than `Promise.resolve(mock…())`: the mocks throw on the
@@ -5091,6 +5139,140 @@ const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessi
   if (approval.sessionId !== sessionId) return { status: "refused", reason: "approval_wrong_session", message: "That push approval belongs to another chat." };
   return { status: "pushed", remote: "origin", branch: "feat/mock-chat", headSha: mockChatHead, upToDate: false, setUpstream: true };
 };
+const MOCK_CHAT_BRANCH = "feat/mock-chat";
+type MockPullRequestApproval = { sessionId: string; expiresAt: number; title: string; body: string; draft: boolean; base: string; headSha: string };
+const mockPullRequestApprovals = new Map<string, MockPullRequestApproval>();
+/** Open pull requests by chat (each mock chat has its own branch) and base, so a second open into the same base links the first. */
+const mockOpenPullRequests = new Map<string, Map<string, SessionPullRequest>>();
+let mockNextPullRequest = 420;
+const isControl = (character: string) => {
+  const code = character.codePointAt(0) ?? 0;
+  return code < 0x20 || (code >= 0x7f && code < 0xa0);
+};
+/** Close enough to `git check-ref-format` for the mock, and never an option. */
+const mockValidBranchName = (name: string) =>
+  name.length > 0 && !name.startsWith("-") && !name.startsWith("/") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".")
+  && !name.includes("..") && !name.includes("//") && !name.includes("@{") && ![...name].some(character => isControl(character) || " ~^:?*[\\".includes(character));
+/** The refusal a worker or an unknown chat gets before anything else, if any. */
+const mockOpenPullRequestCheckout = (sessionId: string): { reason: "worker_checkout" | "no_checkout"; message: string } | null => {
+  const session = mockState.sessions.find(item => item.id === sessionId);
+  if (!session) return { reason: "no_checkout", message: "This chat has no Git checkout in a workspace to open a pull request from." };
+  if (session.kind === "worker" || session.parentSessionId) {
+    return { reason: "worker_checkout", message: "This is a worker's checkout. Its work reaches GitHub through the chat that adopts it." };
+  }
+  return null;
+};
+const mockPrepareOpenPullRequest = (sessionId: string, title: string, body: string, draft: boolean, base?: string): GithubPrepareOpenPullRequestResult => {
+  const refused = (reason: Extract<GithubPrepareOpenPullRequestResult, { status: "refused" }>["reason"], message: string): GithubPrepareOpenPullRequestResult =>
+    ({ status: "refused", reason, message });
+  const checkout = mockOpenPullRequestCheckout(sessionId);
+  if (checkout) return refused(checkout.reason, checkout.message);
+  if (!title.trim()) return refused("empty_title", "A pull request needs a title.");
+  if ([...title].length > 256) return refused("title_too_long", "The title is longer than 256 characters.");
+  if ([...title].some(isControl)) return refused("invalid_title", "The title must be one line without control characters.");
+  if (new TextEncoder().encode(body).length > 65_536) return refused("body_too_long", "The description is larger than 64 KiB.");
+  if (base !== undefined && !mockValidBranchName(base)) return refused("invalid_base", `${JSON.stringify(base)} is not a branch name.`);
+  const target = base ?? "main";
+  if (target === MOCK_CHAT_BRANCH) return refused("head_is_base", `\`${MOCK_CHAT_BRANCH}\` is the branch to merge into. Move the work to its own branch first.`);
+  const approvalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  mockPullRequestApprovals.set(approvalId, { sessionId, expiresAt, title, body, draft, base: target, headSha: mockChatHead });
+  return {
+    status: "prepared",
+    approvalId,
+    expiresAt: new Date(expiresAt).toISOString(),
+    statement: `Open a ${draft ? "draft " : ""}pull request in example/bridge: \`${MOCK_CHAT_BRANCH}\` into \`${target}\` (head ${mockChatHead.slice(0, 7)}), titled ${JSON.stringify(title)}.`,
+    repository: "example/bridge",
+    head: MOCK_CHAT_BRANCH,
+    headSha: mockChatHead,
+    base: target,
+    draft,
+  };
+};
+const mockOpenPullRequest = (sessionId: string, approvalId: string, title: string, body: string, draft: boolean, base: string): GithubOpenPullRequestResult => {
+  const refused = (reason: Extract<GithubOpenPullRequestResult, { status: "refused" }>["reason"], message: string, detail?: string): GithubOpenPullRequestResult =>
+    ({ status: "refused", reason, message, ...(detail ? { detail } : {}) });
+  // A worker is refused before the approval is spent, as in the host.
+  const checkout = mockOpenPullRequestCheckout(sessionId);
+  if (checkout?.reason === "worker_checkout") return refused(checkout.reason, checkout.message);
+  const approval = mockPullRequestApprovals.get(approvalId);
+  mockPullRequestApprovals.delete(approvalId);
+  if (!approval) return refused("approval_unknown", "That approval is unknown or was already used. Prepare the pull request again.");
+  if (approval.expiresAt <= Date.now()) return refused("approval_expired", "That approval expired. Prepare the pull request again.");
+  if (approval.sessionId !== sessionId) return refused("approval_wrong_session", "That approval belongs to another chat.");
+  const changed = "differs from the one you approved. Prepare the pull request again.";
+  if (approval.title !== title) return refused("title_changed", `The title ${changed}`);
+  if (approval.body !== body) return refused("body_changed", `The description ${changed}`);
+  if (approval.base !== base) return refused("base_changed", `The branch to merge into ${changed}`);
+  if (approval.draft !== draft) return refused("draft_changed", `The draft setting ${changed}`);
+  if (checkout) return refused(checkout.reason, checkout.message);
+  // A commit after the approval moves the mock chat's head.
+  if (approval.headSha !== mockChatHead) {
+    return refused("head_moved", `\`${MOCK_CHAT_BRANCH}\` moved from ${approval.headSha.slice(0, 7)} to ${mockChatHead.slice(0, 7)} after you approved the pull request.`);
+  }
+  const link = (pullRequest: SessionPullRequest) => {
+    const entry = { pr: pullRequest, startedAt: Date.now(), failing: false };
+    mockChatPrs.set(sessionId, [entry, ...(mockChatPrs.get(sessionId) ?? []).filter(existing => existing.pr.number !== pullRequest.number)]);
+    for (const listener of sessionPrListeners) listener({ sessionId });
+    return mockChatPrView(entry);
+  };
+  const open = mockOpenPullRequests.get(sessionId) ?? new Map<string, SessionPullRequest>();
+  const existing = open.get(base);
+  if (existing) {
+    // Linked as found by hand unless this chat already had it.
+    const known = mockChatPrs.get(sessionId)?.find(entry => entry.pr.number === existing.number);
+    return { status: "existing", pullRequest: link({ ...existing, attribution: known?.pr.attribution ?? "manual" }) };
+  }
+  const [otherBase, other] = [...open.entries()][0] ?? [];
+  if (other) {
+    return refused(
+      "already_open_into_another_base",
+      `Pull request #${other.number} for this branch is already open into \`${otherBase}\`, not \`${base}\`. Bridge linked nothing and opened nothing.`,
+      other.url,
+    );
+  }
+  const number = mockNextPullRequest++;
+  const outcome = mockOpenPullRequestOutcome();
+  const repository = "github.com/example/bridge";
+  if (outcome === "openedUnconfirmed") {
+    return {
+      status: "openedUnconfirmed", repository, head: MOCK_CHAT_BRANCH, base, recorded: false,
+      readBack: { status: "unconfirmed", approvedHeadSha: approval.headSha },
+      notice: `GitHub accepted the pull request for \`${MOCK_CHAT_BRANCH}\` into \`${base}\` in ${repository} but did not say which one it opened, and Bridge could not find it. Check the branch on GitHub before preparing again.`,
+    };
+  }
+  if (outcome === "openedElsewhere") {
+    return {
+      status: "openedElsewhere", url: `https://github.com/someone/else/pull/${number}`, repository: "github.com/someone/else", approvedRepository: repository,
+      notice: `GitHub opened pull request #${number} in github.com/someone/else, not in the approved ${repository}. Bridge did not link it. Review or close it on GitHub before preparing again.`,
+    };
+  }
+  const githubHead = outcome === "openedDiffers" ? "0123456789abcdef0123456789abcdef01234567" : outcome === "unconfirmed" ? "" : approval.headSha;
+  const { pr } = mockChatPrEntry(number, title, false);
+  const opened: SessionPullRequest = { ...pr, isDraft: draft, headBranch: MOCK_CHAT_BRANCH, headSha: githubHead, attribution: "bridgeOpened" };
+  if (outcome === "openedDiffers") {
+    // Open on GitHub, so preparing again finds it, but never linked as opened by Bridge.
+    mockOpenPullRequests.set(sessionId, open.set(base, { ...opened, attribution: "manual" }));
+    return {
+      status: "openedDiffers", url: opened.url, repository, head: MOCK_CHAT_BRANCH,
+      approvedHeadSha: approval.headSha, githubHeadSha: githubHead, approvedBase: base, githubBase: base, recorded: false,
+      notice: `GitHub opened pull request #${number}, but on GitHub it is \`${MOCK_CHAT_BRANCH}\` at ${githubHead.slice(0, 7)} into \`${base}\`, not the approved ${approval.headSha.slice(0, 7)} into \`${base}\`. The branch changed after Bridge checked it, so the pull request may hold commits you did not approve. Bridge did not link it. Review it on GitHub.`,
+    };
+  }
+  mockOpenPullRequests.set(sessionId, open.set(base, opened));
+  const readBack: Extract<GithubOpenPullRequestResult, { status: "created" }>["readBack"] =
+    outcome === "unconfirmed" ? { status: "unconfirmed", approvedHeadSha: approval.headSha } : { status: "confirmed", headSha: approval.headSha, base };
+  const notice = outcome === "unconfirmed"
+    ? `GitHub opened pull request #${number}, but Bridge could not read back its head commit, so it is not confirmed to be the approved ${approval.headSha.slice(0, 7)}.`
+    : undefined;
+  return { status: "created", pullRequest: link(opened), readBack, recorded: true, ...(notice ? { notice } : {}) };
+};
+/** `?mockOpenPullRequest=unconfirmed|openedDiffers|openedUnconfirmed|openedElsewhere` makes the mock's next creates answer that way. */
+const mockOpenPullRequestOutcome = () => {
+  if (typeof location === "undefined") return "confirmed";
+  const outcome = new URLSearchParams(location.search).get("mockOpenPullRequest");
+  return outcome === "unconfirmed" || outcome === "openedDiffers" || outcome === "openedUnconfirmed" || outcome === "openedElsewhere" ? outcome : "confirmed";
+};
 const mockGithubAct = (action: GithubAction): GithubActResult => {
   if (action.kind === "comment" && action.target === "pullRequest") mockPostedComments.push(action.body);
   else if (action.kind === "resolveThread") mockThreadResolved.set(action.threadId, action.resolved);
@@ -5217,7 +5399,41 @@ function mockWriteFile(path: string, content: string, baseSha256: string | null)
  * hide even without a daemon. */
 /** The browser build's chats: each owns a few of its folder's files, and the
  *  two demo workspaces' chats own different ones, so they can be told apart. */
+const MOCK_FIRST_RUN_PATCH = "@@ -1,3 +1,5 @@\n # project\n-A small project.\n+A small project.\n+\n+Run `make test` before you send a change.\n";
+
+/** A first-run chat's changes: only the file changes its turns recorded. */
+function mockFirstRunSessionChanges(sessionId: string, includePatches: boolean): SessionChangesResult {
+  const recorded = mockState.agentEvents.filter(event => event.sessionId === sessionId && readWireKind(event.kind) === "file_change.completed");
+  if (recorded.length === 0) return { available: false, unavailableReason: "no_turns", turns: 0, additions: 0, deletions: 0, changes: null };
+  // One row per path, as the core reports a chat's changes: a file two turns
+  // touched is one file with both turns' counts.
+  const byPath = new Map<string, { additions: number; deletions: number; patches: string[] }>();
+  for (const event of recorded) {
+    const data = event.data as { path?: string; additions?: number; deletions?: number; patch?: string };
+    const path = data.path ?? "README.md";
+    const entry = byPath.get(path) ?? { additions: 0, deletions: 0, patches: [] };
+    entry.additions += data.additions ?? 0;
+    entry.deletions += data.deletions ?? 0;
+    if (data.patch) entry.patches.push(data.patch);
+    byPath.set(path, entry);
+  }
+  const files = [...byPath].map(([path, entry]) => ({
+    path, previousPath: null, changeKind: "modified" as const,
+    additions: entry.additions, deletions: entry.deletions, patch: includePatches ? entry.patches.join("\n") : "",
+    patchTruncated: false, binary: false, importance: "medium" as const, labels: [], lowSignal: false,
+  }));
+  return {
+    available: true,
+    turns: recorded.length,
+    since: recorded[0].createdAt,
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    changes: { baseCommit: null, repositoryState: "normal", totalFiles: files.length, filesTruncated: false, files },
+  };
+}
+
 function mockSessionChanges(sessionId: string, includePatches: boolean): SessionChangesResult {
+  if (mockFirstRunScenario()) return mockFirstRunSessionChanges(sessionId, includePatches);
   const folder = mockWorkspaceChanges();
   const workspaceId = mockState.sessions.find(session => session.id === sessionId)?.workspaceId;
   const own = workspaceId === "demo-2"
@@ -5359,6 +5575,38 @@ const mockManagedAgents: ManagedAgentList = {
     },
   ],
 };
+
+/**
+ * Mock mode only: `?mockAgents=<state>[,onboarding]` puts one agent in a state
+ * where it is installed but cannot start, with the sentence its adapter gives
+ * (testing/fixtures/agent-availability/reasons.json). `onboarding` empties the
+ * demo projects so the setup wizard shows.
+ */
+export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; version: string | null }> = {
+  "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", version: "0.3.209" },
+  "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", version: "0.3.209" },
+  "codex-old": { id: "codex", reason: "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", version: "codex-cli 0.147.0" },
+  "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", version: null },
+};
+
+export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }, managed?: ManagedAgentList): void {
+  const parts = (new URLSearchParams(search).get("mockAgents") ?? "").split(",").map(part => part.trim());
+  for (const part of parts) {
+    const blocked = MOCK_AGENT_STATES[part];
+    const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
+    if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, version: blocked.version });
+    // A version that could not be read is not shown anywhere else either.
+    const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
+    if (installation) delete installation.version;
+  }
+  if (parts.includes("onboarding")) {
+    state.projects.length = 0;
+    state.workspaces.length = 0;
+    state.sessions.length = 0;
+  }
+}
+
+if (typeof window !== "undefined" && !isTauri() && !webDaemon()) applyMockAgents(window.location.search, mockHealth, mockState, mockManagedAgents);
 
 function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind): Promise<ManagedAgentOperationResult> {
   const agent = mockManagedAgents.agents.find(item => item.agentId === agentId);

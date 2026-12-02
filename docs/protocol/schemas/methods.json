@@ -184,6 +184,20 @@
       "resultSchema": "github-act-result.json"
     },
     {
+      "command": "github_prepare_open_pull_request",
+      "domain": "github",
+      "method": "github/github_prepare_open_pull_request",
+      "paramsSchema": "github-prepare-open-pull-request-params.json",
+      "resultSchema": "github-prepare-open-pull-request-result.json"
+    },
+    {
+      "command": "github_open_pull_request",
+      "domain": "github",
+      "method": "github/github_open_pull_request",
+      "paramsSchema": "github-open-pull-request-params.json",
+      "resultSchema": "github-open-pull-request-result.json"
+    },
+    {
       "command": "github_review",
       "domain": "github",
       "method": "github/github_review",
@@ -2895,7 +2909,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 72
+    "minor": 73
   },
   "reserved": {
     "cancel": "$/cancel",

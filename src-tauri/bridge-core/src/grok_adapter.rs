@@ -467,7 +467,13 @@ fn launch(
     ))
     .map_err(|error| launch_error(&error, &keys))?;
     let established_profile = profile_after_session(profile, &session);
-    let started = acp_harness::run_session(identity(), session, model, instructions, on_progress)?;
+    let started = acp_harness::run_session(
+        identity(),
+        session,
+        acp_harness::Selection { model, effort: None },
+        instructions,
+        on_progress,
+    )?;
     Ok((started, established_profile))
 }
 

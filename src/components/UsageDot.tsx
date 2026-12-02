@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { BarChart3, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../api";
-import { friendlyError } from "../errors";
+import { agentStartBlockerSentence, friendlyError } from "../errors";
 import type { ProviderUsageOverviews, UsageOverviewSnapshot, UsageQuotaWindow } from "../protocol/generated/protocol";
 import type { AdapterDescriptor } from "../types";
 import { formatReset, type UsageProvider } from "../usage";
@@ -174,14 +174,22 @@ function WindowRow({ provider, window, fresh, nowSeconds }: { provider: UsagePro
   </div>;
 }
 
-/** A named auth state wins over install status: an adapter can only report
- *  signed_out about a CLI it found, so a signed-out Cursor is unavailable and
- *  signed_out at once, and Sign in is the useful route. */
-function adapterState(adapter?: AdapterDescriptor): "not_installed" | "signed_out" | "normal" {
+/** An unusable runtime needs repair before sign-in. Other signed-out agents,
+ *  including Cursor and OpenCode awaiting connected models, keep Sign in. */
+function adapterState(adapter?: AdapterDescriptor): "unavailable" | "signed_out" | "normal" {
   if (!adapter) return "normal";
+  if (!adapter.available && agentStartBlockerSentence(adapter.unavailableReason ?? "")) return "unavailable";
   if (adapter.authState === "signed_out") return "signed_out";
-  if (!adapter.available) return "not_installed";
+  if (!adapter.available) return "unavailable";
   return "normal";
+}
+
+/** Why the agent cannot run, in its adapter's words when it gave some. */
+function unavailableText(provider: UsageProvider, adapter?: AdapterDescriptor): string {
+  const label = harnessLabel(provider);
+  return adapter?.unavailableReason
+    ? friendlyError(adapter.unavailableReason, `${label} is unavailable. Check it in Settings → Coding agents.`)
+    : `${label} is unavailable. Check it in Settings → Coding agents.`;
 }
 
 /** A provider's read failure, with Refresh beside it so the fix the message
@@ -202,6 +210,7 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
   // health is its own read, reported through `error`.
   const isAccount = !!snapshot.accountId;
   const state = isAccount ? "normal" : adapterState(adapter);
+  const error = (state === "unavailable" ? agentStartBlockerSentence(adapter?.unavailableReason ?? "") : undefined) ?? snapshot.error;
   const meta = [snapshot.account, snapshot.plan].filter((value): value is string => !!value).join(" · ");
   const title = snapshotTitle(snapshot);
   return <section aria-label={`${title} usage`} data-account={snapshot.accountId ?? undefined} className="border-b border-border py-2.5 last:border-0">
@@ -209,14 +218,14 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
       <HarnessMark harness={provider} size={12} />
       <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
       <span className="ml-auto min-w-0 truncate text-caption text-muted-foreground">
-        {state === "not_installed" ? "Not installed"
+        {state === "unavailable" ? "Unavailable"
           : state === "signed_out" ? <Button variant="outline" size="2xs" onClick={() => onSignIn?.(provider)}>Sign in</Button>
           : meta}
       </span>
     </div>
     {snapshot.windows.map(window => <WindowRow key={window.id} provider={provider} window={window} fresh={fresh} nowSeconds={nowSeconds} />)}
-    {snapshot.error ? <ProviderError message={friendlyError(snapshot.error, "Couldn't read this account's usage.")} refreshing={refreshing} onRefresh={onRefresh} />
-      : !snapshot.windows.length && <p className="mt-1 text-caption leading-relaxed text-muted-foreground">{state === "not_installed" ? `${harnessLabel(provider)} isn't installed. Add it in Settings → Harnesses.` : "No quota reported yet."}</p>}
+    {error ? <ProviderError message={friendlyError(error, "Couldn't read this account's usage.")} refreshing={refreshing} onRefresh={onRefresh} />
+      : !snapshot.windows.length && <p className="mt-1 text-caption leading-relaxed text-muted-foreground">{state === "unavailable" ? unavailableText(provider, adapter) : "No quota reported yet."}</p>}
     {!isAccount && <UsageResetRow snapshot={snapshot} onUpdated={onRefresh} compact />}
   </section>;
 }

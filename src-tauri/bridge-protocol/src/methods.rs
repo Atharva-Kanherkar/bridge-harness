@@ -68,6 +68,8 @@ methods![
     (GithubMedia, "github", "github_media"),
     (GithubPrepareAct, "github", "github_prepare_act"),
     (GithubAct, "github", "github_act"),
+    (GithubPrepareOpenPullRequest, "github", "github_prepare_open_pull_request"),
+    (GithubOpenPullRequest, "github", "github_open_pull_request"),
     (GithubReview, "github", "github_review"),
     (GithubCheckout, "github", "github_checkout"),
     (GithubConnect, "github", "github_connect"),

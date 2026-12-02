@@ -465,6 +465,11 @@ pub struct BridgeCore {
     pub github_approvals: Arc<crate::github_policy::GithubApprovals>,
     /// Prepared pushes awaiting `workspaces/push_session_branch`; see `approvals`.
     pub push_approvals: Arc<crate::approvals::ApprovalStore<crate::git::PushTarget>>,
+    /// Prepared pull requests awaiting `github/github_open_pull_request`; see `approvals`.
+    pub pull_request_approvals: Arc<crate::approvals::ApprovalStore<crate::github_policy::OpenPullRequestTarget>>,
+    /// Held from the open-pull-request lookup through the link, so two acts
+    /// for one branch cannot both find nothing and both create.
+    pub pull_request_opening: Arc<Mutex<()>>,
     pub credential_broker: Arc<credential_broker::CredentialBroker>,
     /// Which sessions are owed the session-context frame — the capability
     /// contract and the memory packet — and which provider thread already
@@ -820,6 +825,8 @@ impl BridgeCore {
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
             github_approvals: Arc::default(),
             push_approvals: Arc::default(),
+            pull_request_approvals: Arc::default(),
+            pull_request_opening: Arc::default(),
             credential_broker: Arc::new(credential_broker::CredentialBroker::new().unwrap()),
             browser_bridge: browser_bridge::BrowserBridgeSupervisor::dormant(
                 scratch.join("no-extension"),
@@ -872,7 +879,15 @@ impl BridgeCore {
         let db_path = config.data_dir.join("bridge.db");
         let telemetry_db_path = config.data_dir.join("bridge-telemetry.db");
         let snapshot_dir = config.data_dir.join("history-snapshots");
-        let connection = store::open(&db_path)?;
+        // A recovery that stopped before it finished left its marker: the
+        // store under `bridge.db` (if any) is not one to open, and opening a
+        // missing one would create an empty store in its place. Report it as
+        // damage so the host offers recovery, which undoes the attempt first.
+        crate::database_recovery::refuse_interrupted_recovery(&config.data_dir)?;
+        // A store that is not a database, or is malformed, comes back as
+        // `DatabaseDamaged` so the host can offer recovery; every other
+        // failure is unchanged.
+        let connection = store::open(&db_path).map_err(crate::database_recovery::mark_damage)?;
         let telemetry_connection = store::open_telemetry(&telemetry_db_path)?;
         session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&connection)?;
         // Children beyond the per-session claims — discovery and control
@@ -1018,6 +1033,8 @@ impl BridgeCore {
             skill_consents: Arc::new(Mutex::new(HashMap::new())),
             github_approvals: Arc::default(),
             push_approvals: Arc::default(),
+            pull_request_approvals: Arc::default(),
+            pull_request_opening: Arc::default(),
             credential_broker,
             browser_bridge,
             #[cfg(target_os = "macos")]

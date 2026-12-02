@@ -859,8 +859,21 @@ pub fn cached_icon(data_dir: &Path, id: &str, version: &str) -> Option<String> {
 type IconMemo = std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>, String)>;
 static ICON_MEMO: std::sync::Mutex<Option<IconMemo>> = std::sync::Mutex::new(None);
 
+fn evict_icon_memo(path: &Path) {
+    if let Some(memo) = ICON_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        memo.remove(path);
+    }
+}
+
 fn icon_data_url_at(path: &Path) -> Option<String> {
-    let metadata = fs::metadata(path).ok()?;
+    let Ok(metadata) = fs::metadata(path) else {
+        evict_icon_memo(path);
+        return None;
+    };
     let stamp = (metadata.len(), metadata.modified().ok());
     if let Some((_, _, url)) = ICON_MEMO
         .lock()
@@ -871,8 +884,15 @@ fn icon_data_url_at(path: &Path) -> Option<String> {
     {
         return Some(url.clone());
     }
-    let bytes = fs::read(path).ok()?;
-    let url = icon_data_url(&validate_icon(&bytes).ok()?);
+    let Ok(bytes) = fs::read(path) else {
+        evict_icon_memo(path);
+        return None;
+    };
+    let Ok(svg) = validate_icon(&bytes) else {
+        evict_icon_memo(path);
+        return None;
+    };
+    let url = icon_data_url(&svg);
     ICON_MEMO
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -956,7 +976,8 @@ fn prune_other_icon_versions(data_dir: &Path, id: &str, keep: &Path) {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".svg"));
         if ours && path != keep {
-            drop(fs::remove_file(path));
+            drop(fs::remove_file(&path));
+            evict_icon_memo(&path);
         }
     }
 }
@@ -1036,6 +1057,49 @@ mod tests {
         assert_eq!(super::cached_icon(directory.path(), "gemini", "2.0.0"), Some(super::icon_data_url(svg)));
         assert_eq!(super::cached_icon(directory.path(), "amp-acp", "1.0.0"), None);
         assert_eq!(super::icon_path(directory.path(), "../x", "1"), None);
+    }
+
+    #[test]
+    fn pruning_old_icons_evicts_them_from_the_memo() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = super::icon_path(directory.path(), "goose", "1.0.0").unwrap();
+        let current = super::icon_path(directory.path(), "goose", "2.0.0").unwrap();
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "<svg><path d=\"M0 0\"/></svg>").unwrap();
+        std::fs::write(&current, "<svg><circle r=\"4\"/></svg>").unwrap();
+
+        assert!(super::cached_icon(directory.path(), "goose", "1.0.0").is_some());
+        assert!(super::cached_icon(directory.path(), "goose", "2.0.0").is_some());
+
+        let memo_contains = |path: &Path| {
+            super::ICON_MEMO
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|memo| memo.contains_key(path))
+        };
+        assert!(memo_contains(&old));
+        assert!(memo_contains(&current));
+
+        super::prune_other_icon_versions(directory.path(), "goose", &current);
+        assert!(!old.exists());
+        assert!(!memo_contains(&old));
+        assert!(memo_contains(&current));
+
+        // Corrupting a cached icon on disk evicts the stale memo entry.
+        let corrupt = super::icon_path(directory.path(), "goose", "3.0.0").unwrap();
+        std::fs::write(&corrupt, "<svg><rect/></svg>").unwrap();
+        assert!(super::icon_data_url_at(&corrupt).is_some());
+        assert!(memo_contains(&corrupt));
+        std::fs::write(&corrupt, "not an svg document at all").unwrap();
+        assert_eq!(super::icon_data_url_at(&corrupt), None);
+        assert!(!memo_contains(&corrupt));
+        std::fs::remove_file(&corrupt).unwrap();
+
+        // Removing the file externally also evicts its memo entry on next read.
+        std::fs::remove_file(&current).unwrap();
+        assert_eq!(super::cached_icon(directory.path(), "goose", "2.0.0"), None);
+        assert!(!memo_contains(&current));
     }
 
     use super::*;
