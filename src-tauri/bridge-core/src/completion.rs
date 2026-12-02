@@ -1273,11 +1273,15 @@ pub(crate) fn bind_verification_worker(
     db: &crate::runtime::DbLock,
     parent_session_id: &str,
     worker_session_id: &str,
+    expected_attempt: Option<&str>,
 ) -> Result<Option<String>, BridgeError> {
     let target = verification_target(&db.lock().unwrap_or_else(PoisonError::into_inner), parent_session_id)?;
     let Some(target) = target else {
         return Ok(None);
     };
+    if expected_attempt.is_some_and(|expected| expected != target.attempt_id) {
+        return Ok(None);
+    }
     let stamp = repository_stamp(Path::new(&target.path))?;
     let db = db.lock().unwrap_or_else(PoisonError::into_inner);
     if verification_target(&db, parent_session_id)?.as_ref() != Some(&target) {
@@ -1419,7 +1423,7 @@ fn apply_worker_result(
         BridgeError::Invalid(format!("stored delegation request is malformed: {error}"))
     })?;
     if context.role == "verification" {
-        return settle_verification_result(db, &context, &request, result, repository_path, repository);
+        return settle_verification_result(db, child_session_id, &context, &request, result, repository_path, repository);
     }
     request.validate().map_err(BridgeError::Invalid)?;
     if let Some(target) = verification_target(db, &context.parent_session_id)? {
@@ -1479,12 +1483,12 @@ fn apply_worker_result(
 }
 
 /// How [`ensure_verification_target`] resolved a verifier's bind target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerificationTargetResolution {
     /// An open gate already existed; nothing was written.
-    Existing,
+    Existing(String),
     /// A gate was just opened over the orchestrator's own uncommitted edits.
-    SelfRecorded,
+    SelfRecorded(String),
     /// No open gate and nothing recordable: the delegation must be refused
     /// before a worker is reserved for it.
     Missing,
@@ -1507,8 +1511,8 @@ pub fn ensure_verification_target(
 ) -> Result<VerificationTargetResolution, BridgeError> {
     let checkout = {
         let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        if verification_target(&db, parent_session_id)?.is_some() {
-            return Ok(VerificationTargetResolution::Existing);
+        if let Some(target) = verification_target(&db, parent_session_id)? {
+            return Ok(VerificationTargetResolution::Existing(target.attempt_id));
         }
         orchestrator_checkout(&db, parent_session_id)?
     };
@@ -1532,15 +1536,15 @@ pub fn ensure_verification_target(
         return Err(stale_repository());
     }
     let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-    if verification_target(&db, parent_session_id)?.is_some() {
-        return Ok(VerificationTargetResolution::Existing);
+    if let Some(target) = verification_target(&db, parent_session_id)? {
+        return Ok(VerificationTargetResolution::Existing(target.attempt_id));
     }
     if orchestrator_checkout(&db, parent_session_id)?.as_ref()
         != Some(&(workspace_id.clone(), repository_path.clone()))
     {
         return Err(BridgeError::Invalid("the orchestrator checkout changed while measuring it".into()));
     }
-    create_from_orchestrator_edits(
+    let attempt_id = create_from_orchestrator_edits(
         &db,
         parent_session_id,
         &workspace_id,
@@ -1549,7 +1553,7 @@ pub fn ensure_verification_target(
         available_capabilities,
         (&stamp, evidence.changed_paths()),
     )?;
-    Ok(VerificationTargetResolution::SelfRecorded)
+    Ok(VerificationTargetResolution::SelfRecorded(attempt_id))
 }
 
 fn orchestrator_checkout(
@@ -1593,7 +1597,7 @@ fn create_from_orchestrator_edits(
     directive: &DelegationRequest,
     available_capabilities: &HashSet<String>,
     (repository, changed_paths): (&RepositoryStamp, Vec<String>),
-) -> Result<(), BridgeError> {
+) -> Result<String, BridgeError> {
     let harness: Option<String> = db
         .query_row(
             "SELECT harness FROM sessions WHERE id=?1",
@@ -1631,8 +1635,7 @@ fn create_from_orchestrator_edits(
         repository_path,
         repository,
         harness.as_deref(),
-    )?;
-    Ok(())
+    )
 }
 
 /// The criteria a person-started gate can record. Each of the first two is
@@ -2241,6 +2244,15 @@ pub fn close_gate_after_launch_failure(
     latest_summary(db, session_id)
 }
 
+fn is_person_started_review(db: &Connection, contract_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM completion_contracts c, json_each(c.acceptance_criteria) criterion
+         WHERE c.id=?1 AND criterion.value=?2)",
+        params![contract_id, VERIFY_REVIEW_CRITERION],
+        |row| row.get(0),
+    )?)
+}
+
 /// Close a person's gate whose reviewer is gone without reviewing: a verifier
 /// that failed to launch (now, or when its queued launch was dispatched), or
 /// one bound to this gate that settled without a result the gate could use
@@ -2255,26 +2267,28 @@ pub fn close_session_gate_without_reviewer(
     db: &Connection,
     session_id: &str,
     failed_child: Option<&str>,
+    expected_attempt: Option<&str>,
     reason: &str,
 ) -> Result<bool, BridgeError> {
     let latest: Option<(String, String)> = db
         .query_row(
-            "SELECT a.id,c.acceptance_criteria FROM eval_attempts a JOIN eval_plans p ON p.id=a.plan_id JOIN completion_contracts c ON c.id=p.contract_id WHERE a.session_id=?1 AND a.status IN ('verifying','changes_requested') ORDER BY a.started_at DESC,a.rowid DESC LIMIT 1",
+            "SELECT a.id,p.contract_id FROM eval_attempts a JOIN eval_plans p ON p.id=a.plan_id WHERE a.session_id=?1 AND a.status IN ('verifying','changes_requested') ORDER BY a.started_at DESC,a.rowid DESC LIMIT 1",
             params![session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some((attempt_id, criteria)) = latest else {
+    let Some((attempt_id, contract_id)) = latest else {
         return Ok(false);
     };
-    let person_started = serde_json::from_str::<Vec<String>>(&criteria)
-        .is_ok_and(|criteria| criteria.iter().any(|criterion| criterion == VERIFY_REVIEW_CRITERION));
+    if expected_attempt != Some(attempt_id.as_str()) {
+        return Ok(false);
+    }
     let review_waiting: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM eval_check_runs WHERE attempt_id=?1 AND check_id=?2 AND status IN ('pending','running'))",
         params![attempt_id, VERIFY_REVIEW_CHECK],
         |row| row.get(0),
     )?;
-    if !person_started || !review_waiting {
+    if !is_person_started_review(db, &contract_id)? || !review_waiting {
         return Ok(false);
     }
     if let Some(child) = failed_child {
@@ -2290,9 +2304,9 @@ pub fn close_session_gate_without_reviewer(
         }
     }
     let another_live: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id WHERE r.parent_session_id=?1 AND l.role='verification' AND r.session_id IS NOT ?2 AND r.lifecycle_state NOT IN ('failed','completed','cancelled'))
-            OR EXISTS(SELECT 1 FROM worker_queue WHERE parent_session_id=?1 AND queue_status='queued' AND json_extract(request,'$.role')='verification')",
-        params![session_id, failed_child],
+        "SELECT EXISTS(SELECT 1 FROM worker_runtime r JOIN worker_leases l ON l.session_id=r.session_id JOIN worker_completion_inputs i ON i.child_session_id=r.session_id WHERE r.parent_session_id=?1 AND l.role='verification' AND r.session_id IS NOT ?2 AND i.verification_attempt_id=?3 AND r.lifecycle_state NOT IN ('failed','completed','cancelled'))
+            OR EXISTS(SELECT 1 FROM worker_queue WHERE parent_session_id=?1 AND queue_status IN ('queued','blocked_on_human') AND json_extract(request,'$.role')='verification' AND json_extract(request,'$.bridgeVerificationAttemptId')=?3)",
+        params![session_id, failed_child, attempt_id],
         |row| row.get(0),
     )?;
     if another_live {
@@ -2304,6 +2318,7 @@ pub fn close_session_gate_without_reviewer(
 
 fn settle_verification_result(
     db: &Connection,
+    child_session_id: &str,
     context: &WorkerCompletionContext,
     request: &DelegationRequest,
     result: &WorkerResult,
@@ -2316,6 +2331,20 @@ fn settle_verification_result(
         ));
     };
     if !confirm_attempt_stamp(db, &summary.attempt_id, repository_path, current_repository)? {
+        return latest_summary(db, &context.parent_session_id);
+    }
+    if result.status != WorkerResultStatus::Completed
+        && is_person_started_review(db, &summary.contract_id)?
+    {
+        let reason = result.risks.first().filter(|risk| !risk.trim().is_empty())
+            .unwrap_or(&result.summary);
+        close_session_gate_without_reviewer(
+            db,
+            &context.parent_session_id,
+            Some(child_session_id),
+            Some(&summary.attempt_id),
+            &crate::live_turn::launch_failure_cause(reason),
+        )?;
         return latest_summary(db, &context.parent_session_id);
     }
     let digest = format!(
@@ -3809,7 +3838,7 @@ mod tests {
         // stored before the reuse, including an outbox row from older Bridge.
         let db = crate::runtime::DbLock::new(db);
         assert_eq!(
-            bind_verification_worker(&db, "s", "verify-code").unwrap(),
+            bind_verification_worker(&db, "s", "verify-code", None).unwrap(),
             Some(cwd.clone())
         );
         for reported_attempt in [Some(first.attempt_id.as_str()), None] {
@@ -3821,7 +3850,7 @@ mod tests {
         assert_eq!(after_late_result.attempt_id, replacement.attempt_id);
         assert_eq!(after_late_result.checks, replacement.checks);
         std::fs::write(Path::new(&cwd).join("README.md"), b"edited before launch\n").unwrap();
-        assert!(bind_verification_worker(&db, "s", "verify-code").is_err());
+        assert!(bind_verification_worker(&db, "s", "verify-code", None).is_err());
         assert_eq!(
             latest_summary(&db.lock().unwrap(), "s").unwrap().unwrap().verdict,
             CompletionVerdict::Superseded
@@ -4629,10 +4658,10 @@ mod tests {
         wire_workspace_to(&db.lock().unwrap(), &repo);
         let directive = verification_directive();
 
-        assert_eq!(
+        assert!(matches!(
             ensure_verification_target(&db, "s", &directive, &HashSet::new()).unwrap(),
-            VerificationTargetResolution::SelfRecorded
-        );
+            VerificationTargetResolution::SelfRecorded(_)
+        ));
         let db = db.lock().unwrap();
         let summary = latest_summary(&db, "s").unwrap().unwrap();
         assert_eq!(summary.verdict, CompletionVerdict::Verifying);
@@ -4691,9 +4720,9 @@ mod tests {
         let directive = verification_directive();
 
         let first = ensure_verification_target(&db, "s", &directive, &HashSet::new()).unwrap();
-        assert_eq!(first, VerificationTargetResolution::SelfRecorded);
+        let VerificationTargetResolution::SelfRecorded(attempt_id) = first else { panic!("{first:?}") };
         let second = ensure_verification_target(&db, "s", &directive, &HashSet::new()).unwrap();
-        assert_eq!(second, VerificationTargetResolution::Existing);
+        assert_eq!(second, VerificationTargetResolution::Existing(attempt_id));
 
         let attempts: i64 = db.lock().unwrap()
             .query_row("SELECT COUNT(*) FROM eval_attempts", [], |row| row.get(0))
@@ -5276,6 +5305,48 @@ mod tests {
             refuses(&db, true, true, VerifyRefusal::NoProject);
         }
 
+        /// Seeded exhaustive input permutation: all 128 combinations of the
+        /// expected attempt, failed-worker binding, live-worker binding and
+        /// queued-worker binding. Each case rolls back its gate transition.
+        #[test]
+        fn attempt_binding_seeded_property_128_cases() {
+            const SEED: usize = 91;
+            const CASES: usize = 128;
+            let (_fixture, repo, db) = checkout();
+            edit(&repo, "edited");
+            let (summary, _, _) = opened(open(&db, false, true));
+            let conn = db.lock().unwrap();
+            let current = summary.attempt_id.as_str();
+            for index in 0..CASES {
+                // 73 is coprime to 128, so every input combination appears.
+                let bits = (index * 73 + SEED) % CASES;
+                let expected_current = bits & 1 != 0;
+                let failed = (bits >> 1) & 3;
+                let live = (bits >> 3) & 3;
+                let queued = (bits >> 5) & 3;
+                conn.execute_batch("SAVEPOINT binding_case").unwrap();
+                for (id, mode, state) in [("failed", failed, "failed"), ("live", live, "working")] {
+                    if mode == 0 { continue; }
+                    conn.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,parent_session_id) VALUES(?1,'w','claude','Reviewer','stopped','reported','direct','s')", params![id]).unwrap();
+                    conn.execute("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at) VALUES(?1,'s',?2,'verification','key','pending','now')", params![id, state]).unwrap();
+                    conn.execute("INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at) VALUES(?1,'w','verification','standard','verification','readOnly','released','now','now')", params![id]).unwrap();
+                    let bound = match mode { 1 => Some(current), 2 => Some("other-attempt"), _ => None };
+                    conn.execute("INSERT INTO worker_completion_inputs(child_session_id,request,updated_at,verification_attempt_id) VALUES(?1,'{}','now',?2)", params![id, bound]).unwrap();
+                }
+                if queued != 0 {
+                    let bound = match queued { 1 => Some(current), 2 => Some("other-attempt"), _ => None };
+                    let request = serde_json::json!({"role":"verification", "bridgeVerificationAttemptId": bound}).to_string();
+                    conn.execute("INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,created_at,updated_at) VALUES('queued','s','w','turn',?1,'m','queued','now','now')", params![request]).unwrap();
+                }
+                let expected = if expected_current { Some(current) } else { Some("other-attempt") };
+                let child = (failed != 0).then_some("failed");
+                let closed = close_session_gate_without_reviewer(&conn, "s", child, expected, "test failure").unwrap();
+                let should_close = expected_current && (failed == 0 || failed == 1) && live != 1 && queued != 1;
+                assert_eq!(closed, should_close, "seed={SEED} case={index} bits={bits}");
+                conn.execute_batch("ROLLBACK TO binding_case; RELEASE binding_case").unwrap();
+            }
+        }
+
         /// A verifier bound to a person's gate settled without a result: the
         /// gate closes as blocked with that reason once no other verifier for
         /// the chat is still live, and never for a verifier bound elsewhere.
@@ -5291,8 +5362,8 @@ mod tests {
                     params![id],
                 ).unwrap();
                 conn.execute(
-                    "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at) VALUES(?1,'s',?2,'verification','key','pending','now')",
-                    params![id, state],
+                    "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at,worktree_path) VALUES(?1,'s',?2,'verification','key','reported','now',?3)",
+                    params![id, state, repo.to_string_lossy()],
                 ).unwrap();
                 conn.execute(
                     "INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at) VALUES(?1,'w','verification','standard','verification','readOnly','released','now','now')",
@@ -5300,19 +5371,27 @@ mod tests {
                 ).unwrap();
                 if let Some(bound) = bound {
                     conn.execute(
-                        "INSERT INTO worker_completion_inputs(child_session_id,request,updated_at,verification_attempt_id) VALUES(?1,'{}','now',?2)",
-                        params![id, bound],
+                        "INSERT INTO worker_completion_inputs(child_session_id,request,updated_at,verification_attempt_id) VALUES(?1,?3,'now',?2)",
+                        params![id, bound, serde_json::to_string(&verification_directive()).unwrap()],
                     ).unwrap();
                 }
             };
-            let close = |child: &str| close_session_gate_without_reviewer(&db.lock().unwrap(), "s", Some(child), "the reviewer hit its usage limit").unwrap();
+            let mut result = implementation_result(WorkerResultStatus::Failed, vec![]);
+            result.summary = "the reviewer hit its usage limit".into();
+            let deliver = |child: &str| {
+                super::super::create_from_worker_result(&db, child, &result, Some(&summary.attempt_id), &HashSet::new()).unwrap()
+            };
             verifier("stray", "failed", Some("another-attempt"));
-            assert!(!close("stray"), "a verifier bound to another gate closes nothing");
+            assert!(deliver("stray").is_none(), "a verifier bound to another gate closes nothing");
             verifier("first", "failed", Some(&summary.attempt_id));
             verifier("second", "working", Some(&summary.attempt_id));
-            assert!(!close("first"), "another verifier is still reviewing");
+            let pending = deliver("first").unwrap();
+            assert_eq!(pending.verdict, CompletionVerdict::Verifying, "another verifier is still reviewing");
+            assert_eq!(pending.checks.iter().find(|check| check.check_id == VERIFY_REVIEW_CHECK).unwrap().status, CheckStatus::Pending);
             db.lock().unwrap().execute("UPDATE worker_runtime SET lifecycle_state='failed' WHERE session_id='second'", []).unwrap();
-            assert!(close("second"));
+            verifier("old-live", "working", Some("another-attempt"));
+            assert!(!close_session_gate_without_reviewer(&db.lock().unwrap(), "s", None, Some("another-attempt"), "old launch failed").unwrap(), "an old launch cannot close the new gate");
+            assert_eq!(deliver("second").unwrap().verdict, CompletionVerdict::Failed);
             let (status, escalation): (String, Option<String>) = db.lock().unwrap().query_row(
                 "SELECT status,escalation FROM eval_attempts WHERE id=?1",
                 params![summary.attempt_id],
@@ -5323,7 +5402,7 @@ mod tests {
             let review = closed.checks.iter().find(|check| check.check_id == VERIFY_REVIEW_CHECK).unwrap();
             assert_eq!(review.status, CheckStatus::Blocked);
             assert!(review.detail.as_deref().unwrap().contains("usage limit"), "{review:?}");
-            assert!(!close("second"), "closing is once");
+            assert!(deliver("second").is_none(), "closing is once");
         }
 
         /// A gate whose reviewer never started is closed with the reason on its
@@ -5371,14 +5450,14 @@ mod tests {
         let db = crate::runtime::DbLock::new(fixture());
         wire_workspace_to(&db.lock().unwrap(), &repo);
         let mut directive = verification_directive();
-        assert_eq!(
+        assert!(matches!(
             ensure_verification_target(&db, "s", &directive, &HashSet::new()).unwrap(),
-            VerificationTargetResolution::SelfRecorded
-        );
+            VerificationTargetResolution::SelfRecorded(_)
+        ));
 
         directive.objective = "a different delegation over the same tree".into();
         let resolution = ensure_verification_target(&db, "s", &directive, &HashSet::new()).unwrap();
-        assert_eq!(resolution, VerificationTargetResolution::Existing);
+        assert!(matches!(resolution, VerificationTargetResolution::Existing(_)));
         let contracts: i64 = db.lock().unwrap()
             .query_row("SELECT COUNT(*) FROM completion_contracts", [], |row| row.get(0))
             .unwrap();

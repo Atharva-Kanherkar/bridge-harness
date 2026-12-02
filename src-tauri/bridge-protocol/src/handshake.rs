@@ -353,19 +353,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// None carries a token or a push token. Additive: a 1.75 client still pairs
 /// and never calls them; a 1.75 daemon refuses a 1.76 client, which needs them.
 ///
-/// **1.77 adds `completion/verify_session_changes`**: a person asks Bridge to
-/// check a chat's own changes, and gets back the gate that opened (or was
-/// already open for this tree) or a typed refusal. `CompletionSummary` gains an
-/// optional `reviewed` flag so a verdict of `verified` with no review is never
-/// read as reviewed, and an optional `implementerFamily`. The refusal reasons
-/// include `mixed_authors`, `no_checks_available` and `no_base_branch`. `BaseBranchDivergence`
-/// gains an optional `defaultBaseAhead`, the count that request measures.
-/// Additive: a 1.76 client still pairs with a 1.77 daemon; a 1.76 daemon
-/// refuses a 1.77 client, which needs the new method.
+/// **1.77 adds `completion/verify_session_changes`**, typed refusals,
+/// optional review and implementer-family fields on `CompletionSummary`, and
+/// optional `defaultBaseAhead` on `BaseBranchDivergence`. A 1.76 client can
+/// pair with a 1.77 daemon; a 1.77 client requires a 1.77 daemon.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 77,
+    minor: VERIFY_SESSION_CHANGES_MINOR,
 };
+
+/// The first minor with the explicit session verification method.
+pub const VERIFY_SESSION_CHANGES_MINOR: u32 = 77;
 
 /// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
@@ -798,21 +796,10 @@ mod tests {
     }
 
     #[test]
-    fn archived_projects_are_additive_over_1_69() {
-        let before = ProtocolVersion { major: 1, minor: 69 };
-        let archive = ProtocolVersion { major: 1, minor: 70 };
-        assert!(archive.accepts(before), "a 1.69 client never calls the project archive methods");
-        assert!(!before.accepts(archive), "a 1.70 client needs workspaces/archive_project");
-        for method in ["workspaces/archive_project", "workspaces/unarchive_project", "workspaces/list_archived_projects"] {
-            assert!(MethodName::parse(method).is_some(), "{method}");
-        }
-    }
-
-    #[test]
     fn verify_session_changes_is_additive_over_1_76() {
         let before = ProtocolVersion { major: 1, minor: 76 };
-        let verify = ProtocolVersion { major: 1, minor: 77 };
-        assert_eq!(PROTOCOL_VERSION, verify);
+        let verify = ProtocolVersion { major: 1, minor: VERIFY_SESSION_CHANGES_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(verify));
         assert!(
             verify.accepts(before),
             "a 1.76 client never calls completion/verify_session_changes and ignores reviewed"
@@ -826,6 +813,17 @@ mod tests {
             !verify.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.77 preserves the 1.65 multi-step workflow boundary"
         );
+    }
+
+    #[test]
+    fn archived_projects_are_additive_over_1_69() {
+        let before = ProtocolVersion { major: 1, minor: 69 };
+        let archive = ProtocolVersion { major: 1, minor: 70 };
+        assert!(archive.accepts(before), "a 1.69 client never calls the project archive methods");
+        assert!(!before.accepts(archive), "a 1.70 client needs workspaces/archive_project");
+        for method in ["workspaces/archive_project", "workspaces/unarchive_project", "workspaces/list_archived_projects"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]
@@ -851,7 +849,7 @@ mod tests {
     fn companion_methods_are_additive_over_1_75() {
         let before = ProtocolVersion { major: 1, minor: 75 };
         let companion = ProtocolVersion { major: 1, minor: 76 };
-        assert!(PROTOCOL_VERSION.minor >= companion.minor);
+        assert!(PROTOCOL_VERSION.accepts(companion));
         assert!(companion.accepts(before), "a 1.75 client never calls the companion methods");
         assert!(!before.accepts(companion), "a 1.76 client needs companion/list_companions");
         for method in [
@@ -897,6 +895,7 @@ mod tests {
             major: 1,
             minor: CHAT_SESSION_RESPONSE_MINOR,
         };
+        assert!(PROTOCOL_VERSION.accepts(lean));
         assert!(
             lean.accepts(before),
             "a 1.73 client never calls create_configured_chat_session or start_chat_session"

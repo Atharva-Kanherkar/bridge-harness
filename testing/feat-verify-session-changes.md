@@ -93,7 +93,14 @@ A checks-only gate never records the third.
   pending, when a verification worker fails to start on any later path (a
   queued verifier dispatched later, a quota failover), and when a verifier
   bound to that gate settles without completing. It does nothing while another
-  verifier for the chat is live or queued.
+  verifier bound to that attempt is live or queued. Legacy queued verifiers
+  with no recorded attempt ID are refused rather than attached to the newest
+  gate. Their original gate cannot be identified safely and may remain waiting
+  until its normal deadline; no unrelated gate is closed by guessing.
+  A failed result leaves the review pending while a replacement is available.
+  An attempt-bound queued reviewer can dispatch while its own verification
+  gate holds the parent in `waiting`. Human requests and waiting ancestors
+  still pause its queue.
 - When the orchestrator records its own gate, the router excludes the
   orchestrator's family only when the plan has a cross-family check.
 - `CompletionSummary.reviewed` is true when a non-shell, non-system check
@@ -168,6 +175,8 @@ Rust (`completion::tests::session_gate`, `live_turn::tests`):
 - a verifier bound to the gate that settles failed closes it, once, and only
   when no other verifier is live
 - a queued verifier that fails when dispatched closes its gate
+- seeded attempt-binding property: 128 combinations of expected, failed,
+  live and queued verifier associations (seed 91)
 - the base resolver reads a remote not named origin, `init.defaultBranch`, and
   the local default branch with no remote
 - a worker cannot ask; a chat without a project refuses, before `turn_running`

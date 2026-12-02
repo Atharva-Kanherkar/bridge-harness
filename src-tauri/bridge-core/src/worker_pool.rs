@@ -112,9 +112,16 @@ impl WorkerPool {
         turn_id: &str,
         request: &DelegationRequest,
         actual_model: &str,
+        verification_attempt_id: Option<&str>,
     ) -> Result<String, BridgeError> {
-        let encoded_request = serde_json::to_value(request)
-            .map_err(|error| BridgeError::Invalid(error.to_string()))?.to_string();
+        let mut queued_request = serde_json::to_value(request)
+            .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        if request.role == crate::delegation::WorkerRole::Verification {
+            if let Some(attempt_id) = verification_attempt_id {
+                queued_request["bridgeVerificationAttemptId"] = serde_json::Value::String(attempt_id.to_owned());
+            }
+        }
+        let encoded_request = queued_request.to_string();
         if let Some(id) = db.query_row(
             "SELECT id FROM worker_queue WHERE parent_session_id=?1 AND turn_id=?2 AND request=?3 AND queue_status IN ('queued','dispatching','blocked_on_human') ORDER BY sequence LIMIT 1",
             rusqlite::params![parent_session_id, turn_id, encoded_request], |row| row.get::<_, String>(0),
@@ -132,8 +139,7 @@ impl WorkerPool {
                 parent_session_id: parent_session_id.to_owned(),
                 workspace_id: workspace_id.to_owned(),
                 turn_id: turn_id.to_owned(),
-                request: serde_json::to_value(request)
-                    .map_err(|error| BridgeError::Invalid(error.to_string()))?,
+                request: queued_request,
                 actual_model: actual_model.to_owned(),
                 queue_status: "queued".into(),
                 sequence: 0,
@@ -201,7 +207,9 @@ impl WorkerPool {
         db.execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
 
         let pending = {
-            let mut statement = db.prepare("SELECT id,parent_session_id,queue_status,expires_at,blocked_at FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
+            let mut statement = db.prepare("SELECT id,parent_session_id,queue_status,expires_at,blocked_at,
+                CASE WHEN json_extract(request,'$.role')='verification'
+                     THEN json_extract(request,'$.bridgeVerificationAttemptId') END FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((
@@ -210,13 +218,25 @@ impl WorkerPool {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        for (id, parent_session_id, queue_status, expires_at, blocked_at) in pending {
-            let human_blocked = Self::has_waiting_ancestor(db, &parent_session_id)?;
+        for (id, parent_session_id, queue_status, expires_at, blocked_at, attempt_id) in pending {
+            // The gate marks its own chat waiting while the reviewer is queued.
+            // Pause for an actual human request or a different waiting ancestor.
+            let mut gate_parent = None;
+            if let Some(attempt_id) = attempt_id {
+                let target = crate::completion::verification_target(db, &parent_session_id)?;
+                if target.is_some_and(|target| target.attempt_id == attempt_id)
+                    && crate::attention::open_request(db, &parent_session_id)?.is_none()
+                {
+                    gate_parent = Some(parent_session_id.as_str());
+                }
+            }
+            let human_blocked = Self::has_waiting_ancestor(db, &parent_session_id, gate_parent)?;
             if queue_status == "queued" && human_blocked {
                 if db.execute("UPDATE worker_queue SET queue_status='blocked_on_human',blocked_at=?2,last_error='waiting for human approval',updated_at=?2 WHERE id=?1 AND queue_status='queued'", rusqlite::params![id,now_text])? == 1 {
                     store::event(db, "policy", "queue.blocked_on_human", &id, "Queue TTL paused while an ancestor awaits approval")?;
@@ -244,14 +264,18 @@ impl WorkerPool {
         Ok(())
     }
 
-    fn has_waiting_ancestor(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+    fn has_waiting_ancestor(
+        db: &Connection,
+        session_id: &str,
+        gate_parent: Option<&str>,
+    ) -> Result<bool, BridgeError> {
         Ok(db.query_row(
             "WITH RECURSIVE lineage(id,parent_session_id,status) AS (
                 SELECT id,parent_session_id,status FROM sessions WHERE id=?1
                 UNION ALL
                 SELECT s.id,s.parent_session_id,s.status FROM sessions s JOIN lineage l ON s.id=l.parent_session_id
-             ) SELECT EXISTS(SELECT 1 FROM lineage WHERE status='waiting')",
-            rusqlite::params![session_id],
+             ) SELECT EXISTS(SELECT 1 FROM lineage WHERE status='waiting' AND id IS NOT ?2)",
+            rusqlite::params![session_id, gate_parent],
             |row| row.get(0),
         )?)
     }
@@ -645,8 +669,23 @@ mod tests {
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,active_turn_id) VALUES('parent','w','codex','Parent','working','reported','turn')", []).unwrap();
         let mut directive = request();
         directive.harness = Some("claude".into());
-        WorkerPool::enqueue(&db, "parent", "w", "turn", &directive, "model").unwrap();
+        WorkerPool::enqueue(&db, "parent", "w", "turn", &directive, "model", None).unwrap();
         assert!(WorkerPool::claim_next_queued(&db, "w").unwrap().is_some());
+    }
+
+    #[test]
+    fn queued_verifier_keeps_the_supplied_attempt_id() {
+        let db = store::open(std::path::Path::new(":memory:")).unwrap();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/queue','now')", []).unwrap();
+        db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task','/tmp/queue','idle','now')", []).unwrap();
+        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('parent','w','codex','Parent','ready','reported')", []).unwrap();
+        let mut directive = request();
+        directive.role = crate::delegation::WorkerRole::Verification;
+        let old = WorkerPool::enqueue(&db, "parent", "w", "turn", &directive, "model", Some("old-attempt")).unwrap();
+        let new = WorkerPool::enqueue(&db, "parent", "w", "turn", &directive, "model", Some("new-attempt")).unwrap();
+        assert_ne!(old, new, "different attempts must not deduplicate");
+        let stored: String = db.query_row("SELECT json_extract(request,'$.bridgeVerificationAttemptId') FROM worker_queue WHERE id=?1", [&old], |row| row.get(0)).unwrap();
+        assert_eq!(stored, "old-attempt");
     }
 
     #[test]
@@ -655,8 +694,8 @@ mod tests {
         db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/queue','now')", []).unwrap();
         db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task','/tmp/queue','idle','now')", []).unwrap();
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('parent','w','codex','Parent','ready','reported')", []).unwrap();
-        let id = WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model").unwrap();
-        assert_eq!(WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model").unwrap(), id);
+        let id = WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model", None).unwrap();
+        assert_eq!(WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model", None).unwrap(), id);
         assert_eq!(store::session_entries(&db, "parent").unwrap().len(), 1);
         db.execute("UPDATE worker_queue SET expires_at='2000-01-01T00:00:00Z' WHERE id=?1", [&id]).unwrap();
         WorkerPool::maintain_queue(&db, Utc::now()).unwrap();
@@ -681,7 +720,7 @@ mod tests {
         db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/approval-queue','now')", []).unwrap();
         db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task','/tmp/approval-queue','waiting','now')", []).unwrap();
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('parent','w','codex','Parent','working','reported')", []).unwrap();
-        let id = WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model").unwrap();
+        let id = WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model", None).unwrap();
         // The dispatcher has claimed the row and then needs an approval.
         db.execute("UPDATE worker_queue SET queue_status='dispatching' WHERE id=?1", [&id]).unwrap();
         assert!(store::cancel_worker_queue_for_approval(&db, &id, "approval-1").unwrap());

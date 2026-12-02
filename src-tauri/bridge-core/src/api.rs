@@ -6339,7 +6339,7 @@ pub fn verify_session_changes(
     });
     // A verifier that does not start closes this gate inside the launch, with
     // the reason the launch returned.
-    live_turn::launch_worker_outcome(core, session_id, &turn_id, &request, true);
+    live_turn::launch_worker_outcome_for_attempt(core, session_id, &turn_id, &request, true, Some(&summary.attempt_id));
     let latest = completion::latest_summary(
         &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
         session_id,
@@ -6804,11 +6804,11 @@ pub fn workspace_base_divergence(
     })?
     .ok_or_else(|| BridgeError::Invalid("this session has no connected repository".into()))?;
     let mut divergence = git::base_branch_divergence(&path, fetch);
-    cache_base_divergence(core, session_id, &divergence);
     // The count "Verify these changes" measures, so the overview offers Verify
     // for a pushed branch whose upstream is only its own remote copy.
     let default_base = git::default_base_divergence(&path);
     divergence.default_base_ahead = default_base.base_ref.is_some().then_some(default_base.ahead);
+    cache_base_divergence(core, session_id, &divergence);
     Ok(divergence)
 }
 

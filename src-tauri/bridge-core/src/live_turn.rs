@@ -5501,6 +5501,19 @@ pub fn reserve_worker_launch_outcome(
     queue_on_block: bool,
     router_decision_id: Option<&str>,
 ) -> Result<WorkerReservationOutcome, BridgeError> {
+    reserve_worker_launch_outcome_for_attempt(db, parent_session_id, turn_id, directive, actual_model, queue_on_block, router_decision_id, None)
+}
+
+fn reserve_worker_launch_outcome_for_attempt(
+    db: &Connection,
+    parent_session_id: &str,
+    turn_id: &str,
+    directive: &delegation::DelegationRequest,
+    actual_model: &str,
+    queue_on_block: bool,
+    router_decision_id: Option<&str>,
+    expected_attempt: Option<&str>,
+) -> Result<WorkerReservationOutcome, BridgeError> {
     let route = policy_coordinator::PolicyCoordinator::decide_worker_route(
         db,
         parent_session_id,
@@ -5531,6 +5544,7 @@ pub fn reserve_worker_launch_outcome(
                     turn_id,
                     directive,
                     actual_model,
+                    expected_attempt,
                 )?;
                 return Ok(WorkerReservationOutcome::Queued(queue_id));
             }
@@ -5774,6 +5788,30 @@ pub fn launch_worker_outcome(
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
 ) -> WorkerLaunchOutcome {
+    launch_worker_outcome_for_attempt(core, parent_session_id, turn_id, directive, queue_on_block, None)
+}
+
+pub(crate) fn launch_worker_outcome_for_attempt(
+    core: &Arc<BridgeCore>,
+    parent_session_id: &str,
+    turn_id: &str,
+    directive: &delegation::DelegationRequest,
+    queue_on_block: bool,
+    expected_attempt: Option<&str>,
+) -> WorkerLaunchOutcome {
+    if let Some(expected) = expected_attempt {
+        let current = completion::verification_target(&core.db.lock().unwrap(), parent_session_id)
+            .ok().flatten().map(|target| target.attempt_id);
+        if current.as_deref() != Some(expected) {
+            return report_worker_launch_failure(
+                core,
+                parent_session_id,
+                "verification_attempt",
+                "The verification attempt was superseded.",
+                !is_direct_agent_turn(turn_id),
+            );
+        }
+    }
     let mut self_recorded = None;
     let outcome = launch_worker_with_gate(
         core,
@@ -5781,6 +5819,7 @@ pub fn launch_worker_outcome(
         turn_id,
         directive,
         queue_on_block,
+        expected_attempt,
         &mut self_recorded,
     );
     if let WorkerLaunchOutcome::Failed(reason) = &outcome {
@@ -5797,7 +5836,7 @@ pub fn launch_worker_outcome(
             // A person's gate waiting on this verifier: one launched just now,
             // or one queued earlier that found no route when it was dispatched.
             None if directive.role == delegation::WorkerRole::Verification => {
-                let _ = completion::close_session_gate_without_reviewer(&db, parent_session_id, None, &reason);
+                let _ = completion::close_session_gate_without_reviewer(&db, parent_session_id, None, expected_attempt, &reason);
             }
             None => {}
         }
@@ -5809,7 +5848,7 @@ pub fn launch_worker_outcome(
 
 /// The cause a launch reported, as a gate's review check words it: a settled
 /// worker's "<label> could not start: <cause>" loses its prefix.
-fn launch_failure_cause(reason: &str) -> String {
+pub(crate) fn launch_failure_cause(reason: &str) -> String {
     let cause = match reason.split_once("could not start: ") {
         Some((_, cause)) => cause.trim(),
         None => reason.trim(),
@@ -5821,12 +5860,38 @@ fn launch_failure_cause(reason: &str) -> String {
     }
 }
 
+/// A replacement inherits its original worker's attempt, never the newest gate.
+fn launch_worker_replacement(
+    core: &Arc<BridgeCore>,
+    parent_session_id: &str,
+    turn_id: &str,
+    request: &delegation::DelegationRequest,
+    child_session_id: &str,
+) -> WorkerLaunchOutcome {
+    let expected_attempt = if request.role == delegation::WorkerRole::Verification {
+        let db = core.db.lock().unwrap();
+        let attempt = db.query_row(
+            "SELECT verification_attempt_id FROM worker_completion_inputs WHERE child_session_id=?1",
+            params![child_session_id],
+            |row| row.get::<_, Option<String>>(0),
+        ).ok().flatten();
+        let Some(attempt) = attempt else {
+            return WorkerLaunchOutcome::Failed("The original verifier has no associated verification attempt.".into());
+        };
+        Some(attempt)
+    } else {
+        None
+    };
+    launch_worker_outcome_for_attempt(core, parent_session_id, turn_id, request, true, expected_attempt.as_deref())
+}
+
 fn launch_worker_with_gate(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
     turn_id: &str,
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
+    expected_attempt: Option<&str>,
     self_recorded: &mut Option<String>,
 ) -> WorkerLaunchOutcome {
     let state = core.clone();
@@ -5838,7 +5903,8 @@ fn launch_worker_with_gate(
         Ok(None) => Ok(serde_json::json!({"status": "unavailable"})),
         Err(error) => Err(error),
     };
-    if directive.role == delegation::WorkerRole::Verification {
+    let mut attempt = expected_attempt.map(str::to_owned);
+    if directive.role == delegation::WorkerRole::Verification && attempt.is_none() {
         // Bind the verifier to an implementation revision *before* routing and
         // reserving it: an existing gate passes through untouched; edits the
         // orchestrator made itself are recorded here straight from Git; anything
@@ -5854,13 +5920,11 @@ fn launch_worker_with_gate(
             &available_capabilities,
         );
         match resolution {
-            Ok(completion::VerificationTargetResolution::Existing) => {}
-            Ok(completion::VerificationTargetResolution::SelfRecorded) => {
+            Ok(completion::VerificationTargetResolution::Existing(id)) => attempt = Some(id),
+            Ok(completion::VerificationTargetResolution::SelfRecorded(id)) => {
+                *self_recorded = Some(id.clone());
+                attempt = Some(id);
                 let db = state.db.lock().unwrap();
-                *self_recorded = completion::latest_summary(&db, parent_session_id)
-                    .ok()
-                    .flatten()
-                    .map(|summary| summary.attempt_id);
                 let _ = store::event(
                     &db,
                     "completion",
@@ -5901,6 +5965,7 @@ fn launch_worker_with_gate(
             }
         }
     }
+    let expected_attempt = attempt.as_deref();
     let routed = repository_state.and_then(|repository_state| {
         let db = state.db.lock().unwrap();
         // A gate just recorded from the orchestrator's own edits keeps its
@@ -6017,7 +6082,7 @@ fn launch_worker_with_gate(
             directive.effort,
             parent_session_id,
         );
-        reserve_worker_launch_outcome(
+        reserve_worker_launch_outcome_for_attempt(
             &db,
             parent_session_id,
             turn_id,
@@ -6025,6 +6090,7 @@ fn launch_worker_with_gate(
             &resolution.actual_model,
             queue_on_block,
             Some(&routed.decision.id),
+            expected_attempt,
         )
     };
     let mut reservation = match reservation {
@@ -6125,7 +6191,7 @@ fn launch_worker_with_gate(
     }
     if directive.role == delegation::WorkerRole::Verification {
         let verification_path = completion::bind_verification_worker(
-            &state.db, parent_session_id, &reservation.session_id,
+            &state.db, parent_session_id, &reservation.session_id, expected_attempt,
         );
         match verification_path {
             Ok(Some(path)) => {
@@ -6242,6 +6308,7 @@ fn launch_worker_with_gate(
                     turn_id,
                     directive,
                     &reservation.actual_model,
+                    expected_attempt,
                 );
                 let _ = store::event(
                     &db,
@@ -9044,7 +9111,7 @@ fn fail_over_exhausted_worker(
     request.harness = None;
     request.model = None;
     let turn_id = format!("failover-{}", Uuid::new_v4());
-    match launch_worker_outcome(core, &parent, &turn_id, &request, true) {
+    match launch_worker_replacement(core, &parent, &turn_id, &request, child_session_id) {
         WorkerLaunchOutcome::Failed(_) => {
             let reason = match until {
                 Some(until) => format!(
@@ -9114,7 +9181,7 @@ fn relaunch_crashed_worker(core: &Arc<BridgeCore>, child_session_id: &str, resul
     };
     let (parent, request, signal) = prepared;
     let turn_id = format!("recovery-{}", Uuid::new_v4());
-    let relaunched = match launch_worker_outcome(core, &parent, &turn_id, &request, true) {
+    let relaunched = match launch_worker_replacement(core, &parent, &turn_id, &request, child_session_id) {
         WorkerLaunchOutcome::Launched(session_id) => Some(session_id),
         WorkerLaunchOutcome::Queued(queue_id) => Some(format!("{}{queue_id}", crate::orchestrator_wait::QUEUED_PREFIX)),
         _ => None,
@@ -9424,7 +9491,7 @@ pub fn retry_worker_task(
             &request.objective,
         )?;
     }
-    match launch_worker_outcome(core, &parent, &turn_id, &request, true) {
+    match launch_worker_replacement(core, &parent, &turn_id, &request, child_session_id) {
         WorkerLaunchOutcome::Failed(_) => Err(BridgeError::Invalid(
             "The retry could not be launched; the reason is on the conversation".into(),
         )),
@@ -11098,22 +11165,6 @@ fn prepare_worker_result_delivery(
         };
         {
             let db = state.db.lock().unwrap();
-            // A verifier that settled without a usable review (a crash, a
-            // usage limit no failover could route around) must not leave a
-            // person's gate reading "Verifying" for good.
-            if result.status != delegation::WorkerResultStatus::Completed {
-                let reason = result
-                    .risks
-                    .first()
-                    .filter(|risk| !risk.trim().is_empty())
-                    .unwrap_or(&result.summary);
-                let _ = completion::close_session_gate_without_reviewer(
-                    &db,
-                    &report.parent_session_id,
-                    Some(&child_session_id),
-                    &launch_failure_cause(reason),
-                );
-            }
             let _ = completion::reconcile_parent_readiness(&db, &report.parent_session_id);
         }
         let awaits_adoption = evidence_payload
@@ -11299,6 +11350,7 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
         return false;
     };
     let parent_session_id = queued.parent_session_id.clone();
+    let expected_attempt = queued.request.get("bridgeVerificationAttemptId").and_then(serde_json::Value::as_str).map(str::to_owned);
     let directive: delegation::DelegationRequest = match serde_json::from_value(queued.request) {
         Ok(directive) => directive,
         Err(error) => {
@@ -11314,13 +11366,24 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
             return true;
         }
     };
-    let launched = launch_worker_outcome(
-        core,
-        &queued.parent_session_id,
-        &queued.turn_id,
-        &directive,
-        false,
-    );
+    let launched = if directive.role == delegation::WorkerRole::Verification && expected_attempt.is_none() {
+        report_worker_launch_failure(
+            core,
+            &parent_session_id,
+            "verification_attempt",
+            "The queued verifier has no associated verification attempt.",
+            !is_direct_agent_turn(&queued.turn_id),
+        )
+    } else {
+        launch_worker_outcome_for_attempt(
+            core,
+            &queued.parent_session_id,
+            &queued.turn_id,
+            &directive,
+            false,
+            expected_attempt.as_deref(),
+        )
+    };
     let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match launched {
         WorkerLaunchOutcome::Launched(session_id) => {
