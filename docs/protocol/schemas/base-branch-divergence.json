@@ -32,6 +32,13 @@
     "dirty": {
       "type": "boolean"
     },
+    "dirtyFiles": {
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "fetchAttempted": {
       "type": "boolean"
     },

@@ -264,6 +264,7 @@ methods![
     (VerifierCandidates, "completion", "verifier_candidates"),
     // base-branch divergence
     (WorkspaceBaseDivergence, "worktrees", "workspace_base_divergence"),
+    (SessionCheckoutDivergence, "worktrees", "session_checkout_divergence"),
     (RefreshWorkspaceBase, "worktrees", "refresh_workspace_base"),
     // worker worktree adoption
     (PendingWorkerAdoptions, "worktrees", "pending_worker_adoptions"),

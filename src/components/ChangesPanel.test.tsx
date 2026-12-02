@@ -393,6 +393,16 @@ describe("ChangesPanel in the dock", () => {
     });
     const scopeButton = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Which changes"] button')].find(node => node.textContent === label);
 
+    it("uses the session checkout rather than workspace branch and count for commit", async () => {
+      vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+      await mount(<ChangesPanel workspace={workspace({ branch: "main", dirtyFiles: 0 })} sessionId="chat-1" gitActions checkout={{ branch: "feature/chat", dirtyFiles: 2 }} />);
+      const commit = [...container.querySelectorAll("button")].find(node => node.textContent === "Commit")!;
+      expect(commit.disabled).toBe(false);
+      await click(commit);
+      expect(container.textContent).toContain("Commits all 2 uncommitted files on feature/chat");
+      expect(container.textContent).not.toContain("uncommitted files on main");
+    });
+
     it("opens on what this chat's turns changed, with the folder one click away", async () => {
       vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
       vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("src/mine.ts"), fileChange("other/agent.ts"), fileChange("leftover.md")]));

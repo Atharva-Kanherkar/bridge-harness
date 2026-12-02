@@ -13,6 +13,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Tip } from "@/components/ui/tooltip";
 import { PatchView, type HunkRange } from "./DiffView";
 import { useResetOnChange } from "../useResetOnChange";
+import { GitActions } from "./GitActions";
 
 const InlineFileEditor = lazy(() => import("./editor/InlineFileEditor").then(module => ({ default: module.InlineFileEditor })));
 
@@ -191,7 +192,7 @@ function ChangeFileRow({ file, viewed, expanded, workspaceId, onToggleViewed, on
   </div>;
 }
 
-export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved }: {
+export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved, gitActions, turnActive = false, remoteReady, onRemoteChange, checkout }: {
   workspace: Workspace;
   /** The chat on screen. With it the pane opens on what this chat's turns
    *  changed; without it only the folder's uncommitted changes exist. */
@@ -204,6 +205,11 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   onOpenFile?: (path: string) => void;
   /** A file was saved from an inline editor, so the workspace stats are stale. */
   onSaved?: () => void;
+  gitActions?: boolean;
+  turnActive?: boolean;
+  remoteReady?: boolean;
+  onRemoteChange?: (ready: boolean) => void;
+  checkout?: { branch?: string | null; dirtyFiles?: number | null };
 }) {
   const [scope, setScope] = useState<ChangesScope>(sessionId ? "chat" : "folder");
   // What was loaded, and for which scope: switching scopes must never show
@@ -307,10 +313,11 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   // The switch is part of every state, so a chat with nothing to show can
   // still reach the folder, and the folder can always come back to the chat.
   const scopeSwitch = sessionId ? <Segmented label="Which changes" className="mb-3 w-fit" value={scope} options={[{ value: "chat" as const, label: "This chat" }, { value: "folder" as const, label: "All uncommitted" }]} onChange={setScope} /> : null;
+  const actions = gitActions && sessionId && current && current.changes?.repositoryState !== "not_git" && !["not_git", "no_folder"].includes(current.chat?.unavailableReason ?? "") ? <GitActions sessionId={sessionId} branch={checkout?.branch} dirtyFiles={checkout?.dirtyFiles} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={onRemoteChange} onChanged={handleSaved} /> : null;
   const frame = (body: ReactNode) => <div className="@container/changes flex h-full w-full flex-col overflow-y-auto px-3 py-4 sm:px-4">
     <div className="text-meta font-medium text-muted-foreground">CHANGES</div>
     <div className="mt-2">{scopeSwitch}</div>
-    {body}
+    {actions}{body}
   </div>;
 
   if (loadError) return frame(<PaneState icon={CircleAlert} title="Could not load changes" role="alert" action={<Button variant="outline" size="sm" onClick={() => void reloadChanges()}>Try again</Button>}>{loadError}</PaneState>);
@@ -332,7 +339,7 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   const reportedFileCount = changes.totalFiles ?? changes.files.length;
   const fileCountLabel = changes.filesTruncated && changes.totalFiles == null ? `${changes.files.length}+` : `${reportedFileCount}`;
   const diffBasis = chatScope
-    ? `${workspace.branch} · ${chatScope.turns} turn${chatScope.turns === 1 ? "" : "s"} in this chat${chatScope.since ? ` · since ${sinceLabel(chatScope.since)}` : ""}`
+    ? `${checkout?.branch ?? "Chat checkout"} · ${chatScope.turns} turn${chatScope.turns === 1 ? "" : "s"} in this chat${chatScope.since ? ` · since ${sinceLabel(chatScope.since)}` : ""}`
     : changes.repositoryState === "unborn"
       ? `${workspace.branch} · before first commit (against empty repository)`
       : `${workspace.branch} · uncommitted vs HEAD${changes.baseCommit ? ` (${changes.baseCommit.slice(0, 8)})` : ""}`;
@@ -347,6 +354,7 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     <p className="mb-2 font-mono text-caption text-muted-foreground">
       {diffBasis}
     </p>
+    {actions}
     {/* The turn cards in the chat show what this chat's agent edited; this
         pane is the folder's git state. Without the line, "3 files" in the
         chat and "241 files" here read as the same claim disagreeing. */}

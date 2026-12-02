@@ -67,6 +67,8 @@ import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelec
 import { validateBrowserSelectionPage } from "./browserRuntime";
 import { AsideChat } from "./components/AsideChat";
 import { ChangesPanel } from "./components/ChangesPanel";
+import { GitActions } from "./components/GitActions";
+import { useRemoteBranch } from "./useRemoteBranch";
 import { GitHubPane } from "./components/GitHubPane";
 import { useChatPullRequests, useSidebarPullRequests } from "./components/ChatPullRequests";
 import { ChatWorkShelf } from "./components/WorkShelf";
@@ -1179,6 +1181,7 @@ function AppContent() {
   // PRs and the agent's background work are doing; neither draws in the
   // transcript.
   const chatPrs = useChatPullRequests(session?.id, workspace?.id);
+  const { ready: remoteReady, checkout, refresh: refreshRemote, record: recordRemote } = useRemoteBranch(session?.id, workspace?.id, workspace?.branch, hasRepo && !session?.parentSessionId && session?.kind !== "worker");
   // Every chat's PRs for the chat list. The open chat's own read is fresher
   // (it refreshes on open and polls), so it wins for that one row.
   const listPrs = useSidebarPullRequests();
@@ -4657,6 +4660,7 @@ function AppContent() {
                 refreshing={chatPrs.refreshing}
                 focus={workFocus}
                 onAttach={chatPrs.attach}
+                openPullRequest={hasRepo && workspace && !isWorkerView && remoteReady === true ? <GitActions sessionId={session.id} branch={checkout?.branch} dirtyFiles={checkout?.dirtyFiles} turnActive={turnActive} remoteReady={remoteReady} onlyPullRequest onChanged={() => { refreshRemote(); void refreshWorkspaceStats(workspace.id); void chatPrs.reload(true); }} /> : undefined}
                 onRetry={() => void chatPrs.reload(true)}
                 onFix={draftPullRequestFix}
                 onOpenGithub={hasRepo && workspace ? (number, tab) => openGithubPane({ kind: "pull", number, tab }) : undefined}
@@ -4713,7 +4717,7 @@ function AppContent() {
                  Without the key a save would aim the old path at the new
                  workspace. */
               if (pane === "github") return <GitHubPane key={workspace.id} workspaceId={workspace.id} workspaceBranch={workspace.branch ?? null} sessionId={session?.id} intent={githubIntent} onJumpToFile={jumpToReviewComment} />;
-              if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => void refreshWorkspaceStats(workspace.id)} />;
+              if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} gitActions={!!hasRepo && !isWorkerView} checkout={checkout} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={recordRemote} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => { refreshRemote(); void refreshWorkspaceStats(workspace.id); void chatPrs.reload(true); }} />;
               if (pane === "code") return <Suspense fallback={<PanelLoading label="Loading editor"/>}><CodePanel key={workspace.id} workspaceId={workspace.id} visible={dock.open && dock.pane === "code"} reveal={codeReveal} driftSignal={`${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}`} onSaved={() => void refreshWorkspaceStats(workspace.id)}/></Suspense>;
               return <Suspense fallback={<PanelLoading label="Loading terminal"/>}><TerminalPane key={workspace.id} workspaceId={workspace.id} workspacePath={workspace.path ?? undefined} visible={dock.open && dock.pane === "terminal" && !fullscreen} onActivity={setTerminalActivity}/></Suspense>;
             }}

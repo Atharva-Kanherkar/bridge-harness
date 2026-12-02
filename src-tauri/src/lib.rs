@@ -1491,6 +1491,14 @@ async fn workspace_base_divergence(
 }
 
 #[tauri::command]
+async fn session_checkout_divergence(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::git::BaseBranchDivergence, BridgeError> {
+    api::session_checkout_divergence(state.inner(), &session_id)
+}
+
+#[tauri::command]
 async fn refresh_workspace_base(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -4640,6 +4648,7 @@ pub fn run() -> i32 {
             record_completion_check,
             waive_completion,
             workspace_base_divergence,
+            session_checkout_divergence,
             refresh_workspace_base,
             pending_worker_adoptions,
             list_worktrees,

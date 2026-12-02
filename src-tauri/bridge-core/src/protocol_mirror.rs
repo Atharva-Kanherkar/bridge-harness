@@ -594,6 +594,7 @@ fn base_branch_divergence_mirrors_core() {
         fetch_attempted: true,
         fetched: false,
         dirty: true,
+        dirty_files: Some(2),
         unavailable_reason: None,
     });
     let changes = crate::git::WorkspaceChangeset {

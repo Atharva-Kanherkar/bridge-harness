@@ -91,6 +91,8 @@ pub struct BaseBranchDivergence {
     pub fetch_attempted: bool,
     pub fetched: bool,
     pub dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty_files: Option<i64>,
     pub unavailable_reason: Option<String>,
 }
 
@@ -101,6 +103,12 @@ pub struct WorkspaceBaseDivergenceParams {
     /// Consult the network for a fresh base ref. False measures against the last
     /// fetched ref, which the result reports.
     pub fetch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionCheckoutDivergenceParams {
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

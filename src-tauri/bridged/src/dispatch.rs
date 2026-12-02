@@ -841,6 +841,10 @@ pub fn dispatch(
             let p: wire::WorkspaceBaseDivergenceParams = decode(method, params)?;
             reply(api::workspace_base_divergence(core, &p.session_id, p.fetch))
         }
+        MethodName::SessionCheckoutDivergence => {
+            let p: wire::SessionCheckoutDivergenceParams = decode(method, params)?;
+            reply(api::session_checkout_divergence(core, &p.session_id))
+        }
         MethodName::RefreshWorkspaceBase => {
             let p: wire::RefreshWorkspaceBaseParams = decode(method, params)?;
             reply(api::refresh_workspace_base(core, &p.session_id))
