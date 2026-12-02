@@ -2621,7 +2621,7 @@ fn resolve_direct_selection(
     let requested = model.filter(|value| !value.trim().is_empty());
     let selected = requested
         .or(descriptor.default_model.as_deref())
-        .or_else(|| descriptor.models.iter().find(|option| option.available && option.compatible).map(|option| option.id.as_str()));
+        .or_else(|| crate::model_catalog::cheapest(descriptor.models.iter().filter(|option| option.available && option.compatible)).map(|option| option.id.as_str()));
     let advertised = selected.and_then(|id| descriptor.models.iter().find(|option| option.id.eq_ignore_ascii_case(id)));
     if let Some(option) = advertised {
         if !option.available || !option.compatible {

@@ -218,6 +218,24 @@ pub fn normalize(
     models
 }
 
+/// The model a picker preselects: the Standard tier's default, else the
+/// default of the cheapest tier that has one. Chosen by tier, not by position:
+/// the list is ordered newest first, so its first default can be a premium one.
+pub fn preselected_default<'a>(
+    models: impl IntoIterator<Item = &'a ModelOption>,
+) -> Option<&'a ModelOption> {
+    models
+        .into_iter()
+        .filter(|model| model.default_for_tier)
+        .min_by_key(|model| (model.tier != CapabilityTier::Standard, tier_rank(model.tier)))
+}
+
+/// The first model of the cheapest tier on offer, for a caller that needs any
+/// model and must not land on a premium one because it is listed first.
+pub fn cheapest<'a>(models: impl IntoIterator<Item = &'a ModelOption>) -> Option<&'a ModelOption> {
+    models.into_iter().min_by_key(|model| tier_rank(model.tier))
+}
+
 /// Stable models first. `Unknown` ranks with them: Cursor and ACP harnesses
 /// leave every model but their default without a lifecycle, and ranking those
 /// apart would split a family around its default.
@@ -803,6 +821,49 @@ mod tests {
         )
         .is_err());
         assert_eq!(read_cache(&path, "h", now).unwrap().models, resolved.models);
+    }
+
+    #[test]
+    fn preselected_default_prefers_standard_then_cheapest_tier() {
+        let models = normalize(
+            ModelCatalogSource::RuntimeApi,
+            [
+                labelled("Opus 5.5", CapabilityTier::Strong),
+                labelled("Sonnet 4.5", CapabilityTier::Standard),
+                labelled("Haiku 4.5", CapabilityTier::Fast),
+            ],
+        );
+        assert_eq!(models[0].label, "Opus 5.5");
+        assert_eq!(preselected_default(&models).map(|model| model.label.as_str()), Some("Sonnet 4.5"));
+
+        let without_standard = normalize(
+            ModelCatalogSource::RuntimeApi,
+            [
+                labelled("Opus 5.5", CapabilityTier::Strong),
+                labelled("Haiku 4.5", CapabilityTier::Fast),
+            ],
+        );
+        assert_eq!(without_standard[0].label, "Opus 5.5");
+        assert_eq!(
+            preselected_default(&without_standard).map(|model| model.label.as_str()),
+            Some("Haiku 4.5")
+        );
+        assert_eq!(preselected_default(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn cheapest_ignores_list_position() {
+        let models = normalize(
+            ModelCatalogSource::RuntimeApi,
+            [
+                labelled("Opus 5.5", CapabilityTier::Strong),
+                labelled("Opus 5", CapabilityTier::Strong),
+                labelled("Haiku 4.5", CapabilityTier::Fast),
+                labelled("Haiku 4", CapabilityTier::Fast),
+            ],
+        );
+        assert_eq!(labels(&models), ["Opus 5.5", "Opus 5", "Haiku 4.5", "Haiku 4"]);
+        assert_eq!(cheapest(&models).map(|model| model.label.as_str()), Some("Haiku 4.5"));
     }
 
     #[test]

@@ -1837,11 +1837,7 @@ impl HarnessAdapter for OpenCodeAdapter {
         let catalog = self.catalog.read().unwrap().clone();
         let resolved_catalog = self.model_catalog.read().unwrap().clone();
         let models = resolved_catalog.models;
-        let default_model = models
-            .iter()
-            .find(|model| model.tier == CapabilityTier::Standard && model.default_for_tier)
-            .or_else(|| models.iter().find(|model| model.default_for_tier))
-            .map(|model| model.id.clone());
+        let default_model = model_catalog::preselected_default(&models).map(|model| model.id.clone());
         // The executable a start would run, checked before the models: a
         // cached model list must not make an OpenCode that cannot start read
         // as available.
@@ -2029,19 +2025,7 @@ const DISCOVERED_DEFAULT_PRIORITY: i64 = 1_000;
 /// Reflects a live catalogue whose promoted default outran the curated one,
 /// rather than a hardcoded model that discovery has since superseded.
 fn promoted_default_model(models: &[crate::model::ModelOption], fallback: &str) -> Option<String> {
-    models
-        .iter()
-        .find(|model| {
-            model.tier == CapabilityTier::Standard
-                && model.default_for_tier
-                && model.available
-                && model.compatible
-        })
-        .or_else(|| {
-            models
-                .iter()
-                .find(|model| model.default_for_tier && model.available && model.compatible)
-        })
+    model_catalog::preselected_default(models.iter().filter(|model| model.available && model.compatible))
         .map(|model| model.id.clone())
         .or_else(|| Some(fallback.to_owned()))
 }

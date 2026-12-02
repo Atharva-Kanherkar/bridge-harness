@@ -131,11 +131,7 @@ pub fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
 
 /// The model a picker should preselect: the standard-tier default first.
 pub fn default_model(models: &[ModelOption]) -> Option<String> {
-    models
-        .iter()
-        .find(|model| model.default_for_tier && model.tier == CapabilityTier::Standard)
-        .or_else(|| models.iter().find(|model| model.default_for_tier))
-        .map(|model| model.id.clone())
+    model_catalog::preselected_default(models).map(|model| model.id.clone())
 }
 
 fn model_selector(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
