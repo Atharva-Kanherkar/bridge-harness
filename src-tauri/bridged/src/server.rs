@@ -582,8 +582,10 @@ fn request_loop(
 const SEND_PATH_METHODS: &[&str] = &[
     "sessions/resolve_chat_settings",
     "sessions/create_configured_chat",
+    "sessions/create_configured_chat_session",
     "sessions/prepare_turn",
     "sessions/start_chat",
+    "sessions/start_chat_session",
     "sessions/submit_input",
 ];
 /// The state-read methods. Every `state-changed` triggers one, so both are

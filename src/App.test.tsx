@@ -1503,9 +1503,9 @@ describe("a new chat's model before the host answers", () => {
     expect(pill()?.getAttribute("aria-busy")).toBe("true");
   });
 
-  it("sends the draft tool choice inside createConfiguredChat and sends the first message after it", async () => {
+  it("sends the draft tool choice inside createConfiguredChatSession and sends the first message after it", async () => {
     const readTools = bridgeApi.chatTools;
-    const createChat = bridgeApi.createConfiguredChat;
+    const createChat = bridgeApi.createConfiguredChatSession;
     // A draft lists one server for whichever harness the draft resolves to.
     const drafts = vi.spyOn(bridgeApi, "chatTools").mockImplementation(async params => params.draft ? {
       harness: params.draft.harness,
@@ -1517,7 +1517,7 @@ describe("a new chat's model before the host answers", () => {
     } : readTools(params));
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat").mockImplementation(async params => {
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession").mockImplementation(async params => {
       await gate;
       return createChat(params);
     });
@@ -1550,16 +1550,16 @@ describe("a new chat's model before the host answers", () => {
 
     release();
     await settle(10);
-    const created = await create.mock.results[0]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>>;
-    expect(prepare).toHaveBeenCalledWith(created.sessionId, "Plan the next step");
+    const created = await create.mock.results[0]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>>;
+    expect(prepare).toHaveBeenCalledWith(created.session.id, "Plan the next step");
     expect(prepare.mock.invocationCallOrder[0]).toBeGreaterThan(create.mock.invocationCallOrder[0]!);
-    const saved = await readTools({ sessionId: created.sessionId });
+    const saved = await readTools({ sessionId: created.session.id });
     expect(saved.selection).toMatchObject({ revision: 1, applies: true });
     expect(saved.choice?.serversOff).toEqual(["github"]);
   });
 
   it("lets a draft clear a tool choice that does not fit its model", async () => {
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await mountApp();
     await settle(2);
     const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]')!;
@@ -1607,12 +1607,12 @@ describe("a new chat's model before the host answers", () => {
     await send();
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1]![0]).not.toHaveProperty("toolSelection");
-    const created = await create.mock.results[1]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>>;
-    expect(created.state.sessions.find(session => session.id === created.sessionId)?.harness).toBe("opencode");
+    const created = await create.mock.results[1]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>>;
+    expect(created.session.harness).toBe("opencode");
   });
 
   it("keeps a draft tool choice in view on a harness with no tool rows until the person clears it", async () => {
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await mountApp();
     await settle(2);
     const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]');
@@ -1646,8 +1646,8 @@ describe("a new chat's model before the host answers", () => {
     await settle(4);
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0]![0]).not.toHaveProperty("toolSelection");
-    const created = await create.mock.results[0]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChat>>;
-    expect(created.state.sessions.find(session => session.id === created.sessionId)?.harness).toBe("cursor");
+    const created = await create.mock.results[0]!.value as Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>>;
+    expect(created.session.harness).toBe("cursor");
   });
 });
 

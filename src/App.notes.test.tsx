@@ -144,7 +144,7 @@ describe("Notes in the App", () => {
     const view = await bridgeApi.getChatDefaults();
     await bridgeApi.saveChatDefaults({ defaults: { ...view.application.defaults, createWorktree: true }, expectedRevision: view.application.revision });
     await mountApp();
-    const create = vi.spyOn(bridgeApi, "createConfiguredChat");
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     const submit = vi.spyOn(bridgeApi, "submitInput");
     await openNotes();
     await newPage("Plan the offsite");

@@ -3630,6 +3630,7 @@ pub fn state_with_background_runs(db: &Connection) -> Result<BridgeState, Bridge
 #[cfg(test)]
 thread_local! {
     static STATE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STATE_BUILDS_IN_WRITE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -3637,9 +3638,25 @@ pub(crate) fn state_builds_on_this_thread() -> u64 {
     STATE_BUILDS.get()
 }
 
+#[cfg(test)]
+pub(crate) fn state_builds_inside_write_on_this_thread() -> u64 {
+    STATE_BUILDS_IN_WRITE.get()
+}
+
+#[cfg(test)]
+pub(crate) fn reset_state_build_counters() {
+    STATE_BUILDS.set(0);
+    STATE_BUILDS_IN_WRITE.set(0);
+}
+
 fn state_including(db: &Connection, background_runs: bool) -> Result<BridgeState, BridgeError> {
     #[cfg(test)]
-    STATE_BUILDS.set(STATE_BUILDS.get() + 1);
+    {
+        STATE_BUILDS.set(STATE_BUILDS.get() + 1);
+        if !db.is_autocommit() {
+            STATE_BUILDS_IN_WRITE.set(STATE_BUILDS_IN_WRITE.get() + 1);
+        }
+    }
 
     let projects = query(
         db,

@@ -11262,7 +11262,21 @@ pub fn resolve_chat_settings(core: &Arc<BridgeCore>, params: &wire::ResolveChatS
     crate::chat_defaults::resolve(&core.db.lock().unwrap(), &core.adapter_registry, params)
 }
 pub fn create_configured_chat(core: &Arc<BridgeCore>, params: &wire::CreateConfiguredChatParams) -> Result<wire::ConfiguredChatResult, BridgeError> {
-    crate::chat_defaults::create(core, params, params.tool_selection.as_ref())
+    crate::chat_defaults::create_with_state(core, params, params.tool_selection.as_ref())
+}
+
+pub fn create_configured_chat_session(
+    core: &Arc<BridgeCore>,
+    params: &wire::CreateConfiguredChatParams,
+) -> Result<wire::ConfiguredChatSessionResult, BridgeError> {
+    crate::chat_defaults::create_for_app(core, params, params.tool_selection.as_ref())
+}
+
+pub fn start_chat_session(
+    core: &Arc<BridgeCore>,
+    session_id: String,
+) -> Result<wire::StartChatSessionResult, BridgeError> {
+    live_turn::start_chat_session(core, session_id)
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)

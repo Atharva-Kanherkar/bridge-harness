@@ -122,7 +122,7 @@ describe("a chat Bridge closed mid-turn", () => {
   it("puts the note in an empty composer, focuses it, and sends nothing", async () => {
     await openCutOffChat();
     const submit = vi.spyOn(bridgeApi, "submitInput");
-    const start = vi.spyOn(bridgeApi, "startChat");
+    const start = vi.spyOn(bridgeApi, "startChatSession");
     await click(continueButton()!);
     expect(composer()!.value).toBe(CONTINUATION_TEXT);
     expect(document.activeElement).toBe(composer());

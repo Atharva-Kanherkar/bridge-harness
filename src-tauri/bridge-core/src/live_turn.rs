@@ -1752,11 +1752,27 @@ pub fn start_chat(core: &Arc<BridgeCore>, session_id: String) -> Result<BridgeSt
     // switch flow tears the adapter down across an await, and a start
     // interleaving into that window would be orphaned by its commit.
     let _lifecycle = state.claim_session_lifecycle(&session_id, "session start")?;
-    start_chat_claimed(core, session_id)?;
+    start_chat_claimed(core, session_id.clone())?;
     // Built after the launch, for the caller that shows it. Internal starts
     // (a resume for a send, a continuation) call `launch_chat` and never pay
     // for a state they would drop.
     core.state_snapshot()
+}
+
+/// Start (or hot-return) a chat and return only that session for the app.
+pub fn start_chat_session(
+    core: &Arc<BridgeCore>,
+    session_id: String,
+) -> Result<bridge_protocol::messages::StartChatSessionResult, BridgeError> {
+    let _lifecycle = core.claim_session_lifecycle(&session_id, "session start")?;
+    start_chat_claimed(core, session_id.clone())?;
+    let db = core.try_db()?;
+    let session = store::session(&db, &session_id)?
+        .ok_or_else(|| BridgeError::Invalid("This conversation is no longer available".into()))?;
+    drop(db);
+    Ok(bridge_protocol::messages::StartChatSessionResult {
+        session: crate::api::protocol_wire(session)?,
+    })
 }
 
 /// [`start_chat`] without the app state: for callers that only need the
