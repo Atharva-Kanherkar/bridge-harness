@@ -3113,24 +3113,13 @@ mod tests {
         let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
         permissions.set_mode(0o700);
         std::fs::set_permissions(&executable, permissions).unwrap();
-        crate::binary::forget_failed_versions();
-        let settings = opencode_adapter::OpenCodeSettings {
-            executable_path: Some(executable.to_string_lossy().into_owned()),
-            visible_models: vec![],
-        };
+        crate::binary::forget_version(&executable);
         // Built by hand: `new` starts a real discovery in the background,
         // which would race the states this test sets.
-        let adapter = OpenCodeAdapter {
-            streams: Mutex::new(HashMap::new()),
-            session_roots: Mutex::new(HashMap::new()),
-            settings: RwLock::new(settings),
-            catalog: Arc::new(RwLock::new(None)),
-            catalog_error: Arc::new(RwLock::new(None)),
-            model_catalog: Arc::new(RwLock::new(model_catalog::ResolvedCatalog {
-                models: vec![],
-                diagnostics: ModelCatalogDiagnostics::curated(),
-            })),
-            cache_path: None,
+        let adapter = availability_opencode(&executable);
+        *adapter.model_catalog.write().unwrap() = model_catalog::ResolvedCatalog {
+            models: vec![],
+            diagnostics: ModelCatalogDiagnostics::curated(),
         };
 
         let starting = adapter.descriptor();
