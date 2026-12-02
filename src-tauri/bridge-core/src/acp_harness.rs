@@ -45,6 +45,27 @@ use std::{
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
+/// What Claude Code and Codex already tell their models and an ACP agent's own
+/// prompt may not: say what you are about to do.
+///
+/// Antigravity, for one, runs every tool in silence and speaks only at the
+/// end, so its chat read as a wall of tool rows with no word from the agent
+/// until it was done. Checked live against Antigravity 1.5.2 on three ordinary
+/// prompts: without this, none of the runs said anything before its first
+/// tool; with it, every run opened with one sentence and added one per new
+/// step, without narrating single commands. It is the agent's first
+/// instruction, so any instruction Bridge or the person adds after it wins.
+pub(crate) const PROGRESS_NARRATION: &str = "Bridge shows the user your messages while you work. When a task needs tools, start with one short sentence saying what you are about to do, and add another short sentence when you move on to a new step. Do not narrate every single command.";
+
+/// The instructions an ACP session opens with: the narration rule, then
+/// whatever Bridge compiled for this session.
+fn opening_instructions(instructions: Option<&str>) -> String {
+    match instructions.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(instructions) => format!("{PROGRESS_NARRATION}\n\n{instructions}"),
+        None => PROGRESS_NARRATION.to_owned(),
+    }
+}
+
 /// Strips secrets from a diagnostic before it leaves the runtime.
 pub type Redactor = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -786,12 +807,7 @@ pub fn run_session(
         current_turn: Arc::new(Mutex::new(None)),
         approvals,
         events: runtime_sender,
-        pending_instructions: Mutex::new(
-            instructions
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-        ),
+        pending_instructions: Mutex::new(Some(opening_instructions(instructions))),
         pumping,
         context_inventory: Mutex::new(inventory),
         stopped: false,
@@ -824,6 +840,16 @@ mod tests {
         assert_eq!(option_for_decision("decline", &options), Some("reject-once-id"));
         assert_eq!(option_for_decision("cancel", &options), Some("reject-once-id"));
         assert_eq!(option_for_decision("unknown", &options), None);
+    }
+
+    #[test]
+    fn every_acp_session_opens_with_the_narration_rule_first() {
+        assert_eq!(opening_instructions(None), PROGRESS_NARRATION);
+        assert_eq!(opening_instructions(Some("  \n ")), PROGRESS_NARRATION);
+        assert_eq!(
+            opening_instructions(Some("  Project rule  ")),
+            format!("{PROGRESS_NARRATION}\n\nProject rule"),
+        );
     }
 
     #[test]
