@@ -472,9 +472,29 @@ impl AdapterRuntime for AcpHarnessRuntime {
         text: &str,
         context: crate::adapters::TurnContext<'_>,
     ) -> Result<(), BridgeError> {
+        self.send_turn_with_images(text, context, &[])
+    }
+
+    fn supports_images(&self) -> bool {
+        self.session.capabilities().prompt_images
+    }
+
+    fn send_turn_with_images(
+        &self,
+        text: &str,
+        context: crate::adapters::TurnContext<'_>,
+        images: &[bridge_protocol::messages::TurnImage],
+    ) -> Result<(), BridgeError> {
+        if !images.is_empty() && !self.supports_images() {
+            return Err(BridgeError::Invalid(format!(
+                "{} does not accept image attachments",
+                self.identity.label
+            )));
+        }
         if self.session.is_closed() {
             return Err(self.closed());
         }
+        let images = images.to_vec();
         let events = self
             .events
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -496,7 +516,7 @@ impl AdapterRuntime for AcpHarnessRuntime {
         thread::Builder::new()
             .name(self.identity.thread_name("turn"))
             .spawn(move || {
-                if let Err(error) = session.prompt(&text) {
+                if let Err(error) = session.prompt_with_images(&text, &images) {
                     let reason = redact(&error.to_string());
                     let event = crate::acp_events::runtime_failed_event(error.code(), &reason);
                     drop(events.send(encode_event(&event)));
@@ -518,6 +538,15 @@ impl AdapterRuntime for AcpHarnessRuntime {
         self.session
             .cancel()
             .map_err(|error| BridgeError::Invalid(error.to_string()))
+    }
+
+    fn interrupt_request(&self) -> Option<crate::adapters::InterruptRequest> {
+        let session = self.session.clone();
+        Some(Box::new(move || {
+            session
+                .cancel()
+                .map_err(|error| BridgeError::Invalid(error.to_string()))
+        }))
     }
 
     fn respond(&self, request_id: Value, decision: &str) -> Result<(), BridgeError> {

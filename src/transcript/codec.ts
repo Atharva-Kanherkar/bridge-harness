@@ -168,6 +168,22 @@ function isToolKind(kind: string): boolean {
 }
 
 /**
+ * ACP session/runtime bookkeeping that carries no conversation row of its own.
+ *
+ * Agents emit `commands.updated` (available slash commands) before the first
+ * turn and on model switches, `mode.updated`/`config.updated` on option
+ * changes, and `approval.settled` when a permission prompt closes. Falling
+ * through to `notice` turned every one into an activity row and drew a
+ * collapsed "Used tools" group ahead of the user's message or after approvals.
+ */
+function isSessionBookkeeping(kind: string): boolean {
+  return kind === "commands.updated"
+    || kind === "mode.updated"
+    || kind === "config.updated"
+    || kind === "approval.settled";
+}
+
+/**
  * Which surface a tool-shaped kind draws on.
  *
  * Codex, Claude and OpenCode all get their edits normalized to `file_change.*`
@@ -379,7 +395,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     // milestone, and its reason must not hide behind a tools disclosure.
     return { type: "model.change", envelope, title, text, status };
   }
-  if (kind.startsWith("session.")) {
+  if (kind.startsWith("session.") || isSessionBookkeeping(kind)) {
     return { type: "session.lifecycle", envelope, settles: kind === "session.idle" };
   }
   if (kind.startsWith("provider.") || kind.startsWith("raw.")) {
@@ -397,7 +413,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   }
   if (isKnownKind(kind)) {
     // A family Bridge owns with no card of its own: a stale-base warning, a
-    // settled ACP approval, a mode switch.
+    // handoff brief, a todo update.
     return { type: "notice", envelope, title, text, status, role: raw.role ? messageRole(raw.role) : undefined };
   }
   reportUnknown(kind, "live");
@@ -762,9 +778,10 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
   // `assistant.message`. Replayed as a notice, each one drew a "Used 1 tool"
   // row ahead of the reply it opened.
   if (kind.startsWith("message.")) return null;
-  if (kind.startsWith("session.") && kind !== "session.model_changed") {
+  if ((kind.startsWith("session.") && kind !== "session.model_changed") || isSessionBookkeeping(kind)) {
     // Deliberately narrower than the live filter: every other `session.*`
-    // frame is lifecycle plumbing with no row of its own.
+    // frame and ACP bookkeeping update is lifecycle plumbing with no row of
+    // its own.
     return null;
   }
   if (isToolKind(kind)) {

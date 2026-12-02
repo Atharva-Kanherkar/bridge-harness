@@ -46,7 +46,7 @@ const VOCABULARY: [kind: string, type: string][] = [
   ["plan.updated", "plan.updated"],
   ["approval.requested", "approval.requested"],
   ["approval.resolved", "approval.resolved"],
-  ["approval.settled", "notice"],
+  ["approval.settled", "session.lifecycle"],
   ["permission.requested", "interaction.requested"],
   ["permission.resolving", "interaction.settled"],
   ["permission.resolved", "interaction.settled"],
@@ -82,9 +82,9 @@ const VOCABULARY: [kind: string, type: string][] = [
   ["provider.unknown", "raw"],
   ["workspace.stale_base", "notice"],
   ["model.rerouted", "model.change"],
-  ["mode.updated", "notice"],
-  ["commands.updated", "notice"],
-  ["config.updated", "notice"],
+  ["mode.updated", "session.lifecycle"],
+  ["commands.updated", "session.lifecycle"],
+  ["config.updated", "session.lifecycle"],
   ["todo.updated", "notice"],
   ["extension.handled", "notice"],
   ["effort.changed", "notice"],
@@ -379,3 +379,14 @@ it("projects a harness child pointer identically live and durable and hides self
   expect(normalizeAgentEvent(live("subagent.status",{sessionId:"child",data:{...data,turnStarted:true}}))).toMatchObject({type:"turn.started"});
   expect(self.envelope.providerData.subagent).toBeUndefined();
 });
+
+it.each(["commands.updated", "mode.updated", "config.updated", "approval.settled"])(
+  "treats %s as non-visual lifecycle plumbing both live and on replay",
+  (kind) => {
+    expect(normalizeAgentEvent(live(kind, { title: "3 commands" }))).toMatchObject({
+      type: "session.lifecycle",
+      settles: false,
+    });
+    expect(normalizeSessionEntry(durable(kind, { title: "3 commands" }))).toBeNull();
+  },
+);
