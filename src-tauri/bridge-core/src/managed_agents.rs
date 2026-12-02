@@ -518,14 +518,26 @@ fn classify(
 /// not exist.
 fn perform_install(agent_id: &str, repair: bool) -> Result<ManagedAgentOperationOutcome> {
     let pinned = recipe_for(agent_id)?;
-    // A person's Install moves to the version Bridge keeps the agent at. When
-    // that newer release cannot be resolved right now, the compiled pin is
-    // still a good install, and the keeper moves it on later.
-    let source = crate::agent_updates::target_for(agent_id)
-        .filter(|target| *target != pinned_version(&pinned))
-        .and_then(|target| crate::agent_updates::closure_source(agent_id, &target).ok())
-        .unwrap_or(pinned);
+    let target = crate::agent_updates::target_for(agent_id);
+    let source = source_for_install(pinned, target.as_deref(), |version| {
+        crate::agent_updates::closure_source(agent_id, version)
+    });
     install_source(agent_id, source, repair)
+}
+
+/// What a person's Install fetches: the release Bridge keeps the agent at.
+/// When that newer release cannot be resolved right now, the compiled pin is
+/// still a good install, and the keeper moves it on later. The pin itself
+/// needs no resolving.
+fn source_for_install(
+    pinned: managed_runtime::RuntimeSource,
+    target: Option<&str>,
+    resolve: impl FnOnce(&str) -> std::result::Result<managed_runtime::RuntimeSource, BridgeError>,
+) -> managed_runtime::RuntimeSource {
+    match target {
+        Some(target) if target != pinned_version(&pinned) => resolve(target).unwrap_or(pinned),
+        _ => pinned,
+    }
 }
 
 /// Install one agent at an exact release, as the keeper does. The release is
@@ -1108,6 +1120,32 @@ mod tests {
         assert_eq!(explicit_executable(&db, "opencode"), Some(std::path::PathBuf::from("/opt/custom/opencode")));
         assert_eq!(explicit_executable(&db, "codex"), None);
         assert_eq!(explicit_executables(&db).len(), 1);
+    }
+
+    #[test]
+    fn an_install_fetches_the_kept_release_and_falls_back_to_the_pin() {
+        let source = |version: &str| managed_runtime::RuntimeSource::NpmClosure {
+            package: "@openai/codex".into(),
+            version: version.into(),
+            manifest: std::borrow::Cow::Borrowed("{}"),
+            lockfile: std::borrow::Cow::Borrowed("{}"),
+            entrypoint: PathBuf::from("bin/codex"),
+        };
+        let resolved = std::cell::Cell::new(0);
+        let resolve = |version: &str| {
+            resolved.set(resolved.get() + 1);
+            Ok(source(version))
+        };
+        // Newer than the pin: the newer release is resolved and fetched.
+        assert_eq!(source_for_install(source("0.159.2"), Some("0.173.0"), resolve), source("0.173.0"));
+        assert_eq!(resolved.get(), 1);
+        // At the pin, or before the keeper has looked: nothing to resolve.
+        assert_eq!(source_for_install(source("0.159.2"), Some("0.159.2"), resolve), source("0.159.2"));
+        assert_eq!(source_for_install(source("0.159.2"), None, resolve), source("0.159.2"));
+        assert_eq!(resolved.get(), 1, "the pin is never resolved");
+        // The newer release cannot be resolved now: the pin is still installed.
+        let offline = |_: &str| Err(BridgeError::Invalid("offline".into()));
+        assert_eq!(source_for_install(source("0.159.2"), Some("0.173.0"), offline), source("0.159.2"));
     }
 
     #[test]
