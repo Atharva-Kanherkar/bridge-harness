@@ -2,7 +2,8 @@
 
 The host already has commit, push and open-pull-request methods with
 server-issued, single-use approvals. This slice puts them on the screen where
-the diff is read. No protocol change. Locked before implementation.
+the diff is read. The implementation adds a read-only protocol method for
+checkout-specific branch, tracking and dirty-file evidence.
 
 ## Behavior
 
