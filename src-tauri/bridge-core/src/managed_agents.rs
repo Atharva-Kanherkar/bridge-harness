@@ -1149,6 +1149,45 @@ mod tests {
     }
 
     #[test]
+    fn the_keeper_reads_the_version_of_an_intact_bridge_copy_only() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("managed-runtimes");
+        let store = ManagedPayloadStore::new(&root);
+        let payload = install_fixture_at(&store, fixture.path(), "codex", "0.173.0");
+        let _root = exclusive_managed_root(&root);
+        assert_eq!(managed_version("codex").as_deref(), Some("0.173.0"));
+        assert_eq!(managed_version("opencode"), None, "nothing of Bridge's is installed");
+        // A copy that drifted is not one to compare against: the keeper
+        // treats the agent as having no Bridge copy and repairs by installing.
+        std::fs::write(payload.join("bin/agent"), b"tampered").unwrap();
+        assert_eq!(managed_version("codex"), None);
+    }
+
+    #[test]
+    fn an_agent_is_busy_only_while_one_of_its_sessions_is_alive() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, harness TEXT, adapter_pid INTEGER, adapter_process_identity TEXT);",
+        )
+        .unwrap();
+        assert!(!agent_is_busy(&db, "codex"), "no sessions");
+        let me = std::process::id();
+        let identity = crate::adapters::process_identity(me).expect("this test process has an identity");
+        db.execute(
+            "INSERT INTO sessions(id,harness,adapter_pid,adapter_process_identity) VALUES('live','codex',?1,?2)",
+            rusqlite::params![i64::from(me), identity],
+        )
+        .unwrap();
+        assert!(agent_is_busy(&db, "codex"), "a live session holds its agent");
+        assert!(!agent_is_busy(&db, "opencode"), "another agent's session does not");
+        db.execute("UPDATE sessions SET adapter_process_identity='someone else' WHERE id='live'", []).unwrap();
+        assert!(!agent_is_busy(&db, "codex"), "a reused pid is not this session");
+        // A store that cannot answer reads as busy: waiting is always safe.
+        let broken = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(agent_is_busy(&broken, "codex"));
+    }
+
+    #[test]
     fn every_domain_condition_has_a_distinct_stable_code() {
         // One condition per code, so a client branches on `code` and never on
         // message text.
