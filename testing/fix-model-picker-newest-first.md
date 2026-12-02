@@ -50,6 +50,14 @@ Invariants:
 - The same candidates in any input order give the same output.
 - `default_for_tier` is computed exactly as before. Only the output order
   changes.
+- Code that picks a model from the catalog picks the same one as before.
+  Several callers read list position and relied on the old tier-first order:
+  the preselected default in the Claude, Codex, OpenCode, Cursor and ACP
+  descriptors ("Standard default, else the first default"), the connector
+  run fallback (`models.first()`), and the direct-chat fallback (first
+  available model). They now choose by tier explicitly
+  (`model_catalog::preselected_default`, `model_catalog::cheapest`), so a
+  newest-first list cannot make them land on a premium model.
 - A last-known-good catalog read from the on-disk cache is put in the same
   order, so a cache written before this change does not show the old order.
 - No protocol change: `ModelOption` is untouched, no generated artifact
@@ -78,6 +86,11 @@ Invariants:
   order; every permutation of the input gives the same output.
 - `last_known_good_cache_is_reordered`: a cache file written in the old order
   comes back newest first.
+- `preselected_default_prefers_standard_then_cheapest_tier`: Standard
+  default wins wherever it sits; with no Standard default, the Fast default
+  wins over a Strong one listed first.
+- `cheapest_ignores_list_position`: a Fast model listed after Strong ones is
+  chosen.
 - Existing `promotion_requires_stable_available_compatible_models` and
   `newer_stable_discovery_can_become_the_standard` pass unchanged.
 
