@@ -4,7 +4,7 @@ import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { defaultsFromSettings, settingSourceLabel } from "../chatDefaults";
 import type { ActiveTurnInput, ResolvedChatSettings } from "../protocol/generated/protocol";
-import { Button } from "@/components/ui/button";
+import { RowButton } from "@/components/ui/row";
 import { Segmented } from "@/components/ui/segmented";
 
 export function ChatOptionsControl({ settings, disabled, onInputChange, onContinue, onOpenDefaults }: {
@@ -22,7 +22,6 @@ export function ChatOptionsControl({ settings, disabled, onInputChange, onContin
     } catch (error) { setNotice(friendlyError(error, "Couldn't save these settings as defaults.")); }
     finally { setBusy(false); }
   };
-  const row = "w-full justify-start px-2 text-foreground";
   return <details className="relative shrink-0">
     <summary aria-label="Chat settings" className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent"><Settings2 size={14} aria-hidden="true" /><span className="sr-only">Chat settings</span></summary>
     <div className="u-glass-popover absolute bottom-full right-0 z-30 mb-2 flex w-80 max-w-[calc(100vw-1rem)] flex-col rounded-float border border-border p-1.5 text-ui">
@@ -37,10 +36,10 @@ export function ChatOptionsControl({ settings, disabled, onInputChange, onContin
         </dl>}
       </div>
       <div className="my-1 h-px bg-border" />
-      {onContinue && <Button variant="quiet" size="xs" className={row} onClick={onContinue}>Change agent or mode in a continuation…</Button>}
-      {settings?.projectId && <Button variant="quiet" size="xs" className={row} disabled={disabled || busy} onClick={() => void save(settings.projectId!)}>Save as this project's defaults</Button>}
-      <Button variant="quiet" size="xs" className={row} disabled={disabled || busy || !settings} onClick={() => void save(null)}>Save as application defaults</Button>
-      <Button variant="quiet" size="xs" className={row} onClick={onOpenDefaults}>Edit new chat defaults…</Button>
+      {onContinue && <RowButton onClick={onContinue}>Change agent or mode in a continuation…</RowButton>}
+      {settings?.projectId && <RowButton disabled={disabled || busy} onClick={() => void save(settings.projectId!)}>Save as this project's defaults</RowButton>}
+      <RowButton disabled={disabled || busy || !settings} onClick={() => void save(null)}>Save as application defaults</RowButton>
+      <RowButton onClick={onOpenDefaults}>Edit new chat defaults…</RowButton>
       {notice && <p role="status" className="px-2 pb-1 pt-1.5 text-xs text-muted-foreground">{notice}</p>}
     </div>
   </details>;

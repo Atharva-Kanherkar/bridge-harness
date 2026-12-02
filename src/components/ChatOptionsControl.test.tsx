@@ -30,7 +30,7 @@ describe("ChatOptionsControl", () => {
     ]);
     for (const button of actions) {
       expect(button.className).toContain("w-full");
-      expect(button.className).toContain("justify-start");
+      expect(button.className).toContain("text-left");
     }
   });
 
