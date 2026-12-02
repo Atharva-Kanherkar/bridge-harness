@@ -123,6 +123,7 @@ pub mod github_surface;
 pub mod github_poll;
 pub mod github_policy;
 pub mod handoff;
+pub mod harness_lifecycle;
 pub mod health;
 pub mod handoff_facts;
 #[cfg(test)]

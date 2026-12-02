@@ -4,6 +4,9 @@ use crate::{
     claude_adapter, codex_adapter, cursor_adapter,
     delegation::WriteMode,
     grok_adapter,
+    harness_lifecycle::{
+        self, HostCapabilities, LaunchPlan, PreparedLaunch, TerminalSignal, TurnInput, TurnOutcome,
+    },
     model::{AdapterDescriptor, CapabilityTier, SandboxMode},
     model_catalog::{self, CatalogCandidate},
     opencode_adapter, pi_adapter,
@@ -896,6 +899,42 @@ pub trait HarnessAdapter: Send + Sync + Any {
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         Ok(())
     }
+
+    // The shared lifecycle (`harness_lifecycle`, `docs/harness-lifecycle.md`).
+    // Each stage defaults to what Bridge did before the contract existed, so
+    // an adapter that overrides none of them behaves as it always has. The
+    // start stage is the launch verbs above, reached through a
+    // [`PreparedLaunch`].
+
+    /// What the host may rely on from this harness. `descriptor` is this
+    /// adapter's own, read once by the caller.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities::derive(
+            descriptor,
+            self.supports_native_resume(),
+            self.supports_native_fork(),
+            self.supports_native_compaction(),
+        )
+    }
+    /// The adapter's own look at a launch the host has already gated. It may
+    /// refuse; it cannot change the launch. It must not start a process or
+    /// touch a provider session: failover prepares candidates it never starts.
+    fn prepare(&self, _launch: &PreparedLaunch<'_>) -> Result<(), BridgeError> {
+        Ok(())
+    }
+    /// Deliver one user turn to a running session of this harness.
+    fn send(&self, runtime: &dyn AdapterRuntime, input: TurnInput<'_>) -> Result<(), BridgeError> {
+        harness_lifecycle::send_default(runtime, input)
+    }
+    /// Say how a turn ended. The default reads a safety block first, then the
+    /// provider's limit wording, then the failure class.
+    fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        harness_lifecycle::resolve_default(signal)
+    }
+    /// Let go of a session: forget its normalization state, stop its process.
+    fn cleanup(&self, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
+        harness_lifecycle::cleanup_default(self, runtime, reason)
+    }
 }
 
 pub struct AdapterRegistry {
@@ -948,7 +987,7 @@ pub fn descriptor_supports_agent_role(descriptor: &AdapterDescriptor, role: &str
 /// A speed the launch model does not list is dropped, not sent: a provider
 /// can refuse an unknown service tier outright, and a stale choice must not
 /// fail a turn after a model change.
-fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, speed: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, speed: Option<&'a str>) -> Option<&'a str> {
     let selected = descriptor.models.iter().find(|option|
         Some(option.id.as_str()) == model.or(descriptor.default_model.as_deref()));
     speed.filter(|value| selected.is_some_and(|model|
@@ -962,14 +1001,14 @@ fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>
 /// no choice at all (`None`), which leaves the provider's own default alone.
 pub const STANDARD_SPEED: &str = "standard";
 
-fn supported_model_effort<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn supported_model_effort<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
     let selected = descriptor.models.iter().find(|option|
         Some(option.id.as_str()) == model.or(descriptor.default_model.as_deref()));
     effort.filter(|value| selected.is_some_and(|model|
         model.supported_effort_levels.iter().any(|level| level == value)))
 }
 
-fn validate_start_compatibility(
+pub(crate) fn validate_start_compatibility(
     descriptor: &AdapterDescriptor,
     request: &StartRequest<'_>,
 ) -> Result<(), BridgeError> {
@@ -1225,59 +1264,22 @@ impl AdapterRegistry {
     pub fn start_chat(
         &self,
         id: &str,
-        mut request: StartRequest<'_>,
+        request: StartRequest<'_>,
         tools: Option<&ToolLaunch>,
     ) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| {
-            BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
-        })?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(
-                descriptor
-                    .unavailable_reason
-                    .unwrap_or_else(|| format!("{} is unavailable", descriptor.label)),
-            ));
-        }
-        validate_start_compatibility(&descriptor, &request)?;
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        adapter.start_chat(request, tools)
+        self.launch(self.prepare(id, LaunchPlan::chat(request, tools))?)
     }
 
     pub fn start_app_courier(&self, id: &str, request: StartRequest<'_>, permission: &str, server: &str) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(descriptor.unavailable_reason.unwrap_or_else(|| format!("{} is unavailable", descriptor.label))));
-        }
-        adapter.start_app_courier(request, permission, server)
+        self.launch(self.prepare(id, LaunchPlan::app_courier(request, permission, server))?)
     }
 
-    pub fn start_reviewer(&self, id: &str, mut request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(descriptor.unavailable_reason.unwrap_or_else(|| format!("{} is unavailable", descriptor.label))));
-        }
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        adapter.start_reviewer(request)
+    pub fn start_reviewer(&self, id: &str, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.launch(self.prepare(id, LaunchPlan::reviewer(request))?)
     }
 
-    pub fn start_completion(&self, id: &str, mut request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(descriptor.unavailable_reason.unwrap_or_else(|| format!("{} is unavailable", descriptor.label))));
-        }
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        adapter.start_completion(request)
+    pub fn start_completion(&self, id: &str, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.launch(self.prepare(id, LaunchPlan::completion(request))?)
     }
 
     pub fn resume(
@@ -1293,41 +1295,57 @@ impl AdapterRegistry {
     pub fn resume_chat(
         &self,
         id: &str,
-        mut request: ResumeRequest<'_>,
+        request: ResumeRequest<'_>,
         tools: Option<&ToolLaunch>,
     ) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| {
-            BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
-        })?;
-        crate::credential_policy::gate_adapter(id)?;
-        if request.fork && !adapter.supports_native_fork() {
-            return Err(BridgeError::Invalid(format!(
-                "Adapter {id} does not support native thread forks"
-            )));
+        self.launch(self.prepare(id, LaunchPlan::resume_chat(request, tools))?)
+    }
+
+    /// A built-in or an installed registry agent, as [`Self::lookup`] finds it.
+    fn registered(&self, id: &str) -> Result<AdapterRef<'_>, BridgeError> {
+        self.lookup(id)
+            .ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))
+    }
+
+    /// The prepare stage: run the host gates for a launch on `id`, then let
+    /// the adapter refuse it. Starts nothing, so failover can ask it of every
+    /// candidate before choosing one. Every launch verb goes through here.
+    pub fn prepare<'a>(&self, id: &str, plan: LaunchPlan<'a>) -> Result<PreparedLaunch<'a>, BridgeError> {
+        let adapter = self.registered(id)?;
+        let prepared = harness_lifecycle::prepare_launch(id, &*adapter, plan)?;
+        adapter.prepare(&prepared)?;
+        Ok(prepared)
+    }
+
+    /// The start stage: launch what [`Self::prepare`] passed, on the adapter
+    /// it was prepared for.
+    pub fn launch(&self, prepared: PreparedLaunch<'_>) -> Result<StartedAdapter, BridgeError> {
+        let adapter = self.registered(prepared.adapter_id())?;
+        harness_lifecycle::start_prepared(&*adapter, prepared)
+    }
+
+    /// What the host may rely on from `id`, or `None` for an unknown id.
+    /// Reads the descriptor, which can cost a `--version` run.
+    pub fn host_capabilities(&self, id: &str) -> Option<HostCapabilities> {
+        let adapter = self.lookup(id)?;
+        Some(adapter.host_capabilities(&adapter.descriptor()))
+    }
+
+    /// The resolve stage for `id`. An unknown id gets the default reading.
+    pub fn resolve_outcome(&self, id: &str, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        match self.lookup(id) {
+            Some(adapter) => adapter.resolve_outcome(signal),
+            None => harness_lifecycle::resolve_default(signal),
         }
-        if !adapter.supports_native_resume() {
-            return Err(BridgeError::Invalid(format!(
-                "Adapter {id} does not support native resume"
-            )));
+    }
+
+    /// The cleanup stage for `id`. An unknown id still has its process
+    /// stopped.
+    pub fn cleanup(&self, id: &str, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
+        match self.lookup(id) {
+            Some(adapter) => adapter.cleanup(runtime, reason),
+            None => runtime.stop(reason),
         }
-        let descriptor = adapter.descriptor();
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        let wanted = request.provider_session_id.to_owned();
-        let fork = request.fork;
-        let mut started = adapter.resume_chat(request, tools)?;
-        // A plain resume must come back on the session it asked for. Anything
-        // else would carry the chat on in another conversation: stop it, and
-        // let the caller's fallback restore from Bridge's own history. A fork
-        // gets a new id by design, and an empty id is one reported later.
-        let reported = started.runtime.provider_session_id().to_owned();
-        if !fork && !reported.is_empty() && reported != wanted {
-            started.runtime.stop(ShutdownReason::Failed);
-            return Err(BridgeError::Invalid(format!(
-                "{id} resumed session {reported} instead of {wanted}"
-            )));
-        }
-        Ok(started)
     }
 
     pub fn supports_native_resume(&self, id: &str) -> bool {
@@ -1851,6 +1869,14 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn supports_native_compaction(&self) -> bool {
         true
     }
+    /// Every session takes image attachments: the runtime's
+    /// `supports_images` is a constant `true`.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities {
+            images: Some(true),
+            ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
+        }
+    }
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let properties = value.get("properties").unwrap_or(&Value::Null);
         let mut roots = self.session_roots.lock().unwrap();
@@ -2183,6 +2209,23 @@ impl HarnessAdapter for CodexAdapter {
     fn supports_cross_account_continuation(&self) -> bool {
         true
     }
+    /// Every session takes image attachments: the runtime's
+    /// `supports_images` is a constant `true`. Its failures carry typed
+    /// codes, which `codex_adapter::failure::read` reads.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities {
+            images: Some(true),
+            typed_failure_codes: true,
+            ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
+        }
+    }
+    /// Codex's own typed codes decide a limit; see `codex_adapter::failure`.
+    fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        codex_adapter::failure::resolve_outcome_at(signal, chrono::Utc::now())
+    }
+    // `cleanup` stays on the default: Codex's normalization state is keyed by
+    // the session's provider id, so forgetting that id and then stopping the
+    // process is already its whole teardown.
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let session_key = value.get("_bridgeRootThreadId")
             .or_else(|| value.pointer("/params/threadId"))
@@ -2344,6 +2387,23 @@ impl HarnessAdapter for ClaudeAdapter {
     fn supports_cross_account_continuation(&self) -> bool {
         true
     }
+    /// Every session takes image attachments: the runtime's
+    /// `supports_images` is a constant `true`. Its failures carry typed
+    /// codes, which `claude_adapter::failure::read` reads.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities {
+            images: Some(true),
+            typed_failure_codes: true,
+            ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
+        }
+    }
+    /// Claude's own typed codes decide a limit; see `claude_adapter::failure`.
+    fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        claude_adapter::failure::resolve_outcome_at(signal, chrono::Utc::now())
+    }
+    // `cleanup` stays on the default: Claude's normalization state is keyed by
+    // the session's provider id, so forgetting that id and then stopping the
+    // process is already its whole teardown.
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let session_key = value
             .get("session_id")
@@ -3111,6 +3171,27 @@ mod tests {
         assert!(registry.unregister_registry_agent("fake"));
         assert!(registry.descriptor("fake").is_none());
         assert!(!registry.unregister_registry_agent("fake"));
+    }
+
+    /// The lifecycle stages find an installed ACP agent the way every other
+    /// registry call does: a launch reaches its adapter rather than failing as
+    /// unregistered, and it has capabilities. Once removed, it is unknown again.
+    #[test]
+    fn the_lifecycle_stages_reach_an_installed_registry_agent() {
+        let registry = AdapterRegistry::empty();
+        registry.register_registry_agent(Arc::new(Fake)).unwrap();
+        let error = |result: Result<StartedAdapter, BridgeError>| result.err().map(|error| error.to_string());
+
+        assert_eq!(error(registry.start("fake", plain_start(None))).as_deref(), Some("not launched in registry test"));
+        assert!(registry.prepare("fake", LaunchPlan::reviewer(plain_start(None))).is_ok());
+        assert!(registry.host_capabilities("fake").is_some());
+
+        assert!(registry.unregister_registry_agent("fake"));
+        assert_eq!(
+            error(registry.start("fake", plain_start(None))).as_deref(),
+            Some("No structured adapter is registered for fake")
+        );
+        assert!(registry.host_capabilities("fake").is_none());
     }
 
     #[test]
