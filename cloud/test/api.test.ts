@@ -741,6 +741,32 @@ describe("DELETE /v1/owners/{id}", () => {
     const fresh = await pull({ ...mac1, ownerId: me.body.owners[0]?.id ?? "" });
     expect(fresh.body.records).toEqual([]);
   });
+
+  it("gives the person a fresh personal owner that a push succeeds under", async () => {
+    const mac1 = await signIn(key, person(), device());
+    await push(mac1, [change({ id: "a" })]);
+    const deleted = await callJson(`/v1/owners/${mac1.ownerId}`, {
+      method: "DELETE",
+      token: mac1.token,
+      device: mac1.device,
+    });
+    expect(deleted.status).toBe(200);
+
+    const me = await callJson<MeBody>("/v1/me", { token: mac1.token, device: mac1.device });
+    const personal = me.body.owners.filter((owner) => owner.kind === "person");
+    expect(personal).toHaveLength(1);
+    const ownerId = personal[0]?.id ?? "";
+    expect(ownerId).not.toBe(mac1.ownerId);
+    // The same device pushes again from rev 0, and the record starts over.
+    const again = await push({ ...mac1, ownerId }, [change({ id: "a" })]);
+    expect(again.status).toBe(200);
+    expect(again.body.results[0]).toMatchObject({ status: "applied", rev: 1, seq: 1 });
+    const pulled = await pull({ ...mac1, ownerId });
+    expect(pulled.body.records.map((r) => r.id)).toEqual(["a"]);
+    // A second /me does not make yet another owner.
+    const twice = await callJson<MeBody>("/v1/me", { token: mac1.token, device: mac1.device });
+    expect(twice.body.owners.map((owner) => owner.id)).toEqual([ownerId]);
+  });
 });
 
 describe("routing", () => {

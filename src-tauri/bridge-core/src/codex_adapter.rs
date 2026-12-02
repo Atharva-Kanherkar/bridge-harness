@@ -26,6 +26,7 @@ const MINIMUM_VERSION: (u64, u64, u64) = (0, 153, 4);
 
 pub mod account;
 mod connectors_off;
+pub(crate) mod failure;
 
 /// `turn/start` ids live in their own band so a rejected start is recognisable
 /// from its response alone (see `agent::codex_turn_start_rejection`).
@@ -212,7 +213,7 @@ fn reasoning_efforts_from_row(row: &Value) -> Option<Vec<String>> {
 }
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
-    let binary = resolve_runtime().ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
+    let binary = resolve_runtime().ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
     ensure_supported_version(&binary)?;
     let mut command = crate::adapters::supervised_command(&binary, ["app-server", "--listen", "stdio://"]);
     binary::hydrate_command_path(&mut command);
@@ -297,7 +298,7 @@ fn launch(
         ));
     }
     let binary = resolve_runtime()
-        .ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
+        .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
     ensure_supported_version(&binary)?;
     // macOS cannot apply a second Seatbelt inside Bridge's: the inner
     // `sandbox_apply` is rejected with EPERM before the command starts. Compose
@@ -1225,10 +1226,46 @@ fn bundled_app_runtime() -> Option<PathBuf> {
     None
 }
 
-pub fn binary_version() -> Option<String> {
-    // Report the version of the copy that will actually launch, so a managed
-    // payload is not described by whatever happens to be on PATH.
-    binary::version_at(&resolve_runtime()?)
+pub(crate) const NOT_INSTALLED: &str = "Codex binary is not installed";
+
+/// The sentence for a Codex older than Bridge supports. The frontend's Update
+/// Codex action recognises it (`isCodexVersionError`), so the descriptor and
+/// the spawn gate both build it here.
+pub(crate) fn incompatible_version_message(version: &str) -> String {
+    let (major, minor, patch) = MINIMUM_VERSION;
+    format!("Codex {version} is incompatible with Bridge. Upgrade to Codex {major}.{minor}.{patch} or newer.")
+}
+
+pub(crate) fn unreadable_version_message(executable: &std::path::Path) -> String {
+    format!("Bridge found Codex at {} but could not read its version.", executable.display())
+}
+
+/// Whether Codex can start, and its version, decided once for the copy
+/// [`resolve_runtime`] would launch: the version is the launching copy's, so a
+/// managed payload is not described by whatever happens to be on PATH.
+/// `binary::version_at` is memoized per executable file, so a repeat call
+/// starts no process.
+pub fn availability() -> crate::agent_availability::AgentAvailability {
+    availability_of(resolve_runtime(), binary::version_at)
+}
+
+/// [`availability`] with the runtime and the version probe passed in.
+pub(crate) fn availability_of(
+    runtime: Option<PathBuf>,
+    version_at: impl FnOnce(&std::path::Path) -> Option<String>,
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    let Some(runtime) = runtime else {
+        return AgentAvailability::blocked(NOT_INSTALLED, None);
+    };
+    let Some(version) = version_at(&runtime) else {
+        return AgentAvailability::blocked(unreadable_version_message(&runtime), None);
+    };
+    if is_supported_version(&version) {
+        AgentAvailability::ready(Some(version))
+    } else {
+        AgentAvailability::blocked(incompatible_version_message(&version), Some(version))
+    }
 }
 
 fn valid_version_suffix(value: &str) -> bool {
@@ -1282,19 +1319,12 @@ pub fn is_supported_version(version: &str) -> bool {
         })
 }
 
+/// The spawn gate: the same decision, and the same sentence, as the descriptor.
 fn ensure_supported_version(executable: &std::path::Path) -> Result<(), BridgeError> {
-    let version = binary::version_at(executable).ok_or_else(|| {
-        BridgeError::Invalid(format!(
-            "Cannot read Codex version from {}",
-            executable.display()
-        ))
-    })?;
-    if is_supported_version(&version) {
-        return Ok(());
+    match availability_of(Some(executable.to_path_buf()), binary::version_at).unavailable_reason {
+        Some(reason) => Err(BridgeError::Invalid(reason)),
+        None => Ok(()),
     }
-    Err(BridgeError::Invalid(format!(
-        "Codex {version} is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."
-    )))
 }
 
 /// Whether `~/.codex/auth.json` parses with a non-empty token payload —
@@ -1307,7 +1337,7 @@ pub fn auth_state() -> AuthState {
 }
 
 #[cfg(test)]
-fn auth_state_from_home(home: Option<PathBuf>) -> AuthState {
+pub(crate) fn auth_state_from_home(home: Option<PathBuf>) -> AuthState {
     auth_state_from_environment(
         home,
         &crate::capability_projection::CapabilityEnvironment::default(),

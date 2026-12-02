@@ -468,6 +468,21 @@ pub enum AuthState {
     Unknown,
 }
 
+/// Which kind of problem an unavailable agent has, so a screen can tell
+/// whether signing in can help without reading the reason's English.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableKind {
+    /// It cannot start whatever the person signs in to: no executable, a
+    /// version that cannot be read or is too old, no usable Node.js, no
+    /// sidecar, a binary that does not speak the agent protocol or failed its
+    /// probe, a harness disabled in Settings.
+    CannotStart,
+    /// It starts but is not ready to chat yet: signed out, no connected or
+    /// usable models, still starting. Signing in may be the repair.
+    NotReady,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdapterDescriptor {
@@ -487,6 +502,11 @@ pub struct AdapterDescriptor {
     #[serde(default)]
     pub sandbox_modes: Vec<SandboxMode>,
     pub unavailable_reason: Option<String>,
+    /// Set exactly when `unavailable_reason` is, by every adapter and by
+    /// anything else that marks a descriptor unavailable (routing's
+    /// "disabled in Settings" is `CannotStart`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_kind: Option<UnavailableKind>,
     pub models: Vec<ModelOption>,
     pub default_model: Option<String>,
     #[serde(default)]

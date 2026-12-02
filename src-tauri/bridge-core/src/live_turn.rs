@@ -3885,17 +3885,21 @@ fn handle_agent_value_timed(
                         // branches on depth or lifecycle: a rate-limited turn
                         // produces no assistant message and no typed result,
                         // so every downstream detector that reads those sees
-                        // nothing at all. Never run limit cooldown or recovery
-                        // on a provider safety block: Bridge must never retry
-                        // or reroute one on its own.
-                        // Read typed provider failure classification first, then
-                        // the provider's wording. Never run limit cooldown or
-                        // recovery on a safety block or typed non-limit error.
-                        let limit = record_provider_limit(
+                        // nothing at all. The harness says how the turn
+                        // ended (`resolve_outcome`): the stamped failure
+                        // class first, then the provider's wording. The
+                        // registry is shared without a lock, so asking it
+                        // under the db lock is safe. Only a limit runs
+                        // cooldown or recovery: a provider safety block
+                        // resolves to `SafetyBlock` and a typed non-limit
+                        // error to `Failed`, and Bridge must never retry or
+                        // reroute either on its own.
+                        let limit = record_resolved_provider_limit(
                             &db,
+                            &state.adapter_registry,
+                            &adapter_id,
                             session_id,
-                            &event.data,
-                            event.text.as_deref(),
+                            event,
                         );
                         // A root chat the person asked Bridge to carry past
                         // a limit: defer scheduling until the DB lock drops so
@@ -8722,7 +8726,26 @@ pub fn process_worker_result_output(
     }
 }
 
-/// Cool a harness down when its own error frame says the account is spent.
+/// Ask the harness how an error frame ended the turn, and record the limit
+/// when it resolved to one. A safety block or any other failure records
+/// nothing.
+fn record_resolved_provider_limit(
+    db: &Connection,
+    registry: &crate::adapters::AdapterRegistry,
+    adapter_id: &str,
+    session_id: &str,
+    event: &agent::NormalizedEvent,
+) -> Option<provider_limit::ProviderLimit> {
+    let signal = crate::harness_lifecycle::TerminalSignal::from_event(adapter_id, event)?;
+    match registry.resolve_outcome(adapter_id, &signal) {
+        crate::harness_lifecycle::TurnOutcome::LimitReached { kind, reset_at, signal } => Some(
+            record_provider_limit(db, session_id, provider_limit::ProviderLimit { signal, reset_at, kind }),
+        ),
+        _ => None,
+    }
+}
+
+/// Cool a harness down when it resolved a turn's error frame to a limit.
 ///
 /// Deliberately indifferent to what kind of session this is and to what state
 /// it is in. A chat hitting the limit is the same fact about the same account
@@ -8732,10 +8755,8 @@ pub fn process_worker_result_output(
 fn record_provider_limit(
     db: &Connection,
     session_id: &str,
-    event_data: &serde_json::Value,
-    text: Option<&str>,
-) -> Option<provider_limit::ProviderLimit> {
-    let limit = provider_limit::detect_event(event_data, text, Utc::now())?;
+    limit: provider_limit::ProviderLimit,
+) -> provider_limit::ProviderLimit {
     let Some((workspace_id, harness)) = db
         .query_row(
             "SELECT workspace_id,harness FROM sessions WHERE id=?1",
@@ -8744,7 +8765,7 @@ fn record_provider_limit(
         )
         .ok()
     else {
-        return Some(limit);
+        return limit;
     };
     let scope = workspace_id
         .as_deref()
@@ -8767,7 +8788,7 @@ fn record_provider_limit(
         session_id,
         &limit.signal,
     );
-    Some(limit)
+    limit
 }
 
 /// The event that says Bridge watched this worker go silent.
@@ -14894,6 +14915,7 @@ mod compact_routing_tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -21153,6 +21175,7 @@ mod hot_worker_prompt_tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("test".into()), capabilities: vec!["messages".into()],
                 sandbox_modes: crate::model::SandboxMode::ALL.to_vec(),
+                unavailable_kind: None,
                 unavailable_reason: None, default_model: Some("test-model".into()),
                 model_catalog: crate::model::ModelCatalogDiagnostics::curated(),
                 models: vec![crate::model::ModelOption {
@@ -21869,6 +21892,68 @@ mod retry_settlement_tests {
             )
             .unwrap();
         assert_eq!(cooldowns, 0, "a provider safety block must never cool down or auto-reroute");
+    }
+
+    /// Turn limit recovery on, as a person does in Settings.
+    fn resume_after_limits(core: &BridgeCore) {
+        let settings = wire::LimitRecoverySettings { mode: wire::LimitRecoveryMode::Resume, backup: None };
+        crate::limit_recovery::save_settings(&core.db.lock().unwrap(), &settings, |_| true).unwrap();
+    }
+
+    /// The root chat reaches recovery through the harness's own reading.
+    /// Codex says `usageLimitExceeded` in a frame whose words name no limit
+    /// at all, so only the typed code can schedule this row, and the row
+    /// carries that code as its phrase.
+    #[test]
+    fn a_typed_codex_limit_on_a_root_chat_schedules_limit_recovery() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        resume_after_limits(&core);
+        let frame = serde_json::json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "t", "status": "failed", "error": {
+                "codexErrorInfo": "usageLimitExceeded",
+                "message": "Upgrade to Pro to keep going."
+            }}}
+        });
+        let turn = Arc::new(Mutex::new(Some("t".into())));
+        handle_agent_value(&core, "parent", &turn, &frame);
+
+        let db = core.db.lock().unwrap();
+        let recovery = crate::limit_recovery::get(&db, "parent")
+            .unwrap()
+            .expect("a usage limit on a root chat schedules recovery");
+        assert_eq!(recovery.state, wire::LimitRecoveryState::Pending);
+        assert_eq!(recovery.signal, "usageLimitExceeded");
+        assert_eq!(recovery.reset_at, None, "the frame names no reset");
+        let cooldowns: i64 = db
+            .query_row("SELECT COUNT(*) FROM harness_quota_cooldowns WHERE workspace_id='w' AND harness='codex'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cooldowns, 1, "the same limit cools the harness down");
+    }
+
+    #[test]
+    fn a_safety_block_on_a_root_chat_schedules_no_limit_recovery() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        resume_after_limits(&core);
+        let frame = serde_json::json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "t", "status": "failed", "error": {
+                "codexErrorInfo": "cyberPolicy",
+                "message": "You've hit your usage limit. This content was flagged for possible cybersecurity risk."
+            }}}
+        });
+        let turn = Arc::new(Mutex::new(Some("t".into())));
+        handle_agent_value(&core, "parent", &turn, &frame);
+
+        let db = core.db.lock().unwrap();
+        assert!(
+            crate::limit_recovery::get(&db, "parent").unwrap().is_none(),
+            "a provider safety block is never resumed or switched on Bridge's own"
+        );
+        let cooldowns: i64 = db
+            .query_row("SELECT COUNT(*) FROM harness_quota_cooldowns WHERE workspace_id='w'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cooldowns, 0);
     }
 
     /// An expired warm worker on an exhausted provider cannot write a
@@ -22994,14 +23079,22 @@ mod retry_settlement_tests {
                 "source": "typed"
             }
         });
+        // The error frame as the live loop sees it: the child's harness
+        // resolves it, and only a limit is recorded.
+        let record = |data: &serde_json::Value, text: &str| {
+            let event = agent::NormalizedEvent {
+                kind: "error".into(),
+                item_id: None,
+                role: None,
+                status: Some("failed".into()),
+                title: None,
+                text: Some(text.to_owned()),
+                data: data.clone(),
+            };
+            record_resolved_provider_limit(&core.db.lock().unwrap(), &core.adapter_registry, "claude", "child", &event)
+        };
         assert!(
-            record_provider_limit(
-                &core.db.lock().unwrap(),
-                "child",
-                &auth_data,
-                Some("401 unauthorized: 429 usage limit mentioned in body"),
-            )
-            .is_none(),
+            record(&auth_data, "401 unauthorized: 429 usage limit mentioned in body").is_none(),
             "typed auth failure must never record a provider limit"
         );
         assert!(!provider_limit_was_observed(&core.db.lock().unwrap(), "child"));
@@ -23014,13 +23107,7 @@ mod retry_settlement_tests {
                 "source": "typed"
             }
         });
-        let detected = record_provider_limit(
-            &core.db.lock().unwrap(),
-            "child",
-            &limit_data,
-            Some("Account cap reached for this window"),
-        )
-        .expect("typed usage_limit must be detected regardless of wording");
+        let detected = record(&limit_data, "Account cap reached for this window").expect("typed usage_limit must be detected regardless of wording");
         assert_eq!(detected.signal, "usageLimitExceeded");
         assert!(provider_limit_was_observed(&core.db.lock().unwrap(), "child"));
 

@@ -668,6 +668,14 @@ html[data-native-fullscreen] .u-traffic-inset {
   ::selection {
     background: color-mix(in srgb, var(--color-ring) 26%, transparent);
     }
+  /* The app shell is `select-none`: a double click on empty canvas or a label
+     must not paint a highlight across the window. Content opts back in with
+     `select-text`; anything a person types into stays selectable here, whatever
+     its ancestors say. */
+  input, textarea, [contenteditable]:not([contenteditable="false"]), .cm-editor, .note-editor {
+    -webkit-user-select: text;
+    user-select: text;
+    }
   /* One focus treatment everywhere: 2px slate ring, 2px offset, both modes. */
   :focus-visible {
     outline: 2px solid var(--color-ring);

@@ -612,6 +612,8 @@ export function isDaemonLinkDown(error: unknown): boolean {
 export function friendlyError(value: unknown, fallback: string = GENERIC_FAILURE): string {
   const raw = errorMessage(value ?? "").trim();
   if (!raw) return fallback;
+  const availability = agentAvailabilitySentence(raw);
+  if (availability) return availability;
 
   // Bridge's own daemon, before the network check: "unreachable" is both.
   if (isDaemonUnreachable(raw)) {
@@ -634,6 +636,42 @@ export function friendlyError(value: unknown, fallback: string = GENERIC_FAILURE
   if (plain && !CODED.test(raw)) return plain;
   if (kind === "network") return "Couldn't connect. Check your network connection and try again.";
   return describeError(raw).message;
+}
+
+// Why a coding agent cannot start or is not ready, as its adapter writes it
+// (the sentences in testing/fixtures/agent-availability/reasons.json). Each is
+// already written for people, and the path or version in it is the repair:
+// which node to replace, which Codex to upgrade. So it is shown whole, path
+// included. Whether signing in can help is the descriptor's `unavailableKind`
+// (src/agentAvailability.ts), never this list. Each pattern is anchored to
+// Codex, OpenCode or Claude Code, so another agent's reason (Cursor, Grok)
+// never reads as one of these.
+const AGENT_AVAILABILITY: RegExp[] = [
+  /^(?:Codex|OpenCode) binary is not installed$/,
+  /^Bridge found (?:Codex|OpenCode) at \/.+ but could not read its version\.$/,
+  /^(Codex|OpenCode) \S.* is incompatible with Bridge\. Upgrade to \1 \d+\.\d+\.\d+ or newer\.$/,
+  /^Claude Code needs Node\.js \d+ or newer\. (?:No node was found on PATH|Bridge could not read the version of the node at \/.+|The node at \/.+ is \S.*)\.$/,
+  /^Claude Agent SDK sidecar not found \(set BRIDGE_CLAUDE_SIDECAR or ship sidecar\/claude-agent\/index\.mjs next to the app\)$/,
+  /^Configured OpenCode executable is missing or not executable: \/.+$/,
+  /^OpenCode has no connected provider models selected$/,
+  /^OpenCode has not finished starting$/,
+];
+
+/**
+ * An agent availability sentence in `raw`, unchanged, when it is one, alone
+ * or after the "<Agent> isn't available: " lead the composer puts on it.
+ */
+export function agentAvailabilitySentence(raw: string): string | undefined {
+  const text = raw.trim().replace(NOISE_PREFIX, "");
+  if (text.includes("\n")) return undefined;
+  const sentence = text.replace(/^[A-Z][\w .-]{0,40} isn't available: /, "");
+  return AGENT_AVAILABILITY.some((pattern) => pattern.test(sentence)) ? text : undefined;
+}
+
+/** "<Harness> isn't available", with the adapter's reason when it reads as a sentence. */
+export function unavailableHarnessText(adapter: { label: string; unavailableReason?: string | null }): string {
+  const reason = friendlyError(adapter.unavailableReason, "");
+  return reason ? `${adapter.label} isn't available: ${reason}` : `${adapter.label} isn't available.`;
 }
 
 // What marks text as a machine's report rather than a sentence for people:

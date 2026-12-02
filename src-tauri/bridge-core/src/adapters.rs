@@ -4,6 +4,9 @@ use crate::{
     claude_adapter, codex_adapter, cursor_adapter,
     delegation::WriteMode,
     grok_adapter,
+    harness_lifecycle::{
+        self, HostCapabilities, LaunchPlan, PreparedLaunch, TerminalSignal, TurnInput, TurnOutcome,
+    },
     model::{AdapterDescriptor, CapabilityTier, SandboxMode},
     model_catalog::{self, CatalogCandidate},
     opencode_adapter, pi_adapter,
@@ -896,6 +899,42 @@ pub trait HarnessAdapter: Send + Sync + Any {
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         Ok(())
     }
+
+    // The shared lifecycle (`harness_lifecycle`, `docs/harness-lifecycle.md`).
+    // Each stage defaults to what Bridge did before the contract existed, so
+    // an adapter that overrides none of them behaves as it always has. The
+    // start stage is the launch verbs above, reached through a
+    // [`PreparedLaunch`].
+
+    /// What the host may rely on from this harness. `descriptor` is this
+    /// adapter's own, read once by the caller.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities::derive(
+            descriptor,
+            self.supports_native_resume(),
+            self.supports_native_fork(),
+            self.supports_native_compaction(),
+        )
+    }
+    /// The adapter's own look at a launch the host has already gated. It may
+    /// refuse; it cannot change the launch. It must not start a process or
+    /// touch a provider session: failover prepares candidates it never starts.
+    fn prepare(&self, _launch: &PreparedLaunch<'_>) -> Result<(), BridgeError> {
+        Ok(())
+    }
+    /// Deliver one user turn to a running session of this harness.
+    fn send(&self, runtime: &dyn AdapterRuntime, input: TurnInput<'_>) -> Result<(), BridgeError> {
+        harness_lifecycle::send_default(runtime, input)
+    }
+    /// Say how a turn ended. The default reads a safety block first, then the
+    /// provider's limit wording, then the failure class.
+    fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        harness_lifecycle::resolve_default(signal)
+    }
+    /// Let go of a session: forget its normalization state, stop its process.
+    fn cleanup(&self, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
+        harness_lifecycle::cleanup_default(self, runtime, reason)
+    }
 }
 
 pub struct AdapterRegistry {
@@ -948,7 +987,7 @@ pub fn descriptor_supports_agent_role(descriptor: &AdapterDescriptor, role: &str
 /// A speed the launch model does not list is dropped, not sent: a provider
 /// can refuse an unknown service tier outright, and a stale choice must not
 /// fail a turn after a model change.
-fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, speed: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, speed: Option<&'a str>) -> Option<&'a str> {
     let selected = descriptor.models.iter().find(|option|
         Some(option.id.as_str()) == model.or(descriptor.default_model.as_deref()));
     speed.filter(|value| selected.is_some_and(|model|
@@ -962,14 +1001,14 @@ fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>
 /// no choice at all (`None`), which leaves the provider's own default alone.
 pub const STANDARD_SPEED: &str = "standard";
 
-fn supported_model_effort<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn supported_model_effort<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
     let selected = descriptor.models.iter().find(|option|
         Some(option.id.as_str()) == model.or(descriptor.default_model.as_deref()));
     effort.filter(|value| selected.is_some_and(|model|
         model.supported_effort_levels.iter().any(|level| level == value)))
 }
 
-fn validate_start_compatibility(
+pub(crate) fn validate_start_compatibility(
     descriptor: &AdapterDescriptor,
     request: &StartRequest<'_>,
 ) -> Result<(), BridgeError> {
@@ -1062,14 +1101,9 @@ impl AdapterRegistry {
         let on_discovered: Option<Arc<dyn Fn() + Send + Sync>> = on_discovered.map(Arc::from);
         registry.register(Box::new(CodexAdapter::new(on_discovered.clone())))?;
         registry.register(Box::new(ClaudeAdapter::new(on_discovered.clone())))?;
-        let notify = |shared: &Option<Arc<dyn Fn() + Send + Sync>>| {
-            shared
-                .clone()
-                .map(|shared| Box::new(move || shared()) as Box<dyn FnOnce() + Send>)
-        };
         registry.register(Box::new(OpenCodeAdapter::new(
             opencode_settings,
-            notify(&on_discovered),
+            on_discovered.clone(),
             opencode_cache_path,
         )))?;
         // Cursor discovers itself the same way, and for a stronger reason: its
@@ -1225,59 +1259,22 @@ impl AdapterRegistry {
     pub fn start_chat(
         &self,
         id: &str,
-        mut request: StartRequest<'_>,
+        request: StartRequest<'_>,
         tools: Option<&ToolLaunch>,
     ) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| {
-            BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
-        })?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(
-                descriptor
-                    .unavailable_reason
-                    .unwrap_or_else(|| format!("{} is unavailable", descriptor.label)),
-            ));
-        }
-        validate_start_compatibility(&descriptor, &request)?;
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        adapter.start_chat(request, tools)
+        self.launch(self.prepare(id, LaunchPlan::chat(request, tools))?)
     }
 
     pub fn start_app_courier(&self, id: &str, request: StartRequest<'_>, permission: &str, server: &str) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(descriptor.unavailable_reason.unwrap_or_else(|| format!("{} is unavailable", descriptor.label))));
-        }
-        adapter.start_app_courier(request, permission, server)
+        self.launch(self.prepare(id, LaunchPlan::app_courier(request, permission, server))?)
     }
 
-    pub fn start_reviewer(&self, id: &str, mut request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(descriptor.unavailable_reason.unwrap_or_else(|| format!("{} is unavailable", descriptor.label))));
-        }
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        adapter.start_reviewer(request)
+    pub fn start_reviewer(&self, id: &str, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.launch(self.prepare(id, LaunchPlan::reviewer(request))?)
     }
 
-    pub fn start_completion(&self, id: &str, mut request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))?;
-        crate::credential_policy::gate_adapter(id)?;
-        let descriptor = adapter.descriptor();
-        if !descriptor.available {
-            return Err(BridgeError::Invalid(descriptor.unavailable_reason.unwrap_or_else(|| format!("{} is unavailable", descriptor.label))));
-        }
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        adapter.start_completion(request)
+    pub fn start_completion(&self, id: &str, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.launch(self.prepare(id, LaunchPlan::completion(request))?)
     }
 
     pub fn resume(
@@ -1293,41 +1290,57 @@ impl AdapterRegistry {
     pub fn resume_chat(
         &self,
         id: &str,
-        mut request: ResumeRequest<'_>,
+        request: ResumeRequest<'_>,
         tools: Option<&ToolLaunch>,
     ) -> Result<StartedAdapter, BridgeError> {
-        let adapter = self.lookup(id).ok_or_else(|| {
-            BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
-        })?;
-        crate::credential_policy::gate_adapter(id)?;
-        if request.fork && !adapter.supports_native_fork() {
-            return Err(BridgeError::Invalid(format!(
-                "Adapter {id} does not support native thread forks"
-            )));
+        self.launch(self.prepare(id, LaunchPlan::resume_chat(request, tools))?)
+    }
+
+    /// A built-in or an installed registry agent, as [`Self::lookup`] finds it.
+    fn registered(&self, id: &str) -> Result<AdapterRef<'_>, BridgeError> {
+        self.lookup(id)
+            .ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))
+    }
+
+    /// The prepare stage: run the host gates for a launch on `id`, then let
+    /// the adapter refuse it. Starts nothing, so failover can ask it of every
+    /// candidate before choosing one. Every launch verb goes through here.
+    pub fn prepare<'a>(&self, id: &str, plan: LaunchPlan<'a>) -> Result<PreparedLaunch<'a>, BridgeError> {
+        let adapter = self.registered(id)?;
+        let prepared = harness_lifecycle::prepare_launch(id, &*adapter, plan)?;
+        adapter.prepare(&prepared)?;
+        Ok(prepared)
+    }
+
+    /// The start stage: launch what [`Self::prepare`] passed, on the adapter
+    /// it was prepared for.
+    pub fn launch(&self, prepared: PreparedLaunch<'_>) -> Result<StartedAdapter, BridgeError> {
+        let adapter = self.registered(prepared.adapter_id())?;
+        harness_lifecycle::start_prepared(&*adapter, prepared)
+    }
+
+    /// What the host may rely on from `id`, or `None` for an unknown id.
+    /// Reads the descriptor, which can cost a `--version` run.
+    pub fn host_capabilities(&self, id: &str) -> Option<HostCapabilities> {
+        let adapter = self.lookup(id)?;
+        Some(adapter.host_capabilities(&adapter.descriptor()))
+    }
+
+    /// The resolve stage for `id`. An unknown id gets the default reading.
+    pub fn resolve_outcome(&self, id: &str, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        match self.lookup(id) {
+            Some(adapter) => adapter.resolve_outcome(signal),
+            None => harness_lifecycle::resolve_default(signal),
         }
-        if !adapter.supports_native_resume() {
-            return Err(BridgeError::Invalid(format!(
-                "Adapter {id} does not support native resume"
-            )));
+    }
+
+    /// The cleanup stage for `id`. An unknown id still has its process
+    /// stopped.
+    pub fn cleanup(&self, id: &str, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
+        match self.lookup(id) {
+            Some(adapter) => adapter.cleanup(runtime, reason),
+            None => runtime.stop(reason),
         }
-        let descriptor = adapter.descriptor();
-        request.effort = supported_model_effort(&descriptor, request.model, request.effort);
-        request.speed = supported_model_speed(&descriptor, request.model, request.speed);
-        let wanted = request.provider_session_id.to_owned();
-        let fork = request.fork;
-        let mut started = adapter.resume_chat(request, tools)?;
-        // A plain resume must come back on the session it asked for. Anything
-        // else would carry the chat on in another conversation: stop it, and
-        // let the caller's fallback restore from Bridge's own history. A fork
-        // gets a new id by design, and an empty id is one reported later.
-        let reported = started.runtime.provider_session_id().to_owned();
-        if !fork && !reported.is_empty() && reported != wanted {
-            started.runtime.stop(ShutdownReason::Failed);
-            return Err(BridgeError::Invalid(format!(
-                "{id} resumed session {reported} instead of {wanted}"
-            )));
-        }
-        Ok(started)
     }
 
     pub fn supports_native_resume(&self, id: &str) -> bool {
@@ -1532,11 +1545,14 @@ struct OpenCodeAdapter {
     catalog_error: Arc<RwLock<Option<String>>>,
     model_catalog: Arc<RwLock<model_catalog::ResolvedCatalog>>,
     cache_path: Option<PathBuf>,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    refreshing: Arc<AtomicBool>,
+    catalog_revision: Arc<Mutex<u64>>,
 }
 impl OpenCodeAdapter {
     fn new(
         settings: opencode_adapter::OpenCodeSettings,
-        on_discovered: Option<Box<dyn FnOnce() + Send>>,
+        on_discovered: Option<Arc<dyn Fn() + Send + Sync>>,
         cache_path: Option<PathBuf>,
     ) -> Self {
         let initial_models = model_catalog::resolve(
@@ -1553,72 +1569,108 @@ impl OpenCodeAdapter {
             catalog: Arc::new(RwLock::new(None)),
             catalog_error: Arc::new(RwLock::new(None)),
             model_catalog: Arc::new(RwLock::new(initial_models)),
-            cache_path: cache_path.clone(),
+            cache_path,
+            notify: on_discovered,
+            refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_revision: Arc::new(Mutex::new(0)),
         };
-        // Discovery spawns an OpenCode server and can take tens of seconds, and
-        // new() runs during app setup — do the initial catalog load off-thread.
-        let catalog = adapter.catalog.clone();
-        let catalog_error = adapter.catalog_error.clone();
-        let model_catalog = adapter.model_catalog.clone();
+        adapter.refresh_catalog_with(opencode_adapter::discover);
+        adapter
+    }
+
+    fn refresh_catalog_with(
+        &self,
+        discover: impl FnOnce(&opencode_adapter::OpenCodeSettings, &str) -> Result<opencode_adapter::OpenCodeCatalog, BridgeError> + Send + 'static,
+    ) {
+        if self.refreshing.swap(true, Ordering::AcqRel) { return; }
+        let catalog = self.catalog.clone();
+        let catalog_error = self.catalog_error.clone();
+        let model_catalog = self.model_catalog.clone();
+        let cache_path = self.cache_path.clone();
+        let refreshing = self.refreshing.clone();
+        let notify = self.notify.clone();
+        // An old discovery error must not keep reporting a repaired runtime's
+        // start blocker while its new catalog is being loaded.
+        let revision = self.catalog_revision.clone();
+        let (generation, settings) = {
+            let mut current = revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *current += 1;
+            *self.catalog_error.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            (*current, self.settings())
+        };
         let directory = std::env::current_dir()
             .ok()
             .and_then(|path| path.to_str().map(str::to_owned))
             .unwrap_or_else(|| ".".into());
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("opencode-discover".into())
             .spawn(move || {
-                match opencode_adapter::discover(&settings, &directory) {
-                    Ok(result) => {
-                        let raw_options =
-                            opencode_adapter::model_options(&result, &settings.visible_models);
-                        let candidates = raw_options
-                            .into_iter()
-                            .map(|model| CatalogCandidate {
-                                id: model.id,
-                                label: model.label,
-                                tier: model.tier,
-                                available: model.available,
-                                compatible: model.compatible,
-                                lifecycle: model.lifecycle,
-                                supported_effort_levels: model.supported_effort_levels,
-                                speed_tiers: model.speed_tiers,
-                                promotion_priority: i64::from(model.default_for_tier),
-                            })
-                            .collect();
-                        *model_catalog.write().unwrap() = model_catalog::resolve(
-                            "opencode",
-                            Ok(candidates),
-                            &[],
-                            cache_path.as_deref(),
-                            chrono::Utc::now(),
-                        );
-                        *catalog.write().unwrap() = Some(result);
-                        *catalog_error.write().unwrap() = None;
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        let failed = model_catalog::resolve(
-                            "opencode",
-                            Err(message.clone()),
-                            &[],
-                            cache_path.as_deref(),
-                            chrono::Utc::now(),
-                        );
-                        if !failed.models.is_empty() {
-                            *model_catalog.write().unwrap() = failed;
-                        } else {
-                            let mut current = model_catalog.write().unwrap();
-                            current.diagnostics.stale = true;
-                            current.diagnostics.last_error = Some(message.clone());
+                let discovered = discover(&settings, &directory);
+                // A settings edit or provider sign-in may have published a newer
+                // catalog while this process was running. Never overwrite it.
+                let current = revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *current == generation {
+                    match discovered {
+                        Ok(result) => {
+                            let raw_options =
+                                opencode_adapter::model_options(&result, &settings.visible_models);
+                            let candidates = raw_options
+                                .into_iter()
+                                .map(|model| CatalogCandidate {
+                                    id: model.id,
+                                    label: model.label,
+                                    tier: model.tier,
+                                    available: model.available,
+                                    compatible: model.compatible,
+                                    lifecycle: model.lifecycle,
+                                    supported_effort_levels: model.supported_effort_levels,
+                                    speed_tiers: model.speed_tiers,
+                                    promotion_priority: i64::from(model.default_for_tier),
+                                })
+                                .collect();
+                            *model_catalog.write().unwrap() = model_catalog::resolve(
+                                "opencode",
+                                Ok(candidates),
+                                &[],
+                                cache_path.as_deref(),
+                                chrono::Utc::now(),
+                            );
+                            *catalog.write().unwrap() = Some(result);
+                            *catalog_error.write().unwrap() = None;
                         }
-                        *catalog_error.write().unwrap() = Some(message);
+                        Err(error) => {
+                            let message = error.to_string();
+                            let failed = model_catalog::resolve(
+                                "opencode",
+                                Err(message.clone()),
+                                &[],
+                                cache_path.as_deref(),
+                                chrono::Utc::now(),
+                            );
+                            if !failed.models.is_empty() {
+                                *model_catalog.write().unwrap() = failed;
+                            } else {
+                                let mut current = model_catalog.write().unwrap();
+                                current.diagnostics.stale = true;
+                                current.diagnostics.last_error = Some(message.clone());
+                            }
+                            *catalog_error.write().unwrap() = Some(message);
+                        }
                     }
                 }
-                if let Some(notify) = on_discovered {
+                drop(current);
+                refreshing.store(false, Ordering::Release);
+                if let Some(notify) = notify {
                     notify();
                 }
             });
-        adapter
+        if let Err(error) = spawned {
+            let current = self.catalog_revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *current == generation {
+                *self.catalog_error.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Could not check OpenCode: {error}"));
+            }
+            self.refreshing.store(false, Ordering::Release);
+        }
     }
 
     fn refresh(
@@ -1626,8 +1678,16 @@ impl OpenCodeAdapter {
         settings: opencode_adapter::OpenCodeSettings,
         directory: &str,
     ) -> Result<opencode_adapter::OpenCodeCatalog, BridgeError> {
-        *self.settings.write().unwrap() = settings.clone();
-        match opencode_adapter::discover(&settings, directory) {
+        let generation = {
+            let mut current = self.catalog_revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *current += 1;
+            *self.settings.write().unwrap() = settings.clone();
+            *current
+        };
+        let discovered = opencode_adapter::discover(&settings, directory);
+        let current = self.catalog_revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *current != generation { return discovered; }
+        match discovered {
             Ok(catalog) => {
                 let raw_options =
                     opencode_adapter::model_options(&catalog, &settings.visible_models);
@@ -1702,6 +1762,8 @@ impl OpenCodeAdapter {
     }
 
     fn replace_catalog(&self, catalog: opencode_adapter::OpenCodeCatalog) {
+        let mut revision = self.catalog_revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *revision += 1;
         let raw_options = opencode_adapter::model_options(
             &catalog,
             &self.settings.read().unwrap().visible_models,
@@ -1731,45 +1793,69 @@ impl OpenCodeAdapter {
         *self.catalog_error.write().unwrap() = None;
     }
 }
+pub(crate) const OPENCODE_NO_MODELS: &str = "OpenCode has no connected provider models selected";
+pub(crate) const OPENCODE_STARTING: &str = "OpenCode has not finished starting";
+
+/// Whether OpenCode can start, and if not why and which kind of problem it
+/// is. The runtime comes first (not installed, a configured path that is gone,
+/// a version that cannot be read or is too old: it cannot start), then the
+/// catalog (no connected models, still starting, or the error discovery
+/// reported: it starts but is not ready, and a signed-out OpenCode reports
+/// these too, so signing in may be the repair).
+///
+/// Every unavailable state names a reason: install status must be
+/// distinguishable from auth status, and "unavailable" with no reason reads as
+/// a signed-out problem to the usage widget.
+pub(crate) fn opencode_availability(
+    runtime: &crate::agent_availability::AgentAvailability,
+    models_ready: bool,
+    catalog_present: bool,
+    catalog_error: Option<&str>,
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    let version = runtime.version.clone();
+    if runtime.unavailable_reason.is_some() {
+        return runtime.clone();
+    }
+    if models_ready {
+        AgentAvailability::ready(version)
+    } else if catalog_present {
+        AgentAvailability::not_ready(OPENCODE_NO_MODELS, version)
+    } else if let Some(error) = catalog_error {
+        AgentAvailability::not_ready(error, version)
+    } else {
+        AgentAvailability::not_ready(OPENCODE_STARTING, version)
+    }
+}
+
 impl HarnessAdapter for OpenCodeAdapter {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn refresh_availability(&self) {
+        if let Ok(executable) = opencode_adapter::resolve_executable(&self.settings()) {
+            crate::binary::forget_version(&executable);
+        }
+        self.refresh_catalog_with(opencode_adapter::discover);
     }
     fn descriptor(&self) -> AdapterDescriptor {
         let catalog = self.catalog.read().unwrap().clone();
         let resolved_catalog = self.model_catalog.read().unwrap().clone();
         let models = resolved_catalog.models;
-        let default_model = models
-            .iter()
-            .find(|model| model.tier == CapabilityTier::Standard && model.default_for_tier)
-            .or_else(|| models.iter().find(|model| model.default_for_tier))
-            .map(|model| model.id.clone());
-        let runtime_available = crate::managed_runtime::managed_entrypoint("opencode").is_some()
-            || crate::binary::resolve("opencode").is_some();
-        let available = runtime_available
-            && models
-                .iter()
-                .any(|model| model.available && model.compatible);
-        // Every unavailable state names a reason: install status must be
-        // distinguishable from auth status, and "unavailable" with no reason
-        // reads as a signed-out problem to the usage widget.
-        let unavailable_reason = if available {
-            None
-        } else if catalog.is_some() {
-            Some("OpenCode has no connected provider models selected".into())
-        } else if let Some(error) = self.catalog_error.read().unwrap().clone() {
-            Some(error)
-        } else if crate::binary::resolve("opencode").is_none() {
-            Some("OpenCode binary is not installed".into())
-        } else {
-            Some("OpenCode has not finished starting".into())
-        };
+        let default_model = model_catalog::preselected_default(&models).map(|model| model.id.clone());
+        // The executable a start would run, checked before the models: a
+        // cached model list must not make an OpenCode that cannot start read
+        // as available.
+        let runtime = opencode_adapter::runtime_availability(&self.settings());
+        let models_ready = models.iter().any(|model| model.available && model.compatible);
+        let catalog_error = self.catalog_error.read().unwrap().clone();
+        let availability = opencode_availability(&runtime, models_ready, catalog.is_some(), catalog_error.as_deref());
         AdapterDescriptor {
             id: "opencode".into(),
             label: "OpenCode".into(),
-            available,
+            available: availability.available(),
             auth_state: opencode_adapter::auth_state_with_catalog(catalog.as_ref()),
-            version: catalog.as_ref().map(|catalog| catalog.version.clone()),
+            version: runtime.version,
             capabilities: [
                 "messages",
                 "streaming",
@@ -1791,7 +1877,8 @@ impl HarnessAdapter for OpenCodeAdapter {
             // sandbox; only `BRIDGE_READ_ONLY_NETWORK=deny`, which takes its
             // loopback socket away, removes that mode.
             sandbox_modes: crate::opencode_adapter::sandbox_modes(),
-            unavailable_reason,
+            unavailable_kind: availability.unavailable_kind,
+            unavailable_reason: availability.unavailable_reason,
             models,
             default_model,
             model_catalog: resolved_catalog.diagnostics,
@@ -1850,6 +1937,14 @@ impl HarnessAdapter for OpenCodeAdapter {
     }
     fn supports_native_compaction(&self) -> bool {
         true
+    }
+    /// Every session takes image attachments: the runtime's
+    /// `supports_images` is a constant `true`.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities {
+            images: Some(true),
+            ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
+        }
     }
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let properties = value.get("properties").unwrap_or(&Value::Null);
@@ -1936,19 +2031,7 @@ const DISCOVERED_DEFAULT_PRIORITY: i64 = 1_000;
 /// Reflects a live catalogue whose promoted default outran the curated one,
 /// rather than a hardcoded model that discovery has since superseded.
 fn promoted_default_model(models: &[crate::model::ModelOption], fallback: &str) -> Option<String> {
-    models
-        .iter()
-        .find(|model| {
-            model.tier == CapabilityTier::Standard
-                && model.default_for_tier
-                && model.available
-                && model.compatible
-        })
-        .or_else(|| {
-            models
-                .iter()
-                .find(|model| model.default_for_tier && model.available && model.compatible)
-        })
+    model_catalog::preselected_default(models.iter().filter(|model| model.available && model.compatible))
         .map(|model| model.id.clone())
         .or_else(|| Some(fallback.to_owned()))
 }
@@ -2073,7 +2156,7 @@ impl HarnessAdapter for CodexAdapter {
         self
     }
     fn descriptor(&self) -> AdapterDescriptor {
-        let version = codex_adapter::binary_version();
+        let availability = codex_adapter::availability();
         // One owned snapshot releases the read lock before building the
         // descriptor. Re-entering it can deadlock behind a pending refresh
         // writer while an earlier field's temporary guard is still alive.
@@ -2082,9 +2165,9 @@ impl HarnessAdapter for CodexAdapter {
         AdapterDescriptor {
             id: "codex".into(),
             label: "Codex".into(),
-            available: version.is_some(),
+            available: availability.available(),
             auth_state: codex_adapter::auth_state(),
-            version,
+            version: availability.version,
             capabilities: [
                 "messages",
                 "streaming",
@@ -2104,15 +2187,17 @@ impl HarnessAdapter for CodexAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
-            unavailable_reason: codex_adapter::resolve_runtime()
-                .is_none()
-                .then(|| "Codex binary is not installed".into()),
+            unavailable_kind: availability.unavailable_kind,
+            unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
             model_catalog: catalog.diagnostics,
         }
     }
     fn refresh_availability(&self) {
+        if let Some(executable) = codex_adapter::resolve_runtime() {
+            crate::binary::forget_version(&executable);
+        }
         if self.refreshing.swap(true, Ordering::AcqRel) { return; }
         let refreshing = self.refreshing.clone();
         let models = self.models.clone();
@@ -2183,6 +2268,23 @@ impl HarnessAdapter for CodexAdapter {
     fn supports_cross_account_continuation(&self) -> bool {
         true
     }
+    /// Every session takes image attachments: the runtime's
+    /// `supports_images` is a constant `true`. Its failures carry typed
+    /// codes, which `codex_adapter::failure::read` reads.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities {
+            images: Some(true),
+            typed_failure_codes: true,
+            ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
+        }
+    }
+    /// Codex's own typed codes decide a limit; see `codex_adapter::failure`.
+    fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        codex_adapter::failure::resolve_outcome_at(signal, chrono::Utc::now())
+    }
+    // `cleanup` stays on the default: Codex's normalization state is keyed by
+    // the session's provider id, so forgetting that id and then stopping the
+    // process is already its whole teardown.
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let session_key = value.get("_bridgeRootThreadId")
             .or_else(|| value.pointer("/params/threadId"))
@@ -2236,7 +2338,7 @@ impl HarnessAdapter for ClaudeAdapter {
         self
     }
     fn descriptor(&self) -> AdapterDescriptor {
-        let version = claude_adapter::binary_version();
+        let availability = claude_adapter::availability();
         // Keep the model list, default, and diagnostics from the same read,
         // without recursively locking against a concurrent discovery writer.
         let catalog = self.models.read().unwrap().clone();
@@ -2244,9 +2346,9 @@ impl HarnessAdapter for ClaudeAdapter {
         AdapterDescriptor {
             id: "claude".into(),
             label: "Claude Code".into(),
-            available: version.is_some(),
+            available: availability.available(),
             auth_state: claude_adapter::auth_state(),
-            version,
+            version: availability.version,
             capabilities: [
                 "messages",
                 "streaming",
@@ -2270,13 +2372,17 @@ impl HarnessAdapter for ClaudeAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
-            unavailable_reason: claude_adapter::unavailable_reason(),
+            unavailable_kind: availability.unavailable_kind,
+            unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
             model_catalog: catalog.diagnostics,
         }
     }
     fn refresh_availability(&self) {
+        // "Check again" lands here: read `node --version` afresh, since a
+        // version-manager shim changes version without its file changing.
+        claude_adapter::forget_node_version();
         if self.refreshing.swap(true, Ordering::AcqRel) { return; }
         let refreshing = self.refreshing.clone();
         let models = self.models.clone();
@@ -2344,6 +2450,23 @@ impl HarnessAdapter for ClaudeAdapter {
     fn supports_cross_account_continuation(&self) -> bool {
         true
     }
+    /// Every session takes image attachments: the runtime's
+    /// `supports_images` is a constant `true`. Its failures carry typed
+    /// codes, which `claude_adapter::failure::read` reads.
+    fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
+        HostCapabilities {
+            images: Some(true),
+            typed_failure_codes: true,
+            ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
+        }
+    }
+    /// Claude's own typed codes decide a limit; see `claude_adapter::failure`.
+    fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
+        claude_adapter::failure::resolve_outcome_at(signal, chrono::Utc::now())
+    }
+    // `cleanup` stays on the default: Claude's normalization state is keyed by
+    // the session's provider id, so forgetting that id and then stopping the
+    // process is already its whole teardown.
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let session_key = value
             .get("session_id")
@@ -2517,6 +2640,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -2573,6 +2697,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -2643,6 +2768,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -2757,6 +2883,269 @@ mod tests {
         assert!(calls.lock().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
+    fn availability_opencode(executable: &std::path::Path) -> OpenCodeAdapter {
+        OpenCodeAdapter {
+            streams: Mutex::new(HashMap::new()),
+            session_roots: Mutex::new(HashMap::new()),
+            settings: RwLock::new(opencode_adapter::OpenCodeSettings {
+                executable_path: Some(executable.to_string_lossy().into_owned()),
+                visible_models: vec![],
+            }),
+            catalog: Arc::new(RwLock::new(None)),
+            catalog_error: Arc::new(RwLock::new(None)),
+            model_catalog: Arc::new(RwLock::new(model_catalog::resolve(
+                "opencode", Ok(vec![CatalogCandidate::stable("provider/model", "Model", CapabilityTier::Standard, 1)]),
+                &[], None, chrono::Utc::now(),
+            ))),
+            cache_path: None,
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_revision: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_again_observes_upgrades_behind_an_unchanged_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let executable = dir.path().join("opencode");
+        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&answer, "1.0.0\n").unwrap();
+        let adapter = availability_opencode(&executable);
+        assert!(!adapter.descriptor().available);
+        std::fs::write(&answer, "2.1.1\n").unwrap();
+        // Keep this test focused on the version refresh, without a server.
+        adapter.refreshing.store(true, Ordering::Release);
+        adapter.refresh_availability();
+        let descriptor = adapter.descriptor();
+        assert!(descriptor.available, "{:?}", descriptor.unavailable_reason);
+        assert_eq!(descriptor.version.as_deref(), Some("2.1.1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opencode_descriptor_reports_the_launching_runtime_not_the_cached_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = crate::agent_availability::tests::script(dir.path(), "opencode", "1.0.0", 0);
+        let adapter = availability_opencode(&executable);
+        *adapter.catalog.write().unwrap() = Some(opencode_adapter::OpenCodeCatalog {
+            executable_path: executable.display().to_string(), version: "2.1.1".into(), providers: vec![],
+        });
+        let descriptor = adapter.descriptor();
+        assert!(!descriptor.available);
+        assert_eq!(descriptor.version.as_deref(), Some("1.0.0"));
+        std::fs::remove_file(&executable).unwrap();
+        assert_eq!(adapter.descriptor().version, None, "a missing runtime has no observed version");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opencode_catalog_refresh_recovers_and_notifies_after_a_failed_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = crate::agent_availability::tests::script(dir.path(), "opencode", "2.1.1", 0);
+        let mut adapter = availability_opencode(&executable);
+        *adapter.model_catalog.write().unwrap() = model_catalog::resolve(
+            "opencode", Err("old discovery failed".into()), &[], None, chrono::Utc::now(),
+        );
+        *adapter.catalog_error.write().unwrap() = Some("old discovery failed".into());
+        let (notify, notified) = std::sync::mpsc::channel();
+        adapter.notify = Some(Arc::new(move || { notify.send(()).unwrap(); }));
+        assert!(!adapter.descriptor().available);
+        let (release, released) = std::sync::mpsc::channel();
+        adapter.refresh_catalog_with(move |settings, _| {
+            released.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            Ok(serde_json::from_value(serde_json::json!({
+                "executablePath": settings.executable_path, "version": "2.1.1",
+                "providers": [{ "id": "provider", "name": "Provider", "connected": true,
+                    "source": "api", "environmentVariables": [], "defaultModel": "model", "authMethods": [],
+                    "models": [{ "id": "provider/model", "providerId": "provider", "modelId": "model", "label": "Model",
+                        "reasoning": false, "toolCall": true, "attachment": false }]
+                }]
+            })).unwrap())
+        });
+        assert_eq!(adapter.descriptor().unavailable_reason.as_deref(), Some(OPENCODE_STARTING));
+        adapter.refresh_catalog_with(|_, _| panic!("concurrent refresh must be coalesced"));
+        release.send(()).unwrap();
+        notified.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let descriptor = adapter.descriptor();
+        assert!(descriptor.available, "{:?}", descriptor.unavailable_reason);
+        assert_eq!(descriptor.auth_state, crate::model::AuthState::SignedIn);
+        assert_eq!(descriptor.models[0].id, "provider/model");
+        // A subsequent failed discovery keeps the usable catalog and notifies again.
+        adapter.refresh_catalog_with(|_, _| Err(BridgeError::Invalid("transient failure".into())));
+        notified.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(adapter.descriptor().available);
+        assert_eq!(adapter.catalog_error.read().unwrap().as_deref(), Some("transient failure"));
+        // The public Check again hook must actually schedule discovery too.
+        crate::agent_availability::tests::script(dir.path(), "opencode", "1.0.0", 0);
+        adapter.refresh_availability();
+        notified.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(adapter.catalog_error.read().unwrap().as_deref(), Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn late_opencode_discovery_cannot_overwrite_a_newer_provider_catalog() {
+        for fail in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = crate::agent_availability::tests::script(dir.path(), "opencode", "2.1.1", 0);
+            let mut adapter = availability_opencode(&executable);
+            let (notify, notified) = std::sync::mpsc::channel();
+            adapter.notify = Some(Arc::new(move || { notify.send(()).unwrap(); }));
+            let (release, released) = std::sync::mpsc::channel();
+            adapter.refresh_catalog_with(move |settings, _| {
+                released.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                if fail { return Err(BridgeError::Invalid("stale error".into())); }
+                Ok(opencode_adapter::OpenCodeCatalog {
+                    executable_path: settings.executable_path.clone().unwrap(), version: "old".into(), providers: vec![],
+                })
+            });
+            adapter.replace_catalog(opencode_adapter::OpenCodeCatalog {
+                executable_path: executable.display().to_string(), version: "new".into(), providers: vec![],
+            });
+            release.send(()).unwrap();
+            notified.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(adapter.catalog.read().unwrap().as_ref().unwrap().version, "new");
+            assert!(adapter.catalog_error.read().unwrap().is_none());
+        }
+    }
+
+    /// Codex whose installed copy is too old: every start is refused with the
+    /// adapter's own sentence, word for word, and the adapter never runs.
+    struct OldCodexAdapter {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl HarnessAdapter for OldCodexAdapter {
+        fn as_any(&self) -> &dyn Any { self }
+        fn descriptor(&self) -> AdapterDescriptor {
+            AdapterDescriptor {
+                sandbox_modes: vec![crate::model::SandboxMode::WorkspaceWrite],
+                id: "codex".into(),
+                label: "Codex".into(),
+                available: false,
+                auth_state: crate::model::AuthState::SignedIn,
+                version: Some("codex-cli 0.150.0".into()),
+                capabilities: vec!["messages".into()],
+                unavailable_kind: Some(crate::model::UnavailableKind::CannotStart),
+                unavailable_reason: Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")),
+                models: vec![],
+                default_model: None,
+                model_catalog: ModelCatalogDiagnostics::curated(),
+            }
+        }
+        fn start(&self, _request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            self.calls.lock().unwrap().push("start".into());
+            Err(BridgeError::Invalid("started anyway".into()))
+        }
+        fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            self.calls.lock().unwrap().push("resume".into());
+            Err(BridgeError::Invalid("resumed anyway".into()))
+        }
+        fn supports_native_resume(&self) -> bool { true }
+        fn normalize(&self, _value: &Value) -> Vec<agent::NormalizedEvent> { vec![] }
+    }
+
+    /// "Check again" reaches every adapter through `refresh_model_catalogs`,
+    /// and for OpenCode that reads a failed `--version` again.
+    #[cfg(unix)]
+    #[test]
+    fn check_again_reads_a_failed_opencode_version_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let executable = dir.path().join("opencode");
+        // The executable's file never changes; what it prints does.
+        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        let adapter = availability_opencode(&executable);
+        adapter.refreshing.store(true, Ordering::Release);
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(adapter)).unwrap();
+        let descriptor = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap();
+        let reason = |registry: &AdapterRegistry| descriptor(registry).unavailable_reason;
+
+        let unreadable = opencode_adapter::unreadable_version_message(&executable);
+        assert_eq!(reason(&registry).as_deref(), Some(unreadable.as_str()));
+        // The descriptor copies the kind from the same answer as the sentence.
+        assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
+        std::fs::write(&answer, "1.0.0\n").unwrap();
+        registry.refresh_model_catalogs();
+        assert_eq!(
+            reason(&registry).as_deref(),
+            Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()),
+        );
+        assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
+    }
+
+    /// An OpenCode that starts but has no models yet sends the readiness
+    /// sentence with `NotReady`; once a usable model arrives it sends neither.
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_descriptor_is_not_ready_until_a_model_is_usable() {
+        use crate::model::UnavailableKind;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("opencode");
+        std::fs::write(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::binary::forget_version(&executable);
+        // Built by hand: `new` starts a real discovery in the background,
+        // which would race the states this test sets.
+        let adapter = availability_opencode(&executable);
+        *adapter.model_catalog.write().unwrap() = model_catalog::ResolvedCatalog {
+            models: vec![],
+            diagnostics: ModelCatalogDiagnostics::curated(),
+        };
+
+        let starting = adapter.descriptor();
+        assert!(!starting.available);
+        assert_eq!(starting.unavailable_reason.as_deref(), Some(OPENCODE_STARTING));
+        assert_eq!(starting.unavailable_kind, Some(UnavailableKind::NotReady));
+
+        *adapter.catalog.write().unwrap() = Some(opencode_adapter::OpenCodeCatalog {
+            executable_path: executable.to_string_lossy().into_owned(),
+            version: "1.18.3".into(),
+            providers: vec![],
+        });
+        let no_models = adapter.descriptor();
+        assert_eq!(no_models.unavailable_reason.as_deref(), Some(OPENCODE_NO_MODELS));
+        assert_eq!(no_models.unavailable_kind, Some(UnavailableKind::NotReady));
+
+        let model: crate::model::ModelOption = serde_json::from_value(serde_json::json!({
+            "id": "provider/model", "label": "Model", "tier": "standard", "defaultForTier": true, "supportedEffortLevels": []
+        }))
+        .unwrap();
+        adapter.model_catalog.write().unwrap().models = vec![model];
+        let ready = adapter.descriptor();
+        assert!(ready.available, "{:?}", ready.unavailable_reason);
+        assert_eq!(ready.unavailable_reason, None);
+        assert_eq!(ready.unavailable_kind, None);
+    }
+
+    #[test]
+    fn a_refused_start_carries_the_adapter_sentence_unchanged() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(OldCodexAdapter { calls: calls.clone() })).unwrap();
+        let error = |result: Result<StartedAdapter, BridgeError>| result.err().map(|error| error.to_string());
+        let sentence = Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0"));
+        assert_eq!(sentence.as_deref(), Some("Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."));
+        assert_eq!(error(registry.start("codex", plain_start(None))), sentence);
+        assert_eq!(error(registry.start_chat("codex", plain_start(None), None)), sentence);
+        assert_eq!(error(registry.start_reviewer("codex", plain_start(None))), sentence);
+        assert_eq!(error(registry.start_completion("codex", plain_start(None))), sentence);
+        assert!(calls.lock().unwrap().is_empty(), "an unavailable agent was started");
+    }
+
     #[test]
     fn only_a_focus_accepting_harness_reports_that_it_takes_one() {
         assert!(NativeCompaction::WithFocus.is_supported());
@@ -2831,6 +3220,9 @@ mod tests {
             catalog_error: Arc::new(RwLock::new(None)),
             model_catalog: models("opencode"),
             cache_path: None,
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_revision: Arc::new(Mutex::new(0)),
         };
         opencode.seed_usage_totals("s", &stored(100, 1.0));
         assert!(opencode.streams.lock().unwrap().is_empty());
@@ -2883,6 +3275,85 @@ mod tests {
         assert_eq!(models.len(), 2);
         assert!(models.iter().any(|model| model.id == "claude-opus-5"));
         assert!(models.iter().any(|model| model.id == "claude-opus-4-8"));
+    }
+
+    fn tier_defaults(models: &[crate::model::ModelOption]) -> Vec<&str> {
+        let mut defaults = models
+            .iter()
+            .filter(|model| model.default_for_tier)
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>();
+        defaults.sort_unstable();
+        defaults
+    }
+
+    #[test]
+    fn claude_sdk_catalogue_lists_newest_first() {
+        // The SDK's own order: its default first, then aliases, then older
+        // releases oldest first.
+        let line = r#"{"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday, complex tasks"},
+            {"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","description":"For your toughest challenges"},
+            {"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest for quick answers"},
+            {"value":"claude-fable-5-1","displayName":"Fable 5.1"},
+            {"value":"claude-opus-4-6","displayName":"Opus 4.6"},
+            {"value":"claude-opus-4-7","displayName":"Opus 4.7"},
+            {"value":"claude-opus-4-8","displayName":"Opus 4.8"},
+            {"value":"claude-opus-5","displayName":"Opus 5"}
+        ]}"#
+        .replace('\n', "");
+        let discovered = claude_adapter::parse_discovered_models(&line).unwrap();
+        let resolved = model_catalog::resolve(
+            "claude",
+            Ok(runtime_candidates_with_fallbacks(discovered, &claude_fallback_candidates())),
+            &claude_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = resolved.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            ["Haiku 5.5", "Opus 5.5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Fable 5.2", "Fable 5.1"]
+        );
+        // Promotion is untouched: the SDK default still wins Strong.
+        assert_eq!(tier_defaults(&resolved.models), ["claude-haiku-5-5", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn codex_catalogue_lists_newest_first() {
+        let curated = model_catalog::resolve(
+            "codex",
+            Err("Codex discovery has not completed".into()),
+            &codex_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = curated.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["GPT-6.1 Sol", "GPT-5.3 Codex", "GPT Luna", "GPT Sol", "GPT Terra"]);
+        assert_eq!(tier_defaults(&curated.models), ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6.1-sol"]);
+
+        let rows = serde_json::json!([
+            {"id": "gpt-5.1-codex-mini", "displayName": "gpt-5.1-codex-mini"},
+            {"id": "gpt-5.1-codex", "displayName": "gpt-5.1-codex"},
+            {"id": "gpt-5.2", "displayName": "gpt-5.2", "isDefault": true},
+            {"id": "gpt-5", "displayName": "gpt-5"},
+            {"id": "gpt-5.10", "displayName": "gpt-5.10"},
+        ]);
+        let discovered = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(codex_adapter::discovered_model_from_row)
+            .collect::<Vec<_>>();
+        let live = model_catalog::resolve(
+            "codex",
+            Ok(runtime_candidates_with_fallbacks(discovered, &codex_fallback_candidates())),
+            &codex_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = live.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["gpt-5.10", "gpt-5.2", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5"]);
     }
 
     #[test]
@@ -3025,6 +3496,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -3062,6 +3534,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -3111,6 +3584,27 @@ mod tests {
         assert!(registry.unregister_registry_agent("fake"));
         assert!(registry.descriptor("fake").is_none());
         assert!(!registry.unregister_registry_agent("fake"));
+    }
+
+    /// The lifecycle stages find an installed ACP agent the way every other
+    /// registry call does: a launch reaches its adapter rather than failing as
+    /// unregistered, and it has capabilities. Once removed, it is unknown again.
+    #[test]
+    fn the_lifecycle_stages_reach_an_installed_registry_agent() {
+        let registry = AdapterRegistry::empty();
+        registry.register_registry_agent(Arc::new(Fake)).unwrap();
+        let error = |result: Result<StartedAdapter, BridgeError>| result.err().map(|error| error.to_string());
+
+        assert_eq!(error(registry.start("fake", plain_start(None))).as_deref(), Some("not launched in registry test"));
+        assert!(registry.prepare("fake", LaunchPlan::reviewer(plain_start(None))).is_ok());
+        assert!(registry.host_capabilities("fake").is_some());
+
+        assert!(registry.unregister_registry_agent("fake"));
+        assert_eq!(
+            error(registry.start("fake", plain_start(None))).as_deref(),
+            Some("No structured adapter is registered for fake")
+        );
+        assert!(registry.host_capabilities("fake").is_none());
     }
 
     #[test]
@@ -3230,6 +3724,7 @@ mod tests {
             version: None,
             capabilities: vec![],
             sandbox_modes: vec![],
+            unavailable_kind: Some(crate::model::UnavailableKind::CannotStart),
             unavailable_reason: Some("Codex binary is not installed".into()),
             models: vec![],
             default_model: None,
@@ -3448,6 +3943,9 @@ mod tests {
                 chrono::Utc::now(),
             ))),
             cache_path: None,
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_revision: Arc::new(Mutex::new(0)),
         };
         let created = |id: &str, parent: Option<&str>| {
             let mut info = serde_json::json!({"id": id, "title": id});
@@ -3495,6 +3993,9 @@ mod tests {
                 chrono::Utc::now(),
             ))),
             cache_path: None,
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_revision: Arc::new(Mutex::new(0)),
         };
         // Open a root turn.
         assert_eq!(adapter.normalize(&serde_json::json!({"type": "session.created", "properties": {"sessionID": "root", "info": {"id": "root", "title": "root"}}})).first().map(|event| event.kind.as_str()), Some("session.started"));
@@ -3528,6 +4029,9 @@ mod tests {
                 chrono::Utc::now(),
             ))),
             cache_path: None,
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_revision: Arc::new(Mutex::new(0)),
         };
         let with_session = serde_json::json!({
             "type": "message.updated",

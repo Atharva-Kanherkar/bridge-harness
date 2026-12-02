@@ -117,6 +117,48 @@ describe("UsageDot", () => {
     expect(html).toContain("Open Usage");
     expect(html).toContain("Refresh usage");
   });
+
+  it.each([
+    ["codex", "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."],
+    ["claude", "Claude Code needs Node.js 18 or newer. No node was found on PATH."],
+    ["opencode", "Bridge found OpenCode at /opt/bin/opencode but could not read its version."],
+  ])("shows %s's runtime repair before sign-in advice", (provider, reason) => {
+    const adapters = [{ id: provider, label: provider, available: false, authState: "signed_out", capabilities: [], unavailableReason: reason, models: [] }] as never;
+    for (const error of [null, "Sign in to read usage."]) {
+      const html = renderToStaticMarkup(<UsageDot overviews={overviews(snapshot(provider, [], { error }))} adapters={adapters} nowMs={NOW_MS} />);
+      expect(html).toContain(reason);
+      expect(html).toContain("Unavailable");
+      expect(html).not.toContain(">Sign in<");
+      expect(html).not.toContain("Sign in to read usage.");
+    }
+  });
+
+  it.each([
+    { id: "opencode", kind: "not_ready", reason: "OpenCode has no connected provider models selected", signIn: true },
+    { id: "cursor", kind: "cannot_start", reason: "Bridge found cursor-agent at /opt/bin/cursor-agent but it does not speak ACP.", signIn: false },
+    { id: "codex", kind: "not_ready", reason: "Codex is still starting.", signIn: true },
+  ])("lets the descriptor's kind decide between repair and Sign in for $id ($kind)", ({ id, kind, reason, signIn }) => {
+    const adapters = [{ id, label: id, available: false, authState: "signed_out", capabilities: [], unavailableReason: reason, unavailableKind: kind, models: [] }] as never;
+    const html = renderToStaticMarkup(<UsageDot overviews={overviews(snapshot(id, []))} adapters={adapters} nowMs={NOW_MS} />);
+    expect(html.includes(">Sign in<")).toBe(signIn);
+    expect(html.includes("Unavailable")).toBe(!signIn);
+  });
+
+  it("says why an installed agent cannot run instead of calling it not installed", () => {
+    const codex = snapshot("codex", []);
+    const reason = "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
+    const old = [{ id: "codex", label: "Codex", available: false, authState: "signed_in", version: "codex-cli 0.150.0", capabilities: [], unavailableReason: reason, models: [] }] as never;
+    const html = renderToStaticMarkup(<UsageDot overviews={overviews(codex)} adapters={old} nowMs={NOW_MS} />);
+    expect(html).toContain(reason);
+    expect(html).toContain("Unavailable");
+    expect(html).not.toMatch(/not installed/i);
+
+    // With no reason at all, it says unavailable, not a guess at why.
+    const silent = [{ id: "codex", label: "Codex", available: false, authState: "unknown", version: null, capabilities: [], unavailableReason: null, models: [] }] as never;
+    const bare = renderToStaticMarkup(<UsageDot overviews={overviews(codex)} adapters={silent} nowMs={NOW_MS} />);
+    expect(bare).toContain("Codex is unavailable.");
+    expect(bare).not.toMatch(/not installed/i);
+  });
 });
 
 describe("extra accounts", () => {

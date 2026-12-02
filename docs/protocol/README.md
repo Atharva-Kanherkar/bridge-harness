@@ -162,11 +162,17 @@ cloud address, or with every collection off it makes no request at all.
 | `sync/sync_status` | `{ available, reason?, syncing, lastError?, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError? }] }` |
 | `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing |
 | `sync/run_sync_now` | wakes the worker and answers the status without waiting for it |
+| `sync/list_sync_devices` | `{ devices: [{ id, name, platform, lastSeenAt?, current }] }`: the person's devices, this one first, revoked ones left out |
+| `sync/revoke_sync_device` | `{ deviceId }` removes another device from sync and answers the fresh list; the current device is refused |
+| `sync/delete_cloud_data` | deletes what Bridge Cloud holds under the person's personal owner, turns every collection off here, empties the outbox and resets the cursors, and answers the status; local settings and taste rules are not changed |
 
 `sync/changed` is a refetch hint with an empty payload.
 
-Every method answers from local state at once; the background worker does the
-talking to Bridge Cloud. **No method carries a token or a record payload.**
+The status, switch and run-now methods answer from local state at once; the
+background worker does the talking to Bridge Cloud. The device and delete
+methods call Bridge Cloud directly and answer when it does; while sync is
+unavailable they answer an invalid-request error carrying the same `reason`
+and make no request. **No method carries a token or a record payload.**
 `available` is false, with a `reason` in plain words, when the host has no
 cloud address (`BRIDGE_CLOUD_URL`, staging by default in debug builds), has no
 Bridge sign-in, or nobody is signed in.

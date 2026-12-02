@@ -8,10 +8,11 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
 import { openInSystemBrowser } from "../../externalLinks";
 import type { AccountStatus } from "../../protocol/generated/protocol";
+import { AccountSync, type AccountSyncApi } from "./AccountSync";
 import { GhostButton, PrimaryButton, RowLead, SettingsGroup, SettingsPage, SettingsRow, TextButton } from "./kit";
 import { PAGES } from "./sections";
 
-type AccountApi = Pick<typeof bridgeApi, "accountStatus" | "beginAccountSignIn" | "cancelAccountSignIn" | "signOutAccount" | "onAccountChanged">;
+type AccountApi = Pick<typeof bridgeApi, "accountStatus" | "beginAccountSignIn" | "cancelAccountSignIn" | "signOutAccount" | "onAccountChanged"> & AccountSyncApi;
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -104,5 +105,6 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
 
       {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
     </SettingsGroup>
+    {state === "signed_in" && <AccountSync key={user?.id} api={api} />}
   </SettingsPage>;
 }

@@ -1,10 +1,11 @@
-# Coverage-guided fuzzing for the memory gates (nightly, cargo-fuzz):
+# Coverage-guided fuzzing for bridge-core gates, parsers and records (nightly, cargo-fuzz):
 #
 #   cd src-tauri/bridge-core/fuzz
 #   cargo +nightly fuzz run memory_gate corpus/memory_gate seeds/memory_gate -- -max_total_time=300
 #   cargo +nightly fuzz run memory_tools corpus/memory_tools seeds/memory_tools -- -max_total_time=300
 #   cargo +nightly fuzz run handoff corpus/handoff seeds/handoff -- -max_total_time=300
 #   cargo +nightly fuzz run chats_history corpus/chats_history seeds/chats_history -- -max_total_time=300
+#   cargo +nightly fuzz run recovery_record corpus/recovery_record seeds/recovery_record -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -24,6 +25,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 serde_json = "1"
 chrono = "0.4"
 tempfile = "3"
+sha2 = "0.10"
 
 [workspace]
 members = ["."]
@@ -52,6 +54,13 @@ bench = false
 [[bin]]
 name = "chats_history"
 path = "fuzz_targets/chats_history.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_record"
+path = "fuzz_targets/recovery_record.rs"
 test = false
 doc = false
 bench = false

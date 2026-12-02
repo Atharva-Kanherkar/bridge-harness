@@ -148,35 +148,7 @@ pub(crate) fn run(
     if on.is_empty() {
         return Ok(Outcome::Idle(Idle::NothingOn));
     }
-    let device = {
-        let db = core.try_db()?;
-        store::device(&db, &person.id)?
-    };
-    let token = match auth.token(&person.id) {
-        Some(token) => token,
-        // No token yet (startup, or offline at startup): one refresh, and
-        // an unreachable WorkOS is a failure to retry, not a refused sign-in.
-        None => match auth.refresh(&person.id, None) {
-            CloudToken::Token(token) => token,
-            CloudToken::Unreachable => return Err(PassError::Unreachable),
-            CloudToken::SignedOut => return Err(PassError::SignInAgain),
-        },
-    };
-    let mut pass = Pass {
-        core,
-        client: Client::new(config)?,
-        auth,
-        token,
-        refreshed: false,
-        device,
-        person,
-        on,
-        now,
-        changed: false,
-        errored: BTreeSet::new(),
-        personal: false,
-    };
-    pass.same_person()?;
+    let mut pass = Pass::open(core, config, auth, person, on, now)?;
     let me = pass.who_am_i()?;
     pass.register(&me)?;
     for owner in &me.owners {
@@ -201,6 +173,90 @@ struct Pass<'a> {
     errored: BTreeSet<&'static str>,
     /// The owner being synced is the person's own, the one local changes go to.
     personal: bool,
+}
+
+/// One signed-in person's direct calls to Bridge Cloud outside a pass: the
+/// device list, revoking a device, deleting their cloud data. They go through
+/// a pass's own call path, so an expired token is refreshed once and a change
+/// of signed-in person stops them.
+pub(crate) struct Session<'a> {
+    pass: Pass<'a>,
+}
+
+impl<'a> Session<'a> {
+    /// Fails before any request when nobody is signed in.
+    pub fn open(core: &'a BridgeCore, config: &Config, auth: &'a dyn Auth) -> Result<Self, PassError> {
+        let Some(person) = signed_in(core)? else { return Err(PassError::PersonChanged) };
+        Ok(Self { pass: Pass::open(core, config, auth, person, Vec::new(), Utc::now())? })
+    }
+
+    pub fn person_id(&self) -> &str {
+        &self.pass.person.id
+    }
+
+    /// This install's device id for the person. It changes if the cloud had
+    /// revoked it and `me` brought this install back as a new device.
+    pub fn device_id(&self) -> &str {
+        &self.pass.device.id
+    }
+
+    /// Who the person is, as a pass asks, with this install registered as
+    /// their device first if the cloud does not know it yet.
+    pub fn me(&mut self) -> Result<Me, PassError> {
+        let me = self.pass.who_am_i()?;
+        self.pass.register(&me)?;
+        Ok(me)
+    }
+
+    pub fn call<T>(&mut self, request: impl Fn(&Client, &str, &str) -> Result<T, CallError>) -> Result<T, CallError> {
+        self.pass.call(request)
+    }
+
+    pub fn same_person(&self) -> Result<(), PassError> {
+        self.pass.same_person()
+    }
+}
+
+impl<'a> Pass<'a> {
+    fn open(
+        core: &'a BridgeCore,
+        config: &Config,
+        auth: &'a dyn Auth,
+        person: AccountUser,
+        on: Vec<Arc<dyn Collection>>,
+        now: DateTime<Utc>,
+    ) -> Result<Self, PassError> {
+        let device = {
+            let db = core.try_db()?;
+            store::device(&db, &person.id)?
+        };
+        let token = match auth.token(&person.id) {
+            Some(token) => token,
+            // No token yet (startup, or offline at startup): one refresh, and
+            // an unreachable WorkOS is a failure to retry, not a refused sign-in.
+            None => match auth.refresh(&person.id, None) {
+                CloudToken::Token(token) => token,
+                CloudToken::Unreachable => return Err(PassError::Unreachable),
+                CloudToken::SignedOut => return Err(PassError::SignInAgain),
+            },
+        };
+        let pass = Pass {
+            core,
+            client: Client::new(config)?,
+            auth,
+            token,
+            refreshed: false,
+            device,
+            person,
+            on,
+            now,
+            changed: false,
+            errored: BTreeSet::new(),
+            personal: false,
+        };
+        pass.same_person()?;
+        Ok(pass)
+    }
 }
 
 impl Pass<'_> {
@@ -264,11 +320,11 @@ impl Pass<'_> {
         let me = self.client.me(&self.token, &candidate.id, &self.person).map_err(PassError::from)?;
         let me = self.check(me)?;
         self.same_person()?;
-        {
+        let settled = {
             let db = self.core.try_db()?;
-            store::replace_device(&db, &self.person.id, &candidate.id)?;
-        }
-        self.device = candidate;
+            store::replace_device(&db, &self.person.id, &self.device.id, &candidate.id)?
+        };
+        self.device = settled;
         Ok(me)
     }
 

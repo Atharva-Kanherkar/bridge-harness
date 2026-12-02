@@ -3,7 +3,9 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ChatSessionSettings, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn } from "./protocol/generated/protocol";
+import type { UnavailableKind } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
@@ -2262,6 +2264,18 @@ export const bridgeApi = {
   onAccountChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("account/changed", () => handler());
     return onMockAccountChanged(handler);
+  },
+  /** What Bridge Cloud sync is doing, per collection. */
+  syncStatus: async (): Promise<SyncStatus> => hasBackend() ? call("sync/sync_status") : mockSyncStatus(),
+  setSyncCollection: async (collection: string, enabled: boolean): Promise<SyncStatus> => hasBackend() ? call("sync/set_sync_collection", { collection, enabled }) : mockSetSyncCollection(collection, enabled),
+  listSyncDevices: async (): Promise<SyncDevices> => hasBackend() ? call("sync/list_sync_devices") : mockListSyncDevices(),
+  revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
+  /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */
+  deleteCloudData: async (): Promise<SyncStatus> => hasBackend() ? call("sync/delete_cloud_data") : mockDeleteCloudData(),
+  /** Refetch hint: read `syncStatus` and `listSyncDevices` again. Carries nothing. */
+  onSyncChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("sync/changed", () => handler());
+    return onMockSyncChanged(handler);
   },
   /** The app preferences record (theme, skin, transcript display). The core
    *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */
@@ -5562,6 +5576,38 @@ const mockManagedAgents: ManagedAgentList = {
     },
   ],
 };
+
+/**
+ * Mock mode only: `?mockAgents=<state>[,onboarding]` puts one agent in a state
+ * where it is installed but cannot start, with the sentence its adapter gives
+ * (testing/fixtures/agent-availability/reasons.json). `onboarding` empties the
+ * demo projects so the setup wizard shows.
+ */
+export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; kind: UnavailableKind; version: string | null }> = {
+  "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", kind: "cannot_start", version: "0.3.209" },
+  "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", kind: "cannot_start", version: "0.3.209" },
+  "codex-old": { id: "codex", reason: "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", kind: "cannot_start", version: "codex-cli 0.147.0" },
+  "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", kind: "cannot_start", version: null },
+};
+
+export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }, managed?: ManagedAgentList): void {
+  const parts = (new URLSearchParams(search).get("mockAgents") ?? "").split(",").map(part => part.trim());
+  for (const part of parts) {
+    const blocked = MOCK_AGENT_STATES[part];
+    const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
+    if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, unavailableKind: blocked.kind, version: blocked.version });
+    // A version that could not be read is not shown anywhere else either.
+    const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
+    if (installation) delete installation.version;
+  }
+  if (parts.includes("onboarding")) {
+    state.projects.length = 0;
+    state.workspaces.length = 0;
+    state.sessions.length = 0;
+  }
+}
+
+if (typeof window !== "undefined" && !isTauri() && !webDaemon()) applyMockAgents(window.location.search, mockHealth, mockState, mockManagedAgents);
 
 function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind): Promise<ManagedAgentOperationResult> {
   const agent = mockManagedAgents.agents.find(item => item.agentId === agentId);

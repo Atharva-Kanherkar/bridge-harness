@@ -129,7 +129,7 @@ function TaskRow({ task, harness, open, onToggle }: { task: BackgroundTaskView; 
       </span>
     </span></RowButton></Tip>
     {/* Opens in place, like a PR's detail: the pane is for reading, not motion. */}
-    {open && <div data-work-task-output className="mb-2 ml-[1.15rem] rounded-md border border-border bg-code px-3 py-2 font-mono text-caption leading-relaxed">
+    {open && <div data-work-task-output className="mb-2 ml-[1.15rem] select-text rounded-md border border-border bg-code px-3 py-2 font-mono text-caption leading-relaxed">
       {task.outputTail.length > 0
         ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">{task.outputTail.join("\n")}</pre>
         : <p className="text-muted-foreground">{task.logFiles.length

@@ -11,7 +11,7 @@ use std::{
 use uuid::Uuid;
 
 const LATEST_SCHEMA_VERSION: i64 = 117;
-const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
+pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetrySpan {
@@ -446,18 +446,18 @@ impl SnapshotPruneOutcome {
     }
 }
 
-struct SnapshotPair {
-    manifest_path: PathBuf,
-    database_path: PathBuf,
-    database_file: String,
-    created_at: String,
+pub(crate) struct SnapshotPair {
+    pub(crate) manifest_path: PathBuf,
+    pub(crate) database_path: PathBuf,
+    pub(crate) database_file: String,
+    pub(crate) created_at: String,
 }
 
 /// Snapshots with a valid manifest/database pairing. Pairs this version
 /// cannot vouch for are simply not retention candidates; they are never
 /// treated as debris on that basis (see
 /// `is_reclaimable_incomplete_snapshot_artifact`).
-fn valid_snapshot_pairs(snapshot_dir: &Path) -> Vec<SnapshotPair> {
+pub(crate) fn valid_snapshot_pairs(snapshot_dir: &Path) -> Vec<SnapshotPair> {
     let Ok(entries) = std::fs::read_dir(snapshot_dir) else {
         return Vec::new();
     };

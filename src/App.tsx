@@ -182,7 +182,7 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError } from "./errors";
+import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError, isOlderCodexVersion, latestCodexVersion, withCodexRefreshDeadline } from "./codexUpdate";
 import { CodexUpdateDialog, type CodexUpdatePhase } from "./components/CodexUpdateDialog";
 import { mergeForestSnapshot } from "./forest";
@@ -229,12 +229,6 @@ type HarnessShortcutOpenResult =
   | { kind: "opened" }
   | { kind: "unknownHarness"; requested: string; availableHarnessIds: string[]; suggestion?: string }
   | { kind: "unavailableHarness"; message: string };
-
-/** "<Harness> isn't available", with the adapter's reason when it reads as a sentence. */
-function unavailableHarnessText(adapter: { label: string; unavailableReason?: string | null }): string {
-  const reason = friendlyError(adapter.unavailableReason, "");
-  return reason ? `${adapter.label} isn't available: ${reason}` : `${adapter.label} isn't available.`;
-}
 
 function harnessShortcutError(result: Exclude<HarnessShortcutOpenResult, { kind: "notShortcut" | "opened" }>): string {
   if (result.kind === "unavailableHarness") return result.message;
@@ -1219,6 +1213,8 @@ function AppContent() {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
+  // The overview card floats over the conversation, whose scroll runs under it.
+  const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
 
   // Cross-pane intents. Quoting names what a message is about instead of
   // describing it; revealing hands a file from the diff to the editor. The
@@ -4028,6 +4024,7 @@ function AppContent() {
     onComplete={finishAgentOnboarding}
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
+    onUpdateCodex={startCodexUpdate}
   />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
   // A session view mounts SessionToolbar as its one chrome row instead of
@@ -4157,7 +4154,10 @@ function AppContent() {
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
 
-  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row overflow-hidden text-foreground">
+  // Chrome is not text: a double click on empty canvas or a label selects
+  // nothing. Content opts back in with `select-text`, and editing surfaces stay
+  // selectable through the base layer in index.css.
+  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
@@ -4270,7 +4270,7 @@ function AppContent() {
           navOpen={navOpen}
           onOpenNav={() => setNavOpen(true)}
           dockOpen={dock.open}
-          overviewOpen={overviewPreferred && !dock.open && !dockSheet && !fullscreen}
+          overviewOpen={overviewShown}
           onToggleDock={() => {
             // The toggle swaps the Overview card for the dock and back; only a
             // card the reader hid comes back first.
@@ -4397,8 +4397,9 @@ function AppContent() {
               {/* A mask, not a painted fade: the canvas can be translucent, and
                   no opaque color matches it. */}
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className="flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]">
+              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
                 <AgentConversation
+                  besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}

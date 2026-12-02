@@ -73,6 +73,7 @@ export type {
   StructuredView,
   ApprovalDecision,
   AuthState,
+  UnavailableKind,
   AutomationAction,
   AutomationProvider,
   SaveAutomationParams,

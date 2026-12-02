@@ -2116,6 +2116,27 @@
       "resultSchema": "sync-status.json"
     },
     {
+      "command": "list_sync_devices",
+      "domain": "sync",
+      "method": "sync/list_sync_devices",
+      "paramsSchema": null,
+      "resultSchema": "sync-devices.json"
+    },
+    {
+      "command": "revoke_sync_device",
+      "domain": "sync",
+      "method": "sync/revoke_sync_device",
+      "paramsSchema": "revoke-sync-device-params.json",
+      "resultSchema": "sync-devices.json"
+    },
+    {
+      "command": "delete_cloud_data",
+      "domain": "sync",
+      "method": "sync/delete_cloud_data",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2888,7 +2909,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 72
+    "minor": 73
   },
   "reserved": {
     "cancel": "$/cancel",

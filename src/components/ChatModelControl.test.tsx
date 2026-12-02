@@ -136,6 +136,27 @@ describe("ChatModelControl", () => {
     expect(onChange).toHaveBeenCalledWith("claude", "fable-5-1", null);
   });
 
+  it("renders a harness's models in catalog order", async () => {
+    // The backend orders the catalog newest first; the picker must not re-sort
+    // it by label or tier.
+    const catalog: AdapterDescriptor[] = [{
+      ...claudeAdapters[0],
+      models: [
+        { id: "claude-opus-5-5", label: "Opus 5.5", tier: "strong", defaultForTier: true },
+        { id: "claude-opus-4-6", label: "Opus 4.6", tier: "fast", defaultForTier: false },
+        { id: "claude-haiku-4-5", label: "Haiku 4.5", tier: "fast", defaultForTier: true },
+        { id: "claude-fable-5-2", label: "Fable 5.2", tier: "standard", defaultForTier: true },
+        { id: "claude-fable-5-1", label: "Fable 5.1", tier: "strong", defaultForTier: false },
+      ],
+      defaultModel: "claude-fable-5-2",
+    }];
+    await act(async () => root.render(<ChatModelControl adapters={catalog} harness="claude" model="claude-fable-5-2" onChange={vi.fn()} />));
+    await act(async () => trigger().click());
+    const rows = [...panel().querySelectorAll<HTMLElement>('[role="group"][aria-label="Claude"] button[role="option"]')];
+    const order = catalog[0].models.map(model => rows.findIndex(row => row.textContent?.includes(model.label)));
+    expect(order).toEqual([0, 1, 2, 3, 4]);
+  });
+
   it("refreshes provider catalogues from the picker", async () => {
     const onRefresh = vi.fn().mockResolvedValue(undefined);
     await act(async () => root.render(<ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" onChange={vi.fn()} onRefresh={onRefresh} />));
@@ -999,5 +1020,25 @@ describe("ChatModelControl speed", () => {
       <ChatModelControl adapters={speedAdapters} harness="claude" model="claude-opus-5-5" compact onChange={vi.fn()} speed="fast" />,
     ));
     expect(container.querySelector('[data-testid="speed-control"]')).toBeNull();
+  });
+});
+
+describe("ChatModelControl with an agent that cannot start", () => {
+  const old = "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
+  const reasonLine = (id: string) => container.querySelector(`[data-testid="model-picker-reason-${id}"]`);
+
+  const rows: [string, AdapterDescriptor, string | null][] = [
+    ["with models and a reason", { ...adapters[0], available: false, unavailableReason: old }, old],
+    ["with no models", { ...adapters[0], available: false, unavailableReason: old, models: [], defaultModel: undefined }, old],
+    ["with no reason", { ...adapters[0], available: false, unavailableReason: null }, null],
+  ];
+  it.each(rows)("renders the Codex tab %s", async (_case, codex, expected) => {
+    await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, codex]} harness="claude" model="sonnet" onChange={vi.fn()} />));
+    await act(async () => trigger().click());
+    await act(async () => panel().querySelector<HTMLButtonElement>('[data-rail="codex"]')!.click());
+    expect(panel()).toBeTruthy();
+    expect(reasonLine("codex")?.textContent ?? null).toBe(expected);
+    expect(reasonLine("claude")).toBeNull();
+    expect(panel().querySelector('[data-rail="codex"]')!.getAttribute("title")).toBeNull();
   });
 });

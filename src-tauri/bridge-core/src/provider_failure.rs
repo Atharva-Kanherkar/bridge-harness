@@ -13,6 +13,10 @@
 //! result rides on every `error` event as `data.failure`. It only describes;
 //! it never decides to retry, reroute or wait. A safety block in particular is
 //! the provider's decision, and Bridge never routes around it.
+//!
+//! The Codex and Claude readers belong to their adapters
+//! (`codex_adapter::failure`, `claude_adapter::failure`), which also resolve
+//! a turn's outcome from them; [`classify`] delegates to those readers.
 
 use bridge_protocol::messages::{
     ProviderFailure, ProviderFailureCategory as Category, ProviderFailureSource as Source,
@@ -44,14 +48,20 @@ pub fn stamp(adapter: &str, events: &mut [NormalizedEvent]) {
 pub fn classify(adapter: &str, text: Option<&str>, data: &Value) -> ProviderFailure {
     let text = text.unwrap_or_default();
     let typed = match adapter {
-        "codex" => codex(text, data),
-        "claude" => claude(text, data),
+        "codex" => crate::codex_adapter::failure::read(text, data),
+        "claude" => crate::claude_adapter::failure::read(text, data),
         "opencode" => opencode(text, data),
         _ => None,
     };
     let mut failure = typed.unwrap_or_else(|| classify_text(text));
     finish(&mut failure, text);
     failure
+}
+
+/// Whether [`classify`] reads this adapter's typed codes before its wording.
+/// Kept beside `classify`, whose match must name exactly these ids.
+pub fn reads_typed_codes(adapter: &str) -> bool {
+    matches!(adapter, "codex" | "claude" | "opencode")
 }
 
 /// Classify from the provider's wording alone.
@@ -64,7 +74,7 @@ pub fn classify_text(text: &str) -> ProviderFailure {
     failure
 }
 
-fn failure(category: Category, source: Source) -> ProviderFailure {
+pub(crate) fn failure(category: Category, source: Source) -> ProviderFailure {
     ProviderFailure {
         category,
         reason: None,
@@ -128,7 +138,7 @@ fn first_vendor_url(text: &str) -> Option<String> {
 }
 
 /// Lowercase with curly apostrophes folded, so one pattern covers "You’ve".
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase().replace('\u{2019}', "'")
 }
 
@@ -266,7 +276,7 @@ const CONNECTION_PHRASES: &[&str] = &[
 ];
 
 /// Whether the wording says the account is spent, as opposed to throttled.
-fn says_spent(haystack: &str) -> bool {
+pub(crate) fn says_spent(haystack: &str) -> bool {
     hit_your_limit(haystack)
         || any(haystack, SPENT_PHRASES)
         || haystack.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "quota")
@@ -275,7 +285,7 @@ fn says_spent(haystack: &str) -> bool {
 /// The reading from wording: category, reason, vendor. Ordered so the most
 /// specific statement wins: a safety block that also says "try again" is
 /// still a safety block.
-fn text_reading(haystack: &str) -> (Category, Option<&'static str>, Option<&'static str>) {
+pub(crate) fn text_reading(haystack: &str) -> (Category, Option<&'static str>, Option<&'static str>) {
     if haystack.contains("flagged for possible cybersecurity risk") {
         return (Category::SafetyBlock, Some("cyber"), Some("openai"));
     }
@@ -333,170 +343,10 @@ fn text_reading(haystack: &str) -> (Category, Option<&'static str>, Option<&'sta
     (Category::Unknown, None, None)
 }
 
-// --- Codex ------------------------------------------------------------------
-
-/// The `TurnError` on an `error` notification (`params.error`) or a failed
-/// `turn/completed` (`params.turn.error`).
-fn codex(text: &str, data: &Value) -> Option<ProviderFailure> {
-    let error = data
-        .get("error")
-        .filter(|error| error.is_object())
-        .or_else(|| data.pointer("/turn/error").filter(|error| error.is_object()))?;
-    let info = error.get("codexErrorInfo")?;
-    let (code, status) = match info {
-        Value::String(code) => (code.clone(), None),
-        Value::Object(object) => {
-            let (code, detail) = object.iter().next()?;
-            (code.clone(), detail.get("httpStatusCode").and_then(Value::as_u64))
-        }
-        _ => return None,
-    };
-    let typed = |category: Category, reason: Option<&str>| {
-        let mut failure = failure(category, Source::Typed);
-        failure.reason = reason.map(str::to_owned);
-        failure.code = Some(code.clone());
-        failure
-    };
-    let mut result = match code.as_str() {
-        "cyberPolicy" => typed(Category::SafetyBlock, Some("cyber")),
-        "bioPolicy" => typed(Category::SafetyBlock, Some("bio")),
-        "misalignmentPolicyViolation" => {
-            let mut failure = typed(Category::SafetyBlock, Some("misalignment"));
-            failure.explanation = error
-                .pointer("/misalignment/detailedExplanation")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|explanation| !explanation.is_empty())
-                .map(str::to_owned);
-            failure
-        }
-        "tooManyDenials" => typed(Category::HarnessDenial, Some("too_many_denials")),
-        "inferenceHookDenied" => typed(Category::HarnessDenial, Some("inference_hook")),
-        "usageLimitExceeded" => typed(Category::UsageLimit, None),
-        "sessionBudgetExceeded" => typed(Category::UsageLimit, Some("session_budget")),
-        "rateLimitExceeded" => typed(Category::RateLimit, None),
-        "serverOverloaded" => typed(Category::Capacity, None),
-        "flexUnavailable" => typed(Category::Capacity, Some("flex")),
-        "policyCapacityUnavailable" => typed(Category::Capacity, Some("policy_capacity")),
-        "contextWindowExceeded" => typed(Category::ContextFull, None),
-        "modelNotFound" => typed(Category::ModelUnavailable, None),
-        "unauthorized" => typed(Category::Auth, None),
-        "internalServerError" => typed(Category::ServerError, None),
-        "httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected" | "responseTooManyFailedAttempts" => {
-            match status {
-                Some(401 | 403) => typed(Category::Auth, None),
-                Some(429) => {
-                    let spent = says_spent(&fold(text));
-                    typed(if spent { Category::UsageLimit } else { Category::RateLimit }, None)
-                }
-                Some(503 | 529) => typed(Category::Capacity, None),
-                Some(500..=599) => typed(Category::ServerError, None),
-                Some(400..=499) => {
-                    let worded = classify_text(text);
-                    if worded.category != Category::Unknown {
-                        ProviderFailure { code: Some(code.clone()), ..worded }
-                    } else {
-                        typed(Category::Connection, None)
-                    }
-                }
-                _ => typed(Category::Connection, None),
-            }
-        }
-        // `other`, `badRequest`, `sandboxError` and codes newer than this
-        // build: the code does not decide, so the wording does.
-        _ => {
-            let mut failure = classify_text(text);
-            failure.code = Some(code.clone());
-            failure
-        }
-    };
-    if result.source == Source::Typed || result.category == Category::SafetyBlock {
-        result.vendor.get_or_insert_with(|| "openai".to_owned());
-    }
-    Some(result)
-}
-
-// --- Claude -----------------------------------------------------------------
-
-/// The result frame Claude ends a failed turn with, plus the API error its
-/// synthetic assistant message carried (`data.apiError`, see
-/// `agent::normalize_claude_result`).
-fn claude(text: &str, data: &Value) -> Option<ProviderFailure> {
-    let api = data.get("apiError");
-    let code = api.and_then(|api| api.get("error")).and_then(Value::as_str);
-    let stop_reason = api
-        .and_then(|api| api.get("stopReason"))
-        .and_then(Value::as_str)
-        .or_else(|| data.get("stop_reason").and_then(Value::as_str));
-    let stop_details = api
-        .and_then(|api| api.get("stopDetails"))
-        .or_else(|| data.get("stop_details"))
-        .filter(|details| details.is_object());
-    let typed = |category: Category, reason: Option<&str>, code: Option<&str>| {
-        let mut failure = failure(category, Source::Typed);
-        failure.reason = reason.map(str::to_owned);
-        failure.code = code.map(str::to_owned);
-        failure.vendor = Some("anthropic".into());
-        failure
-    };
-    if stop_reason == Some("refusal") {
-        let category = stop_details
-            .and_then(|details| details.get("category"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|category| !category.is_empty())
-            .map(|category| category.to_ascii_lowercase().replace([' ', '-'], "_"));
-        let mut failure = typed(Category::SafetyBlock, None, code.or(Some("refusal")));
-        failure.reason = Some(category.unwrap_or_else(|| {
-            // The wording still says which: the cyber safeguards and the
-            // general usage policy read differently.
-            let (text_category, text_reason, _) = text_reading(&fold(text));
-            let inferred = (text_category == Category::SafetyBlock)
-                .then_some(text_reason)
-                .flatten();
-            inferred.unwrap_or("usage_policy").to_owned()
-        }));
-        failure.explanation = stop_details
-            .and_then(|details| details.get("explanation"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|explanation| !explanation.is_empty())
-            .map(str::to_owned);
-        return Some(failure);
-    }
-    let haystack = fold(text);
-    match code {
-        Some("rate_limit") => {
-            let category = if says_spent(&haystack) { Category::UsageLimit } else { Category::RateLimit };
-            return Some(typed(category, None, code));
-        }
-        Some("billing_error") => return Some(typed(Category::UsageLimit, Some("billing"), code)),
-        Some(auth @ ("authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "verification_required" | "cloud_credential_error")) => {
-            return Some(typed(Category::Auth, Some(auth), code));
-        }
-        Some("overloaded") => return Some(typed(Category::Capacity, None, code)),
-        Some("model_not_found") => return Some(typed(Category::ModelUnavailable, None, code)),
-        Some("max_output_tokens") => return Some(typed(Category::OutputLimit, None, code)),
-        _ => {}
-    }
-    match data.get("terminal_reason").and_then(Value::as_str) {
-        Some("prompt_too_long") => return Some(typed(Category::ContextFull, None, Some("prompt_too_long"))),
-        Some(reason @ ("aborted_streaming" | "aborted_tools")) => return Some(typed(Category::Aborted, None, Some(reason))),
-        _ => {}
-    }
-    if data.get("subtype").and_then(Value::as_str) == Some("error_max_budget_usd") {
-        return Some(typed(Category::UsageLimit, Some("budget"), Some("error_max_budget_usd")));
-    }
-    let mut failure = classify_text(text);
-    if matches!(failure.category, Category::Unknown | Category::ServerError) && code == Some("server_error") {
-        failure = typed(Category::ServerError, None, code);
-    }
-    failure.code = failure.code.or_else(|| code.map(str::to_owned));
-    if code.is_some() || failure.category == Category::SafetyBlock {
-        failure.vendor.get_or_insert_with(|| "anthropic".to_owned());
-    }
-    (code.is_some() || failure.category != Category::Unknown).then_some(failure)
-}
+// --- Codex and Claude ---------------------------------------------------------
+//
+// Each adapter owns the reading of its own typed codes:
+// `codex_adapter::failure::read` and `claude_adapter::failure::read`.
 
 // --- OpenCode ---------------------------------------------------------------
 

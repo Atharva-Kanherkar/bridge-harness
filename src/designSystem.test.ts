@@ -467,4 +467,14 @@ describe("theme tokens", () => {
       /html\.dark\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-background\) 82%,\s*transparent\)/,
     );
   });
+
+  // The shell is select-none; whatever a person types into must stay
+  // selectable no matter what an ancestor says.
+  it("keeps every editing surface selectable under a non-selectable shell", () => {
+    const base = css.slice(css.indexOf("@layer base {"), css.indexOf("@layer components {"));
+    const rule = /input, textarea, \[contenteditable\]:not\(\[contenteditable="false"\]\), \.cm-editor, \.note-editor\s*\{([^}]*)\}/.exec(base);
+    expect(rule, "the editing-surface rule lives in @layer base").not.toBeNull();
+    expect(rule![1]).toMatch(/-webkit-user-select:\s*text;/);
+    expect(rule![1]).toMatch(/(^|[^-])user-select:\s*text;/);
+  });
 });

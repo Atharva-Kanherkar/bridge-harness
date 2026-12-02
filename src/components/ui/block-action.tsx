@@ -19,7 +19,7 @@ export const BlockAction = React.forwardRef<
       data-slot="block-action"
       className={cn(
         floating ? "rich-block-copy" : "code-block-copy",
-        "disabled:cursor-not-allowed disabled:opacity-40",
+        "select-none disabled:cursor-not-allowed disabled:opacity-40",
         className,
       )}
       {...props}

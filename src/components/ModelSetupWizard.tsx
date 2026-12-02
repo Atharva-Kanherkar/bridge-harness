@@ -3,6 +3,8 @@ import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skel
 import { ArrowLeft, ArrowRight, Bot, CheckCircle2, RefreshCw } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { agentCannotStart } from "../agentAvailability";
+import { isCodexVersionError } from "../codexUpdate";
 import type { AdapterDescriptor, ModelSetupState } from "../types";
 import type { UsageProvider } from "../usage";
 import { canInstallManagedAgent, onboardingAgentReady, onboardingChoices, type OnboardingAgent } from "../onboarding";
@@ -35,16 +37,25 @@ async function checkedHealth(agentIds: string[]) {
   return health;
 }
 
-function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, onRepair, onLogin, onCloseLogin, onRefresh }: {
+function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, onRepair, onLogin, onCloseLogin, onRefresh, onUpdateCodex }: {
   agent: OnboardingAgent; adapter?: AdapterDescriptor; busy?: string; error?: string;
   loginOpen: boolean; onInstall: () => void; onRepair: () => void; onLogin: () => void;
-  onCloseLogin: () => void; onRefresh: () => void;
+  onCloseLogin: () => void; onRefresh: () => void; onUpdateCodex?: () => void;
 }) {
   const missing = agent.backing === "none";
   const broken = agent.state === "repairable" || agent.state === "broken";
   const ready = onboardingAgentReady(agent, adapter);
   const supportedInstall = canInstallManagedAgent(agent);
   const supportsLogin = LOGIN_AGENTS.has(agent.agentId);
+  // Installed but unable to start (Node.js too old, Codex too old): signing in
+  // would not help, so the card says why and offers the repair instead. The
+  // descriptor's kind decides: an agent that is only not ready (a signed-out
+  // OpenCode has no models yet; Cursor and Grok report sign-in and
+  // availability at once) still gets Sign in while it is signed out.
+  const cannotStart = agentCannotStart(adapter);
+  const reason = adapter?.unavailableReason ? friendlyError(adapter.unavailableReason, `${agent.label} cannot start on this computer.`) : undefined;
+  const reasonLine = reason && <p className="break-words text-xs text-muted-foreground" data-testid="onboarding-agent-reason">{reason}</p>;
+  const codexUpdate = onUpdateCodex && adapter?.unavailableReason && isCodexVersionError(adapter.unavailableReason);
   return <article className="u-glass-soft rounded-card border border-border-card p-4" data-testid={`onboarding-agent-${agent.agentId}`}>
     <div className="flex items-start gap-3">
       <span className="grid size-10 shrink-0 place-items-center rounded-tile border border-border bg-background"><HarnessMark harness={agent.agentId} size={18} /></span>
@@ -53,14 +64,19 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
     </div>
     <div className="mt-4 space-y-2 border-t border-border pt-3">
       {busy ? <SkeletonRegion label={busy}><SkeletonText lines={2} /></SkeletonRegion>
-      : missing ? supportedInstall ? <><p className="text-xs text-muted-foreground">Bridge will download and manage a separate copy for you.</p><Button variant="default" size="sm" onClick={onInstall}>Install with Bridge</Button></>
-        : <><p className="text-xs text-warning">Bridge cannot install this agent on this computer. Install it using the vendor's instructions, then check again, or go back and choose another agent.</p>{adapter?.unavailableReason && <p className="text-xs text-muted-foreground">{adapter.unavailableReason}</p>}</>
-      : broken ? supportedInstall ? <Button variant="outline" size="sm" onClick={onRepair}>Repair installation</Button>
-        : <p className="text-xs text-warning">This installation needs attention. Repair it using the vendor's instructions, then check again.</p>
+      : missing ? supportedInstall ? <><p className="text-xs text-muted-foreground">Bridge will download and manage a separate copy for you.</p>{reasonLine}<Button variant="default" size="sm" onClick={onInstall}>Install with Bridge</Button></>
+        : <><p className="text-xs text-warning">Bridge cannot install this agent on this computer. Install it using the vendor's instructions, then check again, or go back and choose another agent.</p>{reasonLine}</>
+      : broken ? supportedInstall ? <>{reasonLine}<Button variant="outline" size="sm" onClick={onRepair}>Repair installation</Button></>
+        : <><p className="text-xs text-warning">This installation needs attention. Repair it using the vendor's instructions, then check again.</p>{reasonLine}</>
+      : cannotStart ? <>
+        <p className="text-xs text-warning">{agent.label} is installed but cannot start yet. Fix the problem below, then check again.</p>
+        {reasonLine}
+        {codexUpdate && <Button variant="default" size="sm" onClick={onUpdateCodex}>Update Codex</Button>}
+      </>
       : ready ? <p className="text-xs font-medium text-success">Sign-in found</p>
       : <>
         <p className="text-xs text-warning">{adapter?.authState === "signed_out" ? "Sign in to use this agent." : "Bridge cannot confirm sign-in yet. Sign in, then check again."}</p>
-        {adapter?.unavailableReason && <p className="text-xs text-muted-foreground">{adapter.unavailableReason}</p>}
+        {reasonLine}
         {supportsLogin ? <Button variant="default" size="sm" onClick={onLogin} disabled={loginOpen}>Sign in to {agent.label}</Button>
           : <p className="text-xs text-muted-foreground">Bridge cannot open this agent's sign-in flow. Use its own app or CLI, then check again.</p>}
       </>}
@@ -72,9 +88,11 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   </article>;
 }
 
-export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, onError, notice }: {
+export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, onError, notice, onUpdateCodex }: {
   adapters: AdapterDescriptor[]; notice?: ReactNode; onComplete: (state: ModelSetupState) => void;
   onHealthChange?: () => void; onError: (message: string) => void;
+  /** Opens the Codex update, for a Codex too old to start. */
+  onUpdateCodex?: () => void;
 }) {
   const [stage, setStage] = useState<Stage>("choose");
   const [selected, setSelected] = useState<string[]>([]);
@@ -162,7 +180,7 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
             <Checkbox checked={selected.includes(agent.agentId)} onCheckedChange={checked => { setError(undefined); setSelected(ids => checked ? [...ids, agent.agentId] : ids.filter(id => id !== agent.agentId)); }} />
             <HarnessMark harness={agent.agentId} size={18} /><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{agent.label}</span><span className="mt-1 block text-xs text-muted-foreground">{installationLabel(agent)}</span></span>
           </label>)}</fieldset>
-          : <div className="mt-5 space-y-3">{selectedAgents.map(agent => <AgentConnection key={agent.agentId} agent={agent} adapter={currentAdapters.find(adapter => adapter.id === agent.agentId)} busy={managed.busy[agent.agentId] ?? (refreshing && SESSION_SETUP_AGENTS.has(agent.agentId) ? "Checking sign-in and models" : undefined)} error={managed.errors[agent.agentId]} loginOpen={login === agent.agentId} onInstall={() => managed.install(agent)} onRepair={() => managed.repair(agent)} onLogin={() => setLogin(agent.agentId)} onCloseLogin={closeLogin} onRefresh={checkAgain} />)}</div>}
+          : <div className="mt-5 space-y-3">{selectedAgents.map(agent => <AgentConnection key={agent.agentId} agent={agent} adapter={currentAdapters.find(adapter => adapter.id === agent.agentId)} busy={managed.busy[agent.agentId] ?? (refreshing && SESSION_SETUP_AGENTS.has(agent.agentId) ? "Checking sign-in and models" : undefined)} error={managed.errors[agent.agentId]} loginOpen={login === agent.agentId} onInstall={() => managed.install(agent)} onRepair={() => managed.repair(agent)} onLogin={() => setLogin(agent.agentId)} onCloseLogin={closeLogin} onRefresh={checkAgain} onUpdateCodex={agent.backing === "managed" ? () => managed.update(agent) : onUpdateCodex} />)}</div>}
         {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
         <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <div className="flex gap-2">{stage === "connect" && <Button variant="quiet" size="sm" disabled={saving || operating} onClick={() => { if (login) void bridgeApi.cancelProviderLogin(login); setLogin(null); setStage("choose"); }}><ArrowLeft size={13} />Change agents</Button>}

@@ -265,10 +265,15 @@ pub(crate) fn new_device_id() -> String {
 }
 
 /// The cloud revoked this person's device id: from now on this install is a
-/// new device for them, under `id`.
-pub(crate) fn replace_device(db: &Connection, person_id: &str, id: &str) -> Result<(), BridgeError> {
-    db.execute("UPDATE sync_device SET id = ?2, created_at = ?3 WHERE person_id = ?1", params![person_id, id, stamp(Utc::now())])?;
-    Ok(())
+/// new device for them, under `id`. Only updates when `expected` is still
+/// stored, returning the winning device so a racing caller never registers a
+/// second id.
+pub(crate) fn replace_device(db: &Connection, person_id: &str, expected: &str, id: &str) -> Result<Device, BridgeError> {
+    db.execute(
+        "UPDATE sync_device SET id = ?3, created_at = ?4 WHERE person_id = ?1 AND id = ?2",
+        params![person_id, expected, id, stamp(Utc::now())],
+    )?;
+    device(db, person_id)
 }
 
 /// What the person will recognise in a device list: the computer's name.
@@ -343,6 +348,23 @@ pub(crate) fn mark_error(db: &Connection, person_id: &str, collection: &str, err
         "UPDATE sync_collections SET last_error = ?3 WHERE person_id = ?1 AND collection = ?2",
         params![person_id, collection, error],
     )?;
+    Ok(())
+}
+
+/// The cloud deleted the person's own owner (`owner_id`): every collection is
+/// off for them, and the bookkeeping for that owner and any earlier personal
+/// owner of theirs is gone: queued changes, cursors, watermarks, revs and
+/// local refusals. A later sync starts over as a first one. The device row,
+/// the change log and the collections' own data are not touched.
+pub(crate) fn forget_cloud_data(tx: &Transaction<'_>, person_id: &str, owner_id: &str) -> Result<(), BridgeError> {
+    tx.execute(
+        "UPDATE sync_collections SET enabled = 0, last_synced_at = NULL, last_error = NULL, updated_at = ?2 WHERE person_id = ?1",
+        params![person_id, stamp(Utc::now())],
+    )?;
+    let owners = "SELECT ?2 UNION SELECT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind = 'person'";
+    for table in ["sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE owner_id IN ({owners})"), params![person_id, owner_id])?;
+    }
     Ok(())
 }
 

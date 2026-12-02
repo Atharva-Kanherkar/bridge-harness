@@ -2242,7 +2242,24 @@ pub fn resolve_executable(settings: &OpenCodeSettings) -> Result<PathBuf, Bridge
     )
 }
 
-fn choose_executable(
+pub(crate) const NOT_INSTALLED: &str = "OpenCode binary is not installed";
+
+pub(crate) fn configured_missing_message(path: &Path) -> String {
+    format!("Configured OpenCode executable is missing or not executable: {}", path.display())
+}
+
+pub(crate) fn incompatible_version_message(version: &str) -> String {
+    let (major, minor, patch) = MINIMUM_VERSION;
+    format!("OpenCode {version} is incompatible with Bridge. Upgrade to OpenCode {major}.{minor}.{patch} or newer.")
+}
+
+pub(crate) fn unreadable_version_message(executable: &Path) -> String {
+    format!("Bridge found OpenCode at {} but could not read its version.", executable.display())
+}
+
+/// A configured executable is the one a start runs, so a missing one is an
+/// error even when another copy is on `PATH`.
+pub(crate) fn choose_executable(
     explicit: Option<&str>,
     managed: &[PathBuf],
     system: Option<PathBuf>,
@@ -2252,10 +2269,7 @@ fn choose_executable(
         if is_executable(&path) {
             return Ok(path);
         }
-        return Err(BridgeError::Invalid(format!(
-            "Configured OpenCode executable is missing or not executable: {}",
-            path.display()
-        )));
+        return Err(BridgeError::Invalid(configured_missing_message(&path)));
     }
 
     if let Some(path) = managed.iter().find(|path| is_executable(path)) {
@@ -2263,7 +2277,35 @@ fn choose_executable(
     }
     system
         .filter(|path| is_executable(path))
-        .ok_or_else(|| BridgeError::Invalid("OpenCode binary is not installed".into()))
+        .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))
+}
+
+/// Whether the OpenCode a start would run can start, before any model check:
+/// the same executable and the same version gate as the start path.
+/// `binary::version_at` is memoized per executable file.
+pub(crate) fn runtime_availability(settings: &OpenCodeSettings) -> crate::agent_availability::AgentAvailability {
+    runtime_availability_of(resolve_executable(settings), binary::version_at)
+}
+
+/// [`runtime_availability`] with the resolved executable and the version
+/// probe passed in.
+pub(crate) fn runtime_availability_of(
+    executable: Result<PathBuf, BridgeError>,
+    version_at: impl FnOnce(&Path) -> Option<String>,
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    let executable = match executable {
+        Ok(executable) => executable,
+        Err(error) => return AgentAvailability::blocked(error.to_string(), None),
+    };
+    let Some(version) = version_at(&executable) else {
+        return AgentAvailability::blocked(unreadable_version_message(&executable), None);
+    };
+    if is_supported_version(&version) {
+        AgentAvailability::ready(Some(version))
+    } else {
+        AgentAvailability::blocked(incompatible_version_message(&version), Some(version))
+    }
 }
 
 fn managed_executable_candidates() -> Vec<PathBuf> {
@@ -2298,15 +2340,6 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-fn binary_version_at(executable: &Path) -> Option<String> {
-    let output = Command::new(executable).arg("--version").output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
 /// `--version` prints `1.18.32` on 1.x and `opencode v2.1.1` on 2.x.
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let value = version.trim();
@@ -2332,19 +2365,15 @@ pub fn is_supported_version(version: &str) -> bool {
     parse_version(version).is_some_and(|version| version >= MINIMUM_VERSION)
 }
 
+/// The start path's version gate: the same decision, and the same sentence,
+/// as the descriptor's [`runtime_availability`].
 fn ensure_supported_version(executable: &Path) -> Result<String, BridgeError> {
-    let version = binary_version_at(executable).ok_or_else(|| {
-        BridgeError::Invalid(format!(
-            "Cannot read OpenCode version from {}",
-            executable.display()
-        ))
-    })?;
-    if is_supported_version(&version) {
-        return Ok(version);
+    let availability = runtime_availability_of(Ok(executable.to_path_buf()), binary::version_at);
+    match (availability.unavailable_reason, availability.version) {
+        (None, Some(version)) => Ok(version),
+        (Some(reason), _) => Err(BridgeError::Invalid(reason)),
+        (None, None) => Err(BridgeError::Invalid(unreadable_version_message(executable))),
     }
-    Err(BridgeError::Invalid(format!(
-        "OpenCode {version} is incompatible with Bridge. Upgrade to OpenCode 1.18.3 or newer."
-    )))
 }
 
 pub fn discover(
@@ -3942,7 +3971,7 @@ mod tests {
         let executable = std::env::var("BRIDGE_OPENCODE_LIVE_BINARY")
             .expect("set BRIDGE_OPENCODE_LIVE_BINARY to the OpenCode executable");
         assert_eq!(
-            ServerApi::of(&binary_version_at(Path::new(&executable)).unwrap()),
+            ServerApi::of(&crate::binary::version_at(Path::new(&executable)).unwrap()),
             ServerApi::V2
         );
         let model = std::env::var("BRIDGE_OPENCODE_LIVE_MODEL")

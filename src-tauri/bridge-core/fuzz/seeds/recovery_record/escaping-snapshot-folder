@@ -1,0 +1,1 @@
+{"choice": "restore-snapshot", "stamp": "20260101T000000000000Z", "store": {"inode": 0, "size": 0, "head_sha256": ""}, "pending": null, "moves": [{"from": "history-snapshots", "to": "history-snapshots.before-recovery-20260101T000000000000Z/../../outside/history-snapshots", "kind": "set-aside"}]}

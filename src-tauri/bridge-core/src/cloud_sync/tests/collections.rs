@@ -626,6 +626,42 @@ fn the_worker_wakes_when_a_synced_setting_or_rule_is_saved() {
     wait_until("the rule reaches the cloud", || cloud.records(&owner_of("ana")).contains_key(&rule.id));
 }
 
+/// Every row of a table as text, sorted.
+fn dump(db: &Connection, table: &str) -> Vec<Vec<String>> {
+    let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+    let width = statement.column_count();
+    let mut rows: Vec<Vec<String>> = statement
+        .query_map([], |row| (0..width).map(|index| row.get::<_, rusqlite::types::Value>(index).map(|value| format!("{value:?}"))).collect())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn deleting_cloud_data_leaves_local_settings_and_taste_rules_untouched() {
+    let (cloud, a, _) = two_macs();
+    a.save_prefs(AppPreferenceValues { theme: Some(ThemePreference::Dark), ..Default::default() });
+    a.save_chat_defaults(ChatDefaults { create_worktree: Some(true), ..Default::default() });
+    let rule = a.rule(SCOPE, "Prefer early returns");
+    memory_ledger::add_evidence(&a.db(), &rule.id, "s1", 1.0, "2026-11-01T00:00:00Z").unwrap();
+    a.sync(&cloud);
+    assert!(cloud.records(&owner_of("ana")).contains_key(&rule.id));
+    let local = ["configuration_entries", "memory_records", "memory_evidence", "sync_device", "sync_local_changes"];
+    let before: Vec<_> = local.iter().map(|table| dump(&a.db(), table)).collect();
+
+    let status = crate::cloud_sync::devices::delete_cloud_data_with(&a.core, Some(&cloud.config), true, &a.auth).unwrap();
+    assert!(status.available);
+    let after: Vec<_> = local.iter().map(|table| dump(&a.db(), table)).collect();
+    assert_eq!(after, before, "settings, rules, evidence, the device and the change log are as they were");
+    assert_eq!(a.prefs().theme, Some(ThemePreference::Dark));
+    assert_eq!(a.record(&rule.id).unwrap().evidence_count, 1);
+    assert!(store::switches(&a.db(), "ana").unwrap().iter().all(|switch| !switch.enabled));
+    assert_eq!(a.outbox(), 0);
+    assert!(cloud.records(&owner_of("ana")).is_empty());
+}
+
 #[test]
 fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
     let names: Vec<&str> = worker::builtin_collections().iter().map(|collection| collection.name()).collect();
