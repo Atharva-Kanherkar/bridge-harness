@@ -1213,6 +1213,8 @@ function AppContent() {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
+  // The overview card floats over the conversation, whose scroll runs under it.
+  const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
 
   // Cross-pane intents. Quoting names what a message is about instead of
   // describing it; revealing hands a file from the diff to the editor. The
@@ -4265,7 +4267,7 @@ function AppContent() {
           navOpen={navOpen}
           onOpenNav={() => setNavOpen(true)}
           dockOpen={dock.open}
-          overviewOpen={overviewPreferred && !dock.open && !dockSheet && !fullscreen}
+          overviewOpen={overviewShown}
           onToggleDock={() => {
             // The toggle swaps the Overview card for the dock and back; only a
             // card the reader hid comes back first.
@@ -4392,8 +4394,9 @@ function AppContent() {
               {/* A mask, not a painted fade: the canvas can be translucent, and
                   no opaque color matches it. */}
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className="flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]">
+              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
                 <AgentConversation
+                  besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
