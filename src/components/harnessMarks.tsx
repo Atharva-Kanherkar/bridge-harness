@@ -251,6 +251,23 @@ export function countLogoColours(pixels: Uint8ClampedArray): number {
   return [...counts.values()].filter(count => count / opaque >= 0.08).length;
 }
 
+/**
+ * Sample a loaded logo onto a 32×32 canvas and report whether it carries its
+ * own multi-colour palette. Returns `false` if reading pixels fails (for
+ * example when WebKit taints a canvas drawn from an SVG with `<foreignObject>`).
+ */
+export function detectLogoOwnColours(
+  context: Pick<CanvasRenderingContext2D, "drawImage" | "getImageData">,
+  image: CanvasImageSource,
+): boolean {
+  try {
+    context.drawImage(image, 0, 0, 32, 32);
+    return countLogoColours(context.getImageData(0, 0, 32, 32).data) >= 2;
+  } catch {
+    return false;
+  }
+}
+
 function measureLogo(icon: string) {
   if (logoMeasuring.has(icon) || typeof Image === "undefined" || typeof document === "undefined") return;
   logoMeasuring.add(icon);
@@ -261,8 +278,7 @@ function measureLogo(icon: string) {
     canvas.height = 32;
     const context = canvas.getContext("2d");
     if (!context) return;
-    context.drawImage(image, 0, 0, 32, 32);
-    logoColours.set(icon, countLogoColours(context.getImageData(0, 0, 32, 32).data) >= 2);
+    logoColours.set(icon, detectLogoOwnColours(context, image));
     for (const listener of logoListeners) listener();
   };
   image.src = icon;

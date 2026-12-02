@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
-import { HarnessMark, RegistryLogo, countLogoColours, harnessTintClass } from "./harnessMarks";
+import { HarnessMark, RegistryLogo, countLogoColours, detectLogoOwnColours, harnessTintClass } from "./harnessMarks";
 import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 
@@ -147,5 +147,26 @@ describe("registry logo colours", () => {
     // Anti-aliased edges are a sliver of the logo and do not count as a colour.
     expect(countLogoColours(pixels([0, 0, 0, 255, 500], [128, 128, 128, 255, 10]))).toBe(1);
     expect(countLogoColours(pixels([0, 0, 0, 0, 100]))).toBe(0);
+  });
+
+  it("falls back to tinting without throwing when canvas pixel sampling fails", () => {
+    const fakeImage = {} as CanvasImageSource;
+    const tainted = {
+      drawImage: () => undefined,
+      getImageData: () => { throw new DOMException("The operation is insecure.", "SecurityError"); },
+    };
+    expect(detectLogoOwnColours(tainted, fakeImage)).toBe(false);
+
+    const mono = {
+      drawImage: () => undefined,
+      getImageData: () => ({ data: pixels([0, 0, 0, 255, 400]) }) as ImageData,
+    };
+    expect(detectLogoOwnColours(mono, fakeImage)).toBe(false);
+
+    const twoTone = {
+      drawImage: () => undefined,
+      getImageData: () => ({ data: pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300]) }) as ImageData,
+    };
+    expect(detectLogoOwnColours(twoTone, fakeImage)).toBe(true);
   });
 });
