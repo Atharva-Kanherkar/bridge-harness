@@ -3,8 +3,9 @@
 # (testing/feat-agents-auto-update.md).
 #
 # Mutates only the lines this branch changed in the keeper (agent_updates.rs),
-# the agents API it installs through (managed_agents.rs) and the uncached
-# version probe (binary.rs), against the tests that own them. A surviving
+# the agents API it installs through (managed_agents.rs), the uncached version
+# probe (binary.rs) and Codex's handshake probe (codex_adapter.rs), against the
+# tests that own them. A surviving
 # mutant is a line no test notices changing: kill it with a test, or say in
 # the PR why it is equivalent.
 #
@@ -18,8 +19,8 @@
 # running core, which the live tests in tests/managed_agents_live.rs cover
 # (`keeper_*`): `fetch_latest`, `generate_lockfile`, the loop (`tick`,
 # `start_agent_update_maintenance`) and what it reads from a running core
-# (`observe`, `explicit_executable`, `launch_copy_version`,
-# `update_catalog_agents`). Every decision they act on is in a small function
+# (`observe`, `launch_copy_version`, `update_catalog_agents`), and Codex's
+# runtime lookup, which reads PATH and /Applications. Every decision they act on is in a small function
 # that is mutated.
 set -euo pipefail
 
@@ -45,7 +46,7 @@ if [ -n "${MUTANTS_SHARD:-}" ]; then options+=(--shard "$MUTANTS_SHARD"); fi
 out="${MUTANTS_OUT:-${TMPDIR:-/tmp}/mutants-agent-updates}"
 
 files=(src-tauri/bridge-core/src/agent_updates.rs src-tauri/bridge-core/src/managed_agents.rs
-  src-tauri/bridge-core/src/binary.rs)
+  src-tauri/bridge-core/src/binary.rs src-tauri/bridge-core/src/codex_adapter.rs)
 diff="$diffs/bridge-core.diff"
 git -C "$root" diff "$base" --relative=src-tauri -- "${files[@]}" >"$diff"
 mkdir -p "$out"
@@ -53,5 +54,6 @@ tmp="$shim"
 if [ -n "${MUTANTS_IN_PLACE:-}" ]; then tmp="${TMPDIR:-/tmp}"; fi
 TMPDIR="$tmp" cargo mutants --package bridge-core "${options[@]}" --timeout 600 \
   --output "$out" ${list[@]+"${list[@]}"} --in-diff "$diff" \
-  --exclude-re 'agent_updates\.rs.*\b(fetch_latest|generate_lockfile|tick|start_agent_update_maintenance|observe|explicit_executable|launch_copy_version|update_catalog_agents)\b' \
+  --exclude-re 'agent_updates\.rs.*\b(fetch_latest|generate_lockfile|tick|start_agent_update_maintenance|observe|launch_copy_version|update_catalog_agents)\b' \
+  --exclude-re 'codex_adapter\.rs.*\b(unmanaged_runtime|resolve_runtime)\b' \
   -- --lib -- agent_updates:: managed_agents:: binary::
