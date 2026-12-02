@@ -141,8 +141,9 @@ pub fn first_version(text: &str) -> Option<Version> {
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == '.')
                 .collect();
-            let parts = core.split('.').filter(|part| !part.is_empty()).count();
-            (parts == 3 && core.split('.').count() == 3).then(|| Version::parse(&core).ok()).flatten()
+            // semver refuses anything but exactly `x.y.z` here: two or four
+            // parts, an empty part, a trailing dot.
+            Version::parse(&core).ok()
         })
 }
 
@@ -759,6 +760,8 @@ mod tests {
         assert_eq!(first_version("opencode (1.19.6), built today").unwrap().to_string(), "1.19.6");
         assert!(first_version("codex-cli 0.172").is_none());
         assert!(first_version("1.2.3.4").is_none());
+        assert!(first_version("1.2.3.").is_none());
+        assert!(first_version("1..3").is_none());
         assert!(first_version("").is_none());
     }
 
