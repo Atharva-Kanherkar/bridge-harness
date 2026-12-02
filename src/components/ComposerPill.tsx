@@ -321,15 +321,16 @@ export function ComposerPill({
           )}
           <div className={isInline ? "flex items-end gap-1.5" : "contents"}>
           <div className={cn("relative", isInline && "min-w-0 flex-1 self-center")}>
-            <div aria-hidden="true" className={cn(fieldMetrics, "invisible overflow-hidden")}>
-              {/* A zero-width space keeps a final newline in the measured height. */}
+            <div aria-hidden="true" className={cn(fieldMetrics, "invisible select-none overflow-hidden")}>
+              {/* A zero-width space keeps a final newline in the measured height.
+                  It holds the placeholder as real text, so it never joins a selection. */}
               {displayValue || placeholder}{"\u200b"}
             </div>
             {showSuggestion && (
               <div
                 ref={overlayRef}
                 aria-hidden="true"
-                className={cn(fieldMetrics, "pointer-events-none absolute inset-0 overflow-hidden")}
+                className={cn(fieldMetrics, "pointer-events-none absolute inset-0 select-none overflow-hidden")}
               >
                 <span className="invisible">{value}</span>
                 <span className="text-muted-foreground/50">{suggestion}</span>
@@ -382,7 +383,7 @@ export function ComposerPill({
               }}
               className={cn(
                 fieldMetrics,
-                "absolute inset-0 z-10 h-full resize-none overflow-x-hidden overflow-y-auto scrollbar-none! bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
+                "absolute inset-0 z-10 h-full resize-none select-text overflow-x-hidden overflow-y-auto scrollbar-none! bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
               )}
             />
           </div>

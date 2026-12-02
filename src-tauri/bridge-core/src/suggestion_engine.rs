@@ -769,7 +769,7 @@ mod tests {
             crate::model::AdapterDescriptor {
                 id: "completion-test".into(), label: "Completion test".into(), available: true,
                 auth_state: crate::model::AuthState::Unknown, version: Some("test".into()),
-                capabilities: vec!["messages".into()], sandbox_modes: vec![], unavailable_reason: None,
+                capabilities: vec!["messages".into()], sandbox_modes: vec![], unavailable_kind: None, unavailable_reason: None,
                 models: vec![], default_model: None, model_catalog: crate::model::ModelCatalogDiagnostics::curated(),
             }
         }

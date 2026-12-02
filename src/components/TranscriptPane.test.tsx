@@ -53,6 +53,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
+
 describe("TranscriptPane stream", () => {
   it("loads the first page through the tail loader and renders its rows", async () => {
     const loader = vi.fn<TranscriptLoader>().mockResolvedValue([
@@ -143,6 +145,9 @@ describe("TranscriptPane inspector", () => {
     const rows = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
     await click(rows[0]);
     expect(container.querySelector("pre")!.textContent).toContain('"command": "bun test"');
+    // The payload is content under the select-none app shell; the row is a control.
+    expect(selectable(container.querySelector("pre")!)).toBe(true);
+    expect(selectable(rows[0])).toBe(false);
 
     await click(rows[1]);
     expect(container.querySelectorAll("pre")).toHaveLength(1);
@@ -171,6 +176,8 @@ describe("TranscriptPane entries", () => {
     await mountEntries();
     expect(container.textContent).toContain("branch.summary");
     expect(container.textContent).toContain("4 entries");
+    const kind = [...container.querySelectorAll("span")].find(span => span.textContent === "branch.summary")!;
+    expect(selectable(kind)).toBe(true);
   });
 
   it("shows forest identity and marks only the active chain", async () => {
@@ -304,6 +311,8 @@ describe("TranscriptPane observability", () => {
     expect(exportTranscript).toHaveBeenCalledWith("s");
     expect(container.textContent).toContain("/data/exports/s-20260913T101500000Z.jsonl");
     expect(container.textContent).toContain("Wrote 7 lines");
+    const path = [...container.querySelectorAll("span")].find(span => span.textContent === "/data/exports/s-20260913T101500000Z.jsonl")!;
+    expect(selectable(path)).toBe(true);
 
     await click([...container.querySelectorAll("button")].find(button => button.textContent?.includes("Copy path"))!);
     expect(clipboard).toHaveBeenCalledWith("/data/exports/s-20260913T101500000Z.jsonl");
@@ -315,6 +324,8 @@ describe("TranscriptPane observability", () => {
     await click([...container.querySelectorAll("button")].find(button => button.textContent?.includes("Export JSONL"))!);
     await act(async () => { await Promise.resolve(); });
     expect(container.textContent).toContain("Couldn't export the transcript. The disk is full.");
+    const failure = [...container.querySelectorAll("p")].find(p => p.textContent?.includes("The disk is full."))!;
+    expect(selectable(failure)).toBe(true);
     // Still a working pane, not a dead one.
     await click(chip("Problems")!);
     expect(container.textContent).toContain("1 of 5 events");

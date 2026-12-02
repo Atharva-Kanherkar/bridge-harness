@@ -9453,6 +9453,7 @@ mod tests {
             }))
             .unwrap();
             descriptor.available = self.unavailable_reason.is_none();
+            descriptor.unavailable_kind = self.unavailable_reason.as_ref().map(|_| crate::model::UnavailableKind::CannotStart);
             descriptor.unavailable_reason = self.unavailable_reason.clone();
             descriptor
         }

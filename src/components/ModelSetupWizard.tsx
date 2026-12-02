@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { ArrowLeft, ArrowRight, Bot, CheckCircle2, RefreshCw } from "lucide-react";
 import { bridgeApi } from "../api";
-import { agentStartBlockerSentence, friendlyError } from "../errors";
+import { friendlyError } from "../errors";
+import { agentCannotStart } from "../agentAvailability";
 import { isCodexVersionError } from "../codexUpdate";
 import type { AdapterDescriptor, ModelSetupState } from "../types";
 import type { UsageProvider } from "../usage";
@@ -47,11 +48,11 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   const supportedInstall = canInstallManagedAgent(agent);
   const supportsLogin = LOGIN_AGENTS.has(agent.agentId);
   // Installed but unable to start (Node.js too old, Codex too old): signing in
-  // would not help, so the card says why and offers the repair instead. An
-  // agent whose unavailability may be its sign-in (Cursor and Grok report
-  // both at once; a signed-out OpenCode has no models yet) still gets it.
-  const cannotStart = !!adapter && !adapter.available
-    && (adapter.authState === "signed_in" || !!agentStartBlockerSentence(adapter.unavailableReason ?? ""));
+  // would not help, so the card says why and offers the repair instead. The
+  // descriptor's kind decides: an agent that is only not ready (a signed-out
+  // OpenCode has no models yet; Cursor and Grok report sign-in and
+  // availability at once) still gets Sign in while it is signed out.
+  const cannotStart = agentCannotStart(adapter);
   const reason = adapter?.unavailableReason ? friendlyError(adapter.unavailableReason, `${agent.label} cannot start on this computer.`) : undefined;
   const reasonLine = reason && <p className="break-words text-xs text-muted-foreground" data-testid="onboarding-agent-reason">{reason}</p>;
   const codexUpdate = onUpdateCodex && adapter?.unavailableReason && isCodexVersionError(adapter.unavailableReason);

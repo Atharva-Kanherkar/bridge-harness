@@ -6,12 +6,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isCodexVersionError } from "./codexUpdate";
-import { agentAvailabilitySentence, agentStartBlockerSentence, describeError, friendlyError, unavailableHarnessText } from "./errors";
+import { agentAvailabilitySentence, describeError, friendlyError, unavailableHarnessText } from "./errors";
+import { agentCannotStart, agentUnavailableKind } from "./agentAvailability";
 import { applyMockAgents, MOCK_AGENT_STATES } from "./api";
-import type { Health } from "./types";
+import type { AdapterDescriptor, Health, UnavailableKind } from "./types";
 import type { ManagedAgentList } from "./protocol/generated/protocol";
 
-type Reason = { agent: string; label: string; text: string; example: { path?: string; version?: string } };
+type Reason = { agent: string; label: string; kind: UnavailableKind; text: string; example: { path?: string; version?: string } };
 const fixture = JSON.parse(readFileSync(new URL("../testing/fixtures/agent-availability/reasons.json", import.meta.url), "utf8")) as { reasons: Record<string, Reason> };
 
 /** The fixture sentence with its example path and version filled in. */
@@ -48,12 +49,6 @@ describe("agent availability sentences", () => {
     for (const { key, text } of reasons) expect(isCodexVersionError(text), key).toBe(key === "codex_version_incompatible");
   });
 
-  it("counts every sentence but OpenCode's readiness ones as a start blocker", () => {
-    for (const { key, text } of reasons) {
-      expect(agentStartBlockerSentence(text), key).toBe(key === "opencode_no_models" || key === "opencode_starting" ? undefined : text);
-    }
-  });
-
   it("never reads a Cursor or Grok reason as one of these", () => {
     for (const text of [
       "Cursor is not installed; Bridge looked for cursor-agent on PATH",
@@ -62,7 +57,6 @@ describe("agent availability sentences", () => {
       "Grok is not signed in; run grok login",
     ]) {
       expect(agentAvailabilitySentence(text), text).toBeUndefined();
-      expect(agentStartBlockerSentence(text), text).toBeUndefined();
     }
   });
 
@@ -84,6 +78,39 @@ describe("agent availability sentences", () => {
   });
 });
 
+describe("agentUnavailableKind", () => {
+  const adapter = (over: Partial<AdapterDescriptor>): AdapterDescriptor => ({
+    id: "opencode", label: "OpenCode", available: false, authState: "signed_out", capabilities: [], models: [], unavailableReason: "x", ...over,
+  });
+
+  it("gives the kind each fixture sentence is sent with, and nothing for an available agent", () => {
+    for (const { key, reason, text } of reasons) {
+      const descriptor = adapter({ id: reason.agent, label: reason.label, unavailableReason: text, unavailableKind: reason.kind });
+      expect(agentUnavailableKind(descriptor), key).toBe(reason.kind);
+      // Sign-in can help only with a reason that is not a start blocker, and only while signed out.
+      expect(agentCannotStart(descriptor), key).toBe(reason.kind === "cannot_start");
+      expect(agentCannotStart({ ...descriptor, authState: "signed_in" }), key).toBe(true);
+      expect(agentCannotStart({ ...descriptor, authState: "unknown" }), key).toBe(reason.kind === "cannot_start");
+    }
+    expect(agentUnavailableKind(adapter({ available: true, unavailableReason: null }))).toBeUndefined();
+    expect(agentUnavailableKind(undefined)).toBeUndefined();
+    expect(agentCannotStart(adapter({ available: true, authState: "signed_in" }))).toBe(false);
+  });
+
+  it("with no kind (a daemon older than the field), falls back to cannot start for Codex, Claude Code and OpenCode and to not ready for the rest", () => {
+    for (const id of ["codex", "claude", "opencode"]) expect(agentUnavailableKind(adapter({ id })), id).toBe("cannot_start");
+    for (const id of ["cursor", "grok", "pi"]) expect(agentUnavailableKind(adapter({ id })), id).toBe("not_ready");
+  });
+
+  it("with no kind, reads OpenCode's two readiness sentences as not ready, and only those", () => {
+    for (const { key, reason, text } of reasons.filter(({ reason }) => reason.agent === "opencode")) {
+      expect(agentUnavailableKind(adapter({ unavailableReason: text })), key).toBe(reason.kind);
+    }
+    // The fixed sentences only count for OpenCode.
+    expect(agentUnavailableKind(adapter({ id: "codex", unavailableReason: "OpenCode has not finished starting" }))).toBe("cannot_start");
+  });
+});
+
 describe("mockAgents", () => {
   const health = (): Health => ({
     ok: true, version: "test", harnesses: {}, database: "", snapshot_directory: "", snapshot_count: 0, snapshot_total_bytes: 0, telemetry_database: "", warnings: [],
@@ -102,7 +129,10 @@ describe("mockAgents", () => {
       const adapter = value.adapters.find(item => item.id === blocked.id)!;
       expect(adapter.available, state).toBe(false);
       expect(adapter.unavailableReason, state).toBe(blocked.reason);
+      expect(adapter.unavailableKind, state).toBe(blocked.kind);
       // Each mock sentence is a fixture sentence with its blanks filled.
+      const match = reasons.find(({ reason }) => new RegExp(`^${reason.text.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\?\{(?:path|version)\\?\}/g, ".+")}$`).test(blocked.reason));
+      expect(match?.reason.kind, state).toBe(blocked.kind);
       expect([...known].some(text => new RegExp(`^${text.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\?\{(?:path|version)\\?\}/g, ".+")}$`).test(blocked.reason)), state).toBe(true);
       expect(value.adapters.filter(item => item.id !== blocked.id).every(item => item.available)).toBe(true);
       expect(data).toEqual({ projects: [], workspaces: [], sessions: [] });

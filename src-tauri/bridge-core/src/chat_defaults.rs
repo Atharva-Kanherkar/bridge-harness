@@ -1009,6 +1009,7 @@ mod tests {
         fn descriptor(&self) -> AdapterDescriptor {
             let mut descriptor = descriptor();
             descriptor.available = false;
+            descriptor.unavailable_kind = Some(crate::model::UnavailableKind::CannotStart);
             descriptor.unavailable_reason = Some(old_codex_reason());
             descriptor
         }

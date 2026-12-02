@@ -259,3 +259,26 @@ describe("PatchView", () => {
     });
   });
 });
+
+describe("PatchView selection", () => {
+  const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
+
+  it("keeps the code selectable inside a non-selectable shell, and the gutter out of it", () => {
+    const container = document.createElement("div");
+    container.className = "select-none";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => { root.render(<PatchView patch={PATCH} path="a.ts" />); });
+      const code = [...container.querySelectorAll(".stx span")].find(el => el.children.length === 0 && el.textContent === "const a = 2;");
+      expect(code).toBeDefined();
+      expect(selectable(code!)).toBe(true);
+      const gutter = container.querySelector(".stx .sticky");
+      expect(gutter).not.toBeNull();
+      expect(selectable(gutter!)).toBe(false);
+    } finally {
+      act(() => { root.unmount(); });
+      container.remove();
+    }
+  });
+});

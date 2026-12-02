@@ -4,7 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
-import type { AdapterDescriptor } from "../types";
+import type { AdapterDescriptor, UnavailableKind } from "../types";
 import type { ManagedAgentStatus } from "../protocol/generated/protocol";
 import { ModelSetupWizard } from "./ModelSetupWizard";
 
@@ -239,15 +239,16 @@ describe("first-run choose and connect", () => {
 
   // An agent that is installed and signed in but cannot start: the card says
   // why, in the adapter's words, and never offers a sign-in that cannot help.
-  const fixture = JSON.parse(readFileSync("testing/fixtures/agent-availability/reasons.json", "utf8")) as { reasons: Record<string, { agent: string; text: string; example: { path?: string; version?: string } }> };
+  // Each sentence arrives with the kind the backend sends it with.
+  const fixture = JSON.parse(readFileSync("testing/fixtures/agent-availability/reasons.json", "utf8")) as { reasons: Record<string, { agent: string; kind: UnavailableKind; text: string; example: { path?: string; version?: string } }> };
   const blockers = Object.entries(fixture.reasons)
     .filter(([, reason]) => reason.agent === "codex" || reason.agent === "claude")
-    .map(([key, reason]) => ({ key, agent: reason.agent, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? "") }));
+    .map(([key, reason]) => ({ key, agent: reason.agent, kind: reason.kind, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? "") }));
   const claudeAgent: ManagedAgentStatus = { ...installed, agentId: "claude", label: "Claude Code", backing: "managed", state: "ready", removable: true };
-  it.each(blockers)("shows $key whole, with no sign-in, and keeps Check again", async ({ agent, text }) => {
+  it.each(blockers.flatMap(row => (["signed_in", "signed_out"] as const).map(authState => ({ ...row, authState }))))("shows $key whole, $authState, with no sign-in, and keeps Check again", async ({ agent, kind, text, authState }) => {
     const label = agent === "codex" ? "Codex" : "Claude Code";
     agents = [installed, claudeAgent];
-    adapters = [{ ...codex, id: agent, label, available: false, authState: "signed_in", version: "0.3.209", unavailableReason: text }];
+    adapters = [{ ...codex, id: agent, label, available: false, authState, version: "0.3.209", unavailableReason: text, unavailableKind: kind }];
     const update = vi.fn();
     await render({ onUpdateCodex: update }); await select(label); await click("Continue");
     const card = host.querySelector(`[data-testid="onboarding-agent-${agent}"]`)!;
@@ -266,11 +267,13 @@ describe("first-run choose and connect", () => {
   const openCodeAgent: ManagedAgentStatus = { ...installed, agentId: "opencode", label: "OpenCode" };
   const openCodeRows = Object.entries(fixture.reasons)
     .filter(([, reason]) => reason.agent === "opencode" && reason.text !== "OpenCode binary is not installed")
-    .map(([key, reason]) => ({ key, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? ""),
+    .map(([key, reason]) => ({ key, kind: reason.kind, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? ""),
+      // Named by key, not read from the kind: a wrong kind in the fixture
+      // or the backend must fail here.
       signIn: key === "opencode_no_models" || key === "opencode_starting" }));
-  it.each(openCodeRows)("a signed-out OpenCode with $key offers sign-in only when signing in can help", async ({ text, signIn }) => {
+  it.each(openCodeRows)("a signed-out OpenCode with $key offers sign-in only when signing in can help", async ({ kind, text, signIn }) => {
     agents = [installed, openCodeAgent];
-    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_out", unavailableReason: text }];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_out", unavailableReason: text, unavailableKind: kind }];
     await render(); await select("OpenCode"); await click("Continue");
     const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
     expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
@@ -295,6 +298,46 @@ describe("first-run choose and connect", () => {
     expect(button("Start using Bridge").disabled).toBe(false);
   });
 
+  it.each(openCodeRows.filter(row => row.signIn))("a signed-in OpenCode with $key has nothing to sign in to and says it cannot start yet", async ({ kind, text }) => {
+    agents = [installed, openCodeAgent];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_in", unavailableReason: text, unavailableKind: kind }];
+    await render(); await select("OpenCode"); await click("Continue");
+    const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
+    expect(card.textContent).toContain("cannot start yet");
+  });
+  // The kind decides, not the English: a sentence no pattern knows, sent as
+  // cannot_start, takes Sign in away from a signed-out OpenCode.
+  it("a signed-out OpenCode with an unknown sentence sent as cannot_start offers no sign-in", async () => {
+    const text = "OpenCode stopped for a reason no screen has seen before.";
+    agents = [installed, openCodeAgent];
+    adapters = [codex, { ...codex, id: "opencode", label: "OpenCode", available: false, authState: "signed_out", unavailableReason: text, unavailableKind: "cannot_start" }];
+    await render(); await select("OpenCode"); await click("Continue");
+    const card = host.querySelector('[data-testid="onboarding-agent-opencode"]')!;
+    expect(card.querySelector('[data-testid="onboarding-agent-reason"]')?.textContent).toBe(text);
+    expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
+    expect(card.textContent).toContain("cannot start yet");
+  });
+  // A daemon from before the kind sends none (legacy fallback): Codex, Claude
+  // Code and OpenCode read as unable to start, the safer answer, except
+  // OpenCode's two readiness sentences, which keep Sign in; Cursor and Grok
+  // keep Sign in while signed out.
+  it.each([
+    { id: "opencode", label: "OpenCode", text: "OpenCode has no connected provider models selected", signIn: true },
+    { id: "opencode", label: "OpenCode", text: "OpenCode has not finished starting", signIn: true },
+    { id: "opencode", label: "OpenCode", text: "OpenCode 1.17.0 is incompatible with Bridge. Upgrade to OpenCode 1.18.3 or newer.", signIn: false },
+    { id: "codex", label: "Codex", text: "Codex binary is not installed", signIn: false },
+    { id: "cursor", label: "Cursor", text: "Cursor is not signed in; run cursor-agent login", signIn: true },
+  ])("with no kind on the wire, a signed-out $label saying $text offers sign-in: $signIn", async ({ id, label, text, signIn }) => {
+    agents = [{ ...installed, agentId: id, label }];
+    adapters = [{ ...codex, id, label, available: false, authState: "signed_out", unavailableReason: text, models: [] }];
+    vi.spyOn(bridgeApi, "prepareAgentSetup").mockImplementation(async () => adapters[0]);
+    await render(); await select(label); await click("Continue");
+    const card = host.querySelector(`[data-testid="onboarding-agent-${id}"]`)!;
+    expect([...card.querySelectorAll("button")].some(item => item.textContent === `Sign in to ${label}`)).toBe(signIn);
+    expect(card.textContent?.includes("cannot start yet")).toBe(!signIn);
+  });
   it("Check again turns a fixed agent ready", async () => {
     agents = [installed];
     adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];

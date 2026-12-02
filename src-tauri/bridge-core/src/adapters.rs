@@ -1796,9 +1796,12 @@ impl OpenCodeAdapter {
 pub(crate) const OPENCODE_NO_MODELS: &str = "OpenCode has no connected provider models selected";
 pub(crate) const OPENCODE_STARTING: &str = "OpenCode has not finished starting";
 
-/// OpenCode's reason not to start, or `None` when it can. The runtime comes
-/// first (not installed, a configured path that is gone, a version that cannot
-/// be read or is too old), then the catalog.
+/// Whether OpenCode can start, and if not why and which kind of problem it
+/// is. The runtime comes first (not installed, a configured path that is gone,
+/// a version that cannot be read or is too old: it cannot start), then the
+/// catalog (no connected models, still starting, or the error discovery
+/// reported: it starts but is not ready, and a signed-out OpenCode reports
+/// these too, so signing in may be the repair).
 ///
 /// Every unavailable state names a reason: install status must be
 /// distinguishable from auth status, and "unavailable" with no reason reads as
@@ -1808,18 +1811,20 @@ pub(crate) fn opencode_availability(
     models_ready: bool,
     catalog_present: bool,
     catalog_error: Option<&str>,
-) -> Option<String> {
-    if let Some(reason) = &runtime.unavailable_reason {
-        return Some(reason.clone());
+) -> crate::agent_availability::AgentAvailability {
+    use crate::agent_availability::AgentAvailability;
+    let version = runtime.version.clone();
+    if runtime.unavailable_reason.is_some() {
+        return runtime.clone();
     }
     if models_ready {
-        None
+        AgentAvailability::ready(version)
     } else if catalog_present {
-        Some(OPENCODE_NO_MODELS.into())
+        AgentAvailability::not_ready(OPENCODE_NO_MODELS, version)
     } else if let Some(error) = catalog_error {
-        Some(error.to_owned())
+        AgentAvailability::not_ready(error, version)
     } else {
-        Some(OPENCODE_STARTING.into())
+        AgentAvailability::not_ready(OPENCODE_STARTING, version)
     }
 }
 
@@ -1837,22 +1842,18 @@ impl HarnessAdapter for OpenCodeAdapter {
         let catalog = self.catalog.read().unwrap().clone();
         let resolved_catalog = self.model_catalog.read().unwrap().clone();
         let models = resolved_catalog.models;
-        let default_model = models
-            .iter()
-            .find(|model| model.tier == CapabilityTier::Standard && model.default_for_tier)
-            .or_else(|| models.iter().find(|model| model.default_for_tier))
-            .map(|model| model.id.clone());
+        let default_model = model_catalog::preselected_default(&models).map(|model| model.id.clone());
         // The executable a start would run, checked before the models: a
         // cached model list must not make an OpenCode that cannot start read
         // as available.
         let runtime = opencode_adapter::runtime_availability(&self.settings());
         let models_ready = models.iter().any(|model| model.available && model.compatible);
         let catalog_error = self.catalog_error.read().unwrap().clone();
-        let unavailable_reason = opencode_availability(&runtime, models_ready, catalog.is_some(), catalog_error.as_deref());
+        let availability = opencode_availability(&runtime, models_ready, catalog.is_some(), catalog_error.as_deref());
         AdapterDescriptor {
             id: "opencode".into(),
             label: "OpenCode".into(),
-            available: unavailable_reason.is_none(),
+            available: availability.available(),
             auth_state: opencode_adapter::auth_state_with_catalog(catalog.as_ref()),
             version: runtime.version,
             capabilities: [
@@ -1876,7 +1877,8 @@ impl HarnessAdapter for OpenCodeAdapter {
             // sandbox; only `BRIDGE_READ_ONLY_NETWORK=deny`, which takes its
             // loopback socket away, removes that mode.
             sandbox_modes: crate::opencode_adapter::sandbox_modes(),
-            unavailable_reason,
+            unavailable_kind: availability.unavailable_kind,
+            unavailable_reason: availability.unavailable_reason,
             models,
             default_model,
             model_catalog: resolved_catalog.diagnostics,
@@ -2029,19 +2031,7 @@ const DISCOVERED_DEFAULT_PRIORITY: i64 = 1_000;
 /// Reflects a live catalogue whose promoted default outran the curated one,
 /// rather than a hardcoded model that discovery has since superseded.
 fn promoted_default_model(models: &[crate::model::ModelOption], fallback: &str) -> Option<String> {
-    models
-        .iter()
-        .find(|model| {
-            model.tier == CapabilityTier::Standard
-                && model.default_for_tier
-                && model.available
-                && model.compatible
-        })
-        .or_else(|| {
-            models
-                .iter()
-                .find(|model| model.default_for_tier && model.available && model.compatible)
-        })
+    model_catalog::preselected_default(models.iter().filter(|model| model.available && model.compatible))
         .map(|model| model.id.clone())
         .or_else(|| Some(fallback.to_owned()))
 }
@@ -2197,6 +2187,7 @@ impl HarnessAdapter for CodexAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
+            unavailable_kind: availability.unavailable_kind,
             unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
@@ -2381,6 +2372,7 @@ impl HarnessAdapter for ClaudeAdapter {
             .map(str::to_owned)
             .collect(),
             sandbox_modes: SandboxMode::ALL.to_vec(),
+            unavailable_kind: availability.unavailable_kind,
             unavailable_reason: availability.unavailable_reason,
             models: catalog.models,
             default_model,
@@ -2648,6 +2640,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -2704,6 +2697,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -2774,6 +2768,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -3036,6 +3031,7 @@ mod tests {
                 auth_state: crate::model::AuthState::SignedIn,
                 version: Some("codex-cli 0.150.0".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: Some(crate::model::UnavailableKind::CannotStart),
                 unavailable_reason: Some(crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")),
                 models: vec![],
                 default_model: None,
@@ -3072,16 +3068,67 @@ mod tests {
         adapter.refreshing.store(true, Ordering::Release);
         let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(adapter)).unwrap();
-        let reason = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap().unavailable_reason;
+        let descriptor = |registry: &AdapterRegistry| registry.descriptors().into_iter().find(|d| d.id == "opencode").unwrap();
+        let reason = |registry: &AdapterRegistry| descriptor(registry).unavailable_reason;
 
         let unreadable = opencode_adapter::unreadable_version_message(&executable);
         assert_eq!(reason(&registry).as_deref(), Some(unreadable.as_str()));
+        // The descriptor copies the kind from the same answer as the sentence.
+        assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
         std::fs::write(&answer, "1.0.0\n").unwrap();
         registry.refresh_model_catalogs();
         assert_eq!(
             reason(&registry).as_deref(),
             Some(opencode_adapter::incompatible_version_message("1.0.0").as_str()),
         );
+        assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
+    }
+
+    /// An OpenCode that starts but has no models yet sends the readiness
+    /// sentence with `NotReady`; once a usable model arrives it sends neither.
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_descriptor_is_not_ready_until_a_model_is_usable() {
+        use crate::model::UnavailableKind;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("opencode");
+        std::fs::write(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::binary::forget_version(&executable);
+        // Built by hand: `new` starts a real discovery in the background,
+        // which would race the states this test sets.
+        let adapter = availability_opencode(&executable);
+        *adapter.model_catalog.write().unwrap() = model_catalog::ResolvedCatalog {
+            models: vec![],
+            diagnostics: ModelCatalogDiagnostics::curated(),
+        };
+
+        let starting = adapter.descriptor();
+        assert!(!starting.available);
+        assert_eq!(starting.unavailable_reason.as_deref(), Some(OPENCODE_STARTING));
+        assert_eq!(starting.unavailable_kind, Some(UnavailableKind::NotReady));
+
+        *adapter.catalog.write().unwrap() = Some(opencode_adapter::OpenCodeCatalog {
+            executable_path: executable.to_string_lossy().into_owned(),
+            version: "1.18.3".into(),
+            providers: vec![],
+        });
+        let no_models = adapter.descriptor();
+        assert_eq!(no_models.unavailable_reason.as_deref(), Some(OPENCODE_NO_MODELS));
+        assert_eq!(no_models.unavailable_kind, Some(UnavailableKind::NotReady));
+
+        let model: crate::model::ModelOption = serde_json::from_value(serde_json::json!({
+            "id": "provider/model", "label": "Model", "tier": "standard", "defaultForTier": true, "supportedEffortLevels": []
+        }))
+        .unwrap();
+        adapter.model_catalog.write().unwrap().models = vec![model];
+        let ready = adapter.descriptor();
+        assert!(ready.available, "{:?}", ready.unavailable_reason);
+        assert_eq!(ready.unavailable_reason, None);
+        assert_eq!(ready.unavailable_kind, None);
     }
 
     #[test]
@@ -3230,6 +3277,85 @@ mod tests {
         assert!(models.iter().any(|model| model.id == "claude-opus-4-8"));
     }
 
+    fn tier_defaults(models: &[crate::model::ModelOption]) -> Vec<&str> {
+        let mut defaults = models
+            .iter()
+            .filter(|model| model.default_for_tier)
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>();
+        defaults.sort_unstable();
+        defaults
+    }
+
+    #[test]
+    fn claude_sdk_catalogue_lists_newest_first() {
+        // The SDK's own order: its default first, then aliases, then older
+        // releases oldest first.
+        let line = r#"{"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday, complex tasks"},
+            {"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","description":"For your toughest challenges"},
+            {"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest for quick answers"},
+            {"value":"claude-fable-5-1","displayName":"Fable 5.1"},
+            {"value":"claude-opus-4-6","displayName":"Opus 4.6"},
+            {"value":"claude-opus-4-7","displayName":"Opus 4.7"},
+            {"value":"claude-opus-4-8","displayName":"Opus 4.8"},
+            {"value":"claude-opus-5","displayName":"Opus 5"}
+        ]}"#
+        .replace('\n', "");
+        let discovered = claude_adapter::parse_discovered_models(&line).unwrap();
+        let resolved = model_catalog::resolve(
+            "claude",
+            Ok(runtime_candidates_with_fallbacks(discovered, &claude_fallback_candidates())),
+            &claude_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = resolved.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            ["Haiku 5.5", "Opus 5.5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Fable 5.2", "Fable 5.1"]
+        );
+        // Promotion is untouched: the SDK default still wins Strong.
+        assert_eq!(tier_defaults(&resolved.models), ["claude-haiku-5-5", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn codex_catalogue_lists_newest_first() {
+        let curated = model_catalog::resolve(
+            "codex",
+            Err("Codex discovery has not completed".into()),
+            &codex_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = curated.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["GPT-6.1 Sol", "GPT-5.3 Codex", "GPT Luna", "GPT Sol", "GPT Terra"]);
+        assert_eq!(tier_defaults(&curated.models), ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6.1-sol"]);
+
+        let rows = serde_json::json!([
+            {"id": "gpt-5.1-codex-mini", "displayName": "gpt-5.1-codex-mini"},
+            {"id": "gpt-5.1-codex", "displayName": "gpt-5.1-codex"},
+            {"id": "gpt-5.2", "displayName": "gpt-5.2", "isDefault": true},
+            {"id": "gpt-5", "displayName": "gpt-5"},
+            {"id": "gpt-5.10", "displayName": "gpt-5.10"},
+        ]);
+        let discovered = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(codex_adapter::discovered_model_from_row)
+            .collect::<Vec<_>>();
+        let live = model_catalog::resolve(
+            "codex",
+            Ok(runtime_candidates_with_fallbacks(discovered, &codex_fallback_candidates())),
+            &codex_fallback_candidates(),
+            None,
+            chrono::Utc::now(),
+        );
+        let labels = live.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["gpt-5.10", "gpt-5.2", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5"]);
+    }
+
     #[test]
     fn discovered_effort_levels_flow_onto_the_selectable_model() {
         let fallback = claude_fallback_candidates();
@@ -3370,6 +3496,7 @@ mod tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: Some("1".into()),
                 capabilities: vec!["messages".into()],
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: vec![],
                 default_model: None,
@@ -3407,6 +3534,7 @@ mod tests {
                     auth_state: crate::model::AuthState::Unknown,
                     version: Some("1".into()),
                     capabilities: vec!["messages".into()],
+                    unavailable_kind: None,
                     unavailable_reason: None,
                     models: vec![],
                     default_model: None,
@@ -3596,6 +3724,7 @@ mod tests {
             version: None,
             capabilities: vec![],
             sandbox_modes: vec![],
+            unavailable_kind: Some(crate::model::UnavailableKind::CannotStart),
             unavailable_reason: Some("Codex binary is not installed".into()),
             models: vec![],
             default_model: None,

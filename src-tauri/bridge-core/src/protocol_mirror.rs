@@ -1369,6 +1369,9 @@ fn result_payloads_mirror_core() {
             auth_state: model::AuthState::SignedIn,
             version: Some("1.0".into()),
             capabilities: vec!["shell".into()],
+            // A kind on the wire mirrors; `None` is covered by every other
+            // descriptor in the workspace, which leaves the field out.
+            unavailable_kind: Some(model::UnavailableKind::NotReady),
             unavailable_reason: Some("offline".into()),
             models: vec![model::ModelOption {
                 id: "gpt-5".into(),

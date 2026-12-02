@@ -10,7 +10,8 @@ import { createPortal } from "react-dom";
 import { BarChart3, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../api";
-import { agentStartBlockerSentence, friendlyError } from "../errors";
+import { agentUnavailableKind } from "../agentAvailability";
+import { agentAvailabilitySentence, friendlyError } from "../errors";
 import type { ProviderUsageOverviews, UsageOverviewSnapshot, UsageQuotaWindow } from "../protocol/generated/protocol";
 import type { AdapterDescriptor } from "../types";
 import { formatReset, type UsageProvider } from "../usage";
@@ -174,14 +175,21 @@ function WindowRow({ provider, window, fresh, nowSeconds }: { provider: UsagePro
   </div>;
 }
 
-/** An unusable runtime needs repair before sign-in. Other signed-out agents,
- *  including Cursor and OpenCode awaiting connected models, keep Sign in. */
+/** An agent that cannot start needs repair before sign-in. Other signed-out
+ *  agents, including Cursor and OpenCode awaiting connected models, keep
+ *  Sign in. The descriptor's kind decides, never the sentence's English. */
 function adapterState(adapter?: AdapterDescriptor): "unavailable" | "signed_out" | "normal" {
   if (!adapter) return "normal";
-  if (!adapter.available && agentStartBlockerSentence(adapter.unavailableReason ?? "")) return "unavailable";
+  if (cannotStart(adapter)) return "unavailable";
   if (adapter.authState === "signed_out") return "signed_out";
   if (!adapter.available) return "unavailable";
   return "normal";
+}
+
+/** It cannot start whatever the person signs in to. A reason is required:
+ *  with none, there is nothing to repair and Sign in stays. */
+function cannotStart(adapter: AdapterDescriptor): boolean {
+  return !!adapter.unavailableReason && agentUnavailableKind(adapter) === "cannot_start";
 }
 
 /** Why the agent cannot run, in its adapter's words when it gave some. */
@@ -210,7 +218,7 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
   // health is its own read, reported through `error`.
   const isAccount = !!snapshot.accountId;
   const state = isAccount ? "normal" : adapterState(adapter);
-  const error = (state === "unavailable" ? agentStartBlockerSentence(adapter?.unavailableReason ?? "") : undefined) ?? snapshot.error;
+  const error = (state === "unavailable" && adapter && cannotStart(adapter) ? agentAvailabilitySentence(adapter.unavailableReason ?? "") : undefined) ?? snapshot.error;
   const meta = [snapshot.account, snapshot.plan].filter((value): value is string => !!value).join(" · ");
   const title = snapshotTitle(snapshot);
   return <section aria-label={`${title} usage`} data-account={snapshot.accountId ?? undefined} className="border-b border-border py-2.5 last:border-0">

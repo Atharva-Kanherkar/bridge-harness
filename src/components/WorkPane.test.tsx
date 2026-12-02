@@ -123,6 +123,8 @@ describe("WorkPane", () => {
     const second = host.querySelectorAll("[data-work-task]")[1].querySelector("[data-work-task-output]")!;
     expect(second.textContent).toContain("test a ... ok");
     expect(second.textContent).toContain("$ cargo test");
+    // Output is content under the select-none app shell.
+    expect(second.closest(".select-none, .select-text")?.classList.contains("select-text")).toBe(true);
     expect(rows.map(row => row.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
   });
 

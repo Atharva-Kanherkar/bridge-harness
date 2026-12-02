@@ -464,6 +464,7 @@ mod launch_tests {
                 auth_state: crate::model::AuthState::Unknown,
                 version: None,
                 capabilities: Vec::new(),
+                unavailable_kind: None,
                 unavailable_reason: None,
                 models: Vec::new(),
                 default_model: None,

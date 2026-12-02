@@ -1214,6 +1214,8 @@ function AppContent() {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
+  // The overview card floats over the conversation, whose scroll runs under it.
+  const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
 
   // Cross-pane intents. Quoting names what a message is about instead of
   // describing it; revealing hands a file from the diff to the editor. The
@@ -4154,7 +4156,10 @@ function AppContent() {
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
 
-  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row overflow-hidden text-foreground">
+  // Chrome is not text: a double click on empty canvas or a label selects
+  // nothing. Content opts back in with `select-text`, and editing surfaces stay
+  // selectable through the base layer in index.css.
+  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
@@ -4267,7 +4272,7 @@ function AppContent() {
           navOpen={navOpen}
           onOpenNav={() => setNavOpen(true)}
           dockOpen={dock.open}
-          overviewOpen={overviewPreferred && !dock.open && !dockSheet && !fullscreen}
+          overviewOpen={overviewShown}
           onToggleDock={() => {
             // The toggle swaps the Overview card for the dock and back; only a
             // card the reader hid comes back first.
@@ -4394,8 +4399,9 @@ function AppContent() {
               {/* A mask, not a painted fade: the canvas can be translucent, and
                   no opaque color matches it. */}
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className="flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]">
+              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
                 <AgentConversation
+                  besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
@@ -4404,6 +4410,7 @@ function AppContent() {
                   activeProcessEntries={forest?.activeProcessEntries}
                   // A first page is not a window onto the chat: the full one is on its way.
                   entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
+                  olderPending={isPartialForest(forest)}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}

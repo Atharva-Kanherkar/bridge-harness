@@ -3,6 +3,7 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
+import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
@@ -5596,11 +5597,11 @@ const mockManagedAgents: ManagedAgentList = {
  * (testing/fixtures/agent-availability/reasons.json). `onboarding` empties the
  * demo projects so the setup wizard shows.
  */
-export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; version: string | null }> = {
-  "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", version: "0.3.209" },
-  "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", version: "0.3.209" },
-  "codex-old": { id: "codex", reason: "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", version: "codex-cli 0.147.0" },
-  "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", version: null },
+export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; kind: UnavailableKind; version: string | null }> = {
+  "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", kind: "cannot_start", version: "0.3.209" },
+  "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", kind: "cannot_start", version: "0.3.209" },
+  "codex-old": { id: "codex", reason: "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.", kind: "cannot_start", version: "codex-cli 0.147.0" },
+  "codex-unreadable": { id: "codex", reason: "Bridge found Codex at /opt/homebrew/bin/codex but could not read its version.", kind: "cannot_start", version: null },
 };
 
 export function applyMockAgents(search: string, health: Health, state: { projects: unknown[]; workspaces: unknown[]; sessions: unknown[] }, managed?: ManagedAgentList): void {
@@ -5608,7 +5609,7 @@ export function applyMockAgents(search: string, health: Health, state: { project
   for (const part of parts) {
     const blocked = MOCK_AGENT_STATES[part];
     const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
-    if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, version: blocked.version });
+    if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, unavailableKind: blocked.kind, version: blocked.version });
     // A version that could not be read is not shown anywhere else either.
     const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
     if (installation) delete installation.version;

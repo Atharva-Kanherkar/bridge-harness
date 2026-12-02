@@ -10,6 +10,12 @@ const INDEX_CSS = path.resolve(__dirname, "src/index.css");
  * generate the utilities the view's own sources use. Rewrites the source
  * directives of `src/index.css` for this build only; the file on disk and
  * the app build are untouched.
+ *
+ * The checked-in output lives under `./mcp-apps`, so it is excluded: when
+ * scanned, a stale bundle's class names leak into the next build and one
+ * `build:visual` run no longer produces what `check:visual` expects. Every
+ * module the view imports must therefore sit under a `@source` here; the
+ * shared primitives come from `./components/ui`.
  */
 function viewSources(): Plugin {
   return {
@@ -18,7 +24,7 @@ function viewSources(): Plugin {
     transform(code, id) {
       if (id.split("?")[0] !== INDEX_CSS) return null;
       return code
-        .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);\n@source "./mcp-apps";\n@source "./components/DiagramFigure.tsx";\n@source "./lib";')
+        .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);\n@source "./mcp-apps";\n@source not "./mcp-apps/visual/generated";\n@source "./components/DiagramFigure.tsx";\n@source "./components/ui";\n@source "./lib";')
         .replace(/^@source\s+"\.\.\/[^"]*";\s*$/gm, "");
     },
   };

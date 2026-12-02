@@ -41,6 +41,9 @@ jobs:
       - name: Typecheck + build (tsc -b && vite build)
         run: bun run build
 
+      - name: Check visual bundle freshness (check:visual)
+        run: bun run check:visual
+
       - name: Lint ratchet (oxlint, design system and correctness)
         run: bun run lint
 

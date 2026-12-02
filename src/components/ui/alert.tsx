@@ -62,7 +62,7 @@ export function AlertDescription({
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-2.5 break-words text-muted-foreground [svg~&]:col-start-2",
+        "flex min-w-0 select-text flex-col gap-2.5 break-words text-muted-foreground [svg~&]:col-start-2",
         className,
       )}
       data-slot="alert-description"

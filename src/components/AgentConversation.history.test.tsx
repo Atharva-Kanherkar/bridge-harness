@@ -274,4 +274,65 @@ describe("AgentConversation history loading", () => {
       await cleanup();
     }
   });
+
+  const earlier = (container: HTMLElement) => container.querySelector('[aria-label="Loading earlier messages"]');
+  const head = <div data-testid="chat-head">Recalled 3 memories</div>;
+
+  it("holds the head of the chat back and draws earlier rows while older history hydrates", async () => {
+    manualIdle();
+    const { container, cleanup } = await render(
+      <AgentConversation session={session} onResolve={() => undefined}
+        forestEntries={history(300)} activeLeafId="h299" leading={head} />,
+    );
+    try {
+      expect(earlier(container)).not.toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
+      await drain();
+      expect(rowCount(container)).toBe(300);
+      expect(earlier(container)).toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("keeps drawing earlier rows while the rest of a chat opened on its newest page is fetched", async () => {
+    manualIdle();
+    const page = history(300).slice(-10);
+    const { container, root, cleanup } = await render(
+      <AgentConversation session={session} onResolve={() => undefined}
+        forestEntries={page} activeLeafId="h299" leading={head} olderPending />,
+    );
+    try {
+      // Every row of the page is mounted, so nothing is hydrating, and the
+      // page's first row is still not the start of the chat.
+      expect(rowCount(container)).toBe(10);
+      expect(earlier(container)).not.toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
+      await act(async () => root.render(
+        <AgentConversation session={session} onResolve={() => undefined}
+          forestEntries={history(300)} activeLeafId="h299" leading={head} />,
+      ));
+      // The full window arrived above the page: the placeholder stays while it hydrates.
+      expect(earlier(container)).not.toBeNull();
+      await drain();
+      expect(earlier(container)).toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("draws the head of a short chat right away, with no earlier rows", async () => {
+    const { container, cleanup } = await render(
+      <AgentConversation session={session} onResolve={() => undefined}
+        forestEntries={history(6)} activeLeafId="h5" leading={head} />,
+    );
+    try {
+      expect(earlier(container)).toBeNull();
+      expect(container.querySelector('[data-testid="chat-head"]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
 });

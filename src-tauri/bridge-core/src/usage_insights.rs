@@ -965,6 +965,7 @@ mod tests {
             version: Some("2.1.0".into()),
             capabilities: vec![],
             sandbox_modes: vec![],
+            unavailable_kind: (!available).then_some(crate::model::UnavailableKind::CannotStart),
             unavailable_reason: (!available).then(|| "claude is not on PATH".to_owned()),
             models: vec![],
             default_model: None,
