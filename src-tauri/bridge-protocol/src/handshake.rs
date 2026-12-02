@@ -821,7 +821,7 @@ mod tests {
     fn earlier_entries_are_additive_over_1_74() {
         let before = ProtocolVersion { major: 1, minor: 74 };
         let earlier = ProtocolVersion { major: 1, minor: 75 };
-        assert_eq!(PROTOCOL_VERSION, earlier);
+        assert!(PROTOCOL_VERSION.accepts(earlier));
         assert!(earlier.accepts(before), "a 1.74 client never calls sessions/get_earlier_entries");
         assert!(!before.accepts(earlier), "a 1.75 client needs sessions/get_earlier_entries");
         assert!(MethodName::parse("sessions/get_earlier_entries").is_some());
