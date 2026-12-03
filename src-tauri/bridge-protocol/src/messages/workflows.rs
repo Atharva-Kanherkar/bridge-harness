@@ -210,6 +210,13 @@ pub struct Workflow {
     pub definition: WorkflowDefinition,
     pub created_at: String,
     pub updated_at: String,
+    /// Relative path of the exported `.bridge/workflows/<slug>.toml` file in
+    /// the project's main checkout, when this workflow belongs to a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_file_path: Option<String>,
+    /// Why the latest export to the repository failed, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_file_error: Option<String>,
 }
 
 /// One row of the workflow list.
@@ -239,6 +246,13 @@ pub struct WorkflowSummary {
     /// That mean times its expected runs in 30 days.
     #[serde(default)]
     pub monthly_cost_estimate_microusd: Option<i64>,
+    /// Relative path of the exported `.bridge/workflows/<slug>.toml` file in
+    /// the project's main checkout, when this workflow belongs to a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_file_path: Option<String>,
+    /// Why the latest export to the repository failed, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_file_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -711,5 +725,26 @@ mod tests {
     fn save_without_an_id_creates() {
         let params: SaveWorkflowParams = serde_json::from_value(json!({ "definition": definition() })).unwrap();
         assert_eq!(params.workflow_id, None);
+    }
+
+    #[test]
+    fn workflow_repo_file_fields_are_optional_and_round_trip() {
+        let bare = json!({
+            "id": "w1", "enabled": true, "disabledReason": null,
+            "revisionId": "r1", "revision": 1, "approved": false, "approvedAt": null,
+            "definition": definition(), "createdAt": "now", "updatedAt": "now"
+        });
+        let parsed: Workflow = serde_json::from_value(bare.clone()).unwrap();
+        assert_eq!(parsed.repo_file_path, None);
+        assert_eq!(parsed.repo_file_error, None);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), bare);
+
+        let mut with_file = bare;
+        with_file["repoFilePath"] = json!(".bridge/workflows/morning-brief.toml");
+        with_file["repoFileError"] = json!("could not write");
+        let parsed: Workflow = serde_json::from_value(with_file.clone()).unwrap();
+        assert_eq!(parsed.repo_file_path.as_deref(), Some(".bridge/workflows/morning-brief.toml"));
+        assert_eq!(parsed.repo_file_error.as_deref(), Some("could not write"));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), with_file);
     }
 }

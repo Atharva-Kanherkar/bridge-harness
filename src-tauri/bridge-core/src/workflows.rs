@@ -551,7 +551,8 @@ fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
-fn digest(definition: &wire::WorkflowDefinition) -> Result<String, BridgeError> {
+/// Canonical SHA-256 digest of a workflow definition.
+pub fn definition_digest(definition: &wire::WorkflowDefinition) -> Result<String, BridgeError> {
     let value = serde_json::to_value(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     Ok(crate::usage_import::sha256_hex(&crate::work_connectors::canonical_json(&value)))
 }
@@ -564,6 +565,122 @@ fn project_exists(db: &Connection, project_id: &str) -> Result<bool, BridgeError
     )?)
 }
 
+fn project_path(db: &Connection, project_id: &str) -> Result<Option<PathBuf>, BridgeError> {
+    let path: Option<String> = db
+        .query_row("SELECT path FROM projects WHERE id=?1", params![project_id], |row| row.get(0))
+        .optional()?;
+    Ok(path.map(PathBuf::from))
+}
+
+fn taken_repo_file_paths(db: &Connection, project_id: &str, exclude_workflow_id: &str) -> Result<BTreeSet<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT repo_file_path FROM workflows
+         WHERE project_id=?1 AND id<>?2 AND repo_file_path IS NOT NULL",
+    )?;
+    let paths = statement
+        .query_map(params![project_id, exclude_workflow_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(paths)
+}
+
+/// Best effort: the workflow change already happened, so a file that cannot be
+/// removed is reported in the log rather than failing it.
+fn remove_exported_file(workflow_id: &str, root: &Path, relative: &str) {
+    if let Err(error) = crate::workflow_repo_file::remove_file(root, relative) {
+        eprintln!("[bridge] workflow {workflow_id} left {relative} in {}: {error}", root.display());
+    }
+}
+
+/// The checkout and relative path of the file a project workflow exported, if
+/// it has one. Read before the row changes, removed after.
+fn exported_file(db: &Connection, workflow_id: &str) -> Result<Option<(PathBuf, String)>, BridgeError> {
+    let row: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT project_id, repo_file_path FROM workflows WHERE id=?1",
+            params![workflow_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(project_id), Some(relative))) = row else {
+        return Ok(None);
+    };
+    Ok(project_path(db, &project_id)?.map(|root| (root, relative)))
+}
+
+fn export_repo_file_after_save(
+    db: &Connection,
+    workflow_id: &str,
+    old_project_id: Option<&str>,
+    old_repo_file_path: Option<&str>,
+    definition: &wire::WorkflowDefinition,
+) -> Result<(), BridgeError> {
+    let remove_old = |old_pid: &str, old_rel: &str| {
+        if let Ok(Some(old_root)) = project_path(db, old_pid) {
+            remove_exported_file(workflow_id, &old_root, old_rel);
+        }
+    };
+
+    let Some(new_pid) = definition.project_id.as_deref() else {
+        if let (Some(old_pid), Some(old_rel)) = (old_project_id, old_repo_file_path) {
+            remove_old(old_pid, old_rel);
+        }
+        db.execute(
+            "UPDATE workflows SET repo_file_path=NULL, repo_file_error=NULL WHERE id=?1",
+            params![workflow_id],
+        )?;
+        return Ok(());
+    };
+
+    let same_project = old_project_id == Some(new_pid);
+    if !same_project {
+        if let (Some(old_pid), Some(old_rel)) = (old_project_id, old_repo_file_path) {
+            remove_old(old_pid, old_rel);
+        }
+    }
+
+    let Some(root) = project_path(db, new_pid)? else {
+        let kept_path = same_project.then_some(old_repo_file_path).flatten();
+        db.execute(
+            "UPDATE workflows SET repo_file_path=?2, repo_file_error=?3 WHERE id=?1",
+            params![workflow_id, kept_path, format!("project {new_pid} has no checkout path")],
+        )?;
+        return Ok(());
+    };
+
+    let existing_valid = same_project
+        .then_some(old_repo_file_path)
+        .flatten()
+        .filter(|rel| crate::workflow_repo_file::validate_relative_path(rel).is_ok());
+
+    let (target_rel, reused_existing) = match existing_valid {
+        Some(rel) => (rel.to_owned(), true),
+        None => {
+            let taken = taken_repo_file_paths(db, new_pid, workflow_id)?;
+            (crate::workflow_repo_file::choose_relative_path(&root, workflow_id, &definition.name, &taken), false)
+        }
+    };
+
+    let outcome = crate::workflow_repo_file::render(definition)
+        .and_then(|rendered| crate::workflow_repo_file::write_file(&root, &target_rel, &rendered));
+
+    match outcome {
+        Ok(_) => {
+            db.execute(
+                "UPDATE workflows SET repo_file_path=?2, repo_file_error=NULL WHERE id=?1",
+                params![workflow_id, target_rel],
+            )?;
+        }
+        Err(error) => {
+            let stored_path = reused_existing.then_some(target_rel.as_str());
+            db.execute(
+                "UPDATE workflows SET repo_file_path=?2, repo_file_error=?3 WHERE id=?1",
+                params![workflow_id, stored_path, error.to_string()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 struct Row {
     id: String,
     enabled: bool,
@@ -574,10 +691,12 @@ struct Row {
     definition: String,
     created_at: String,
     updated_at: String,
+    repo_file_path: Option<String>,
+    repo_file_error: Option<String>,
 }
 
 const SELECT_WORKFLOW: &str = "SELECT w.id, w.enabled, w.disabled_reason, r.id, r.revision, r.approved_at,
-        r.definition, w.created_at, w.updated_at
+        r.definition, w.created_at, w.updated_at, w.repo_file_path, w.repo_file_error
      FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -591,6 +710,8 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         definition: row.get(6)?,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        repo_file_path: row.get(9)?,
+        repo_file_error: row.get(10)?,
     })
 }
 
@@ -608,6 +729,8 @@ fn into_workflow(row: Row) -> Result<wire::Workflow, BridgeError> {
         definition,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        repo_file_path: row.repo_file_path,
+        repo_file_error: row.repo_file_error,
     })
 }
 
@@ -661,6 +784,8 @@ pub fn list(
                 connectors,
                 average_run_cost_microusd,
                 monthly_cost_estimate_microusd,
+                repo_file_path: workflow.repo_file_path,
+                repo_file_error: workflow.repo_file_error,
             })
         })
         .collect()
@@ -683,13 +808,19 @@ pub fn save(
         }
     }
     let stamp = now();
-    let digest = digest(definition)?;
+    let digest = definition_digest(definition)?;
     let json = serde_json::to_string(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     let revision_id = Uuid::new_v4().to_string();
     let transaction = db.unchecked_transaction()?;
 
-    let (id, revision, approved_at) = match workflow_id {
-        None => (Uuid::new_v4().to_string(), 1, (created_by == CreatedBy::AlwaysAllow).then(|| stamp.clone())),
+    let (id, revision, approved_at, old_project_id, old_repo_file_path) = match workflow_id {
+        None => (
+            Uuid::new_v4().to_string(),
+            1,
+            (created_by == CreatedBy::AlwaysAllow).then(|| stamp.clone()),
+            None,
+            None,
+        ),
         Some(id) => {
             let current = require(&transaction, id)?;
             let approved_at = match created_by {
@@ -701,7 +832,13 @@ pub fn save(
                 // Narrowing or rewording carries the approval it already had.
                 _ => current.approved_at.clone(),
             };
-            (id.to_owned(), current.revision + 1, approved_at)
+            (
+                id.to_owned(),
+                current.revision + 1,
+                approved_at,
+                current.definition.project_id,
+                current.repo_file_path,
+            )
         }
     };
 
@@ -732,6 +869,14 @@ pub fn save(
     } else if home.exists() {
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    export_repo_file_after_save(
+        db,
+        &id,
+        old_project_id.as_deref(),
+        old_repo_file_path.as_deref(),
+        definition,
+    )?;
 
     let workflow = require(db, &id)?;
     Ok(wire::SaveWorkflowResult { needs_approval: !workflow.approved, workflow })
@@ -782,6 +927,7 @@ pub fn set_enabled(db: &Connection, workflow_id: &str, enabled: bool) -> Result<
 /// Delete a workflow, its revisions, runs and effects, and its folder.
 pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(), BridgeError> {
     require(db, workflow_id)?;
+    let exported = exported_file(db, workflow_id)?;
     let transaction = db.unchecked_transaction()?;
     transaction.execute(
         "DELETE FROM workflow_run_effects WHERE run_id IN (SELECT id FROM workflow_runs WHERE workflow_id=?1)",
@@ -795,6 +941,9 @@ pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(),
     if home.exists() {
         std::fs::remove_dir_all(&home)
             .map_err(|error| BridgeError::Invalid(format!("deleted, but its folder remains: {error}")))?;
+    }
+    if let Some((root, rel)) = exported {
+        remove_exported_file(workflow_id, &root, &rel);
     }
     Ok(())
 }
@@ -862,7 +1011,7 @@ pub(crate) fn apply_synced_workflow(
     definition: &wire::WorkflowDefinition,
     at: &str,
 ) -> Result<ApplyWorkflowOutcome, BridgeError> {
-    let digest = digest(definition)?;
+    let digest = definition_digest(definition)?;
     let json = serde_json::to_string(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     let revision_id = Uuid::new_v4().to_string();
     let trimmed_name = definition.name.trim();
@@ -890,6 +1039,7 @@ pub(crate) fn apply_synced_workflow(
             } else {
                 current.approved_at.clone()
             };
+            let exported = exported_file(tx, workflow_id)?;
             let disabled_reason = if !current.enabled && current.disabled_reason.as_deref() == Some(DISABLED_PROJECT_REMOVED) {
                 Some(DISABLED_SYNCED)
             } else {
@@ -910,10 +1060,17 @@ pub(crate) fn apply_synced_workflow(
                     at,
                 ],
             )?;
+            // Synced workflows carry no project, so a repo file it exported
+            // while bound to one goes with the binding.
             tx.execute(
-                "UPDATE workflows SET name=?2, project_id=NULL, disabled_reason=?3, current_revision_id=?4, updated_at=?5 WHERE id=?1",
+                "UPDATE workflows SET name=?2, project_id=NULL, disabled_reason=?3, current_revision_id=?4, updated_at=?5,
+                    repo_file_path=NULL, repo_file_error=NULL
+                 WHERE id=?1",
                 params![workflow_id, trimmed_name, disabled_reason, revision_id, at],
             )?;
+            if let Some((root, rel)) = exported {
+                remove_exported_file(workflow_id, &root, &rel);
+            }
             Ok(ApplyWorkflowOutcome::Updated)
         }
     }
@@ -931,6 +1088,7 @@ pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) ->
     if !exists {
         return Ok(None);
     }
+    let exported = exported_file(tx, workflow_id)?;
     let active_sessions: Vec<String> = {
         let mut statement = tx.prepare(
             "SELECT session_id FROM workflow_runs
@@ -954,6 +1112,9 @@ pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) ->
     tx.execute("DELETE FROM workflow_event_sources WHERE workflow_id=?1", params![workflow_id])?;
     tx.execute("DELETE FROM workflow_revisions WHERE workflow_id=?1", params![workflow_id])?;
     tx.execute("DELETE FROM workflows WHERE id=?1", params![workflow_id])?;
+    if let Some((root, rel)) = exported {
+        remove_exported_file(workflow_id, &root, &rel);
+    }
     Ok(Some(active_sessions))
 }
 
@@ -1523,7 +1684,7 @@ mod tests {
         assert!(stored["steps"][0].get("servers").is_none() && stored["steps"][0].get("files").is_none());
         let reread: wire::WorkflowDefinition = serde_json::from_value(stored.clone()).unwrap();
         assert_eq!(serde_json::to_value(&reread).unwrap(), stored);
-        assert_eq!(digest(&reread).unwrap(), digest(&definition()).unwrap());
+        assert_eq!(definition_digest(&reread).unwrap(), definition_digest(&definition()).unwrap());
     }
 
     #[test]
@@ -1702,5 +1863,184 @@ mod tests {
         assert_eq!(tool_class("mcp__claude_ai_Slack__slack_frobnicate"), ToolClass::Write);
         assert_eq!(tool_class("Bash"), ToolClass::Write);
         assert_eq!(tool_class("mcp__claude_ai_Slack__Slack_Read"), ToolClass::Write);
+    }
+
+    #[test]
+    fn saving_a_project_workflow_exports_a_round_tripping_toml_file_and_keeps_path_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+        db.execute(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('p1','App',?1,'now')",
+            params![repo.path().to_string_lossy().as_ref()],
+        )
+        .unwrap();
+
+        let mut def = definition();
+        def.name = "Daily PR Triage".into();
+        def.project_id = Some("p1".into());
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(saved.repo_file_path.as_deref(), Some(".bridge/workflows/daily-pr-triage.toml"));
+        assert_eq!(saved.repo_file_error, None);
+
+        let full = repo.path().join(".bridge/workflows/daily-pr-triage.toml");
+        let text = std::fs::read_to_string(&full).unwrap();
+        let parsed = crate::workflow_repo_file::parse(&text, "p1").unwrap();
+        assert_eq!(parsed, def);
+        assert_eq!(definition_digest(&parsed).unwrap(), definition_digest(&def).unwrap());
+
+        // Renaming and editing updates the same file and keeps the assigned path stable.
+        def.name = "Morning PR Triage".into();
+        def.steps[0].instructions = "Updated instructions.".into();
+        let updated = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(updated.repo_file_path.as_deref(), Some(".bridge/workflows/daily-pr-triage.toml"));
+        assert_eq!(updated.repo_file_error, None);
+        let updated_text = std::fs::read_to_string(&full).unwrap();
+        assert_eq!(crate::workflow_repo_file::parse(&updated_text, "p1").unwrap(), def);
+
+        // List summary carries repo_file_path too.
+        let summaries = list(&db, None).unwrap();
+        assert_eq!(summaries[0].repo_file_path.as_deref(), Some(".bridge/workflows/daily-pr-triage.toml"));
+        assert_eq!(summaries[0].repo_file_error, None);
+
+        // A second workflow with the same name gets a distinct file even if
+        // the first workflow's file was removed from disk (DB taken-path guard).
+        std::fs::remove_file(&full).unwrap();
+        let mut second_def = definition();
+        second_def.name = "Daily PR Triage".into();
+        second_def.project_id = Some("p1".into());
+        let second = save(&db, dir.path(), None, &second_def, CreatedBy::User).unwrap().workflow;
+        let second_path = second.repo_file_path.clone().unwrap();
+        assert_ne!(second_path, ".bridge/workflows/daily-pr-triage.toml");
+        assert!(repo.path().join(&second_path).is_file());
+        // Re-saving the first workflow restores its original path without touching the second.
+        save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap();
+        assert_eq!(std::fs::read_to_string(&full).unwrap(), updated_text);
+    }
+
+    #[test]
+    fn no_project_workflows_stay_database_only_and_moves_or_deletes_clean_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_a = tempfile::tempdir().unwrap();
+        let repo_b = tempfile::tempdir().unwrap();
+        let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+        db.execute(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('a','A',?1,'now'),('b','B',?2,'now')",
+            params![repo_a.path().to_string_lossy().as_ref(), repo_b.path().to_string_lossy().as_ref()],
+        )
+        .unwrap();
+
+        // Start as no-project: no file anywhere.
+        let mut def = definition();
+        def.name = "Release Notes".into();
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(saved.repo_file_path, None);
+        assert_eq!(saved.repo_file_error, None);
+
+        // Move to project A -> exported in A.
+        def.project_id = Some("a".into());
+        let in_a = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        let path_a = in_a.repo_file_path.clone().unwrap();
+        assert!(repo_a.path().join(&path_a).is_file());
+
+        // Move to project B -> removed from A, exported in B.
+        def.project_id = Some("b".into());
+        let in_b = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        let path_b = in_b.repo_file_path.clone().unwrap();
+        assert!(!repo_a.path().join(&path_a).exists());
+        assert!(repo_b.path().join(&path_b).is_file());
+
+        // Manual deletion of file on disk leaves workflow intact; next save re-exports it.
+        std::fs::remove_file(repo_b.path().join(&path_b)).unwrap();
+        assert!(get(&db, &saved.id).unwrap().is_some());
+        save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap();
+        assert!(repo_b.path().join(&path_b).is_file());
+
+        // Move to no-project -> removed from B, metadata cleared.
+        def.project_id = None;
+        let detached = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        assert!(!repo_b.path().join(&path_b).exists());
+        assert_eq!(detached.repo_file_path, None);
+        assert_eq!(detached.repo_file_error, None);
+
+        // Re-attach to A and delete -> file removed from A.
+        def.project_id = Some("a".into());
+        let back_in_a = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        let final_path = back_in_a.repo_file_path.clone().unwrap();
+        assert!(repo_a.path().join(&final_path).is_file());
+        delete(&db, dir.path(), &saved.id).unwrap();
+        assert!(!repo_a.path().join(&final_path).exists());
+    }
+
+    #[test]
+    fn a_synced_update_or_tombstone_removes_the_exported_repo_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let mut db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+        db.execute(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('p1','App',?1,'now')",
+            params![repo.path().to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        let mut def = definition();
+        def.project_id = Some("p1".into());
+
+        // A pulled update detaches the workflow from its project.
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        let exported = repo.path().join(saved.repo_file_path.as_deref().unwrap());
+        assert!(exported.is_file());
+        let mut pulled = def.clone();
+        pulled.project_id = None;
+        pulled.expected_result = "Synced from another Mac.".into();
+        let tx = db.transaction().unwrap();
+        assert_eq!(apply_synced_workflow(&tx, &saved.id, &pulled, "now").unwrap(), ApplyWorkflowOutcome::Updated);
+        tx.commit().unwrap();
+        let synced = get(&db, &saved.id).unwrap().unwrap();
+        assert_eq!(synced.repo_file_path, None);
+        assert_eq!(synced.repo_file_error, None);
+        assert!(!exported.exists(), "the detached workflow's repo file is removed");
+
+        // A tombstone deletes the workflow and its repo file.
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        let exported = repo.path().join(saved.repo_file_path.as_deref().unwrap());
+        assert!(exported.is_file());
+        let tx = db.transaction().unwrap();
+        assert!(delete_synced_workflow(&tx, &saved.id).unwrap().is_some());
+        tx.commit().unwrap();
+        assert!(!exported.exists(), "a tombstoned workflow's repo file is removed");
+    }
+
+    #[test]
+    fn export_failure_records_error_without_blocking_save_and_clears_on_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_repo = dir.path().join("does-not-exist");
+        let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+        db.execute(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('p1','Missing',?1,'now')",
+            params![missing_repo.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+
+        let mut def = definition();
+        def.project_id = Some("p1".into());
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(saved.repo_file_path, None, "never claim a path that was not written");
+        assert!(saved.repo_file_error.is_some());
+
+        // Once the checkout exists, saving again exports and clears the error.
+        std::fs::create_dir_all(&missing_repo).unwrap();
+        let recovered = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(recovered.repo_file_path.as_deref(), Some(".bridge/workflows/morning-brief.toml"));
+        assert_eq!(recovered.repo_file_error, None);
+        let exported = missing_repo.join(".bridge/workflows/morning-brief.toml");
+        assert!(exported.is_file());
+
+        // If a later save fails on the same project (target replaced by a dir),
+        // the previously assigned repo_file_path is kept while repo_file_error reports the problem.
+        std::fs::remove_file(&exported).unwrap();
+        std::fs::create_dir(&exported).unwrap();
+        let broken = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(broken.repo_file_path.as_deref(), Some(".bridge/workflows/morning-brief.toml"));
+        assert!(broken.repo_file_error.is_some());
     }
 }

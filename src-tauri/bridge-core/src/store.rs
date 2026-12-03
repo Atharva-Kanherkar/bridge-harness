@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 120;
+const LATEST_SCHEMA_VERSION: i64 = 121;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -985,6 +985,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Bridge Cloud opt-in workflow definitions sync: change-log
             // triggers for `workflows` definition/binding updates.
             120 => crate::cloud_sync::store::install_workflow_sync(&transaction)?,
+            // Exported repository file tracking for project workflows.
+            121 => crate::workflow_repo_file::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -10071,6 +10073,38 @@ mod tests {
         assert_eq!(title, "Old task");
         assert!(date.is_none());
         assert!(crate::work::board(&db).unwrap().tasks.is_empty());
+    }
+
+    #[test]
+    fn migration_121_workflow_repo_file_is_additive_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
+                VALUES('wf-legacy','Legacy',NULL,1,NULL,'rev-1','now','now');
+             ALTER TABLE workflows DROP COLUMN repo_file_path;
+             ALTER TABLE workflows DROP COLUMN repo_file_error;
+             DELETE FROM schema_version WHERE version>=121;",
+        )
+        .unwrap();
+        drop(db);
+
+        let mut db = open(&path).unwrap();
+        let (file_path, file_error): (Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT repo_file_path, repo_file_error FROM workflows WHERE id='wf-legacy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(file_path, None);
+        assert_eq!(file_error, None);
+
+        // Re-running install_store directly is a no-op.
+        let tx = db.transaction().unwrap();
+        crate::workflow_repo_file::install_store(&tx).unwrap();
+        tx.commit().unwrap();
     }
 
 }

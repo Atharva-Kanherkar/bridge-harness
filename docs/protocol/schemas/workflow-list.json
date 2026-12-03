@@ -502,6 +502,20 @@
             "null"
           ]
         },
+        "repoFileError": {
+          "description": "Why the latest export to the repository failed, if it did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repoFilePath": {
+          "description": "Relative path of the exported `.bridge/workflows/<slug>.toml` file in the project's main checkout, when this workflow belongs to a project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "trigger": {
           "$ref": "#/definitions/WorkflowTrigger"
         },
