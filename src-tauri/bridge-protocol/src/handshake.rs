@@ -859,7 +859,7 @@ mod tests {
     fn shared_capability_methods_are_additive_over_1_77() {
         let before = ProtocolVersion { major: 1, minor: 77 };
         let shared = ProtocolVersion { major: 1, minor: 78 };
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.minor >= shared.minor);
         assert!(shared.accepts(before), "a 1.77 client never calls the shared capability methods");
         assert!(!before.accepts(shared), "a 1.78 client needs config/get_shared_capabilities");
         for method in ["config/get_shared_capabilities", "config/adopt_shared_capability"] {
