@@ -93,50 +93,49 @@ fn load_local_device_refs(db: &Connection) -> Result<LocalDeviceRefs, BridgeErro
 
 // --- portability / refusal checks -------------------------------------------
 
-static URL_SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(?:https?|mailto|slack|linear|notion|github)://[^\s"'`)\]}]+"#).expect("valid URL regex")
+static URL_SCHEME_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:https?|mailto|slack|linear|notion|github)://[^\s"'`)\]}]+"#).ok()
 });
-static FILE_URI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bfile://").expect("valid file URI regex"));
-static HOME_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[\s"'`(\[{=,:])~/[^\s"'`)\]}]+"#).expect("valid home path regex")
-});
-static UNIX_ROOT_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+static FILE_URI_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)\bfile://").ok());
+static HOME_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])~/[^\s"'`)\]}]+"#).ok());
+static UNIX_ROOT_PATH_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r#"(?:^|[\s"'`(\[{=,:])/(?:Users|home|tmp|var|etc|opt|usr|bin|sbin|Applications|Library|Volumes|private|System|dev|mnt|srv|root|proc|run|nix|workspace|workspaces)(?:/[^\s"'`)\]}]*)?(?:$|[\s"'`)\]},;:.])"#,
     )
-    .expect("valid unix root path regex")
+    .ok()
 });
-static MULTI_SEGMENT_POSIX_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[\s"'`(\[{=,:])/[A-Za-z0-9._-]+/[A-Za-z0-9._~/-]+"#).expect("valid posix path regex")
-});
-static WINDOWS_DRIVE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[\s"'`(\[{=,:])[A-Za-z]:[/\\][^\s"'`)\]}]+"#).expect("valid windows drive path regex")
-});
-static WINDOWS_UNC_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[\s"'`(\[{=,:])\\\\[A-Za-z0-9._-]+\\[^\s"'`)\]}]+"#).expect("valid windows UNC path regex")
-});
-static LOCAL_ID_ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+static MULTI_SEGMENT_POSIX_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])/[A-Za-z0-9._-]+/[A-Za-z0-9._~/-]+"#).ok());
+static WINDOWS_DRIVE_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])[A-Za-z]:[/\\][^\s"'`)\]}]+"#).ok());
+static WINDOWS_UNC_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])\\\\[A-Za-z0-9._-]+\\[^\s"'`)\]}]+"#).ok());
+static LOCAL_ID_ASSIGNMENT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(?:project_id|projectId|workspace_id|workspaceId|session_id|sessionId)\s*[:=]\s*["']?[A-Za-z0-9._:-]+"#)
-        .expect("valid local id regex")
+        .ok()
 });
-static LOCAL_SCOPE_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bworkspace:[A-Za-z0-9._:-]+").expect("valid workspace scope regex")
-});
-static CREDENTIAL_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+static LOCAL_SCOPE_TOKEN_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)\bworkspace:[A-Za-z0-9._:-]+").ok());
+static CREDENTIAL_REF_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r#"(?:\bsec_[A-Za-z0-9_-]{6,}\b|(?i:\b(?:credential_id|credentialId|secret_ref|secretRef|secret_id|secretId)\s*[:=]\s*["']?[A-Za-z0-9._:-]+)|\$\{?[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY|TOKEN|CREDENTIAL)[A-Z0-9_]*\}?)"#,
     )
-    .expect("valid credential ref regex")
+    .ok()
 });
-static CONNECTOR_ACCOUNT_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+static CONNECTOR_ACCOUNT_REF_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r#"(?:(?i:\b(?:connector_account_id|connectorAccountId|account_id|accountId|account_identity|accountIdentity|installation_id|installationId|team_id|teamId|org_id|orgId|tenant_id|tenantId)\s*[:=]\s*["']?[A-Za-z0-9._/@:-]+)|\b(?:acct|conn|conacct|inst|oauth)_[A-Za-z0-9_-]{4,}\b|\bT[A-Z0-9]{4,}/[UW][A-Z0-9]{4,}\b)"#,
     )
-    .expect("valid connector account regex")
+    .ok()
 });
-static UUID_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b").expect("valid UUID regex")
+static UUID_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b").ok()
 });
+
+fn re_is_match(re: &LazyLock<Option<Regex>>, text: &str) -> bool {
+    re.as_ref().is_some_and(|compiled| compiled.is_match(text))
+}
 
 fn contains_token(haystack: &str, needle: &str) -> bool {
     let mut start = 0;
@@ -161,19 +160,21 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
 }
 
 fn has_absolute_path(text: &str) -> bool {
-    if FILE_URI_RE.is_match(text) {
+    if re_is_match(&FILE_URI_RE, text) {
         return true;
     }
-    let without_urls = URL_SCHEME_RE.replace_all(text, " ");
-    HOME_PATH_RE.is_match(&without_urls)
-        || UNIX_ROOT_PATH_RE.is_match(&without_urls)
-        || MULTI_SEGMENT_POSIX_PATH_RE.is_match(&without_urls)
-        || WINDOWS_DRIVE_PATH_RE.is_match(&without_urls)
-        || WINDOWS_UNC_PATH_RE.is_match(&without_urls)
+    let without_urls = URL_SCHEME_RE
+        .as_ref()
+        .map_or_else(|| std::borrow::Cow::Borrowed(text), |re| re.replace_all(text, " "));
+    re_is_match(&HOME_PATH_RE, &without_urls)
+        || re_is_match(&UNIX_ROOT_PATH_RE, &without_urls)
+        || re_is_match(&MULTI_SEGMENT_POSIX_PATH_RE, &without_urls)
+        || re_is_match(&WINDOWS_DRIVE_PATH_RE, &without_urls)
+        || re_is_match(&WINDOWS_UNC_PATH_RE, &without_urls)
 }
 
 fn has_local_project_or_workspace_id(text: &str, local: Option<&LocalDeviceRefs>) -> bool {
-    if LOCAL_ID_ASSIGNMENT_RE.is_match(text) || LOCAL_SCOPE_TOKEN_RE.is_match(text) {
+    if re_is_match(&LOCAL_ID_ASSIGNMENT_RE, text) || re_is_match(&LOCAL_SCOPE_TOKEN_RE, text) {
         return true;
     }
     if let Some(local) = local {
@@ -197,7 +198,7 @@ fn has_credential_reference(text: &str) -> bool {
         || lower.contains("keychain://")
         || lower.contains("op://")
         || lower.contains("vault://")
-        || CREDENTIAL_REF_RE.is_match(text)
+        || re_is_match(&CREDENTIAL_REF_RE, text)
     {
         return true;
     }
@@ -206,11 +207,13 @@ fn has_credential_reference(text: &str) -> bool {
 }
 
 fn has_connector_account_id(text: &str) -> bool {
-    CONNECTOR_ACCOUNT_REF_RE.is_match(text)
+    re_is_match(&CONNECTOR_ACCOUNT_REF_RE, text)
 }
 
 fn server_has_account_id(server: &str) -> bool {
-    server.contains('@') || UUID_TOKEN_RE.is_match(server) || CONNECTOR_ACCOUNT_REF_RE.is_match(server)
+    server.contains('@')
+        || re_is_match(&UUID_TOKEN_RE, server)
+        || re_is_match(&CONNECTOR_ACCOUNT_REF_RE, server)
 }
 
 /// Every free-text field in a workflow definition inspected for local paths,
@@ -697,16 +700,41 @@ impl Collection for Workflows {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let touched = std::mem::take(&mut *self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for workflow_id in touched {
-            let _ = std::fs::create_dir_all(workflows::workflow_home(&data_dir, &workflow_id));
+            if let Err(err) = std::fs::create_dir_all(workflows::workflow_home(&data_dir, &workflow_id)) {
+                eprintln!("bridge cloud sync: failed to create workflow home for {workflow_id}: {err}");
+            }
             core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
         }
         let deleted = std::mem::take(&mut *self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for workflow_id in deleted {
             let home = workflows::workflow_home(&data_dir, &workflow_id);
             if home.exists() {
-                let _ = std::fs::remove_dir_all(&home);
+                if let Err(err) = std::fs::remove_dir_all(&home) {
+                    eprintln!("bridge cloud sync: failed to remove workflow home for {workflow_id}: {err}");
+                }
             }
             core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
         }
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+
+    #[test]
+    fn portability_regexes_compile() {
+        assert!(URL_SCHEME_RE.is_some());
+        assert!(FILE_URI_RE.is_some());
+        assert!(HOME_PATH_RE.is_some());
+        assert!(UNIX_ROOT_PATH_RE.is_some());
+        assert!(MULTI_SEGMENT_POSIX_PATH_RE.is_some());
+        assert!(WINDOWS_DRIVE_PATH_RE.is_some());
+        assert!(WINDOWS_UNC_PATH_RE.is_some());
+        assert!(LOCAL_ID_ASSIGNMENT_RE.is_some());
+        assert!(LOCAL_SCOPE_TOKEN_RE.is_some());
+        assert!(CREDENTIAL_REF_RE.is_some());
+        assert!(CONNECTOR_ACCOUNT_REF_RE.is_some());
+        assert!(UUID_TOKEN_RE.is_some());
     }
 }

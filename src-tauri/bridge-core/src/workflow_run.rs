@@ -1184,17 +1184,31 @@ pub(crate) fn stop_process(core: &BridgeCore, session_id: &str) {
     core.browser_bridge.revoke_session(session_id);
     #[cfg(target_os = "macos")]
     core.browser_clone_orchestrator.destroy(session_id);
-    if let Some(mut runtime) = core.adapters.lock().unwrap().remove(session_id) {
-        core.user_stop_requested.lock().unwrap().insert(session_id.to_owned());
-        let _ = runtime.interrupt();
+    let runtime = core
+        .adapters
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(session_id);
+    if let Some(mut runtime) = runtime {
+        core.user_stop_requested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.to_owned());
+        if let Err(err) = runtime.interrupt() {
+            eprintln!("bridge workflow run: interrupt failed for {session_id}: {err}");
+        }
         runtime.stop(crate::adapters::ShutdownReason::UserStopped);
     }
     if let Ok(db) = core.db.lock() {
-        let _ = crate::session_supervisor::SessionSupervisor::clear_adapter_process(&db, session_id);
-        let _ = db.execute(
+        if let Err(err) = crate::session_supervisor::SessionSupervisor::clear_adapter_process(&db, session_id) {
+            eprintln!("bridge workflow run: failed to clear adapter process for {session_id}: {err}");
+        }
+        if let Err(err) = db.execute(
             "UPDATE sessions SET status='stopped',ended_at=?2,stop_reason=NULL WHERE id=?1",
             params![session_id, Utc::now().to_rfc3339()],
-        );
+        ) {
+            eprintln!("bridge workflow run: failed to mark session {session_id} stopped: {err}");
+        }
     }
 }
 
