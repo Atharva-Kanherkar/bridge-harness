@@ -21,6 +21,7 @@ import { TRAIL_STATE_LABEL, briefKind, formatTokens, groupByDay, memberNoun, sta
 import { HarnessMark } from "@/components/harnessMarks";
 import { harnessLabel } from "@/utils";
 import { Button } from "@/components/ui/button";
+import { SCREEN_CONTENT_WIDE } from "@/components/ui/screen";
 import { Chip, KIND_ICON, KIND_LABEL, RailSection, StageBar, TONE_INK, TrailScroll, riseDelay } from "./TrailParts";
 import { TrailBriefSkeleton, TrailHeaderSkeleton, TrailRailSkeleton, TrailTimelineSkeleton } from "./TrailSkeletons";
 import { clsx as cn } from "clsx";
@@ -123,7 +124,7 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
   if (!summary) {
     return (
       <TrailScroll wide title="Trails" resetKey={null}>
-        <div className="mx-auto w-full max-w-page-wide px-5 pb-12 pt-6 sm:px-8">
+        <div className={SCREEN_CONTENT_WIDE}>
           <div className="mb-2 flex items-center gap-2 text-caption text-muted-foreground">{back}</div>
           {error ? <FirstReadError error={error} onRetry={onRetry} /> : loading ? (
             <>
@@ -168,7 +169,7 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
       title={summary.title}
       action={<Button size="sm" onClick={onContinue}><Plus aria-hidden="true" />Continue</Button>}
     >
-      <div className="mx-auto w-full max-w-page-wide px-5 pb-12 pt-6 sm:px-8">
+      <div className={SCREEN_CONTENT_WIDE}>
         <header className="mb-7">
           <div className="mb-2 flex items-center gap-2 text-caption text-muted-foreground">
             {back}

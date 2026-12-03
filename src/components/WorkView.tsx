@@ -7,6 +7,7 @@ import { recentIntegrationActivity } from "./workActivity";
 import { logoForSourceKind } from "./connectorLogos";
 import { lastRunLine, toolsReadLine } from "./workDashboard";
 import { Button } from "@/components/ui/button";
+import { SCREEN_CONTENT } from "@/components/ui/screen";
 import { friendlyError } from "../errors";
 
 export type WorkActionOutcome = { ok: true } | { ok: false; reason: string };
@@ -40,8 +41,9 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
   const refresh = configured && onRunBriefing ? onRunBriefing : onRefresh;
 
   return (
-    <section aria-label="Work" className="mx-auto flex min-h-0 w-full max-w-page flex-1 flex-col overflow-y-auto">
-      <header className="flex flex-wrap items-start gap-3 px-5 pb-5 pt-6 sm:px-8" data-tauri-drag-region="deep">
+    <section aria-label="Work" className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto">
+      <div className={SCREEN_CONTENT}>
+      <header className="mb-5 flex flex-wrap items-start gap-3" data-tauri-drag-region="deep">
         <div className="min-w-0">
           <h2 className="font-display text-title font-semibold tracking-tight">Past 24 hours</h2>
           {board || error
@@ -54,7 +56,7 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
         </Button>
       </header>
 
-      <div className="flex flex-col gap-3 px-5 pb-6 sm:px-8">
+      <div className="flex flex-col gap-3">
         {board && !configured && (
           <div className="u-glass-soft rounded-panel border border-border p-4">
             <h3 className="text-sm font-medium">Connect your work</h3>
@@ -116,6 +118,7 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
             })}
           </ul>
         )}
+      </div>
       </div>
     </section>
   );

@@ -130,7 +130,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   else body = <PersonalAppOpenCard key={open.openId} openId={open.openId} contentHash={open.contentHash} readOnly={false} />;
 
   return <div className="h-full min-h-0 overflow-y-auto" data-personal-app-surface={appId}>
-    <div className="mx-auto w-full max-w-3xl px-6 py-6">{body}</div>
+    <div className="mx-auto w-full max-w-3xl px-4 py-5 @min-[540px]/main:px-6 @min-[760px]/main:py-6">{body}</div>
   </div>;
 }
 

@@ -358,7 +358,7 @@ function LabelControls({ available, current, disabled, onChange }: {
 /** The list search field. One control for both lists; the placeholder says
  * which one it is filtering. */
 function ListSearch({ value, onChange, placeholder }: { value: string; onChange: (next: string) => void; placeholder: string }) {
-  return <label className="u-glass-soft flex min-w-0 flex-1 items-center rounded-md border border-border pl-2 pr-0.5 text-meta text-foreground">
+  return <label className="u-glass-soft flex min-w-44 flex-1 basis-44 items-center rounded-md border border-border pl-2 pr-0.5 text-meta text-foreground">
     <Search size={11.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
     <Input
       type="search"
@@ -792,7 +792,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
           {refreshButton}
         </div>
       </div>
-      {showsFilters && <div className="flex items-center gap-2 py-2.5">
+      {showsFilters && <div className="flex flex-wrap items-center gap-2 py-2.5">
         <ListSearch value={query} onChange={setQuery} placeholder={surfaceTab === "pulls" ? "Filter pull requests" : "Filter issues"} />
         {surfaceTab === "pulls" && <Segmented label="Pull request filters" value={facet} options={facetOptions} onChange={setFacet} />}
       </div>}
@@ -817,7 +817,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
           {refreshButton}
         </div>
       </div>
-      {showsFilters && <div className="flex items-center gap-1.5 pb-0.5">
+      {showsFilters && <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
         <ListSearch value={query} onChange={setQuery} placeholder={surfaceTab === "pulls" ? "Filter pull requests" : "Filter issues"} />
         {surfaceTab === "pulls" && <Segmented label="Pull request filters" value={facet} options={facetOptions} onChange={setFacet} />}
       </div>}

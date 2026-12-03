@@ -426,7 +426,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                 <span><b className="font-semibold">GitHub refused the merge.</b> {state.message}</span>
               </div>
             )}
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <Button variant="quiet" size="xs" onClick={() => dispatch({ type: "collapse" })} disabled={merging}>Cancel</Button>
               <span className="flex items-center gap-1 text-micro text-muted-foreground">
                 <Kbd>{modKey("↵")}</Kbd> to merge
@@ -477,7 +477,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                 <span className="mt-0.5 block text-caption text-muted-foreground">{receiptLine}{celebrate ? " · just now" : ""}</span>
               </span>
             </div>
-            <div className={cn("mt-3 flex items-center gap-1.5", celebrate && "merge-rise d2")}>
+            <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", celebrate && "merge-rise d2")}>
               <Tip label="Revert on GitHub">
                 <a
                   href={prUrl}
@@ -513,7 +513,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.2, ease: ENTER_EASE } }}
             exit={{ opacity: 0, y: 6, scale: 0.97, transition: { duration: 0.2, ease: "easeIn" } }}
             style={{ transformOrigin: "20% 100%" }}
-            className="absolute bottom-[calc(100%+6px)] left-3.5 z-20 w-[300px] rounded-panel border border-border-card bg-popover p-1.5 shadow-lg"
+            className="absolute bottom-[calc(100%+6px)] left-3.5 z-20 w-[300px] max-w-[calc(100%-1.75rem)] rounded-panel border border-border-card bg-popover p-1.5 shadow-lg"
           >
             {strategies.map(strategy => (
               <RowButton

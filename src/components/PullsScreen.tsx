@@ -77,25 +77,27 @@ export function PullsScreen({ workspaces, projects, onJumpToFile, onAddProject }
   };
 
   return <div data-pulls className="flex h-full min-h-0 flex-col">
-    <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-      <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-card text-foreground shadow-xs">
-        <FolderGit2 size={15} strokeWidth={1.7} aria-hidden="true" />
-      </span>
-      <Button variant="quiet" size="lg" className="-ml-1 min-w-0"
-        ref={menu.triggerRef}
-        onClick={menu.toggle}
-        aria-haspopup="menu"
-        aria-expanded={menu.open}
-        aria-label={`Repository: ${current.label}`}
-      >
-        <span className="min-w-0">
-          <span className="block text-caption font-medium leading-none text-muted-foreground">Repository</span>
-          <span className="mt-1 block truncate font-display text-message font-semibold leading-none text-foreground">{current.label}</span>
+    <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2 @min-[540px]/main:px-5">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-card text-foreground shadow-xs">
+          <FolderGit2 size={15} strokeWidth={1.7} aria-hidden="true" />
         </span>
-        <ChevronDown size={14} className={cn("mt-3 shrink-0 text-muted-foreground transition-transform", menu.open && "rotate-180")} aria-hidden="true" />
-      </Button>
+        <Button variant="quiet" size="lg" className="-ml-1 min-w-0"
+          ref={menu.triggerRef}
+          onClick={menu.toggle}
+          aria-haspopup="menu"
+          aria-expanded={menu.open}
+          aria-label={`Repository: ${current.label}`}
+        >
+          <span className="min-w-0">
+            <span className="block text-caption font-medium leading-none text-muted-foreground">Repository</span>
+            <span className="mt-1 block truncate font-display text-message font-semibold leading-none text-foreground">{current.label}</span>
+          </span>
+          <ChevronDown size={14} className={cn("mt-3 shrink-0 text-muted-foreground transition-transform", menu.open && "rotate-180")} aria-hidden="true" />
+        </Button>
+      </div>
       <Tip label="When on, models never add Co-authored-by or harness mentions to commits or PR text"><label className="ml-auto flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card px-2.5 py-1.5 shadow-xs">
-        <span className="hidden text-meta text-muted-foreground sm:inline">Hide AI attribution</span>
+        <span className="text-meta text-muted-foreground">Hide AI attribution</span>
         <Switch
           label="Hide AI attribution"
           checked={attribution.hide}
