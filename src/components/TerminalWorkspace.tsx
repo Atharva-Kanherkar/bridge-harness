@@ -1,18 +1,28 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Bot, ChevronDown, Columns2, ExternalLink, GripVertical, Keyboard, Maximize2, Minimize2, Plus, RotateCcw, Rows2, Search, TerminalSquare, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Columns2, ExternalLink, GripVertical, Keyboard, Maximize2, Minimize2, Plus, RotateCcw, Rows2, Search, TerminalSquare, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { cn } from "../lib/utils";
-import { addTab, appendToLastLeaf, autoSplitDirection, closeLeaf, emptyLayout, insertSplit, leafIds, resizeNode, restoreLayout, type PaneNode, type SplitDirection, type TerminalLayout } from "../terminal/layout";
+import { addTab, appendToLastLeaf, autoSplitDirection, closeLeaves, emptyLayout, insertSplit, leafIds, reorderTab, resizeNode, restoreLayout, type PaneNode, type SplitDirection, type TerminalLayout, type TerminalTab } from "../terminal/layout";
 import type { TerminalRecord } from "../terminal/types";
 import { TERMINAL_SHORTCUTS, terminalChord, terminalCommand, type TerminalCommand } from "../terminal/shortcuts";
+import { HarnessMark } from "./harnessMarks";
 import { TerminalSurface } from "./TerminalSurface";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Kbd } from "./ui/kbd";
+import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "./ui/menu-panel";
 import { RowButton } from "./ui/row";
 import { Tip } from "./ui/tooltip";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useLatest } from "../useLatest";
+
+// The Terminals page, multiplexed the way Orca does it: one strip of tabs per
+// workspace, where a tab is a terminal or a split of terminals. A one-pane tab
+// draws no pane chrome, because the tab already says what it is; a split tab
+// gives each pane a slim header so panes can be told apart, dragged and
+// closed. Only the active tab is mounted, so hidden tabs hold no GPU context;
+// the processes behind them keep running in the host.
 
 const PANE_DRAG = "application/x-bridge-terminal-pane";
 const TAB_DRAG = "application/x-bridge-terminal-tab";
@@ -32,9 +42,10 @@ function saveLayout(workspace: string, layout: TerminalLayout) {
   return next;
 }
 type WorkspaceState = { layout: TerminalLayout; records: Record<string, TerminalRecord> };
+type DropSide = "left" | "right" | "top" | "bottom";
+type TabDrop = { tabId: string; side: "left" | "right" | "into" };
 type PaneActions = {
   workspaceId: string;
-  branch: string;
   layout: TerminalLayout;
   records: Record<string, TerminalRecord>;
   focus: (id: string) => void;
@@ -45,25 +56,30 @@ type PaneActions = {
   maximize: (id: string) => void;
   move: (id: string, target: string, direction: SplitDirection, before: boolean) => void;
   resize: (path: string, ratio: number) => void;
+  openMenu: (id: string, event: ReactMouseEvent) => void;
   onRecord: (record: TerminalRecord) => void;
   searchRequest: { id: string; serial: number } | null;
   searchHandled: () => void;
   elements: Map<string, HTMLElement>;
 };
 
-function IconButton({ title, onClick, children }: { title: string; onClick: () => void; children: ReactNode }) {
-  return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} onClick={onClick}>{children}</Button>;
+function IconButton({ title, onClick, children, className }: { title: string; onClick: () => void; children: ReactNode; className?: string }) {
+  return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} className={className} onClick={onClick}>{children}</Button>;
 }
 
-function Pane({ id, actions }: { id: string; actions: PaneActions }) {
+/** A shell's icon, or the agent's own mark. */
+function TerminalIcon({ record }: { record?: TerminalRecord }) {
+  return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <TerminalSquare size={12} className="shrink-0" aria-hidden="true" />;
+}
+
+function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrome: boolean }) {
   const record = actions.records[id];
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState("");
-  const [drop, setDrop] = useState<"left" | "right" | "top" | "bottom">();
+  const [drop, setDrop] = useState<DropSide>();
   if (!record) return null;
   const focused = actions.layout.activeLeafId === id;
-  const expanded = actions.layout.expandedLeafId === id;
-  function dropSide(event: DragEvent) {
+  function dropSide(event: DragEvent): DropSide {
     const rect = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
     const nearX = Math.min(x, 1 - x), nearY = Math.min(y, 1 - y);
@@ -81,36 +97,40 @@ function Pane({ id, actions }: { id: string; actions: PaneActions }) {
         event.preventDefault(); const edge = dropSide(event);
         actions.move(payload.id, id, edge === "left" || edge === "right" ? "horizontal" : "vertical", edge === "left" || edge === "top");
       } catch { /* Ignore external drags. */ }
-    }} className={cn("relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-md border bg-code", focused ? "border-ring/65" : "border-border")}>
-    {/* oxlint-disable-next-line bridge/no-native-title-tooltip -- drag handle: a Tip on the whole header would stack with the tooltips of the controls inside it */}
-    <div draggable={!renaming} title="Drag to move pane" onDragStart={event => { event.dataTransfer.setData(PANE_DRAG, JSON.stringify({ workspaceId: actions.workspaceId, id })); event.dataTransfer.effectAllowed = "move"; }} className={cn("flex h-9 shrink-0 cursor-grab items-center gap-1.5 border-b border-border px-1.5 active:cursor-grabbing", focused ? "bg-accent" : "bg-background")}>
-      <GripVertical size={12} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
-      {record.agentId ? <Bot size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" /> : <TerminalSquare size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
-      {renaming ? <Input size="sm" autoFocus aria-label="Terminal title" maxLength={120} className="min-w-0 flex-1" value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => { if (draft.trim()) actions.rename(id, draft.trim()); setRenaming(false); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setRenaming(false); } event.stopPropagation(); }} /> : <Button variant="ghost" size="2xs" tooltip="Rename terminal" aria-label={`Rename ${title}`} className="min-w-0 flex-1 justify-start" onClick={() => { setDraft(title); setRenaming(true); }}><span className="truncate">{title}</span></Button>}
-      <Tip label={record.status === "running" ? "Process running" : "Process ended"}><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", record.status === "running" ? "bg-success" : "bg-muted-foreground")} /></Tip>
-      <IconButton title={`Split right (${terminalChord("split-right")})`} onClick={() => actions.split(id, "horizontal")}><Columns2 size={13} /></IconButton>
-      <IconButton title={`Split down (${terminalChord("split-down")})`} onClick={() => actions.split(id, "vertical")}><Rows2 size={13} /></IconButton>
-      <IconButton title={expanded ? "Restore panes" : `Maximize pane (${terminalChord("maximize")})`} onClick={() => actions.maximize(id)}>{expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</IconButton>
-      <IconButton title={`Close ${title}`} onClick={() => actions.close(id)}><X size={13} /></IconButton>
-    </div>
+    }} className="group/pane relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-code">
+    {chrome && <>
+      {/* oxlint-disable-next-line bridge/no-native-title-tooltip -- drag handle: a Tip on the whole header would stack with the tooltips of the controls inside it */}
+      <div data-pane-header draggable={!renaming} title="Drag to move pane" onContextMenu={event => actions.openMenu(id, event)} onDragStart={event => { event.dataTransfer.setData(PANE_DRAG, JSON.stringify({ workspaceId: actions.workspaceId, id })); event.dataTransfer.effectAllowed = "move"; }} className={cn("flex h-7 shrink-0 cursor-grab items-center gap-1 border-b border-border px-1 active:cursor-grabbing", focused ? "bg-accent text-foreground" : "bg-background text-muted-foreground")}>
+        <GripVertical size={12} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
+        <TerminalIcon record={record} />
+        {renaming ? <Input size="sm" autoFocus aria-label="Pane title" maxLength={120} className="min-w-0 flex-1" value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => { if (draft.trim()) actions.rename(id, draft.trim()); setRenaming(false); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setRenaming(false); event.stopPropagation(); }} /> : <Button variant="ghost" size="2xs" tooltip="Rename pane" aria-label={`Rename ${title}`} className="min-w-0 flex-1 justify-start" onClick={() => { setDraft(title); setRenaming(true); }}><span className="truncate">{title}</span></Button>}
+        <Tip label={record.status === "running" ? "Process running" : "Process ended"}><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", record.status === "running" ? "bg-success" : "bg-muted-foreground")} /></Tip>
+        <div className={cn("flex shrink-0 items-center transition-opacity group-hover/pane:opacity-100 group-focus-within/pane:opacity-100", !focused && "opacity-0")}>
+          <IconButton title={`Split ${title} right`} onClick={() => actions.split(id, "horizontal")}><Columns2 size={13} /></IconButton>
+          <IconButton title={`Split ${title} down`} onClick={() => actions.split(id, "vertical")}><Rows2 size={13} /></IconButton>
+          <IconButton title={`Maximize ${title} (${terminalChord("maximize")})`} onClick={() => actions.maximize(id)}><Maximize2 size={13} /></IconButton>
+          <IconButton title={`Close ${title}`} onClick={() => actions.close(id)}><X size={13} /></IconButton>
+        </div>
+      </div>
+    </>}
     <TerminalSurface record={record} focused={focused} onRecord={actions.onRecord} onSearchHandled={actions.searchHandled} searchRequest={actions.searchRequest?.id === id ? actions.searchRequest.serial : 0} />
     {record.status !== "running" && <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-1.5 text-caption text-muted-foreground"><span className="flex-1">Process ended{record.exitCode != null ? ` · exit ${record.exitCode}` : ""}. History restored.</span><Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}><RotateCcw />Restart</Button></div>}
-    <div className="flex h-6 shrink-0 items-center gap-2 border-t border-border bg-background px-2 font-mono text-micro text-muted-foreground"><Tip label={record.cwd}><span className="min-w-0 flex-1 truncate">{record.cwd}</span></Tip><span className="max-w-28 truncate">{actions.branch}</span>{record.historyTruncated && <Tip label="Older history was trimmed to the storage budget"><span>History trimmed</span></Tip>}</div>
     {drop && <div aria-hidden="true" className={cn("pointer-events-none absolute z-10 rounded border-2 border-ring bg-selection/40", drop === "left" && "inset-y-0 left-0 w-1/2", drop === "right" && "inset-y-0 right-0 w-1/2", drop === "top" && "inset-x-0 top-0 h-1/2", drop === "bottom" && "inset-x-0 bottom-0 h-1/2")} />}
   </section>;
 }
 
-function SplitTree({ node, path = "", actions }: { node: PaneNode; path?: string; actions: PaneActions }) {
+function SplitTree({ node, path = "", actions, chrome }: { node: PaneNode; path?: string; actions: PaneActions; chrome: boolean }) {
   const container = useRef<HTMLDivElement>(null);
-  if (node.type === "leaf") return <Pane id={node.leafId} actions={actions} />;
+  if (node.type === "leaf") return <Pane id={node.leafId} actions={actions} chrome={chrome} />;
   const horizontal = node.direction === "horizontal";
   const firstMin = minimumSize(node.first), secondMin = minimumSize(node.second);
   const position = (x: number, y: number) => {
     const rect = container.current?.getBoundingClientRect();
     if (rect) actions.resize(path, horizontal ? (x - rect.left) / rect.width : (y - rect.top) / rect.height);
   };
-  return <div ref={container} className="grid h-full min-h-0 min-w-0" style={horizontal ? { gridTemplateColumns: `minmax(${firstMin.width}px, ${node.ratio}fr) 6px minmax(${secondMin.width}px, ${1 - node.ratio}fr)` } : { gridTemplateRows: `minmax(${firstMin.height}px, ${node.ratio}fr) 6px minmax(${secondMin.height}px, ${1 - node.ratio}fr)` }}>
-    <SplitTree node={node.first} path={`${path}0`} actions={actions} />
+  return <div ref={container} className="grid h-full min-h-0 min-w-0" style={horizontal ? { gridTemplateColumns: `minmax(${firstMin.width}px, ${node.ratio}fr) 5px minmax(${secondMin.width}px, ${1 - node.ratio}fr)` } : { gridTemplateRows: `minmax(${firstMin.height}px, ${node.ratio}fr) 5px minmax(${secondMin.height}px, ${1 - node.ratio}fr)` }}>
+    <SplitTree node={node.first} path={`${path}0`} actions={actions} chrome={chrome} />
+    {/* A one-pixel line in a five-pixel grab band, as Orca draws its dividers. */}
     <div role="separator" tabIndex={0} aria-label="Resize terminal split" aria-orientation={horizontal ? "vertical" : "horizontal"} aria-valuemin={10} aria-valuemax={90} aria-valuenow={Math.round(node.ratio * 100)}
       onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); }}
       onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) position(event.clientX, event.clientY); }}
@@ -118,15 +138,15 @@ function SplitTree({ node, path = "", actions }: { node: PaneNode; path?: string
       onKeyDown={event => {
         if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home"].includes(event.key)) return;
         event.preventDefault(); actions.resize(path, event.key === "Home" ? .5 : node.ratio + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -.05 : .05));
-      }} className={cn("rounded transition-colors hover:bg-ring/30 focus-visible:bg-ring/40 focus-visible:outline-none", horizontal ? "cursor-col-resize" : "cursor-row-resize")} />
-    <SplitTree node={node.second} path={`${path}1`} actions={actions} />
+      }} className={cn("relative bg-code before:absolute before:bg-border before:transition-colors hover:before:bg-ring focus-visible:outline-none focus-visible:before:bg-ring", horizontal ? "cursor-col-resize before:inset-y-0 before:left-1/2 before:w-px" : "cursor-row-resize before:inset-x-0 before:top-1/2 before:h-px")} />
+    <SplitTree node={node.second} path={`${path}1`} actions={actions} chrome={chrome} />
   </div>;
 }
 
 function minimumSize(node: PaneNode): { width: number; height: number } {
-  if (node.type === "leaf") return { width: 240, height: 170 };
+  if (node.type === "leaf") return { width: 240, height: 150 };
   const a = minimumSize(node.first), b = minimumSize(node.second);
-  return node.direction === "horizontal" ? { width: a.width + b.width + 6, height: Math.max(a.height, b.height) } : { width: Math.max(a.width, b.width), height: a.height + b.height + 6 };
+  return node.direction === "horizontal" ? { width: a.width + b.width + 5, height: Math.max(a.height, b.height) } : { width: Math.max(a.width, b.width), height: a.height + b.height + 5 };
 }
 
 function releaseTerminalFocus() {
@@ -136,17 +156,79 @@ function releaseTerminalFocus() {
   if (active instanceof HTMLElement && active.closest(".xterm")?.closest("[data-terminal-workspace]")) active.blur();
 }
 
+/** One tab on the strip: icon, title, pane count and close, Orca's anatomy. */
+function StripTab({ tab, label, record, panes, active, single, expanded, drop, renaming, onSelect, onKey, onRename, onRenameDone, onClose, onRestore, onMenu, onDragStart, onDragOver, onDragLeave, onDrop }: {
+  tab: TerminalTab;
+  label: string;
+  record?: TerminalRecord;
+  panes: number;
+  active: boolean;
+  single: boolean;
+  expanded: boolean;
+  drop?: TabDrop["side"];
+  renaming: boolean;
+  onSelect: () => void;
+  onKey: (event: ReactKeyboardEvent) => void;
+  onRename: () => void;
+  onRenameDone: (title: string | null) => void;
+  onClose: () => void;
+  onRestore: () => void;
+  onMenu: (event: ReactMouseEvent) => void;
+  onDragStart: (event: DragEvent) => void;
+  onDragOver: (event: DragEvent) => void;
+  onDragLeave: (event: DragEvent) => void;
+  onDrop: (event: DragEvent) => void;
+}) {
+  const [draft, setDraft] = useState(label);
+  const ended = record ? record.status !== "running" : false;
+  return <div data-tab-id={tab.id} draggable={!renaming} onDragStart={onDragStart} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
+    onContextMenu={onMenu}
+    // Middle-click closes, as in a browser; holding it down must not start autoscroll.
+    onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
+    onAuxClick={event => { if (event.button === 1 && !renaming) { event.preventDefault(); onClose(); } }}
+    className={cn("group/tab relative flex h-full w-52 min-w-28 shrink items-center gap-0.5 border-r border-border pr-1 pl-2.5",
+      active ? "bg-card" : "bg-background hover:bg-accent/40",
+      drop === "into" && "bg-selection/40",
+      drop === "left" && "before:absolute before:inset-y-0 before:left-0 before:z-10 before:w-0.5 before:bg-ring",
+      drop === "right" && "after:absolute after:inset-y-0 after:right-0 after:z-10 after:w-0.5 after:bg-ring")}>
+    {active && !single && <span aria-hidden="true" data-tab-underline className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />}
+    {renaming
+      ? <Input size="sm" autoFocus aria-label={`Rename tab ${label}`} maxLength={120} className="min-w-0 flex-1" value={draft} onChange={event => setDraft(event.target.value)}
+          onBlur={() => onRenameDone(draft.trim() || null)}
+          onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setDraft(label); onRenameDone(null); } event.stopPropagation(); }} />
+      : <RowButton size="bare" tone="strip" shape="flush" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} aria-label={label} className="h-full min-w-0 flex-1"
+          onClick={onSelect} onDoubleClick={() => { setDraft(label); onRename(); }} onKeyDown={onKey}>
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-caption">
+            <TerminalIcon record={record} />
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            {ended && <Tip label="Process ended"><span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/60" /></Tip>}
+            {panes > 1 && <Tip label={`${panes} panes`}><span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">{panes}</span></Tip>}
+          </span>
+        </RowButton>}
+    {!renaming && expanded && <Button variant="quiet" size="icon-3xs" tooltip="Restore panes" aria-label="Restore panes" onClick={onRestore}><Minimize2 /></Button>}
+    {/* Orca keeps an inactive tab's close button hidden until the tab is hovered. */}
+    {!renaming && <span className={cn("flex shrink-0", !active && "opacity-0 group-hover/tab:opacity-100 focus-within:opacity-100")}><Button variant="quiet" size="icon-3xs" tooltip="Close tab" aria-label={`Close tab ${label}`} onClick={onClose}><X /></Button></span>}
+  </div>;
+}
+
 export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceId: string; branch: string; onError: (message: string) => void }) {
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [error, setError] = useState<string>();
   const [retrySave, setRetrySave] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [agentMenu, setAgentMenu] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
   const [searchRequest, setSearchRequest] = useState<{ id: string; serial: number } | null>(null);
+  const [renamingTab, setRenamingTab] = useState<string>();
+  const [tabDrop, setTabDrop] = useState<TabDrop>();
+  const [menuTab, setMenuTab] = useState<string>();
+  const [menuPane, setMenuPane] = useState<string>();
+  const newTabMenu = useMenuPanel<HTMLButtonElement>({ width: 224, height: 300 });
+  const tabMenu = useMenuPanel<HTMLButtonElement>({ width: 224, height: 260 });
+  const paneMenu = useMenuPanel<HTMLButtonElement>({ width: 224, height: 260 });
   const current = useLatest(state);
   // Where each pane's element is, filled in by the panes' ref callbacks.
   const [elements] = useState(() => new Map<string, HTMLElement>());
+  const strip = useRef<HTMLDivElement>(null);
   const [backgroundDrop, setBackgroundDrop] = useState(false);
   const alive = useRef(true);
   const dirty = useRef(false);
@@ -177,15 +259,14 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     dirty.current = true;
     setState(s => s ? { ...s, layout: update(s.layout) } : s);
   };
-  /** New terminals split the focused pane of the active tab; a tab is only
-   * opened on request or when the layout is empty. Shells inherit the focused
-   * pane's cwd, agent CLIs start at the checkout root. */
-  async function launch(agentId?: string, placement: { target?: string; direction?: SplitDirection; newTab?: boolean } = {}) {
+  /** A new terminal opens in its own tab, as in Orca; a split names the pane
+   * it splits. Split shells inherit that pane's cwd; everything else, agent
+   * CLIs included, starts at the checkout root. */
+  async function launch(agentId?: string, split?: { target: string; direction?: SplitDirection }) {
     if (busy) return;
-    setBusy(true); setAgentMenu(false);
+    setBusy(true); newTabMenu.close();
     try {
-      const focused = current.current?.layout.activeLeafId ?? undefined;
-      const target = placement.newTab ? undefined : placement.target ?? focused;
+      const target = split?.target;
       const source = target && !agentId ? await bridgeApi.terminalSnapshot(workspaceId, target) : undefined;
       const record = await bridgeApi.createTerminal({ workspaceId, terminalId: crypto.randomUUID(), agentId, cwd: source?.record.cwd, restart: false });
       if (!alive.current) return;
@@ -196,20 +277,26 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
         const records = { ...previous.records, [record.terminalId]: record };
         const tab = target ? previous.layout.tabs.find(t => leafIds(t.root).includes(target)) : undefined;
         if (!tab || !target) return { records, layout: addTab(previous.layout, record.terminalId, displayTitle(record)) };
-        const direction = placement.direction ?? measuredDirection(elements.get(target)) ?? autoSplitDirection(tab.root, target);
+        const direction = split?.direction ?? measuredDirection(elements.get(target)) ?? autoSplitDirection(tab.root, target);
         return { records, layout: insertSplit(previous.layout, target, record.terminalId, direction) };
       });
     } catch (value) { if (alive.current) onError(friendlyError(value, agentId ? "Couldn't start the agent." : "Couldn't open a terminal.")); }
     finally { if (alive.current) setBusy(false); }
   }
-  async function close(id: string) {
-    try {
-      await bridgeApi.closeTerminal(workspaceId, id);
-      if (!alive.current) return;
+  /** Close every terminal named; the ones that closed leave the layout even
+   * when another one fails, and the failure is reported once. */
+  async function closeTerminals(ids: string[]) {
+    if (!ids.length) return;
+    const results = await Promise.allSettled(ids.map(id => bridgeApi.closeTerminal(workspaceId, id)));
+    if (!alive.current) return;
+    const closed = ids.filter((_, index) => results[index].status === "fulfilled");
+    if (closed.length) {
       releaseTerminalFocus();
       dirty.current = true;
-      setState(s => { if (!s) return s; const records = { ...s.records }; delete records[id]; return { records, layout: closeLeaf(s.layout, id) }; });
-    } catch (value) { errorHandler(value, "Couldn't close the terminal."); }
+      setState(s => { if (!s) return s; const records = { ...s.records }; for (const id of closed) delete records[id]; return { records, layout: closeLeaves(s.layout, closed) }; });
+    }
+    const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (failure) errorHandler(failure.reason, ids.length > 1 ? "Couldn't close every terminal." : "Couldn't close the terminal.");
   }
   const onRecord = useCallback((record: TerminalRecord) => {
     if (!alive.current) return;
@@ -232,7 +319,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     change(layout => { const tab = layout.tabs.find(t => t.id === id); return tab ? { ...layout, activeTabId: id, activeLeafId: leafIds(tab.root)[0], expandedLeafId: null } : layout; }, true);
   }
   function detachToTab(id: string) {
-    if (state?.records[id]) change(layout => addTab(closeLeaf(layout, id), id, displayTitle(state.records[id])), true);
+    if (state?.records[id]) change(layout => addTab(closeLeaves(layout, [id]), id, displayTitle(state.records[id])), true);
   }
   /** Drops that land beside the panes, not on one. */
   const onBackground = (event: DragEvent) => event.dataTransfer.types.includes(PANE_DRAG) && !(event.target as Element).closest("[data-leaf-id]");
@@ -248,22 +335,26 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     } catch { /* External drag. */ }
   }
   const layout = state?.layout ?? emptyLayout();
+  const records = state?.records ?? {};
   const tab = layout.tabs.find(t => t.id === layout.activeTabId);
   // Persisted tab titles may still carry a raw agent id; label from the live record.
-  const tabLabel = (t: TerminalLayout["tabs"][number]) => { const first = state?.records[leafIds(t.root)[0]]; return first && t.title === first.title ? displayTitle(first) : t.title; };
+  const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first && t.title === first.title ? displayTitle(first) : t.title; };
+  /** The pane a tab-level action means: the focused one in the active tab, else the tab's first. */
+  const tabTarget = (t: TerminalTab) => { const ids = leafIds(t.root); return t.id === layout.activeTabId && layout.activeLeafId && ids.includes(layout.activeLeafId) ? layout.activeLeafId : ids[0]; };
   const actions: PaneActions = {
-    workspaceId, branch, layout, records: state?.records ?? {}, searchRequest, onRecord, elements,
+    workspaceId, layout, records, searchRequest, onRecord, elements,
     searchHandled: () => setSearchRequest(null),
     focus: id => { if (current.current?.layout.activeLeafId !== id) change(l => ({ ...l, activeLeafId: id })); },
     split: (id, direction) => { void launch(undefined, { target: id, direction }); },
-    close: id => { void close(id); }, restart: id => { void restart(id); }, rename: (id, title) => { void rename(id, title); },
+    close: id => { void closeTerminals([id]); }, restart: id => { void restart(id); }, rename: (id, title) => { void rename(id, title); },
     maximize: id => change(l => ({ ...l, expandedLeafId: l.expandedLeafId === id ? null : id, activeLeafId: id }), true),
     move: (id, target, direction, before) => change(l => insertSplit(l, target, id, direction, before), true),
     resize: (path, ratio) => change(l => ({ ...l, tabs: l.tabs.map(t => t.id === l.activeTabId ? { ...t, root: resizeNode(t.root, path, ratio) } : t) })),
+    openMenu: (id, event) => { event.preventDefault(); setMenuPane(id); paneMenu.openAt({ x: event.clientX, y: event.clientY }, event.currentTarget as HTMLElement); },
   };
   function command(id: TerminalCommand) {
     const active = layout.activeLeafId;
-    if (id === "new-tab") { void launch(undefined, { newTab: true }); return; }
+    if (id === "new-tab") { void launch(); return; }
     if (!active || !tab) return;
     if (id === "split-right" || id === "split-down") actions.split(active, id === "split-right" ? "horizontal" : "vertical");
     if (id === "close-pane") actions.close(active);
@@ -275,44 +366,123 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     }
     if (id === "next-tab" || id === "previous-tab") selectTab(layout.tabs[(layout.tabs.indexOf(tab) + (id === "next-tab" ? 1 : layout.tabs.length - 1)) % layout.tabs.length].id);
   }
+  /** Arrow keys walk the strip as a WAI-ARIA tablist: selection follows focus. */
+  function tabKey(event: ReactKeyboardEvent, index: number) {
+    const count = layout.tabs.length;
+    const next = event.key === "ArrowRight" ? (index + 1) % count : event.key === "ArrowLeft" ? (index + count - 1) % count : event.key === "Home" ? 0 : event.key === "End" ? count - 1 : null;
+    if (next === null) return;
+    event.preventDefault();
+    const id = layout.tabs[next].id;
+    selectTab(id);
+    window.requestAnimationFrame(() => [...strip.current?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []].find(element => element.dataset.tabId === id)?.querySelector<HTMLElement>('[role="tab"]')?.focus());
+  }
+  function tabDragOver(event: DragEvent, t: TerminalTab) {
+    const types = event.dataTransfer.types;
+    if (types.includes(TAB_DRAG)) {
+      event.preventDefault(); event.dataTransfer.dropEffect = "move";
+      const rect = event.currentTarget.getBoundingClientRect();
+      const side = event.clientX < rect.left + rect.width / 2 ? "left" : "right";
+      if (tabDrop?.tabId !== t.id || tabDrop.side !== side) setTabDrop({ tabId: t.id, side });
+    } else if (types.includes(PANE_DRAG)) {
+      event.preventDefault(); event.dataTransfer.dropEffect = "move";
+      if (tabDrop?.tabId !== t.id || tabDrop.side !== "into") setTabDrop({ tabId: t.id, side: "into" });
+    }
+  }
+  function tabDropOn(event: DragEvent, t: TerminalTab) {
+    const side = tabDrop?.tabId === t.id ? tabDrop.side : "right";
+    setTabDrop(undefined);
+    const from = event.dataTransfer.getData(TAB_DRAG);
+    if (from) { event.preventDefault(); if (from !== t.id) change(l => reorderTab(l, from, t.id, side === "right")); return; }
+    try {
+      const payload = JSON.parse(event.dataTransfer.getData(PANE_DRAG));
+      if (payload.workspaceId !== workspaceId || !records[payload.id]) return;
+      event.preventDefault();
+      actions.move(payload.id, leafIds(t.root).at(-1)!, "horizontal", false);
+    } catch { /* External drag. */ }
+  }
+  const menuTabValue = layout.tabs.find(t => t.id === menuTab);
+  const menuTabIndex = menuTabValue ? layout.tabs.indexOf(menuTabValue) : -1;
+  const menuPaneRecord = menuPane ? records[menuPane] : undefined;
+  const menuPaneTab = menuPane ? layout.tabs.find(t => leafIds(t.root).includes(menuPane)) : undefined;
   const root: PaneNode | undefined = layout.expandedLeafId ? { type: "leaf", leafId: layout.expandedLeafId } : tab?.root;
+  const chrome = !layout.expandedLeafId && !!tab && leafIds(tab.root).length > 1;
   const minimum = root ? minimumSize(root) : undefined;
+  const focusedRecord = layout.activeLeafId ? records[layout.activeLeafId] : undefined;
+  const pick = (run: () => void) => { tabMenu.close(); paneMenu.close(); run(); };
   return <div data-terminal-workspace className="flex min-h-0 flex-1 flex-col" onKeyDownCapture={event => { const id = terminalCommand(event.nativeEvent); if (id) { event.preventDefault(); event.stopPropagation(); command(id); } }}>
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-      <Button variant="outline" size="xs" disabled={busy || !state} tooltip="Open a shell beside the focused pane" onClick={() => { void launch(); }}><Plus />New Terminal</Button>
-      <div className="relative">
-        <Button variant="ghost" size="xs" disabled={busy || !state} aria-expanded={agentMenu} onClick={() => setAgentMenu(v => !v)}><Bot />New Agent<ChevronDown className="size-3" /></Button>
-        {agentMenu && <div className="u-glass-popover absolute left-0 top-full z-30 mt-1 w-48 rounded-float border border-border p-1 shadow-lg" onKeyDown={event => { if (event.key === "Escape") setAgentMenu(false); }}>
-          <p className="px-2 py-1.5 text-micro text-muted-foreground">Run an installed agent CLI</p>
-          {AGENTS.map(agent => <RowButton key={agent.id} size="sm" onClick={() => { void launch(agent.id); }}>{agent.label}</RowButton>)}
-          <div className="my-1 border-t border-border" />
-          <Tip label={terminalChord("new-tab")}><RowButton size="sm" tone="muted" className="justify-between" onClick={() => { void launch(undefined, { newTab: true }); }}>New tab<kbd className="font-mono text-micro">{terminalChord("new-tab")}</kbd></RowButton></Tip>
-        </div>}
+    <div className="flex h-9 shrink-0 items-stretch border-b border-border bg-background">
+      <div ref={strip} role="tablist" aria-label="Terminal tabs" className="flex min-w-0 items-stretch overflow-x-auto overflow-y-hidden"
+        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTabDrop(undefined); }}>
+        {layout.tabs.map((t, index) => <StripTab key={t.id} tab={t} label={tabLabel(t)} record={records[leafIds(t.root)[0]]} panes={leafIds(t.root).length}
+          active={t.id === layout.activeTabId} single={layout.tabs.length === 1} expanded={t.id === layout.activeTabId && !!layout.expandedLeafId}
+          drop={tabDrop?.tabId === t.id ? tabDrop.side : undefined} renaming={renamingTab === t.id}
+          onSelect={() => selectTab(t.id)} onKey={event => tabKey(event, index)}
+          onRename={() => setRenamingTab(t.id)}
+          onRenameDone={title => { setRenamingTab(undefined); if (title && title !== tabLabel(t)) void rename(leafIds(t.root)[0], title); }}
+          onClose={() => { void closeTerminals(leafIds(t.root)); }}
+          onRestore={() => change(l => ({ ...l, expandedLeafId: null }), true)}
+          onMenu={event => { event.preventDefault(); setMenuTab(t.id); tabMenu.openAt({ x: event.clientX, y: event.clientY }, event.currentTarget.querySelector<HTMLElement>('[role="tab"]')); }}
+          onDragStart={event => { event.dataTransfer.setData(TAB_DRAG, t.id); event.dataTransfer.effectAllowed = "move"; }}
+          onDragOver={event => tabDragOver(event, t)}
+          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null) && tabDrop?.tabId === t.id) setTabDrop(undefined); }}
+          onDrop={event => tabDropOn(event, t)} />)}
       </div>
-      {busy && <SkeletonRegion label="Opening terminal"><Skeleton className="h-2.5 w-20" /></SkeletonRegion>}
-      <div className="ml-auto flex items-center gap-1">
-        {layout.activeLeafId && <IconButton title="Move focused pane to a new tab" onClick={() => detachToTab(layout.activeLeafId!)}><ExternalLink size={14} /></IconButton>}
-        <IconButton title={`Search scrollback (${terminalChord("search")})`} onClick={() => command("search")}><Search size={14} /></IconButton>
+      <div className="flex shrink-0 items-center px-1.5">
+        <Button ref={newTabMenu.triggerRef} variant="quiet" size="icon-xs" disabled={busy || !state} aria-label="New tab" aria-haspopup="menu" aria-expanded={newTabMenu.open} tooltip={`New tab (${terminalChord("new-tab")})`} onClick={newTabMenu.toggle}><Plus /></Button>
+        {busy && <SkeletonRegion label="Opening terminal" className="ml-1"><Skeleton className="h-2.5 w-16" /></SkeletonRegion>}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 pr-2 pl-3">
+        {layout.activeLeafId && <>
+          <IconButton title={`Split right (${terminalChord("split-right")})`} onClick={() => command("split-right")}><Columns2 size={14} /></IconButton>
+          <IconButton title={`Split down (${terminalChord("split-down")})`} onClick={() => command("split-down")}><Rows2 size={14} /></IconButton>
+          {tab && leafIds(tab.root).length > 1 && <IconButton title="Move focused pane to a new tab" onClick={() => detachToTab(layout.activeLeafId!)}><ExternalLink size={14} /></IconButton>}
+          <IconButton title={`Search scrollback (${terminalChord("search")})`} onClick={() => command("search")}><Search size={14} /></IconButton>
+        </>}
         <IconButton title="Terminal shortcuts" onClick={() => setShortcuts(v => !v)}><Keyboard size={15} /></IconButton>
       </div>
     </div>
+    <MenuPanel controller={newTabMenu} label="New tab">
+      <MenuItem label="Terminal" leading={<TerminalSquare size={13} aria-hidden="true" />} trailing={<Kbd>{terminalChord("new-tab")}</Kbd>} onClick={() => { void launch(); }} />
+      <MenuSeparator />
+      <p className="px-2 pt-1 pb-1.5 text-micro text-muted-foreground">Agent CLIs</p>
+      {AGENTS.map(agent => <MenuItem key={agent.id} label={agent.label} leading={<HarnessMark harness={agent.id} size={13} />} onClick={() => { void launch(agent.id); }} />)}
+    </MenuPanel>
+    <MenuPanel controller={tabMenu} label="Tab actions">
+      {menuTabValue && <>
+        <MenuItem label="Split right" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "horizontal"))} />
+        <MenuItem label="Split down" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "vertical"))} />
+        <MenuSeparator />
+        <MenuItem label="Rename tab" onClick={() => pick(() => setRenamingTab(menuTabValue.id))} />
+        <MenuSeparator />
+        <MenuItem label="Close tab" onClick={() => pick(() => { void closeTerminals(leafIds(menuTabValue.root)); })} />
+        <MenuItem label="Close other tabs" disabled={layout.tabs.length <= 1} onClick={() => pick(() => { void closeTerminals(layout.tabs.filter(t => t.id !== menuTabValue.id).flatMap(t => leafIds(t.root))); })} />
+        <MenuItem label="Close tabs to the right" disabled={menuTabIndex === layout.tabs.length - 1} onClick={() => pick(() => { void closeTerminals(layout.tabs.slice(menuTabIndex + 1).flatMap(t => leafIds(t.root))); })} />
+      </>}
+    </MenuPanel>
+    <MenuPanel controller={paneMenu} label="Pane actions">
+      {menuPane && menuPaneRecord && <>
+        <MenuItem label="Split right" onClick={() => pick(() => actions.split(menuPane, "horizontal"))} />
+        <MenuItem label="Split down" onClick={() => pick(() => actions.split(menuPane, "vertical"))} />
+        <MenuItem label={layout.expandedLeafId === menuPane ? "Restore panes" : "Maximize pane"} onClick={() => pick(() => actions.maximize(menuPane))} />
+        <MenuItem label="Move to new tab" disabled={!menuPaneTab || leafIds(menuPaneTab.root).length < 2} onClick={() => pick(() => detachToTab(menuPane))} />
+        {menuPaneRecord.status !== "running" && <MenuItem label="Restart" onClick={() => pick(() => actions.restart(menuPane))} />}
+        <MenuSeparator />
+        <MenuItem label="Close pane" onClick={() => pick(() => actions.close(menuPane))} />
+      </>}
+    </MenuPanel>
     {error && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"><span className="flex-1">{error}</span>{(!state || retrySave) && <Button variant="link" size="inline" onClick={() => { if (state) void saveLayout(workspaceId, state.layout).then(() => setError(undefined)).catch(value => { errorHandler(value, "Couldn't save the terminal layout."); if (alive.current) setRetrySave(true); }); else void load(); }}>Retry</Button>}<Button variant="destructive-ghost" size="icon-2xs" aria-label="Dismiss terminal error" onClick={() => setError(undefined)}><X /></Button></div>}
     {shortcuts && <div className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-1 border-b border-border bg-muted/30 px-4 py-3 text-caption sm:grid-cols-3">{TERMINAL_SHORTCUTS.map(s => <div key={s.id} className="flex justify-between gap-3"><span className="text-muted-foreground">{s.label}</span><kbd className="font-mono">{terminalChord(s.id)}</kbd></div>)}</div>}
-    {layout.tabs.length > 0 && <div role="tablist" aria-label="Terminal tabs" className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-1.5">
-      {layout.tabs.map(t => <Button variant="quiet" size="xs" role="tab" aria-selected={t.id === layout.activeTabId} key={t.id} draggable onDragStart={event => { event.dataTransfer.setData(TAB_DRAG, t.id); event.dataTransfer.effectAllowed = "move"; }}
-        onDragOver={event => { if (event.dataTransfer.types.some(type => type === PANE_DRAG || type === TAB_DRAG)) event.preventDefault(); }}
-        onDrop={event => {
-          event.preventDefault(); const from = event.dataTransfer.getData(TAB_DRAG);
-          if (from && from !== t.id) change(l => { const tabs = l.tabs.filter(tab => tab.id !== from), moving = l.tabs.find(tab => tab.id === from); if (moving) tabs.splice(tabs.findIndex(tab => tab.id === t.id), 0, moving); return { ...l, tabs }; });
-          else try { const payload = JSON.parse(event.dataTransfer.getData(PANE_DRAG)); if (payload.workspaceId === workspaceId && state?.records[payload.id]) actions.move(payload.id, leafIds(t.root)[0], "horizontal", false); } catch { /* External drag. */ }
-        }} onClick={() => selectTab(t.id)} className="max-w-56"><TerminalSquare size={12} /><span className="truncate">{tabLabel(t)}</span>{leafIds(t.root).length > 1 && <span className="text-micro text-muted-foreground">{leafIds(t.root).length}</span>}</Button>)}
-    </div>}
-    <div data-terminal-panel className={cn("relative min-h-0 flex-1 overflow-auto p-2", backgroundDrop && "bg-selection/20")}
+    <div data-terminal-panel className={cn("relative min-h-0 flex-1 overflow-auto bg-code", backgroundDrop && "bg-selection/20")}
       onDragOver={event => { if (onBackground(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setBackgroundDrop(true); } else setBackgroundDrop(false); }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setBackgroundDrop(false); }}
       onDrop={dropOnBackground}>
       {backgroundDrop && <div aria-hidden="true" className="pointer-events-none absolute inset-2 z-10 grid place-items-center rounded-md border-2 border-dashed border-ring text-xs text-muted-foreground">Drop to add beside the last pane</div>}
-      {!state ? error ? <div role="alert" className="grid h-full place-items-center text-xs text-muted-foreground">Terminal workspace could not be opened.</div> : <SkeletonRegion label="Restoring workspace" className="flex h-full flex-col gap-2 p-1"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-1/4" /></SkeletonRegion> : root ? <div role="tabpanel" className="h-full w-full" style={minimum ? { minWidth: minimum.width, minHeight: minimum.height } : undefined}><SplitTree node={root} actions={actions} /></div> : <div className="flex h-full min-h-60 flex-col items-center justify-center gap-3 px-8 text-center"><TerminalSquare size={30} strokeWidth={1.2} className="text-muted-foreground" /><Button variant="outline" size="sm" disabled={busy} onClick={() => { void launch(); }} className="mt-2">Open a terminal</Button></div>}
+      {!state ? error ? <div role="alert" className="grid h-full place-items-center text-xs text-muted-foreground">Terminal workspace could not be opened.</div> : <SkeletonRegion label="Restoring workspace" className="flex h-full flex-col gap-2 p-3"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-1/4" /></SkeletonRegion> : root ? <div role="tabpanel" aria-label={tab ? tabLabel(tab) : undefined} className="h-full w-full" style={minimum ? { minWidth: minimum.width, minHeight: minimum.height } : undefined}><SplitTree node={root} actions={actions} chrome={chrome} /></div> : <div className="flex h-full min-h-60 flex-col items-center justify-center gap-3 px-8 text-center"><TerminalSquare size={30} strokeWidth={1.2} className="text-muted-foreground" /><Button variant="outline" size="sm" disabled={busy} onClick={() => { void launch(); }} className="mt-2">Open a terminal</Button></div>}
     </div>
+    {focusedRecord && <div data-terminal-footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-background px-3 font-mono text-micro text-muted-foreground">
+      <Tip label={focusedRecord.cwd}><span className="min-w-0 flex-1 truncate">{focusedRecord.cwd}</span></Tip>
+      {focusedRecord.historyTruncated && <Tip label="Older history was trimmed to the storage budget"><span className="shrink-0">History trimmed</span></Tip>}
+      {branch && <span className="max-w-48 shrink-0 truncate">{branch}</span>}
+    </div>}
   </div>;
 }

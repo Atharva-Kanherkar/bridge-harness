@@ -5,46 +5,378 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import { bridgeApi } from "../api";
 import type { TerminalRecord } from "../terminal/types";
-import { addTab, emptyLayout, leafIds } from "../terminal/layout";
+import { addTab, emptyLayout, insertSplit, leafIds, type TerminalLayout } from "../terminal/layout";
 
 vi.mock("./TerminalSurface", () => ({ TerminalSurface: ({ record, focused }: { record: TerminalRecord; focused: boolean }) => <div data-terminal={record.terminalId} data-focused={focused} /> }));
+vi.mock("./harnessMarks", () => ({ HarnessMark: ({ harness }: { harness: string }) => <span data-mark={harness} /> }));
 vi.mock("../api", () => ({ bridgeApi: { terminalWorkspace: vi.fn(), terminalSnapshot: vi.fn(), createTerminal: vi.fn(), saveTerminalLayout: vi.fn(), closeTerminal: vi.fn(), renameTerminal: vi.fn() } }));
 const api = vi.mocked(bridgeApi);
 const record = (id: string, overrides: Partial<TerminalRecord> = {}): TerminalRecord => ({ workspaceId: "w", terminalId: id, generation: id, title: id, cwd: "/tmp/checkout", rows: 24, cols: 80, createdAt: "now", status: "running", ...overrides });
 let host: HTMLDivElement, root: Root;
-const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent ?? "").startsWith(label))!;
-const click = async (label: string) => { await act(async () => { button(label).click(); }); };
 const onError = vi.fn<(message: string) => void>();
+
+// Menus are portalled to the body, so look there rather than in the host.
+const name = (element: Element) => (element.getAttribute("aria-label") ?? element.textContent ?? "").trim();
+const button = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(b => name(b).startsWith(label));
+const click = async (label: string) => {
+  const target = button(label);
+  if (!target) throw new Error(`No button "${label}" among: ${[...document.body.querySelectorAll("button")].map(name).join(" | ")}`);
+  await act(async () => { target.click(); });
+};
+const tabs = () => [...host.querySelectorAll<HTMLElement>('[role="tab"]')];
+const tabNames = () => tabs().map(name);
+const selected = () => tabs().find(t => t.getAttribute("aria-selected") === "true");
+const tabShell = (label: string) => tabs().find(t => name(t) === label)!.closest<HTMLElement>("[data-tab-id]")!;
+const terminals = () => [...host.querySelectorAll("[data-terminal]")].map(e => e.getAttribute("data-terminal"));
+const focusedTerminal = () => host.querySelector('[data-terminal][data-focused="true"]')?.getAttribute("data-terminal");
+const fire = async (target: Element, event: Event) => { await act(async () => { target.dispatchEvent(event); }); };
+const mouse = (type: string, init: MouseEventInit = {}) => new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+const key = (value: string) => new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true });
+const menuItems = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>(`[role="menu"][aria-label="${label}"] [role="menuitem"]`)];
+const itemLabels = (menu: string) => menuItems(menu).map(item => item.querySelector(".truncate")?.textContent);
+const item = (menu: string, label: string) => menuItems(menu).find(entry => entry.querySelector(".truncate")?.textContent === label);
+/** Pick from an open menu; the strip may carry a control with the same name. */
+const pick = async (menu: string, label: string) => {
+  const target = item(menu, label);
+  if (!target) throw new Error(`No "${label}" in ${menu}: ${itemLabels(menu).join(" | ")}`);
+  await act(async () => { target.click(); });
+};
+const type = async (input: HTMLInputElement, value: string) => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const drag = (kind: "pane" | "tab", type: string, value: string, init: { clientX?: number } = {}) => {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const mime = kind === "pane" ? "application/x-bridge-terminal-pane" : "application/x-bridge-terminal-tab";
+  const payload = kind === "pane" ? JSON.stringify({ workspaceId: "w", id: value }) : value;
+  Object.defineProperty(event, "dataTransfer", { value: { types: [mime], getData: (asked: string) => asked === mime ? payload : "", setData: () => {}, dropEffect: "none", effectAllowed: "all" } });
+  Object.defineProperty(event, "clientX", { value: init.clientX ?? 0 });
+  return event;
+};
+const layoutOf = (...ids: string[]) => ids.reduce<TerminalLayout>((layout, id) => addTab(layout, id, id), emptyLayout());
 const mount = async () => { await act(async () => { root.render(<TerminalWorkspace workspaceId="w" branch="main" onError={onError} />); }); };
+const split = async () => { await click("Split right"); return api.createTerminal.mock.calls.at(-1)![0].terminalId; };
+
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
   vi.clearAllMocks();
-  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a")], layout: addTab(emptyLayout(), "a", "a") });
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a")], layout: layoutOf("a") });
   api.terminalSnapshot.mockImplementation(async (_workspace, id) => ({ record: record(id, { cwd: "/tmp/observed" }), sequence: 0, ansi: "" }));
-  api.createTerminal.mockImplementation(async params => record(params.terminalId, { agentId: params.agentId, generation: "new" }));
+  // The host titles an agent terminal with the agent's id.
+  api.createTerminal.mockImplementation(async params => record(params.terminalId, { agentId: params.agentId, title: params.agentId ?? params.terminalId, generation: "new" }));
+  api.renameTerminal.mockImplementation(async (_workspace, id, title) => record(id, { title }));
   api.saveTerminalLayout.mockResolvedValue(undefined); api.closeTerminal.mockResolvedValue(undefined);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
-it("restores a pane without launching a process and creates distinct nested splits", async () => {
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+
+// ── Strip and tabs ────────────────────────────────────────────────────────
+
+it("T1 draws one tab strip in place of the old toolbar", async () => {
+  await mount();
+  expect(host.querySelectorAll('[role="tablist"][aria-label="Terminal tabs"]')).toHaveLength(1);
+  expect(button("New Terminal")).toBeUndefined();
+  expect(button("New Agent")).toBeUndefined();
+  expect(button("New tab")).toBeDefined();
+  // A lone tab needs no underline to say which one is active.
+  expect(host.querySelectorAll("[data-tab-underline]")).toHaveLength(0);
+  await click("New tab"); await pick("New tab", "Terminal");
+  expect(host.querySelectorAll("[data-tab-underline]")).toHaveLength(1);
+  expect(selected()!.closest("[data-tab-id]")!.querySelector("[data-tab-underline]")).not.toBeNull();
+});
+
+it("T2 marks only the active tab selected and labels agents by name", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("x", { agentId: "claude", title: "claude" })], layout: null });
+  await mount();
+  expect(tabNames()).toEqual(["a", "Claude Code"]);
+  expect(tabs().map(t => t.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+  await act(async () => { tabs()[1].click(); });
+  expect(tabs().map(t => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+  expect(tabs().map(t => t.tabIndex)).toEqual([-1, 0]);
+  expect(tabShell("Claude Code").querySelector("[data-mark=claude]")).not.toBeNull();
+});
+
+it("T3 shows a pane count only on a split tab", async () => {
+  await mount();
+  expect(tabShell("a").textContent).toBe("a");
+  await split();
+  expect(tabShell("a").querySelector('[role="tab"]')!.textContent).toBe("a2");
+});
+
+it("T4 selecting a tab mounts only its panes and focuses its first pane", async () => {
+  let layout = layoutOf("a", "b");
+  layout = insertSplit(layout, "b", "b2", "horizontal");
+  layout = { ...layout, expandedLeafId: "b2" };
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("b"), record("b2")], layout });
+  await mount();
+  expect(terminals()).toEqual(["b2"]);
+  await act(async () => { tabs()[0].click(); });
+  expect(terminals()).toEqual(["a"]);
+  expect(focusedTerminal()).toBe("a");
+  await act(async () => { tabs()[1].click(); });
+  expect(terminals()).toEqual(["b", "b2"]);
+  expect(focusedTerminal()).toBe("b");
+});
+
+it("T5 walks the tabs with the arrow keys, Home and End, wrapping", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("b"), record("c")], layout: { ...layoutOf("a", "b", "c") } });
+  await mount();
+  await act(async () => { tabs()[0].click(); });
+  await fire(selected()!, key("ArrowRight")); expect(name(selected()!)).toBe("b");
+  expect(document.activeElement).toBe(selected());
+  await fire(selected()!, key("ArrowLeft")); expect(name(selected()!)).toBe("a");
+  await fire(selected()!, key("ArrowLeft")); expect(name(selected()!)).toBe("c");
+  await fire(selected()!, key("ArrowRight")); expect(name(selected()!)).toBe("a");
+  await fire(selected()!, key("End")); expect(name(selected()!)).toBe("c");
+  await fire(selected()!, key("Home")); expect(name(selected()!)).toBe("a");
+  await fire(selected()!, key("Enter")); expect(name(selected()!)).toBe("a");
+});
+
+it("T6 renames a tab inline through its first pane and cancels on Escape", async () => {
+  await mount();
+  await fire(tabs()[0], mouse("dblclick"));
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Rename tab a"]')!;
+  expect(input.value).toBe("a");
+  await type(input, "dev server");
+  await fire(input, key("Enter"));
+  expect(api.renameTerminal).toHaveBeenCalledWith("w", "a", "dev server");
+  expect(tabNames()).toEqual(["dev server"]);
+
+  await fire(tabs()[0], mouse("dblclick"));
+  const again = host.querySelector<HTMLInputElement>('input[aria-label^="Rename tab"]')!;
+  await type(again, "ignored");
+  await fire(again, key("Escape"));
+  expect(api.renameTerminal).toHaveBeenCalledTimes(1);
+  expect(tabNames()).toEqual(["dev server"]);
+
+  await fire(tabs()[0], mouse("dblclick"));
+  await fire(host.querySelector<HTMLInputElement>('input[aria-label^="Rename tab"]')!, key("Enter"));
+  expect(api.renameTerminal).toHaveBeenCalledTimes(1);
+
+  await fire(tabs()[0], mouse("dblclick"));
+  const blank = host.querySelector<HTMLInputElement>('input[aria-label^="Rename tab"]')!;
+  await type(blank, "   ");
+  await fire(blank, key("Enter"));
+  expect(api.renameTerminal).toHaveBeenCalledTimes(1);
+});
+
+it("T7 closes a tab on middle-click but not on another button", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("b")], layout: layoutOf("a", "b") });
+  await mount();
+  await fire(tabShell("a"), mouse("auxclick", { button: 2 }));
+  expect(api.closeTerminal).not.toHaveBeenCalled();
+  await fire(tabShell("a"), mouse("auxclick", { button: 1 }));
+  expect(api.closeTerminal).toHaveBeenCalledWith("w", "a");
+  expect(tabNames()).toEqual(["b"]);
+});
+
+// ── New-tab menu ──────────────────────────────────────────────────────────
+
+it("N1 lists a terminal and every agent CLI in the new-tab menu", async () => {
+  await mount(); await click("New tab");
+  expect(itemLabels("New tab")).toEqual(["Terminal", "Codex", "Claude Code", "OpenCode", "Cursor", "Grok"]);
+});
+
+it("N2 opens a shell in a new tab at the checkout root and focuses it", async () => {
+  await mount(); await click("New tab"); await pick("New tab", "Terminal");
+  const created = api.createTerminal.mock.calls[0][0];
+  expect(created).toMatchObject({ workspaceId: "w", restart: false, cwd: undefined, agentId: undefined });
+  expect(api.terminalSnapshot).not.toHaveBeenCalled();
+  expect(tabs()).toHaveLength(2);
+  expect(terminals()).toEqual([created.terminalId]);
+  expect(focusedTerminal()).toBe(created.terminalId);
+  expect(document.body.querySelector('[role="menu"][aria-label="New tab"]')).toBeNull();
+});
+
+it("N3 opens an agent CLI in its own tab with a structured identity", async () => {
+  await mount(); await click("New tab"); await pick("New tab", "Claude Code");
+  expect(api.createTerminal.mock.calls[0][0]).toMatchObject({ workspaceId: "w", agentId: "claude", restart: false });
+  expect(tabNames()).toEqual(["a", "Claude Code"]);
+  expect(terminals()).toHaveLength(1);
+});
+
+it("N4 reports a missing CLI without adding a tab or an error row, then retries", async () => {
+  await mount();
+  api.createTerminal.mockRejectedValueOnce('{"code":1000,"kind":"invalid","message":"grok CLI is not installed on PATH. Install its interactive CLI, then try New Agent again."}');
+  await click("New tab"); await pick("New tab", "Grok");
+  expect(onError).toHaveBeenCalledWith("Grok CLI is not installed on PATH. Install its interactive CLI, then try New Agent again.");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(tabs()).toHaveLength(1);
+  await click("New tab"); await pick("New tab", "Grok");
+  expect(tabs()).toHaveLength(2);
+});
+
+it("N5 opens the first tab from the empty state", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [], layout: null });
+  await mount(); expect(tabs()).toHaveLength(0);
+  await click("Open a terminal");
+  expect(tabs()).toHaveLength(1);
+  expect(terminals()).toHaveLength(1);
+});
+
+it("P2 opens a new tab, never a split, from the new-tab shortcut", async () => {
+  await mount();
+  await fire(host.querySelector("[data-terminal-workspace]")!, new KeyboardEvent("keydown", { key: "t", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+  expect(tabs()).toHaveLength(2);
+  expect(terminals()).toHaveLength(1);
+  await fire(host.querySelector("[data-terminal-workspace]")!, new KeyboardEvent("keydown", { key: "d", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+  expect(tabs()).toHaveLength(2);
+  expect(terminals()).toHaveLength(2);
+});
+
+// ── Closing ───────────────────────────────────────────────────────────────
+
+it("C1 closes every pane of a tab and hands focus to the right neighbour", async () => {
+  let layout = layoutOf("a", "b", "c");
+  layout = insertSplit(layout, "b", "b2", "vertical");
+  api.terminalWorkspace.mockResolvedValue({ terminals: ["a", "b", "b2", "c"].map(id => record(id)), layout });
+  await mount();
+  await act(async () => { tabs()[1].click(); });
+  await click("Close tab b");
+  expect(api.closeTerminal.mock.calls.map(call => call[1]).sort()).toEqual(["b", "b2"]);
+  expect(tabNames()).toEqual(["a", "c"]);
+  expect(name(selected()!)).toBe("c");
+  expect(terminals()).toEqual(["c"]);
+});
+
+it("C2 keeps the pane that failed to close and drops the ones that closed", async () => {
+  let layout = layoutOf("a");
+  layout = insertSplit(layout, "a", "a2", "horizontal");
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("a2")], layout });
+  await mount();
+  api.closeTerminal.mockImplementation(async (_workspace, id) => { if (id === "a2") throw new Error("host disconnected"); });
+  await click("Close tab a");
+  expect(terminals()).toEqual(["a2"]);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host disconnected.");
+});
+
+it("C3 closes other tabs and tabs to the right from the tab menu", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: ["a", "b", "c", "d"].map(id => record(id)), layout: layoutOf("a", "b", "c", "d") });
+  await mount();
+  await fire(tabShell("b"), mouse("contextmenu", { clientX: 40, clientY: 10 }));
+  expect(itemLabels("Tab actions")).toEqual(["Split right", "Split down", "Rename tab", "Close tab", "Close other tabs", "Close tabs to the right"]);
+  await pick("Tab actions", "Close tabs to the right");
+  expect(api.closeTerminal.mock.calls.map(call => call[1]).sort()).toEqual(["c", "d"]);
+  expect(tabNames()).toEqual(["a", "b"]);
+  expect(document.body.querySelector('[role="menu"][aria-label="Tab actions"]')).toBeNull();
+
+  await fire(tabShell("b"), mouse("contextmenu"));
+  expect(item("Tab actions", "Close tabs to the right")!.disabled).toBe(true);
+  await pick("Tab actions", "Close other tabs");
+  expect(api.closeTerminal.mock.calls.at(-1)![1]).toBe("a");
+  expect(tabNames()).toEqual(["b"]);
+
+  await fire(tabShell("b"), mouse("contextmenu"));
+  expect(item("Tab actions", "Close other tabs")!.disabled).toBe(true);
+  expect(item("Tab actions", "Close tabs to the right")!.disabled).toBe(true);
+});
+
+it("C4 closes only the addressed pane of a split and keeps it on failure", async () => {
+  await mount(); const created = await split();
+  api.closeTerminal.mockRejectedValueOnce(new Error("host disconnected"));
+  await click("Close a");
+  expect(terminals()).toEqual(["a", created]);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host disconnected.");
+  await click("Close a");
+  expect(api.closeTerminal).toHaveBeenLastCalledWith("w", "a");
+  expect(terminals()).toEqual([created]);
+  expect(tabs()).toHaveLength(1);
+});
+
+// ── Splits and panes ──────────────────────────────────────────────────────
+
+it("S1 splits the focused pane with its cwd and nests distinct terminals", async () => {
   await mount(); expect(api.createTerminal).not.toHaveBeenCalled();
   await click("Split right"); await click("Split down");
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(3);
-  expect(new Set([...host.querySelectorAll("[data-terminal]")].map(e => e.getAttribute("data-terminal"))).size).toBe(3);
+  expect(new Set(terminals()).size).toBe(3);
   expect(api.createTerminal).toHaveBeenCalledTimes(2);
   expect(api.createTerminal.mock.calls[0][0].cwd).toBe("/tmp/observed");
-  expect(host.querySelectorAll('[role="separator"]')).toHaveLength(2);
+  expect([...host.querySelectorAll('[role="separator"]')].map(s => s.getAttribute("aria-orientation"))).toEqual(["vertical", "horizontal"]);
 });
-it("moves a split to its own tab and maximizes without spawning again", async () => {
-  await mount(); await click("Split right");
-  await click("Maximize pane"); expect(host.querySelectorAll("[data-terminal]")).toHaveLength(1);
-  await click("Restore panes"); expect(host.querySelectorAll("[data-terminal]")).toHaveLength(2);
-  await click("Move focused pane to a new tab");
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(2);
+
+it("S2 draws pane headers only once a tab holds more than one pane", async () => {
+  await mount();
+  expect(host.querySelectorAll("[data-pane-header]")).toHaveLength(0);
+  expect(button("Close a")).toBeUndefined();
+  await split();
+  expect(host.querySelectorAll("[data-pane-header]")).toHaveLength(2);
+  for (const label of ["Rename a", "Split a right", "Split a down", "Maximize a", "Close a"]) expect(button(label)).toBeDefined();
+});
+
+it("S3 splits from the tab menu at the tab's focused pane, or its first when inactive", async () => {
+  let layout = layoutOf("a", "b");
+  layout = insertSplit(layout, "b", "b2", "horizontal");
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("b"), record("b2")], layout });
+  await mount();
+  expect(focusedTerminal()).toBe("b2");
+  await fire(tabShell("b"), mouse("contextmenu"));
+  await pick("Tab actions", "Split down");
+  expect(api.terminalSnapshot).toHaveBeenLastCalledWith("w", "b2");
+  expect(terminals()).toEqual(["b", "b2", api.createTerminal.mock.calls[0][0].terminalId]);
+  expect(host.querySelectorAll('[role="separator"][aria-orientation="horizontal"]')).toHaveLength(1);
+
+  await fire(tabShell("a"), mouse("contextmenu"));
+  await pick("Tab actions", "Split right");
+  expect(api.terminalSnapshot).toHaveBeenLastCalledWith("w", "a");
+  expect(name(selected()!)).toBe("a");
+  expect(terminals()).toHaveLength(2);
+});
+
+it("S4 offers the pane menu on a pane header", async () => {
+  await mount(); const created = await split();
+  const header = host.querySelector(`[data-leaf-id="${created}"] [data-pane-header]`)!;
+  await fire(header, mouse("contextmenu", { clientX: 30, clientY: 30 }));
+  expect(itemLabels("Pane actions")).toEqual(["Split right", "Split down", "Maximize pane", "Move to new tab", "Close pane"]);
+  await pick("Pane actions", "Maximize pane");
+  expect(terminals()).toEqual([created]);
+  await act(async () => { button("Restore panes")!.click(); });
+  expect(terminals()).toHaveLength(2);
+
+  await fire(host.querySelector(`[data-leaf-id="${created}"] [data-pane-header]`)!, mouse("contextmenu"));
+  await pick("Pane actions", "Move to new tab");
+  expect(tabs()).toHaveLength(2);
+  expect(terminals()).toEqual([created]);
+
+  await act(async () => { tabs()[0].click(); });
+  expect(host.querySelectorAll("[data-pane-header]")).toHaveLength(0);
   expect(api.createTerminal).toHaveBeenCalledTimes(1);
 });
-it("releases terminal focus before moving its input out of the DOM", async () => {
-  await mount(); await click("Split right");
+
+it("S4 restarts and closes from the pane menu, offering Restart only when ended", async () => {
+  let layout = layoutOf("a");
+  layout = insertSplit(layout, "a", "e", "horizontal");
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("e", { status: "exited", exitCode: 1 })], layout });
+  await mount();
+  await fire(host.querySelector('[data-leaf-id="a"] [data-pane-header]')!, mouse("contextmenu"));
+  expect(itemLabels("Pane actions")).not.toContain("Restart");
+  await fire(host.querySelector('[data-leaf-id="e"] [data-pane-header]')!, mouse("contextmenu"));
+  expect(itemLabels("Pane actions")).toContain("Restart");
+  await pick("Pane actions", "Restart");
+  expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "e", restart: true });
+  await fire(host.querySelector('[data-leaf-id="e"] [data-pane-header]')!, mouse("contextmenu"));
+  await pick("Pane actions", "Close pane");
+  expect(api.closeTerminal).toHaveBeenCalledWith("w", "e");
+  expect(terminals()).toEqual(["a"]);
+});
+
+it("S5 maximizes a pane without chrome and restores from the tab", async () => {
+  await mount(); await split();
+  await click("Maximize a");
+  expect(terminals()).toEqual(["a"]);
+  expect(host.querySelectorAll("[data-pane-header]")).toHaveLength(0);
+  expect(tabShell("a").querySelector('[aria-label="Restore panes"]')).not.toBeNull();
+  await click("Restore panes");
+  expect(terminals()).toHaveLength(2);
+  expect(button("Restore panes")).toBeUndefined();
+  expect(api.createTerminal).toHaveBeenCalledTimes(1);
+});
+
+it("S6 moves the focused pane to a new tab without spawning, blurring its input first", async () => {
+  await mount(); await split();
+  await act(async () => { host.querySelector<HTMLElement>('[data-leaf-id="a"]')!.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
   const terminal = host.querySelector<HTMLElement>("[data-terminal=a]")!;
   terminal.classList.add("xterm");
   const input = document.createElement("textarea");
@@ -52,100 +384,95 @@ it("releases terminal focus before moving its input out of the DOM", async () =>
   let blurredBeforeRemoval = false;
   input.addEventListener("blur", () => { blurredBeforeRemoval = input.isConnected; });
   await act(async () => input.focus());
-  expect(document.activeElement).toBe(input);
   await click("Move focused pane to a new tab");
   expect(blurredBeforeRemoval).toBe(true);
   expect(document.activeElement).not.toBe(input);
+  expect(tabs()).toHaveLength(2);
+  expect(terminals()).toEqual(["a"]);
+  expect(button("Move focused pane to a new tab")).toBeUndefined();
+  expect(api.createTerminal).toHaveBeenCalledTimes(1);
 });
-it("retains a pane when close fails and closes only the addressed terminal on success", async () => {
-  await mount(); api.closeTerminal.mockRejectedValueOnce(new Error("host disconnected"));
-  await click("Close a"); expect(host.querySelector("[data-terminal=a]")).not.toBeNull();
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host disconnected.");
-  await click("Close a"); expect(host.querySelector("[data-terminal=a]")).toBeNull();
-  expect(api.closeTerminal).toHaveBeenLastCalledWith("w", "a");
-});
-it("starts an ended CLI only on explicit Restart", async () => {
+
+it("S7 starts an ended CLI only on explicit Restart", async () => {
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", agentId: "codex" })], layout: null });
   await mount(); expect(api.createTerminal).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Process ended");
   await click("Restart"); expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "a", restart: true });
 });
-it("launches an installed agent CLI with a structured agent identity", async () => {
-  await mount(); await click("New Agent"); await click("Claude Code");
-  expect(api.createTerminal.mock.calls[0][0]).toMatchObject({ workspaceId: "w", agentId: "claude", restart: false });
-});
-it("shows a readable toast when an agent CLI is missing without adding an error row", async () => {
+
+it("S8 footers the focused pane's cwd and the branch", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { cwd: "/repo/a", historyTruncated: true })], layout: layoutOf("a") });
   await mount();
-  api.createTerminal.mockRejectedValueOnce('{"code":1000,"kind":"invalid","message":"grok CLI is not installed on PATH. Install its interactive CLI, then try New Agent again."}');
-  await click("New Agent"); await click("Grok");
-  expect(onError).toHaveBeenCalledWith("Grok CLI is not installed on PATH. Install its interactive CLI, then try New Agent again.");
-  expect(host.querySelector('[role="alert"]')).toBeNull();
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(1);
-  await click("New Agent"); await click("Grok");
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(2);
+  const footer = host.querySelector("[data-terminal-footer]")!;
+  expect(footer.textContent).toContain("/repo/a");
+  expect(footer.textContent).toContain("main");
+  expect(footer.textContent).toContain("History trimmed");
 });
-it("flushes the complete split tree when navigating away", async () => {
+
+// ── Drag and drop ─────────────────────────────────────────────────────────
+
+it("D1 shows an insertion bar and reorders tabs on drop", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: ["a", "b", "c"].map(id => record(id)), layout: layoutOf("a", "b", "c") });
+  await mount();
+  const target = tabShell("b");
+  target.getBoundingClientRect = () => ({ left: 100, width: 100, top: 0, height: 36, right: 200, bottom: 36, x: 100, y: 0, toJSON: () => ({}) });
+  const from = tabShell("c").getAttribute("data-tab-id")!;
+  await fire(target, drag("tab", "dragover", from, { clientX: 120 }));
+  expect(target.className).toContain("before:bg-ring");
+  await fire(target, drag("tab", "dragover", from, { clientX: 180 }));
+  expect(target.className).toContain("after:bg-ring");
+  expect(target.className).not.toContain("before:bg-ring");
+  await fire(target, drag("tab", "drop", from, { clientX: 180 }));
+  expect(tabNames()).toEqual(["a", "b", "c"]);
+  expect(target.className).not.toContain("after:bg-ring");
+
+  await fire(target, drag("tab", "dragover", from, { clientX: 110 }));
+  await fire(target, drag("tab", "drop", from, { clientX: 110 }));
+  expect(tabNames()).toEqual(["a", "c", "b"]);
+
+  const first = tabShell("a");
+  first.getBoundingClientRect = target.getBoundingClientRect;
+  await fire(first, drag("tab", "dragover", first.getAttribute("data-tab-id")!, { clientX: 190 }));
+  await fire(first, drag("tab", "drop", first.getAttribute("data-tab-id")!, { clientX: 190 }));
+  expect(tabNames()).toEqual(["a", "c", "b"]);
+});
+
+it("D2 moves a pane dropped on another tab into that tab", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: ["a", "b"].map(id => record(id)), layout: layoutOf("a", "b") });
+  await mount();
+  await fire(tabShell("a"), drag("pane", "dragover", "b"));
+  expect(tabShell("a").className).toContain("bg-selection/40");
+  await fire(tabShell("a"), drag("pane", "drop", "b"));
+  expect(tabNames()).toEqual(["a"]);
+  expect(terminals()).toEqual(["a", "b"]);
+  expect(api.createTerminal).not.toHaveBeenCalled();
+});
+
+it("D3 appends a pane dropped on the panel background beside the last leaf", async () => {
+  await mount(); const created = await split();
+  const panel = host.querySelector<HTMLElement>("[data-terminal-panel]")!;
+  await fire(panel, drag("pane", "dragover", "a"));
+  expect(panel.textContent).toContain("Drop to add beside the last pane");
+  await fire(panel, drag("pane", "drop", "a"));
+  expect(terminals()).toEqual([created, "a"]);
+  expect(tabs()).toHaveLength(1);
+  expect(api.createTerminal).toHaveBeenCalledTimes(1);
+});
+
+it("D3 ignores background drops that land on a pane", async () => {
+  await mount(); await split();
+  const before = terminals();
+  await fire(host.querySelector("[data-terminal]")!, drag("pane", "drop", "a"));
+  expect(terminals()).toEqual(before);
+});
+
+// ── Persistence ───────────────────────────────────────────────────────────
+
+it("P1 flushes the complete split tree when navigating away", async () => {
   await mount(); await click("Split down");
   await act(async () => root.render(null));
   expect(api.saveTerminalLayout).toHaveBeenCalled();
   const saved = api.saveTerminalLayout.mock.calls.at(-1)!;
   expect(saved[0]).toBe("w");
-  expect(leafIds((saved[1] as ReturnType<typeof emptyLayout>).tabs[0].root)).toHaveLength(2);
-});
-const focusedTerminal = () => host.querySelector('[data-terminal][data-focused="true"]')?.getAttribute("data-terminal");
-const dragEvent = (type: string, id: string) => {
-  const event = new Event(type, { bubbles: true, cancelable: true });
-  const payload = JSON.stringify({ workspaceId: "w", id });
-  Object.defineProperty(event, "dataTransfer", { value: { types: ["application/x-bridge-terminal-pane"], getData: () => payload, dropEffect: "none" } });
-  return event;
-};
-it("splits a new agent into the focused pane of the current tab", async () => {
-  await mount(); await click("New Agent"); await click("Claude Code");
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(1);
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(2);
-  expect(focusedTerminal()).toBe(api.createTerminal.mock.calls[0][0].terminalId);
-  expect(api.createTerminal.mock.calls[0][0].cwd).toBeUndefined();
-});
-it("splits a new shell into the focused pane and alternates direction when unmeasurable", async () => {
-  await mount(); await click("New Terminal");
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(1);
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(2);
-  expect(api.createTerminal.mock.calls[0][0].cwd).toBe("/tmp/observed");
-  expect(host.querySelector('[role="separator"]')?.getAttribute("aria-orientation")).toBe("vertical");
-  await click("New Terminal");
-  expect([...host.querySelectorAll('[role="separator"]')].map(s => s.getAttribute("aria-orientation"))).toEqual(["vertical", "horizontal"]);
-});
-it("opens a separate tab from the New tab menu item", async () => {
-  await mount(); await click("New Agent"); await click("New tab");
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(2);
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(1);
-});
-it("creates the first tab when the layout is empty", async () => {
-  api.terminalWorkspace.mockResolvedValue({ terminals: [], layout: null });
-  await mount(); expect(host.querySelectorAll('[role="tab"]')).toHaveLength(0);
-  await click("New Terminal");
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(1);
-  expect(host.querySelectorAll("[data-terminal]")).toHaveLength(1);
-});
-it("appends a pane dropped on the empty panel background beside the last leaf", async () => {
-  await mount(); await click("Split right");
-  const created = api.createTerminal.mock.calls[0][0].terminalId;
-  const panel = host.querySelector<HTMLElement>("[data-terminal-panel]")!;
-  await act(async () => { panel.dispatchEvent(dragEvent("dragover", "a")); });
-  expect(panel.textContent).toContain("Drop to add beside the last pane");
-  await act(async () => { panel.dispatchEvent(dragEvent("drop", "a")); });
-  expect([...host.querySelectorAll("[data-terminal]")].map(e => e.getAttribute("data-terminal"))).toEqual([created, "a"]);
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(1);
-  expect(api.createTerminal).toHaveBeenCalledTimes(1);
-});
-it("ignores drops that land on a pane rather than the background", async () => {
-  await mount(); await click("Split right");
-  const before = [...host.querySelectorAll("[data-terminal]")].map(e => e.getAttribute("data-terminal"));
-  await act(async () => { host.querySelector("[data-terminal]")!.dispatchEvent(dragEvent("drop", "a")); });
-  expect([...host.querySelectorAll("[data-terminal]")].map(e => e.getAttribute("data-terminal"))).toEqual(before);
-});
-it("labels agent tabs and panes with the display name instead of the raw id", async () => {
-  api.terminalWorkspace.mockResolvedValue({ terminals: [record("x", { agentId: "claude", title: "claude" })], layout: null });
-  await mount();
-  expect(host.querySelector('[role="tab"]')?.textContent).toBe("Claude Code");
-  expect(host.querySelector('[aria-label="Pane Claude Code"]')).not.toBeNull();
+  expect(leafIds((saved[1] as TerminalLayout).tabs[0].root)).toHaveLength(2);
 });
