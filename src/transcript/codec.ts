@@ -161,26 +161,21 @@ function isKnownKind(kind: string): boolean {
   return KNOWN_EXACT.has(kind) || KNOWN_PREFIXES.some(prefix => kind.startsWith(prefix));
 }
 
+/**
+ * ACP bookkeeping `acp_events.rs` and `acp_session.rs` publish: the agent took
+ * an answer, its slash commands changed, its mode or config options changed.
+ * None of it is work the reader asked about, and no other harness draws its
+ * equivalent, so it has no row. The kinds stay known: an unfamiliar one is
+ * still reported, and these still reach every consumer of the raw window.
+ */
+const RUNTIME_STATE_KINDS: ReadonlySet<string> = new Set([
+  "approval.settled", "commands.updated", "mode.updated", "config.updated",
+]);
+
 const TOOL_PREFIXES = ["tool.", "command.", "file_change.", "diff.", "item."] as const;
 
 function isToolKind(kind: string): boolean {
   return TOOL_PREFIXES.some(prefix => kind.startsWith(prefix));
-}
-
-/**
- * ACP session/runtime bookkeeping that carries no conversation row of its own.
- *
- * Agents emit `commands.updated` (available slash commands) before the first
- * turn and on model switches, `mode.updated`/`config.updated` on option
- * changes, and `approval.settled` when a permission prompt closes. Falling
- * through to `notice` turned every one into an activity row and drew a
- * collapsed "Used tools" group ahead of the user's message or after approvals.
- */
-function isSessionBookkeeping(kind: string): boolean {
-  return kind === "commands.updated"
-    || kind === "mode.updated"
-    || kind === "config.updated"
-    || kind === "approval.settled";
 }
 
 /**
@@ -387,6 +382,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   if (kind === "turn.started") return { type: "turn.started", envelope };
   if (kind.startsWith("turn.")) return { type: "turn.completed", envelope, status };
   if (kind === "usage.updated") return { type: "usage", envelope };
+  if (RUNTIME_STATE_KINDS.has(kind)) return { type: "runtime.state", envelope };
   if (kind === "session.model_changed" || kind === "model.rerouted") {
     // The switch milestone is its own row, live and replayed alike: the
     // backend publishes this event on the bus at commit time, so the divider
@@ -395,7 +391,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     // milestone, and its reason must not hide behind a tools disclosure.
     return { type: "model.change", envelope, title, text, status };
   }
-  if (kind.startsWith("session.") || isSessionBookkeeping(kind)) {
+  if (kind.startsWith("session.")) {
     return { type: "session.lifecycle", envelope, settles: kind === "session.idle" };
   }
   if (kind.startsWith("provider.") || kind.startsWith("raw.")) {
@@ -769,6 +765,8 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
   if (kind === "turn.started") return { type: "turn.started", envelope };
   if (kind.startsWith("turn.")) return { type: "turn.completed", envelope, status };
   if (kind === "usage.updated") return { type: "usage", envelope };
+  // Replayed, it is not conversation at all: see `RUNTIME_STATE_KINDS`.
+  if (RUNTIME_STATE_KINDS.has(kind)) return null;
   if (kind === "session.model_changed" || kind === "model.rerouted") {
     // The switch milestone is its own row: grouping and rendering key off the
     // normalized type, never off a payload field.
@@ -778,10 +776,9 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
   // `assistant.message`. Replayed as a notice, each one drew a "Used 1 tool"
   // row ahead of the reply it opened.
   if (kind.startsWith("message.")) return null;
-  if ((kind.startsWith("session.") && kind !== "session.model_changed") || isSessionBookkeeping(kind)) {
+  if (kind.startsWith("session.") && kind !== "session.model_changed") {
     // Deliberately narrower than the live filter: every other `session.*`
-    // frame and ACP bookkeeping update is lifecycle plumbing with no row of
-    // its own.
+    // frame is lifecycle plumbing with no row of its own.
     return null;
   }
   if (isToolKind(kind)) {

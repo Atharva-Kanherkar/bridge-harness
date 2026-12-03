@@ -71,6 +71,78 @@ describe("groupItems", () => {
     ])).toEqual(["group", "permission", "group"]);
   });
 
+  it("lets a permission Bridge granted on its own neither draw nor split the run", () => {
+    // An ACP agent asks before nearly every call; auto-approve answers each.
+    const items = [];
+    for (let step = 0; step < 5; step += 1) {
+      items.push(item("activity"));
+      items.push(item("permission", { status: "settling", data: { resolvedBy: "policy" } }));
+      items.push(item("permission", { status: "allowed_for_session", data: { resolvedBy: "policy" } }));
+      items.push(item("permission", { status: "allowed_once", data: { resolvedBy: "workflow" } }));
+    }
+    const rendered = groupItems(items);
+    expect(shape(items)).toEqual(["group"]);
+    const group = rendered[0];
+    expect(group.kind === "group" && group.items.map(row => row.type)).toEqual(Array(5).fill("activity"));
+  });
+
+  it.each([
+    ["an open ask", { status: "pending" }],
+    ["a person's answer", { status: "allowed_once", data: { resolvedBy: "human" } }],
+    ["an answer with no actor", { status: "allowed_for_session" }],
+    ["a refusal by policy", { status: "declined", data: { resolvedBy: "policy" } }],
+    ["a policy answer that never reached the agent", { status: "failed", data: { resolvedBy: "policy" } }],
+  ] as const)("still stands alone for %s", (_label, overrides) => {
+    expect(shape([
+      item("activity"),
+      item("permission", { data: {}, ...overrides }),
+      item("activity"),
+    ])).toEqual(["group", "permission", "group"]);
+  });
+
+  it("draws any mix of asks exactly as if the standing grants were never there", () => {
+    // Seeded, so a failure replays: every actor and state the backend writes,
+    // across turns, with prose, thoughts and work in between.
+    let seed = 0x5eed;
+    const random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+    const actors = ["policy", "workflow", "human", undefined];
+    const states = ["pending", "settling", "allowed_once", "allowed_for_session", "declined", "failed", "cancelled"];
+    for (let run = 0; run < 400; run += 1) {
+      const items: ConversationItem[] = [];
+      let turn = 1;
+      for (let step = 0; step < 12; step += 1) {
+        if (random(6) === 0) turn += 1;
+        const pick = random(5);
+        if (pick === 0) {
+          const actor = actors[random(actors.length)];
+          items.push(item("permission", { turn, status: states[random(states.length)], data: actor ? { resolvedBy: actor } : {} }));
+        } else {
+          items.push(item((["activity", "activity", "reasoning", "message"] as const)[pick - 1], { turn }));
+        }
+      }
+      const standing = (row: ConversationItem) => row.type === "permission"
+        && (row.data.resolvedBy === "policy" || row.data.resolvedBy === "workflow")
+        && ["settling", "allowed_once", "allowed_for_session"].includes(row.status ?? "");
+      const rendered = groupItems(items);
+      expect(rendered, `run ${run}`).toEqual(groupItems(items.filter(row => !standing(row))));
+      const shown = rendered.flatMap(row => row.kind === "item" ? [row.item] : row.items);
+      expect(shown.filter(row => row.type === "permission"), `run ${run}`)
+        .toEqual(items.filter(row => row.type === "permission" && !standing(row)));
+    }
+  });
+
+  it("leaves Bridge's own approvals alone, whoever settled them", () => {
+    // A delegation scope approval is a different surface with its own rules.
+    expect(shape([
+      item("activity"),
+      item("approval", { status: "allowed_for_session", data: { resolvedBy: "policy" } }),
+      item("activity"),
+    ])).toEqual(["group", "approval", "group"]);
+  });
+
   it("never merges work from two turns", () => {
     expect(shape([
       item("activity", { turn: 1 }),

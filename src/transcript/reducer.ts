@@ -196,6 +196,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
 
   switch (event.type) {
     case "usage":
+    case "runtime.state":
       return;
     // Evidence for the status row, not a row: `compactionInFlight` reads it
     // from the live window, and the boundary that ends it is what is kept.

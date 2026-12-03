@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeAgentEvent } from "./codec";
+import { asWireKind } from "./wire";
 import { mergeConversationProjections, projectSessionConversation, reduceConversation } from "../conversation";
 import { alignTurns, groupItems } from "./grouping";
 import type { ConversationItem } from "./item";
@@ -247,5 +248,72 @@ describe("golden streams with unnamed reasoning", () => {
     }
     // A sweep that asserted nothing because it rendered nothing is not a pass.
     expect(thoughts).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * Auto-approve is a setting, not a step: a turn whose calls Bridge approved on
+ * the person's standing say-so reads exactly like the same turn with no asks.
+ *
+ * ACP agents ask before nearly every call, so each policy answer used to draw
+ * a card that cut the run into one group per call, and the bookkeeping around
+ * it (`approval.settled`, `commands.updated`) drew as phantom tools. The frames
+ * spliced in here are the ones the live DB holds for an Antigravity chat:
+ * born settling with `resolvedBy: "policy"`, then resolving, then resolved,
+ * then the adapter's own settlement. Claude and OpenCode skip the settlement.
+ */
+describe("golden streams with auto-approved calls", () => {
+  const ASKS_LIKE_ACP: Record<GoldenHarness, boolean> = { claude: false, codex: false, cursor: true, opencode: false };
+
+  const withApprovals = (harness: GoldenHarness) => {
+    const frames = harnessStream(harness);
+    const out: typeof frames = [];
+    const extra = (kind: string, fields: Partial<(typeof frames)[number]>) => ({
+      ...frames[0], id: 0, sequence: 1, kind: asWireKind(kind), itemId: null, role: null, status: null,
+      title: null, text: null, data: {}, providerMeta: { adapter: harness }, ...fields,
+    });
+    if (ASKS_LIKE_ACP[harness]) {
+      out.push(extra("commands.updated", { title: "3 commands", data: { sessionUpdate: "available_commands_update", availableCommands: [] } }));
+    }
+    const asked = new Set<string>();
+    for (const frame of frames) {
+      out.push(frame);
+      const kind = String(frame.kind);
+      if (!kind.endsWith(".started") || !frame.itemId || asked.has(frame.itemId)) continue;
+      if (!["tool.", "command.", "file_change.", "item."].some(prefix => kind.startsWith(prefix))) continue;
+      asked.add(frame.itemId);
+      const reason = "Auto-approve provider permissions";
+      out.push(extra("permission.requested", {
+        itemId: frame.itemId, status: "settling", title: frame.title,
+        data: { requestId: asked.size, interactionKind: "permission", actions: [{ decision: "acceptForSession", optionId: "allow_always", label: "Allow Always" }], resolvedBy: "policy", resolutionReason: reason },
+      }));
+      const decision = { decision: "acceptForSession", optionId: "allow_always", resolvedBy: "policy", reason };
+      out.push(extra("permission.resolving", { itemId: frame.itemId, status: "settling", title: "Applying permission decision", data: decision }));
+      out.push(extra("permission.resolved", { itemId: frame.itemId, status: "allowed_for_session", title: "Permission resolved", data: decision }));
+      if (ASKS_LIKE_ACP[harness]) out.push(extra("approval.settled", { status: "selected", data: { requestId: asked.size, outcome: "selected" } }));
+    }
+    // Ids and forest sequences in arrival order; transient frames stay at zero.
+    let next = 0;
+    return out.map(frame => {
+      if (frame.sequence <= 0) return frame;
+      next += 1;
+      return { ...frame, id: next, sequence: next };
+    });
+  };
+
+  const shapeOf = (items: ConversationItem[]) =>
+    groupItems(alignTurns(items)).map(row => row.kind === "item" ? row.item.type : `${row.kind}(${row.items.map(item => item.type).join(",")})`);
+
+  it.each(HARNESSES)("draws a %s turn the same whether or not policy answered its asks", harness => {
+    const plain = harnessStream(harness);
+    const approved = withApprovals(harness);
+    // Guard the guard: the splice has to have asked something.
+    expect(approved.filter(frame => String(frame.kind) === "permission.requested").length).toBeGreaterThan(0);
+
+    const expected = shapeOf(reduceConversation(plain));
+    expect(shapeOf(reduceConversation(approved)), "live").toEqual(expected);
+    const entries = durableEntriesFrom(harness, approved);
+    expect(shapeOf(projectSessionConversation(entries, entries.at(-1)?.id ?? null)), "replayed").toEqual(expected);
+    expect(shapeOf(mergeConversationProjections(projectSessionConversation(entries, entries.at(-1)?.id ?? null), reduceConversation(approved))), "merged").toEqual(expected);
   });
 });

@@ -944,6 +944,67 @@ mod tests {
         started.runtime.stop(ShutdownReason::Completed);
     }
 
+    /// Read the prompt requests the fake agent logged, waiting for `count` of them.
+    fn logged_prompts(log: &Path, count: usize) -> Vec<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let prompts: Vec<String> = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let request: Value = serde_json::from_str(line).unwrap();
+                    request["params"]["prompt"][0]["text"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            if prompts.len() >= count || std::time::Instant::now() > deadline {
+                return prompts;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_first_prompt_asks_the_agent_to_say_what_it_is_doing() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let log = directory.path().join("prompts.log");
+        let log_value = log.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_PROMPT_LOG", log_value.as_str())]),
+            None,
+        );
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let mut start = request(&cwd, None);
+        start.instructions = Some("Bridge session rules");
+        let mut started = adapter.start(start).unwrap();
+
+        let finish_turn = |started: &mut StartedAdapter| {
+            let mut line = String::new();
+            while started.reader.read_line(&mut line).unwrap() > 0 {
+                let value: Value = serde_json::from_str(line.trim()).unwrap();
+                line.clear();
+                if adapter.normalize(&value).iter().any(|event| event.kind == "turn.completed") {
+                    return;
+                }
+            }
+            panic!("the turn never completed");
+        };
+        started.runtime.send_turn("first ask").unwrap();
+        finish_turn(&mut started);
+        started.runtime.send_turn("second ask").unwrap();
+        finish_turn(&mut started);
+        let prompts = logged_prompts(&log, 2);
+        started.runtime.stop(ShutdownReason::Completed);
+
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert_eq!(
+            prompts[0],
+            format!("{}\n\nBridge session rules\n\nfirst ask", acp_harness::PROGRESS_NARRATION),
+        );
+        // Said once: the agent keeps its own history, so a later turn is only the ask.
+        assert_eq!(prompts[1], "second ask");
+    }
+
     #[test]
     fn auth_required_at_setup_reports_signed_out_with_methods() {
         let directory = tempfile::tempdir().unwrap();
