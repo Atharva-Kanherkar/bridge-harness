@@ -145,6 +145,9 @@ fn migration_116_adds_the_change_log_and_the_synced_evidence_count() {
             "sync_log_taste_evidence",
             "sync_log_taste_insert",
             "sync_log_taste_update",
+            "sync_log_workflow_delete",
+            "sync_log_workflow_insert",
+            "sync_log_workflow_update",
         ]
     );
     for column in columns("sync_local_changes") {

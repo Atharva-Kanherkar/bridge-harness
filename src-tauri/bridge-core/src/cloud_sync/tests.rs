@@ -235,6 +235,7 @@ impl Collection for TestItems {
                     payload: payload.and_then(|text| serde_json::from_str(&text).ok()),
                 })
                 .collect(),
+            refused: Vec::new(),
             watermark,
         })
     }

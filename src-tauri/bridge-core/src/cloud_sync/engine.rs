@@ -453,6 +453,9 @@ impl Pass<'_> {
             .map_err(|error| PassError::Local(format!("Bridge could not read {name} changes: {error}")))?;
         for change in &found.changes {
             if let Some(problem) = refusal(name, change) {
+                if let Some(queued) = store::queued(tx, owner_id, name, &change.record_id)? {
+                    store::remove(tx, &queued.id)?;
+                }
                 store::mark_error(tx, &self.person.id, name, &problem)?;
                 store::refuse_locally(tx, owner_id, name, &change.record_id, &problem)?;
                 self.errored.insert(name);
@@ -462,6 +465,15 @@ impl Pass<'_> {
             }
             store::clear_refusal(tx, owner_id, name, &change.record_id)?;
             self.changed |= queue_change(tx, owner_id, collection.as_ref(), change, self.now)?;
+        }
+        for refused in &found.refused {
+            if let Some(queued) = store::queued(tx, owner_id, name, &refused.record_id)? {
+                store::remove(tx, &queued.id)?;
+            }
+            store::mark_error(tx, &self.person.id, name, &refused.reason)?;
+            store::refuse_locally(tx, owner_id, name, &refused.record_id, &refused.reason)?;
+            self.errored.insert(name);
+            self.changed = true;
         }
         // An empty watermark still marks this owner and collection as
         // gathered once, so the next pass gathers before it pulls.
@@ -709,12 +721,21 @@ impl Pass<'_> {
             let name = collection.name();
             // A refused change still waiting, here or in the cloud, keeps its
             // explanation on screen.
-            let clear = !self.errored.contains(name)
-                && store::parked_count(&db, &self.person.id, name)? == 0
-                && store::refusal_count(&db, &self.person.id, name)? == 0;
-            if clear && switches.iter().any(|switch| switch.collection == name && switch.last_error.is_some()) {
+            let parked = store::parked_count(&db, &self.person.id, name)?;
+            let refused = store::refusal_count(&db, &self.person.id, name)?;
+            let clear = !self.errored.contains(name) && parked == 0 && refused == 0;
+            let current_error = switches.iter().find(|switch| switch.collection == name).and_then(|switch| switch.last_error.as_deref());
+            if clear && current_error.is_some() {
                 // An error went away: clients need the hint too.
                 self.changed = true;
+            }
+            if !clear && !self.errored.contains(name) && parked == 0 && refused > 0 {
+                if let Some(remaining) = store::any_refusal_reason(&db, &self.person.id, name)? {
+                    if current_error != Some(remaining.as_str()) {
+                        store::mark_error(&db, &self.person.id, name, &remaining)?;
+                        self.changed = true;
+                    }
+                }
             }
             store::mark_synced(&db, &self.person.id, name, self.now, clear)?;
         }

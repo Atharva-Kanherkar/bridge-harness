@@ -16,10 +16,20 @@ pub struct LocalChange {
     pub payload: Option<serde_json::Value>,
 }
 
+/// A local record a collection refused to queue, with a plain-word reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalRefusal {
+    pub record_id: String,
+    pub reason: String,
+}
+
 /// What `changes_since` found, and where to start next time.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalChanges {
     pub changes: Vec<LocalChange>,
+    /// Local records refused before queueing (for example a workflow naming a
+    /// local path or project), kept in `sync_local_refusals` with their reason.
+    pub refused: Vec<LocalRefusal>,
     /// Opaque to the engine; handed back on the next call. `None` keeps the
     /// previous watermark.
     pub watermark: Option<String>,
