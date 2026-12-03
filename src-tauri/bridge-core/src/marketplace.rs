@@ -2562,5 +2562,15 @@ mod tests {
         assert!(codex.is_ok());
         assert!(ProbeAccount::of(codex.as_ref().ok()).is_own());
         assert!(ProbeAccount::of(None).is_own());
+        // A Claude account probes in its own folder.
+        let claude = crate::provider_accounts::prepare_launch(
+            "claude",
+            &crate::provider_accounts::ProviderAccount { id: "p".into(), label: "P".into(), home_path: "~/.claude_p".into(), shadow_home_path: String::new() },
+            &crate::provider_accounts::HostHomes { home: home.path().into(), claude_config_dir: None, codex_home: None, xdg_data_home: None },
+        )
+        .unwrap();
+        let probe = ProbeAccount::of(Some(&claude));
+        assert!(!probe.is_own());
+        assert!(probe.key().ends_with("/.claude_p"), "{}", probe.key());
     }
 }
