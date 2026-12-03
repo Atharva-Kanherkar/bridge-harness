@@ -251,6 +251,12 @@ fn exists_no_follow(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Certainly not there. A folder Bridge cannot read is not a removal, so its
+/// links stay.
+fn is_gone(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 fn link_entries(shared_dir: &Path, account_dir: &Path, kind: CapabilityKind, out: &mut Materialized) {
     // A folder the user linked whole is their own arrangement.
     match link_state(account_dir) {
@@ -268,7 +274,7 @@ fn link_entries(shared_dir: &Path, account_dir: &Path, kind: CapabilityKind, out
             let link = account_dir.join(&name);
             let Ok(LinkState::Symlink(raw)) = link_state(&link) else { continue };
             let target = link_target(account_dir, &raw);
-            if target.parent() == Some(shared_dir) && !exists_no_follow(&target) {
+            if target.parent() == Some(shared_dir) && is_gone(&target) {
                 match remove_if_present(fs::remove_file(&link)) {
                     Ok(()) => out.removed.push((kind, name)),
                     Err(error) => out.problems.push(format!("could not remove {}: {error}", link.display())),
@@ -320,7 +326,7 @@ fn link_file(shared_file: &Path, account_file: &Path, kind: CapabilityKind, out:
         Ok(LinkState::Missing) => {}
         Ok(LinkState::Symlink(raw)) => {
             let ours = link_target(parent, &raw) == shared_file;
-            if ours && !shared_exists {
+            if ours && is_gone(shared_file) {
                 match remove_if_present(fs::remove_file(account_file)) {
                     Ok(()) => out.removed.push((kind, name)),
                     Err(error) => out.problems.push(format!("could not remove {}: {error}", account_file.display())),
@@ -1509,5 +1515,46 @@ mod tests {
         write_atomically(&file, b"a = 2\n", 0o600).unwrap();
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
         assert_eq!(fs::read_to_string(&file).unwrap(), "a = 2\n");
+    }
+
+    #[test]
+    fn an_unreadable_shared_folder_keeps_every_link() {
+        let homes = homes(SharedAgent::Claude);
+        skill(&homes.shared.home, "adhd");
+        write(&homes.shared.home.join("CLAUDE.md"), "# mine\n");
+        let first = materialize(&homes.shared, &homes.account);
+        assert_eq!(names(&first.linked), ["adhd", "CLAUDE.md"]);
+        fs::set_permissions(&homes.shared.home, fs::Permissions::from_mode(0o000)).unwrap();
+        let second = materialize(&homes.shared, &homes.account);
+        fs::set_permissions(&homes.shared.home, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(second.removed.is_empty(), "{second:?}");
+        assert!(second.problems.iter().any(|problem| problem.starts_with("could not read")), "{second:?}");
+        assert!(link_of(&homes.account.join("skills/adhd")).is_some());
+        assert!(link_of(&homes.account.join("CLAUDE.md")).is_some());
+    }
+
+    #[test]
+    fn an_unreadable_account_config_is_left_alone() {
+        let homes = homes(SharedAgent::Claude);
+        write_json(&homes.shared.config, &json!({"mcpServers": {"railway": {"url": "https://r"}}}));
+        let config = homes.account.join(".claude.json");
+        write(&config, r#"{"oauthAccount": {"id": "personal"}}"#);
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+        let out = materialize(&homes.shared, &homes.account);
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(out.written.is_empty() && !out.problems.is_empty(), "{out:?}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), r#"{"oauthAccount": {"id": "personal"}}"#);
+    }
+
+    #[test]
+    fn a_blank_account_config_gets_the_shared_servers() {
+        for blank in ["", " \n"] {
+            let homes = homes(SharedAgent::Claude);
+            write_json(&homes.shared.config, &json!({"mcpServers": {"railway": {"url": "https://r"}}}));
+            write(&homes.account.join(".claude.json"), blank);
+            let out = materialize(&homes.shared, &homes.account);
+            assert!(out.problems.is_empty(), "{out:?}");
+            assert_eq!(json_at(&homes.account.join(".claude.json")), json!({"mcpServers": {"railway": {"url": "https://r"}}}));
+        }
     }
 }
