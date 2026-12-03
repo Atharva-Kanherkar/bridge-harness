@@ -203,6 +203,7 @@ pub mod router_replay;
 pub mod routing_evaluation;
 pub mod routing_evaluation_live;
 pub mod routing_policy;
+pub mod read_pool;
 mod runtime;
 pub mod secret_interception;
 pub mod harness_subagents;

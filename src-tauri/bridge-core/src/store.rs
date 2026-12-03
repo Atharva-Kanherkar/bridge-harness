@@ -82,6 +82,19 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_sessions_checkpointing ON sessions(id) WHERE status='checkpointing';",
     )?;
+    // Every open chat polls `session_forest_digest`, which asks for the newest
+    // usage row of the active turn and the newest event of the workspace.
+    // Without these, the first walked every usage row of the workspace and the
+    // second scanned every session row and the event log backwards: up to
+    // 1.7 s a poll on a long-lived install, under the store mutex.
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_workspace_turn ON usage_ledger(workspace_id, turn_id);
+         CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+         CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_id);",
+    )?;
+    // The writer's page cache, in KiB. SQLite's 2 MiB default holds a few
+    // hundred pages of a store that grows to gigabytes of history.
+    connection.execute_batch("PRAGMA cache_size=-16384;")?;
     // The audit of early compaction attempts, added the same version-less way.
     crate::early_compaction::install_store(&connection)?;
     // A chat's speed tier (Claude fast mode, Codex service tier). One nullable
@@ -5449,6 +5462,31 @@ mod tests {
         let events = state(&db).unwrap().events;
         assert!(events.iter().all(|event| event.source != "latency"));
         assert!(events.iter().any(|event| event.kind == "session.input.steered"), "a real event outlives any number of latency rows");
+    }
+
+    #[test]
+    fn the_forest_digest_reads_indexes_not_whole_tables() {
+        let db = open(Path::new(":memory:")).unwrap();
+        let plan = |sql: &str| -> Vec<String> {
+            db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let usage = plan("SELECT MAX(id) FROM usage_ledger WHERE workspace_id='w' AND turn_id='t'");
+        assert!(usage.iter().any(|step| step.contains("idx_usage_ledger_workspace_turn")), "{usage:?}");
+        let events = plan(
+            "SELECT id FROM events WHERE entity_id='w'
+                OR entity_id IN (SELECT id FROM sessions WHERE workspace_id='w')
+                OR entity_id IN (SELECT id FROM worker_queue WHERE workspace_id='w')
+             ORDER BY id DESC LIMIT 1",
+        );
+        assert!(
+            events.iter().all(|step| !step.starts_with("SCAN events") && !step.starts_with("SCAN sessions")),
+            "{events:?}"
+        );
     }
 
     #[test]
