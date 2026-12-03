@@ -135,7 +135,17 @@ fn migration_116_adds_the_change_log_and_the_synced_evidence_count() {
         .collect();
     assert_eq!(
         triggers,
-        ["sync_log_settings_insert", "sync_log_settings_update", "sync_log_taste_delete", "sync_log_taste_evidence", "sync_log_taste_insert", "sync_log_taste_update"]
+        [
+            "sync_log_memory_delete",
+            "sync_log_memory_insert",
+            "sync_log_memory_update",
+            "sync_log_settings_insert",
+            "sync_log_settings_update",
+            "sync_log_taste_delete",
+            "sync_log_taste_evidence",
+            "sync_log_taste_insert",
+            "sync_log_taste_update",
+        ]
     );
     for column in columns("sync_local_changes") {
         assert!(!column.contains("token") && !column.contains("payload"), "{column}");
@@ -683,7 +693,7 @@ fn deleting_cloud_data_leaves_local_settings_and_taste_rules_untouched() {
 #[test]
 fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
     let names: Vec<&str> = worker::builtin_collections().iter().map(|collection| collection.name()).collect();
-    assert_eq!(names, ["settings", "taste_rule"]);
+    assert_eq!(names, ["memory", "settings", "taste_rule"]);
     let mac = Mac::new("ana", "tok_a");
     store::set_enabled(&mac.db(), "ana", "settings", false).unwrap();
     store::set_enabled(&mac.db(), "ana", "taste_rule", false).unwrap();
@@ -693,7 +703,7 @@ fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
     let config = Config::parse("http://127.0.0.1:9").unwrap();
     let status = status::status_with(&mac.core, Some(&config), true).unwrap();
     let listed: Vec<(String, bool)> = status.collections.iter().map(|collection| (collection.collection.clone(), collection.enabled)).collect();
-    assert_eq!(listed, [("settings".to_owned(), false), ("taste_rule".to_owned(), false)]);
+    assert_eq!(listed, [("memory".to_owned(), false), ("settings".to_owned(), false), ("taste_rule".to_owned(), false)]);
 }
 
 // ---------------------------------------------------------------- live, against staging

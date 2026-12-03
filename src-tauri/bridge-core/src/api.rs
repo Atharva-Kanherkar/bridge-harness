@@ -3710,6 +3710,7 @@ pub fn save_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -4224,6 +4225,7 @@ pub fn undo_dream_operation(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: memory_ledger::account_memory_scope().to_string(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::MemoryDreamUndoResult { report: stored.wire(), skipped: Vec::new() })
 }
 
@@ -4233,6 +4235,7 @@ pub fn undo_dream(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::MemoryDr
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: memory_ledger::account_memory_scope().to_string(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::MemoryDreamUndoResult {
         report: stored.wire(),
         skipped: skipped

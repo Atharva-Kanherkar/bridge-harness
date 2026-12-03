@@ -19,6 +19,7 @@ mod config;
 mod devices;
 pub mod effective;
 pub(crate) mod engine;
+pub(crate) mod memory;
 pub(crate) mod settings;
 mod status;
 pub(crate) mod store;

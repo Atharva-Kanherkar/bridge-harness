@@ -26,7 +26,11 @@ const ADA = { id: "user_1", email: "ada@example.com", name: "Ada Lovelace" };
 const SYNC_OFF: SyncStatus = {
   available: true,
   syncing: false,
-  collections: [{ collection: "settings", enabled: false, pending: 0 }, { collection: "taste_rule", enabled: false, pending: 0 }],
+  collections: [
+    { collection: "memory", enabled: false, pending: 0 },
+    { collection: "settings", enabled: false, pending: 0 },
+    { collection: "taste_rule", enabled: false, pending: 0 },
+  ],
 };
 const DEVICES: SyncDevices = {
   devices: [
@@ -209,8 +213,11 @@ it("does not read devices while every collection is off until asked or a collect
 
 it("describes each collection and its switch", async () => {
   await mount(SIGNED_IN);
+  expect(container.textContent).toContain("About me memory");
+  expect(container.textContent).toContain("Approved memories about you and your preferences. Proposals waiting for review stay on this Mac.");
   expect(container.textContent).toContain("Appearance and chat defaults. Provider logins and tokens stay on this Mac.");
   expect(container.textContent).toContain("The rules Bridge learned from your reviews. The findings behind them stay on this Mac.");
+  expect(checked("Sync about me memory")).toBe("false");
   expect(checked("Sync settings")).toBe("false");
 });
 
@@ -221,6 +228,12 @@ it("calls setSyncCollection once on a toggle and shows the answer", async () => 
   expect(api.setSyncCollection).toHaveBeenCalledWith("settings", true);
   expect(checked("Sync settings")).toBe("true");
   expect(checked("Sync taste rules")).toBe("false");
+  expect(checked("Sync about me memory")).toBe("false");
+
+  await act(async () => switchFor("Sync about me memory")?.click());
+  expect(api.setSyncCollection).toHaveBeenCalledTimes(2);
+  expect(api.setSyncCollection).toHaveBeenCalledWith("memory", true);
+  expect(checked("Sync about me memory")).toBe("true");
 });
 
 it("shows the sentence for a refused toggle and leaves the switch as it was", async () => {

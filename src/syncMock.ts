@@ -1,5 +1,5 @@
 // Bridge Cloud sync outside the desktop app (the dev server, component tests):
-// two collections, three devices, and switches that stick. Sync is available
+// three collections, three devices, and switches that stick. Sync is available
 // only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
 import type { SyncDevice, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
@@ -7,7 +7,7 @@ import type { SyncDevice, SyncDevices, SyncStatus } from "./protocol/generated/p
 const signedOut = () => mockAccountStatus().state !== "signed_in";
 const UNAVAILABLE = "Sign in to Bridge to sync.";
 
-const COLLECTIONS = ["settings", "taste_rule"];
+const COLLECTIONS = ["memory", "settings", "taste_rule"];
 
 function freshDevices(): SyncDevice[] {
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
