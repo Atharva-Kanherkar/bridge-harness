@@ -33,6 +33,7 @@ mod workflows;
 mod limit_recovery;
 mod browser;
 mod clones;
+mod companion;
 mod keys;
 mod common;
 mod completion;
@@ -75,6 +76,7 @@ pub use agents::*;
 pub use apps::*;
 pub use app_preferences::*;
 pub use approvals::*;
+pub use companion::*;
 pub use attention::*;
 pub use auth::*;
 pub use automations::*;
@@ -485,6 +487,11 @@ typed_methods![
     (ListSyncDevices, _, SyncDevices),
     (RevokeSyncDevice, RevokeSyncDeviceParams, SyncDevices),
     (DeleteCloudData, _, SyncStatus),
+    (ListCompanions, _, CompanionList),
+    (BeginCompanionPairing, _, CompanionPairing),
+    (RemoveCompanion, RemoveCompanionParams, CompanionList),
+    (SaveCompanionSettings, SaveCompanionSettingsParams, CompanionSettings),
+    (SendCompanionTest, _, CompanionTestResult),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
