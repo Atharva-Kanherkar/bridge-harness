@@ -346,9 +346,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// the entries just before one the client holds, on that entry's own branch.
 /// Additive: a 1.74 client still pairs and never calls it; a 1.74 daemon
 /// refuses a 1.75 client, which needs it to scroll past 1,500 entries.
+///
+/// **1.76 pairs an iPhone**: `companion/list_companions`,
+/// `companion/begin_companion_pairing`, `companion/remove_companion`,
+/// `companion/save_companion_settings` and `companion/send_companion_test`.
+/// None carries a token or a push token. Additive: a 1.75 client still pairs
+/// and never calls them; a 1.75 daemon refuses a 1.76 client, which needs them.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 75,
+    minor: 76,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -812,10 +818,27 @@ mod tests {
     }
 
     #[test]
+    fn companion_methods_are_additive_over_1_75() {
+        let before = ProtocolVersion { major: 1, minor: 75 };
+        let companion = ProtocolVersion { major: 1, minor: 76 };
+        assert_eq!(PROTOCOL_VERSION, companion);
+        assert!(companion.accepts(before), "a 1.75 client never calls the companion methods");
+        assert!(!before.accepts(companion), "a 1.76 client needs companion/list_companions");
+        for method in [
+            "companion/list_companions",
+            "companion/begin_companion_pairing",
+            "companion/remove_companion",
+            "companion/save_companion_settings",
+            "companion/send_companion_test",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn earlier_entries_are_additive_over_1_74() {
         let before = ProtocolVersion { major: 1, minor: 74 };
         let earlier = ProtocolVersion { major: 1, minor: 75 };
-        assert_eq!(PROTOCOL_VERSION, earlier);
         assert!(earlier.accepts(before), "a 1.74 client never calls sessions/get_earlier_entries");
         assert!(!before.accepts(earlier), "a 1.75 client needs sessions/get_earlier_entries");
         assert!(MethodName::parse("sessions/get_earlier_entries").is_some());

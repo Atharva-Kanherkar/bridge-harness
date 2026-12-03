@@ -64,6 +64,43 @@ of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
 `account` or `project:{owner}/{repo}`. Unknown JSON fields and query parameters
 are refused with 400.
 
+## Paired iPhones
+
+A person's iPhones get Bridge's notifications and a Live Activity (the
+Dynamic Island and the Lock Screen) showing their agent limits. The Mac sends
+events here; this Worker sends them to Apple (APNs). One `CompanionHub`
+Durable Object per person (`idFromName(person id)`) holds the pairing codes,
+the paired phones with their push tokens, and the last status. No D1 table.
+
+| Route | Auth | Does |
+| --- | --- | --- |
+| `POST /v1/companions/pairings` | WorkOS, registered device | `{hub, code, expires_at}`: a code valid 10 minutes, single use, 5 live at most |
+| `GET /v1/companions` | WorkOS | The person's phones. No token or credential in the view |
+| `DELETE /v1/companions/{id}` | WorkOS | Unpair a phone |
+| `POST /v1/companions/events` | WorkOS | `{status?, notification?}` to every phone: `{companions, delivered}` |
+| `POST /v1/companion/pair` | the code | `{hub, code, name, platform, model?, app_version?, apns_token?, apns_environment}`: `{companion, credential}`. 10 phones at most |
+| `GET /v1/companion` | phone credential | `{companion, status}` |
+| `PUT /v1/companion/tokens` | phone credential | Set or clear (`null`) `apns_token`, `activity_start_token`, `activity_token` |
+| `DELETE /v1/companion` | phone credential | Unpair this phone |
+
+- The phone's credential is `Authorization: Bearer bcp1.<hub>.<companion id>.<secret>`.
+  Only SHA-256 hashes of codes and secrets are stored. Every refusal of a
+  credential is the same 401, and every refusal of a code the same 404.
+- The credential reaches only the phone routes above: it cannot read records
+  or reach any WorkOS route.
+- Delivery: a phone with a Live Activity gets an update (priority 5, or 10
+  with the notification as its alert). Without one, its push-to-start token
+  starts one, at most every 10 minutes. A notification no activity carried
+  goes out as a regular alert. A token APNs calls dead is forgotten.
+- Notification bodies are never stored. The status keeps the last headline's
+  title so the phone can draw it on open.
+- Delete my cloud data wipes the hub too.
+
+APNs needs `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC` (the app's bundle id)
+as vars and the `.p8` key as a secret: `npx wrangler secret put
+APNS_PRIVATE_KEY --env staging`. Without them pairing and events answer 503
+`push_unavailable`.
+
 ## Access and audit
 
 Who reaches an owner is decided by `memberships`, on every request

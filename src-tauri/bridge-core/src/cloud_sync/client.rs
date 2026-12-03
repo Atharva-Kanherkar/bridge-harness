@@ -133,6 +133,14 @@ struct PushAnswer {
     results: Vec<PushResult>,
 }
 
+/// A refusal on a route outside sync's own (the paired-phone routes): the
+/// status and the API's stable error code, never its detail or a body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub status: u16,
+    pub code: String,
+}
+
 pub(crate) struct Client {
     http: reqwest::blocking::Client,
     base: String,
@@ -162,6 +170,39 @@ impl Client {
             404 => Err(CallError::NotFound),
             429 | 500..=599 => Err(CallError::Server(status)),
             _ => Err(CallError::Rejected(status)),
+        }
+    }
+
+    /// A JSON call to `path` (which starts with `/v1/`). 401 is
+    /// `Unauthorized`, so the session refreshes the token once as for any
+    /// other call; any other refusal comes back as a [`Refusal`] for the
+    /// caller to word.
+    pub fn json_call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token).header("x-bridge-device", device_id);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
+            401 => Err(CallError::Unauthorized),
+            _ => {
+                let code = response
+                    .json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
+                    .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+                    .unwrap_or_default();
+                Ok(Err(Refusal { status, code }))
+            }
         }
     }
 

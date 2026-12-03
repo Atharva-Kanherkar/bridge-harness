@@ -1160,6 +1160,51 @@ fn a_daemon_nobody_signed_in_to_answers_signed_out_and_never_a_token() {
 }
 
 #[test]
+fn a_daemon_nobody_signed_in_to_pairs_no_iphone_but_keeps_its_switches() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    let mut client = Client::connect(&running.socket_path);
+    assert!(client.handshake(&running.token).get("result").is_some());
+    let (list, _) = client.call(1, "companion/list_companions", None);
+    let list = &list["result"];
+    assert_eq!(list["available"], json!(false));
+    let reason = list["reason"].as_str().unwrap().to_owned();
+    assert!(!reason.is_empty());
+    assert_eq!(list["companions"], json!([]));
+    assert_eq!(list["settings"], json!({ "notifications": true, "limits": true, "notifyKinds": ["needs_you", "posted", "failed", "finished", "escalation"] }));
+    for (offset, (method, params)) in [
+        ("companion/begin_companion_pairing", None),
+        ("companion/send_companion_test", None),
+        ("companion/remove_companion", Some(json!({"companionId": "cmp_00000000000000000000000000000000"}))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(2 + offset as i64, method, params);
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(&reason), "{method} answers the unavailable reason: {answer}");
+    }
+    let switches = json!({ "notifications": false, "limits": true, "notifyKinds": ["failed", "needs_you"] });
+    let (saved, _) = client.call(10, "companion/save_companion_settings", Some(json!({ "settings": switches })));
+    assert_eq!(saved["result"], json!({ "notifications": false, "limits": true, "notifyKinds": ["needs_you", "failed"] }));
+    let (again, _) = client.call(11, "companion/list_companions", None);
+    assert_eq!(again["result"]["settings"], saved["result"]);
+    for (offset, (method, params)) in [
+        ("companion/list_companions", json!({"ownerId": "own_x"})),
+        ("companion/remove_companion", json!({})),
+        ("companion/save_companion_settings", json!({ "settings": { "notifications": true, "limits": true, "notifyKinds": [], "token": "x" } })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(20 + offset as i64, method, Some(params.clone()));
+        assert_eq!(answer["error"]["code"], -32602, "{method} refuses {params}");
+    }
+    drop(client);
+    running.stop();
+}
+
+#[test]
 fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameters() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
