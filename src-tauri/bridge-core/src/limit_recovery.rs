@@ -648,6 +648,20 @@ fn summarize_no_fallback(
             "No alternate harness is installed besides {current_harness}. Install or enable another harness in Settings, or wait for the limit to reset."
         );
     }
+    let refused: Vec<String> = others
+        .iter()
+        .filter_map(|(harness, reason)| match reason {
+            IneligibleReason::LaunchRefused(why) => Some(format!("{harness}: {why}")),
+            _ => None,
+        })
+        .collect();
+    // A refusal is the reason a person can act on, so every message below
+    // that can sit beside one names it.
+    let refusals = if refused.is_empty() {
+        String::new()
+    } else {
+        format!(" Could not take this chat: {}.", refused.join("; "))
+    };
     let cooled: Vec<DateTime<Utc>> = others
         .iter()
         .filter_map(|(_, reason)| match reason {
@@ -660,7 +674,7 @@ fn summarize_no_fallback(
     }
     if let Some(pin) = constraints.pinned_harness.as_deref() {
         return format!(
-            "Workspace routing is pinned to {pin}, which is unavailable for failover right now. Unpin it in Routing settings, enable {pin}, or wait for the limit to reset."
+            "Workspace routing is pinned to {pin}, which is unavailable for failover right now.{refusals} Unpin it in Routing settings, enable {pin}, or wait for the limit to reset."
         );
     }
     if others
@@ -681,20 +695,13 @@ fn summarize_no_fallback(
     {
         return "No alternate harness is installed and enabled. Enable or sign in to another harness in Settings, or wait for the limit to reset.".to_owned();
     }
-    let refused: Vec<String> = others
-        .iter()
-        .filter_map(|(harness, reason)| match reason {
-            IneligibleReason::LaunchRefused(why) => Some(format!("{harness}: {why}")),
-            _ => None,
-        })
-        .collect();
     if refused.len() == others.len() {
         return format!(
             "No alternate harness could take this chat ({}). Switch models manually, adjust access settings, or wait for the limit to reset.",
             refused.join("; ")
         );
     }
-    "No eligible alternate harness is available right now (others are unavailable, disabled, excluded by routing, or at their limit). Enable another harness in Settings, switch models manually, or wait for the limit to reset.".to_owned()
+    format!("No eligible alternate harness is available right now (others are unavailable, disabled, excluded by routing, or at their limit).{refusals} Enable another harness in Settings, switch models manually, or wait for the limit to reset.")
 }
 
 fn candidate_ineligible_reason(
@@ -3584,6 +3591,45 @@ mod tests {
             &mut |target| Err(format!("{} said no", target.harness)),
         );
         assert_eq!(decision, Decision::Pause { reason: explanation });
+    }
+
+    #[test]
+    fn a_refusal_beside_other_exclusions_still_names_its_reason() {
+        let mut disabled = candidate("opencode", vec![model_opt("kimi", CapabilityTier::Strong, true)]);
+        disabled.enabled = false;
+        let candidates = [
+            candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]),
+            candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]),
+            disabled,
+        ];
+        let refuse_codex = |target: &Selection| -> Result<(), String> {
+            if target.harness == "codex" { Err("credential policy".into()) } else { Ok(()) }
+        };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback_checked(
+            &sel("claude", "opus"),
+            None,
+            None,
+            &candidates,
+            &RoutingConstraints::default(),
+            now(),
+            &mut |target| refuse_codex(target),
+        ) else { panic!() };
+        assert!(explanation.starts_with("No eligible alternate harness"), "{explanation}");
+        assert!(explanation.contains("codex: credential policy"), "{explanation}");
+
+        // A refused pin names its refusal too.
+        let pin = RoutingConstraints { pinned_harness: Some("codex".into()), ..RoutingConstraints::default() };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback_checked(
+            &sel("claude", "opus"),
+            None,
+            None,
+            &candidates,
+            &pin,
+            now(),
+            &mut |target| refuse_codex(target),
+        ) else { panic!() };
+        assert!(explanation.starts_with("Workspace routing is pinned to codex"), "{explanation}");
+        assert!(explanation.contains("codex: credential policy"), "{explanation}");
     }
 
     #[test]
