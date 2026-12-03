@@ -1,0 +1,7 @@
+[mcp_servers.railway]
+command = "npx"
+args = ["railway"]
+
+[mcp_servers.docs]
+url = "https://d"
+ÿ[[[
