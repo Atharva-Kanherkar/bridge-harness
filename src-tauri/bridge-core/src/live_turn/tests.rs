@@ -1433,6 +1433,7 @@ fn assert_maintenance_reverifies(start_loop: bool, fail_launch: bool) {
     ).unwrap();
     let request: delegation::DelegationRequest = serde_json::from_str(&request).unwrap();
     assert!(request.objective.starts_with(&format!("Review check {}: ", running.check_id)));
+    assert_eq!(request.acceptance_criteria, vec!["Review the user journey"]);
     run_due_completion_checks(&core);
     assert_eq!(script.lock().unwrap().asked.len(), 1, "an outstanding verifier must not be launched twice");
     let second = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();

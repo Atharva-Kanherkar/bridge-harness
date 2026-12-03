@@ -11872,11 +11872,11 @@ fn run_due_completion_checks(core: &Arc<BridgeCore>) {
 /// deadline/operator rather than retried in a tight loop.
 fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
     use rusqlite::OptionalExtension;
-    let candidate: Option<(String, String, String, String)> = {
+    let candidate: Option<(String, String, String, String, String)> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         db.query_row(
-            "SELECT a.id,a.session_id,r.check_id,p.plan FROM eval_attempts a
-             JOIN eval_plans p ON p.id=a.plan_id JOIN eval_check_runs r ON r.attempt_id=a.id
+            "SELECT a.id,a.session_id,r.check_id,p.plan,c.acceptance_criteria FROM eval_attempts a
+             JOIN eval_plans p ON p.id=a.plan_id JOIN completion_contracts c ON c.id=p.contract_id JOIN eval_check_runs r ON r.attempt_id=a.id
              WHERE a.status IN ('verifying','changes_requested')
                AND a.id=(SELECT id FROM eval_attempts WHERE session_id=a.session_id ORDER BY started_at DESC,rowid DESC LIMIT 1)
                AND EXISTS(SELECT 1 FROM eval_attempts old WHERE old.plan_id=a.plan_id AND old.adoption_reverify=2 AND old.id<>a.id)
@@ -11884,11 +11884,13 @@ fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
                AND NOT EXISTS(SELECT 1 FROM worker_runtime w JOIN worker_completion_inputs i ON i.child_session_id=w.session_id WHERE i.verification_attempt_id=a.id AND w.result_status!='reported')
                AND NOT EXISTS(SELECT 1 FROM durable_outbox o WHERE o.status='pending' AND o.event_type='worker.result' AND json_extract(o.payload,'$.verification_attempt_id')=a.id)
              ORDER BY a.started_at,r.rowid LIMIT 1", [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional().ok().flatten()
     };
-    let Some((attempt_id, session_id, check_id, serialized)) = candidate else { return; };
+    let Some((attempt_id, session_id, check_id, serialized, criteria)) = candidate else { return; };
     let Ok(plan) = serde_json::from_str::<completion::EvalPlan>(&serialized) else { return; };
+    let Ok(criteria) = serde_json::from_str::<Vec<String>>(&criteria) else { return; };
+    if criteria.is_empty() { return; }
     let Some(check) = plan.checks.iter().find(|check| check.id == check_id) else { return; };
     let claimed = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -11906,7 +11908,7 @@ fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
         schema_version: delegation::SCHEMA_VERSION,
         role: delegation::WorkerRole::Verification,
         objective: format!("Review check {}: {}", check.id, check.label),
-        acceptance_criteria: vec![check.label.clone()],
+        acceptance_criteria: criteria,
         known_facts: vec![format!("Required capabilities: {}. {}", check.required_capabilities.join(", "), check.reason)],
         decisions: vec![], evidence_ids: vec![], relevant_files: vec![], owned_paths: vec![],
         write_mode: delegation::WriteMode::ReadOnly,
