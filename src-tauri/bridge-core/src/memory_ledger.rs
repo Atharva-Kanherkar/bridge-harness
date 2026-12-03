@@ -2075,6 +2075,8 @@ pub(crate) enum ApplyMemoryOutcome {
     Applied,
     Unchanged,
     WrongLayer,
+    /// A memory in another scope holds the id; it was left alone.
+    OtherScope,
     OverBudget(String),
 }
 
@@ -2339,7 +2341,8 @@ fn write_synced_memory_row(
             supersedes=excluded.supersedes, superseded_by=excluded.superseded_by,
             valid_from=excluded.valid_from, valid_to=excluded.valid_to,
             conflict_group=excluded.conflict_group, created_at=excluded.created_at,
-            updated_at=excluded.updated_at",
+            updated_at=excluded.updated_at
+         WHERE memory_records.layer='memory' AND memory_records.scope_key=excluded.scope_key",
         params![
             record_id,
             memory.scope_key,
@@ -2373,6 +2376,10 @@ pub(crate) fn apply_synced_memory(
     let existing = synced_memory(db, record_id)?;
     if existing.as_ref().is_some_and(|(layer, _)| layer != MEMORY_LAYER) {
         return Ok(ApplyMemoryOutcome::WrongLayer);
+    }
+    // Never move, overwrite, or count another scope's memory as this one.
+    if existing.as_ref().is_some_and(|(_, row)| row.scope_key != memory.scope_key) {
+        return Ok(ApplyMemoryOutcome::OtherScope);
     }
     let existing_memory = existing.map(|(_, row)| row);
     let already_active = existing_memory.as_ref().is_some_and(|row| row.status == STATUS_ACTIVE);
@@ -2414,20 +2421,21 @@ pub(crate) fn apply_synced_memory(
     Ok(ApplyMemoryOutcome::Applied)
 }
 
-/// Another Mac forgot a memory: forget it here through `forget` when active,
-/// or mark it deleted otherwise, leaving `taste` rows untouched.
+/// Another Mac forgot an account memory: forget it here through `forget` when
+/// active, or mark it deleted otherwise, leaving `taste` rows and other
+/// scopes' memories untouched.
 pub(crate) fn forget_synced_memory(db: &Connection, record_id: &str, at: &str) -> Result<bool, BridgeError> {
-    let existing: Option<(String, String)> = db
+    let existing: Option<(String, String, String)> = db
         .query_row(
-            "SELECT layer, status FROM memory_records WHERE id=?1",
+            "SELECT layer, scope_key, status FROM memory_records WHERE id=?1",
             params![record_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((layer, status)) = existing else {
+    let Some((layer, scope_key, status)) = existing else {
         return Ok(false);
     };
-    if layer != MEMORY_LAYER || status == STATUS_DELETED {
+    if layer != MEMORY_LAYER || scope_key != ACCOUNT_MEMORY_SCOPE || status == STATUS_DELETED {
         return Ok(false);
     }
     if status == STATUS_ACTIVE {

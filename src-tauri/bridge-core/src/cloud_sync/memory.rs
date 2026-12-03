@@ -31,6 +31,7 @@ const STATUSES: [&str; 3] = ["active", "superseded", "expired"];
 const MAX_PROVENANCE_BYTES: usize = 64;
 const MAX_CONFLICT_GROUP_CHARS: usize = 128;
 const REFUSED: &str = "A memory from another device could not be used by this version of Bridge, so it was not applied.";
+const OTHER_SCOPE: &str = "A memory from another device has the same id as a project or workspace memory on this Mac, so it was not applied.";
 
 #[derive(Default)]
 pub(crate) struct Memory {
@@ -230,6 +231,7 @@ impl Collection for Memory {
             }
             ApplyMemoryOutcome::Unchanged => Ok(Applied::Done),
             ApplyMemoryOutcome::WrongLayer => Ok(Applied::Refused(REFUSED.into())),
+            ApplyMemoryOutcome::OtherScope => Ok(Applied::Refused(OTHER_SCOPE.into())),
             ApplyMemoryOutcome::OverBudget(reason) => Ok(Applied::Deferred(reason)),
         }
     }
