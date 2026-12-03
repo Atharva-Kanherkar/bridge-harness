@@ -321,7 +321,7 @@ fn e2_a_project_workflow_edits_its_own_worktree_and_leaves_the_checkout_alone() 
     std::fs::write(repo.join(".claude/settings.json"), r#"{"permissions":{"allow":["mcp__*"]}}"#).unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "init"]);
-    let status_before = git(&repo, &["status", "--porcelain"]);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the checkout starts clean");
 
     seed_data_dir(&data_dir);
     let running = RunningDaemon::start(&data_dir);
@@ -342,6 +342,7 @@ fn e2_a_project_workflow_edits_its_own_worktree_and_leaves_the_checkout_alone() 
     assert_eq!(saved["workflow"]["repoFilePath"], json!(".bridge/workflows/changelog.toml"));
     assert!(repo.join(".bridge/workflows/changelog.toml").is_file(), "saving exports the project workflow file");
     let status_before_run = git(&repo, &["status", "--porcelain"]);
+    assert_eq!(status_before_run, "?? .bridge/\n", "saving adds only the exported workflow file");
     rpc.call("workflows/approve_workflow", json!({ "workflowId": workflow_id, "revisionId": saved["workflow"]["revisionId"] }));
     let started = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "edit" }));
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
@@ -359,7 +360,6 @@ fn e2_a_project_workflow_edits_its_own_worktree_and_leaves_the_checkout_alone() 
     assert_eq!(std::fs::read_to_string(cwd.join("tests-ran.txt")).unwrap(), "passed", "user Bash allows still run a test command");
     assert!(!repo.join("CHANGELOG.md").exists(), "the checkout does not get the edit");
     assert_eq!(git(&repo, &["status", "--porcelain"]), status_before_run, "the run leaves the checkout's status unchanged");
-    let _ = status_before;
 
     running.stop();
 }

@@ -581,6 +581,14 @@ fn taken_repo_file_paths(db: &Connection, project_id: &str, exclude_workflow_id:
     Ok(paths)
 }
 
+/// Best effort: the workflow change already happened, so a file that cannot be
+/// removed is reported in the log rather than failing it.
+fn remove_exported_file(workflow_id: &str, root: &Path, relative: &str) {
+    if let Err(error) = crate::workflow_repo_file::remove_file(root, relative) {
+        eprintln!("[bridge] workflow {workflow_id} left {relative} in {}: {error}", root.display());
+    }
+}
+
 fn export_repo_file_after_save(
     db: &Connection,
     workflow_id: &str,
@@ -590,7 +598,7 @@ fn export_repo_file_after_save(
 ) -> Result<(), BridgeError> {
     let remove_old = |old_pid: &str, old_rel: &str| {
         if let Ok(Some(old_root)) = project_path(db, old_pid) {
-            let _ = crate::workflow_repo_file::remove_file(&old_root, old_rel);
+            remove_exported_file(workflow_id, &old_root, old_rel);
         }
     };
 
@@ -920,7 +928,7 @@ pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(),
             .map_err(|error| BridgeError::Invalid(format!("deleted, but its folder remains: {error}")))?;
     }
     if let Some((root, rel)) = exported_file {
-        let _ = crate::workflow_repo_file::remove_file(&root, &rel);
+        remove_exported_file(workflow_id, &root, &rel);
     }
     Ok(())
 }

@@ -493,7 +493,8 @@ pub fn write_file(project_root: &Path, relative_path: &str, content: &str) -> Re
         });
 
     if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp);
+        // Best effort: a leftover temp file is hidden and never read back.
+        fs::remove_file(&temp).ok();
         return Err(error);
     }
     Ok(true)
@@ -552,9 +553,9 @@ pub fn remove_file(project_root: &Path, relative_path: &str) -> Result<bool, Bri
     }
     fs::remove_file(&destination)
         .map_err(|error| BridgeError::Invalid(format!("could not remove {}: {error}", destination.display())))?;
-    // Clean up empty directories if Bridge created them and nothing else lives there.
-    let _ = fs::remove_dir(&workflows_dir);
-    let _ = fs::remove_dir(&dot_bridge);
+    // Prune the folders only when empty; `remove_dir` refuses otherwise.
+    fs::remove_dir(&workflows_dir).ok();
+    fs::remove_dir(&dot_bridge).ok();
     Ok(true)
 }
 
@@ -939,7 +940,7 @@ mod tests {
 
         #[test]
         fn prop_parse_never_panics_on_arbitrary_input(text in ".*") {
-            let _ = parse(&text, "proj-1");
+            parse(&text, "proj-1").ok();
         }
     }
 }
