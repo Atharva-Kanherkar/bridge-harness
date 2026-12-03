@@ -109,3 +109,25 @@ export function appendToLastLeaf(layout: TerminalLayout, leafId: string, title: 
   const target = leafIds(active.root).filter(id => id !== leafId).at(-1);
   return target ? insertSplit(layout, target, leafId, direction) : layout;
 }
+
+/** Move tab `fromId` beside `targetId`, before it or `after` it. Unknown ids
+ * and a tab dropped on itself leave the layout as it was. */
+export function reorderTab(layout: TerminalLayout, fromId: string, targetId: string, after: boolean): TerminalLayout {
+  const moving = layout.tabs.find(tab => tab.id === fromId);
+  if (!moving || fromId === targetId || !layout.tabs.some(tab => tab.id === targetId)) return layout;
+  const tabs = layout.tabs.filter(tab => tab.id !== fromId);
+  tabs.splice(tabs.findIndex(tab => tab.id === targetId) + (after ? 1 : 0), 0, moving);
+  return { ...layout, tabs };
+}
+
+/** Close several panes at once. When the active tab goes with them, its
+ * neighbour takes over the way a browser's does: the next tab to the right,
+ * else the last one left. */
+export function closeLeaves(layout: TerminalLayout, ids: readonly string[]): TerminalLayout {
+  const next = ids.reduce(closeLeaf, layout);
+  if (!next.tabs.length || next.tabs.some(tab => tab.id === layout.activeTabId)) return next;
+  const activeIndex = layout.tabs.findIndex(tab => tab.id === layout.activeTabId);
+  const survivorsBefore = layout.tabs.slice(0, Math.max(0, activeIndex)).filter(tab => next.tabs.some(kept => kept.id === tab.id)).length;
+  const tab = next.tabs[Math.min(survivorsBefore, next.tabs.length - 1)];
+  return { ...next, activeTabId: tab.id, activeLeafId: leafIds(tab.root)[0], expandedLeafId: null };
+}
