@@ -30,6 +30,7 @@ const SYNC_OFF: SyncStatus = {
     { collection: "memory", enabled: false, pending: 0 },
     { collection: "settings", enabled: false, pending: 0 },
     { collection: "taste_rule", enabled: false, pending: 0 },
+    { collection: "workflow", enabled: false, pending: 0 },
   ],
 };
 const DEVICES: SyncDevices = {
@@ -217,8 +218,11 @@ it("describes each collection and its switch", async () => {
   expect(container.textContent).toContain("Approved memories about you and your preferences. Proposals waiting for review stay on this Mac.");
   expect(container.textContent).toContain("Appearance and chat defaults. Provider logins and tokens stay on this Mac.");
   expect(container.textContent).toContain("The rules Bridge learned from your reviews. The findings behind them stay on this Mac.");
+  expect(container.textContent).toContain("Workflows");
+  expect(container.textContent).toContain("Workflow definitions and triggers. Runs, outputs, and workflows tied to a local project or path stay on this Mac.");
   expect(checked("Sync about me memory")).toBe("false");
   expect(checked("Sync settings")).toBe("false");
+  expect(checked("Sync workflows")).toBe("false");
 });
 
 it("calls setSyncCollection once on a toggle and shows the answer", async () => {
@@ -229,11 +233,17 @@ it("calls setSyncCollection once on a toggle and shows the answer", async () => 
   expect(checked("Sync settings")).toBe("true");
   expect(checked("Sync taste rules")).toBe("false");
   expect(checked("Sync about me memory")).toBe("false");
+  expect(checked("Sync workflows")).toBe("false");
 
   await act(async () => switchFor("Sync about me memory")?.click());
   expect(api.setSyncCollection).toHaveBeenCalledTimes(2);
   expect(api.setSyncCollection).toHaveBeenCalledWith("memory", true);
   expect(checked("Sync about me memory")).toBe("true");
+
+  await act(async () => switchFor("Sync workflows")?.click());
+  expect(api.setSyncCollection).toHaveBeenCalledTimes(3);
+  expect(api.setSyncCollection).toHaveBeenCalledWith("workflow", true);
+  expect(checked("Sync workflows")).toBe("true");
 });
 
 it("shows the sentence for a refused toggle and leaves the switch as it was", async () => {
