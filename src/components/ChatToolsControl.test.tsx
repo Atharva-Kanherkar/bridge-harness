@@ -90,6 +90,17 @@ describe("ChatToolsControl", () => {
     expect(switchOf("github")?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("drops the word Tools in a narrow composer but keeps its name for assistive tech", async () => {
+    vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools(["github"]));
+    act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
+    await settle();
+    const word = [...chip()!.querySelectorAll("span")].find(span => span.textContent === "Tools")!;
+    expect(word.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(chip()!.getAttribute("aria-label")).toBe("Tools: 1 left out");
+    // What the chip has to say stays visible at any width.
+    expect(chip()!.textContent).toContain("1 off");
+  });
+
   it("shows the count of left-out items on the chip", async () => {
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools(["github", "linear", "pdf"]));
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
