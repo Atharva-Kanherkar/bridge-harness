@@ -4180,7 +4180,7 @@ function AppContent() {
       leading={sidebarNav}
       sidebarHidden={sidebarCollapsed}
     />}
-    <main className="relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
+    <main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
       <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
       {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}

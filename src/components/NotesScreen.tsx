@@ -779,10 +779,10 @@ function PaneHeader({ crumb, chatOpen, onToggleChat, onShowList, onBack }: { cru
 }
 
 function EmptyPage({ onNewPage, onCapture }: { onNewPage: () => void; onCapture: () => void }) {
-  return <div className="grid flex-1 place-items-center px-8 pb-24">
+  return <div className="grid flex-1 place-items-center px-4 pb-24 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
     <div className="max-w-sm text-center">
       <h2 className="m-0 text-xl font-semibold tracking-tight text-foreground">Your words, kept as typed</h2>
-      <div className="mt-6 flex items-center justify-center gap-1">
+      <div className="mt-6 flex flex-wrap items-center justify-center gap-1">
         <PrimaryButton onClick={onNewPage}>New page</PrimaryButton>
         <Pill onClick={onCapture}>Capture <span className="text-faint">{chordLabel("capture-note")}</span></Pill>
       </div>
@@ -793,12 +793,12 @@ function EmptyPage({ onNewPage, onCapture }: { onNewPage: () => void; onCapture:
 /** A page that did not open: gone for good, or a read that failed and can be tried again. */
 function PageUnavailable({ detail, onRetry, onBack }: { detail: string; onRetry: () => void; onBack: () => void }) {
   const gone = isGone(detail);
-  return <div role="alert" className="grid flex-1 place-items-center px-8 pb-24">
+  return <div role="alert" className="grid flex-1 place-items-center px-4 pb-24 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
     <div className="max-w-sm text-center">
       <span aria-hidden="true" className="mx-auto grid size-10 place-items-center rounded-tile bg-muted text-muted-foreground"><FileQuestion size={18} strokeWidth={1.75} /></span>
       <h2 className="m-0 mt-4 text-heading font-semibold text-foreground">{gone ? "This page is gone" : "This page didn't open"}</h2>
       <p className="m-0 mt-1.5 break-words text-ui leading-relaxed text-muted-foreground">{gone ? "It was deleted, in Bridge or by an agent." : friendlyError(detail, "Bridge couldn't read it.")}</p>
-      <div className="mt-5 flex items-center justify-center gap-1">
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-1">
         {gone
           ? <PrimaryButton onClick={onBack}>Back to Notes</PrimaryButton>
           : <><PrimaryButton onClick={onRetry}>Try again</PrimaryButton><Pill onClick={onBack}>Back to Notes</Pill></>}

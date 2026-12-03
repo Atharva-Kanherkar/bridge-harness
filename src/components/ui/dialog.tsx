@@ -118,7 +118,7 @@ export function DialogHeader({
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "flex flex-col gap-2 p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pb-3 max-sm:pb-4",
+      "flex flex-col gap-2 p-4 sm:p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pb-3 max-sm:pb-4",
       className,
     ),
     "data-slot": "dialog-header",
@@ -141,10 +141,10 @@ export function DialogFooter({
 }): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "flex flex-wrap justify-end gap-2 rounded-b-[calc(var(--radius-xl)-1px)] px-6",
+      "flex flex-wrap justify-end gap-2 rounded-b-[calc(var(--radius-xl)-1px)] px-4 sm:px-6",
       variant === "default" && "border-t bg-muted/72 py-4",
       variant === "bare" &&
-        "in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pt-3 pt-4 pb-6",
+        "in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pt-3 pt-4 pb-4 sm:pb-6",
       className,
     ),
     "data-slot": "dialog-footer",
@@ -196,7 +196,7 @@ export function DialogPanel({
 }): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-header])]:pt-1 in-[[data-slot=dialog-popup]:has([data-slot=dialog-footer]:not(.border-t))]:pb-1",
+      "p-4 sm:p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-header])]:pt-1 in-[[data-slot=dialog-popup]:has([data-slot=dialog-footer]:not(.border-t))]:pb-1",
       className,
     ),
     "data-slot": "dialog-panel",

@@ -1,4 +1,5 @@
-import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
+import { SCREEN_CONTENT, SCREEN_PADDING_X, ScreenHeading } from "./ui/screen";
+import { cn } from "@/lib/utils";
 import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Check, ChevronLeft, ChevronRight, ExternalLink, Package, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Unplug, X } from "lucide-react";
@@ -428,7 +429,7 @@ const STORE_SECTIONS: { id: StoreSection; label: string; hint: string }[] = [
 export function MarketplaceScreen({ onOpenApp }: { onOpenApp?: (key: AppKey) => void } = {}) {
   const [section, setSection] = useState<StoreSection>("apps");
   return <div className="flex h-full min-h-0 flex-col">
-    <nav className="flex shrink-0 items-center gap-4 border-b border-border px-5 py-2 sm:px-8" aria-label="Store sections">
+    <nav className={cn("flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-border py-2", SCREEN_PADDING_X)} aria-label="Store sections">
       <Segmented label="Store sections" value={section} options={STORE_SECTIONS.map(item => ({ value: item.id, label: item.label }))} onChange={setSection} />
       <p className="text-xs text-muted-foreground">{STORE_SECTIONS.find(item => item.id === section)!.hint}</p>
     </nav>

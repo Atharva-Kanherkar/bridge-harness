@@ -102,11 +102,24 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
   };
 
   return <nav aria-label="Settings" className="u-vibrancy-sidebar flex w-full shrink-0 flex-col border-b border-sidebar-border bg-sidebar md:h-full md:w-60 md:border-b-0 md:border-r">
-    <div data-tauri-drag-region="deep" aria-hidden="true" className="h-11 shrink-0" />
-    {onExit && <Button variant="quiet" size="xs" className="mx-3 mb-2 self-start" onClick={onExit}>
-      <CaretLeft size={14} strokeWidth={1.7} aria-hidden="true" />Back to app
-    </Button>}
-    <div className="flex shrink-0 items-center gap-2 px-3 pb-2 md:block">
+    <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block" />
+    <div data-tauri-drag-region="deep" className="flex h-11 shrink-0 items-center justify-between gap-2 u-traffic-inset pl-24 pr-3 md:h-auto md:px-3 md:pb-2 md:pl-3">
+      {onExit ? <Button variant="quiet" size="xs" className="self-center md:self-start" onClick={onExit}>
+        <CaretLeft size={14} strokeWidth={1.7} aria-hidden="true" />Back to app
+      </Button> : <span />}
+      {!confirming && <Button
+        variant="quiet"
+        size="icon-xs"
+        className="md:hidden"
+        disabled={resetting}
+        aria-label="Reset settings"
+        tooltip="Reset agents, models and instructions"
+        onClick={() => setConfirming(true)}
+      >
+        <ArrowCounterClockwise size={13} strokeWidth={1.7} aria-hidden="true" />
+      </Button>}
+    </div>
+    <div className="flex shrink-0 items-center gap-2 px-3 pb-2.5 md:block md:pb-2">
       <div className="min-w-0 flex-1 md:hidden">
         <Select label="Settings section" value={section} options={PICKER_OPTIONS} onChange={value => onSelect(value as PageId)} width="w-full" />
       </div>
@@ -147,7 +160,7 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
           })}
     </div>
 
-    <div className="shrink-0 space-y-1 border-t border-border/60 p-3">
+    <div className={cn("shrink-0 space-y-1 border-t border-border/60 p-3", !confirming && "hidden md:block")}>
       <div className="hidden md:block">{item("updates")}</div>
       {confirming
         ? <div className="rounded-lg border border-border-card bg-card p-2.5">

@@ -821,6 +821,18 @@ describe("ChatModelControl effort control", () => {
       expect(panel().className).toContain("bottom-full");
       expect(panel().style.maxHeight).toBe("");
     });
+
+    it("shifts horizontally back inside the viewport when the trigger sits near the right edge", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        top: 450, bottom: 478, left: 260, right: 410, width: 150, height: 28, x: 260, y: 450, toJSON: () => ({}),
+      } as DOMRect);
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 420 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
+      await act(async () => trigger().click());
+      // Panel width is 380, viewport is 420, margin is 12 -> clampedLeft = 28 -> leftOffset = 28 - 260 = -232.
+      expect(panel().style.left).toBe("-232px");
+    });
   });
 
   describe("across a model switch", () => {
