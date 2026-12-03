@@ -782,6 +782,8 @@ pub struct CompletionSummary {
     pub waiver_reason: Option<String>,
     #[serde(default)]
     pub reverify_reason: Option<String>,
+    #[serde(default)]
+    pub can_waive_superseded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -960,16 +962,17 @@ pub fn latest_summary(
     db: &Connection,
     session_id: &str,
 ) -> Result<Option<CompletionSummary>, BridgeError> {
-    let row: Option<(String, String, String, String, String, Option<String>, bool, Option<String>)> = db.query_row(
+    let row: Option<(String, String, String, String, String, Option<String>, bool, Option<String>, bool)> = db.query_row(
         "SELECT a.id,COALESCE(p.contract_id,''),a.status,a.repository_head,a.dirty_digest,
                 (SELECT reason FROM eval_waivers w WHERE w.attempt_id=a.id ORDER BY created_at DESC LIMIT 1),
-                COALESCE(c.markdown_committed,0), CASE WHEN a.status='superseded' AND a.adoption_reverify=1 THEN a.escalation ELSE NULL END
+                COALESCE(c.markdown_committed,0), CASE WHEN a.status='superseded' AND a.adoption_reverify=1 THEN a.escalation ELSE NULL END,
+                a.status='superseded' AND a.adoption_reverify=1
          FROM eval_attempts a
          LEFT JOIN eval_plans p ON p.id=a.plan_id
          LEFT JOIN completion_contracts c ON c.id=p.contract_id
          WHERE a.session_id=?1 ORDER BY a.started_at DESC,a.rowid DESC LIMIT 1",
         params![session_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?)),
     ).optional()?;
     let Some((
         attempt_id,
@@ -980,6 +983,7 @@ pub fn latest_summary(
         waiver_reason,
         markdown_committed,
         reverify_reason,
+        can_waive_superseded,
     )) = row
     else {
         return Ok(None);
@@ -1006,6 +1010,7 @@ pub fn latest_summary(
         markdown_committed,
         waiver_reason,
         reverify_reason,
+        can_waive_superseded,
     }))
 }
 
@@ -3777,6 +3782,7 @@ mod tests {
         let stamp = RepositoryStamp { head: "head".into(), dirty_digest: "digest".into() };
         let old = create_flow(&db, &contract, &plan, "s", "/tmp/w", &stamp, None).unwrap();
         db.execute("UPDATE eval_attempts SET status='superseded' WHERE id=?1", params![old]).unwrap();
+        assert!(!latest_summary(&db, "s").unwrap().unwrap().can_waive_superseded);
         db.execute("UPDATE sessions SET status='ready' WHERE id='s'", []).unwrap();
         assert!(!completion_allows_ready(&db, "s").unwrap());
         assert!(reconcile_parent_readiness(&db, "s").unwrap());
@@ -3825,6 +3831,7 @@ mod tests {
         let stamp = RepositoryStamp { head: "head".into(), dirty_digest: "digest".into() };
         let old = create_flow(&db, &contract, &plan, "s", "/tmp/w", &stamp, None).unwrap();
         db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+        assert!(latest_summary(&db, "s").unwrap().unwrap().can_waive_superseded);
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id) VALUES('child','w','claude','child','working','estimated','s')", []).unwrap();
         db.execute("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,retry_count,updated_at) VALUES('child','s','working','implementation','key','pending',0,'now')", []).unwrap();
         db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();

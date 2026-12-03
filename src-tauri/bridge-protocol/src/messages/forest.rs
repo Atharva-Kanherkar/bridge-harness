@@ -205,6 +205,8 @@ pub struct CompletionSummary {
     pub waiver_reason: Option<String>,
     #[serde(default)]
     pub reverify_reason: Option<String>,
+    #[serde(default)]
+    pub can_waive_superseded: bool,
 }
 
 /// Mirrors `bridge_core::model::SessionForestSnapshot`.
@@ -416,6 +418,7 @@ mod tests {
                 markdown_committed: true,
                 waiver_reason: None,
                 reverify_reason: None,
+                can_waive_superseded: false,
             }),
             entry_window: SessionEntryWindowSummary {
                 returned: safe_i64(2),

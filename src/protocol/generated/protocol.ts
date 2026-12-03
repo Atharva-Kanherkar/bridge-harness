@@ -2270,6 +2270,7 @@ export type CommitRefusalReason = "no_checkout" | "turn_active" | "detached_head
 
 export interface CompletionSummary {
   attemptId: string;
+  canWaiveSuperseded?: boolean;
   checks: CheckRun[];
   contractId: string;
   markdownCommitted: boolean;

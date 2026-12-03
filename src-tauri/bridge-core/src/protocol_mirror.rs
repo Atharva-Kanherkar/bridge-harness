@@ -1337,6 +1337,7 @@ fn the_session_forest_snapshot_mirrors_core() {
             markdown_committed: true,
             waiver_reason: Some("flake".into()),
             reverify_reason: Some("budget exhausted".into()),
+            can_waive_superseded: true,
         }),
         entry_window: model::SessionEntryWindowSummary {
             returned: 1,

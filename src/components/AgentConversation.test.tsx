@@ -642,12 +642,15 @@ describe("AgentConversation", () => {
     expect(open).toContain("Waive unresolved checks");
     const verified = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} onWaiveCompletion={async () => undefined} events={[]} completion={completion("verified")}/>);
     expect(verified).not.toContain("Waive unresolved checks");
+    const legacy = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} onWaiveCompletion={async () => undefined} events={[]} completion={completion("superseded")}/>);
+    expect(legacy).not.toContain("Waive all required checks");
   });
 
   it("shows why a superseded proof waits and waives every required check", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const waive = vi.fn().mockResolvedValue(undefined);
     const stale = completion("superseded");
+    stale.canWaiveSuperseded = true;
     stale.reverifyReason = "verification attempt budget exhausted; a human waiver is required";
     stale.checks = [
       { ...stale.checks[0], checkId: "previously-passed", status: "passed" },
