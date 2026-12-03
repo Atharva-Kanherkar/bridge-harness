@@ -55,6 +55,8 @@ it("commits every file, reports the diffstat, and invalidates remote evidence", 
   expect(node.textContent).toContain("Committed abcdef1 · 3 files, +10 −2");
   expect(refresh).toHaveBeenCalledOnce();
   expect(remote).toHaveBeenCalledWith(false);
+  await act(async () => [...node.querySelectorAll("button")].find(b => b.textContent === "Commit")!.click());
+  expect(node.querySelector<HTMLInputElement>('input[aria-label="Commit message"]')!.value).toBe("");
 });
 
 it("prepares a pull request before confirmation and uses the host's base", async () => {

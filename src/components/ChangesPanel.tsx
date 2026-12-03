@@ -313,7 +313,10 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   // The switch is part of every state, so a chat with nothing to show can
   // still reach the folder, and the folder can always come back to the chat.
   const scopeSwitch = sessionId ? <Segmented label="Which changes" className="mb-3 w-fit" value={scope} options={[{ value: "chat" as const, label: "This chat" }, { value: "folder" as const, label: "All uncommitted" }]} onChange={setScope} /> : null;
-  const actions = gitActions && sessionId && current && current.changes?.repositoryState !== "not_git" && !["not_git", "no_folder"].includes(current.chat?.unavailableReason ?? "") ? <GitActions sessionId={sessionId} branch={checkout?.branch} dirtyFiles={checkout?.dirtyFiles} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={onRemoteChange} onChanged={handleSaved} /> : null;
+  // The error, loading and loaded layouts place the row at different
+  // positions; the key keeps one instance across them, so a failed poll never
+  // drops a prepared approval or a half-typed message.
+  const actions = gitActions && sessionId && current && current.changes?.repositoryState !== "not_git" && !["not_git", "no_folder"].includes(current.chat?.unavailableReason ?? "") ? <GitActions key="git-actions" sessionId={sessionId} branch={checkout?.branch} dirtyFiles={checkout?.dirtyFiles} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={onRemoteChange} onChanged={handleSaved} /> : null;
   const frame = (body: ReactNode) => <div className="@container/changes flex h-full w-full flex-col overflow-y-auto px-3 py-4 sm:px-4">
     <div className="text-meta font-medium text-muted-foreground">CHANGES</div>
     <div className="mt-2">{scopeSwitch}</div>

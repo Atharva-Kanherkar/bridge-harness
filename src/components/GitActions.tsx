@@ -37,7 +37,7 @@ export function GitActions({ sessionId, branch, dirtyFiles, turnActive, onChange
     if (response.status === "refused") { setError([response.message, response.hookOutput].filter(Boolean).join("\n")); return; }
     setResult(`Committed ${response.sha.slice(0, 7)} · ${response.filesChanged} files, +${response.insertions} −${response.deletions}`);
     onRemoteChange?.(false);
-    setStep(undefined); onChanged();
+    setMessage(""); setStep(undefined); onChanged();
   });
   const prepare = (which: "push" | "pr") => void run(async () => {
     setApproval(undefined);

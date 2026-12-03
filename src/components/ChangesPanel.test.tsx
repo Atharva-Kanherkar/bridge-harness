@@ -403,6 +403,21 @@ describe("ChangesPanel in the dock", () => {
       expect(container.textContent).not.toContain("uncommitted files on main");
     });
 
+    it("keeps a prepared push when a poll fails and the pane falls back to its error state", async () => {
+      vi.useFakeTimers();
+      const read = vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
+      vi.spyOn(bridgeApi, "preparePushSessionBranch").mockResolvedValue({ status: "prepared", approvalId: "push-1", expiresAt: new Date(Date.now() + 120_000).toISOString(), statement: "Push 1 commit on feature/chat to origin.", remote: "origin", branch: "feature/chat", headSha: "abc1234" });
+      await act(async () => { root.render(<ChangesPanel workspace={workspace()} sessionId="chat-1" visible gitActions checkout={{ branch: "feature/chat", dirtyFiles: 0 }} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await click([...container.querySelectorAll("button")].find(node => node.textContent === "Push")!);
+      expect(container.textContent).toContain("Confirm push");
+      read.mockRejectedValue(new Error("offline"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(CHANGES_POLL_MS + 10); });
+      expect(container.textContent).toContain("Could not load changes");
+      expect(container.textContent).toContain("Push 1 commit on feature/chat to origin.");
+      expect(container.textContent).toContain("Confirm push");
+    });
+
     it("opens on what this chat's turns changed, with the folder one click away", async () => {
       vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
       vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("src/mine.ts"), fileChange("other/agent.ts"), fileChange("leftover.md")]));
