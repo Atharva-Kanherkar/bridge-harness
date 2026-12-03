@@ -177,7 +177,11 @@ pub fn start_cloud_sync(core: Arc<BridgeCore>) {
 
 /// Every collection this build of Bridge syncs.
 pub(crate) fn builtin_collections() -> Vec<Arc<dyn Collection>> {
-    vec![Arc::new(super::settings::Settings::default()), Arc::new(super::taste_rules::TasteRules::default())]
+    vec![
+        Arc::new(super::memory::Memory::default()),
+        Arc::new(super::settings::Settings::default()),
+        Arc::new(super::taste_rules::TasteRules::default()),
+    ]
 }
 
 pub(crate) type ConfigSource = Arc<dyn Fn() -> Option<Config> + Send + Sync>;
