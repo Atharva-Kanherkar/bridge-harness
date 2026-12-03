@@ -1661,4 +1661,16 @@ mod tests {
         let again = materialize(&h.shared, &h.account);
         assert_eq!(again, Materialized::default());
     }
+
+    #[test]
+    fn an_account_instructions_file_conflicts_only_when_it_differs() {
+        let h = homes(SharedAgent::Claude);
+        write(&h.account.join("CLAUDE.md"), "# mine\n");
+        assert!(materialize(&h.shared, &h.account).conflicts.is_empty(), "no shared copy yet");
+        write(&h.shared.home.join("CLAUDE.md"), "# mine\n");
+        assert!(materialize(&h.shared, &h.account).conflicts.is_empty(), "same text");
+        write(&h.shared.home.join("CLAUDE.md"), "# theirs\n");
+        assert_eq!(names(&materialize(&h.shared, &h.account).conflicts), ["CLAUDE.md"]);
+        assert_eq!(fs::read_to_string(h.account.join("CLAUDE.md")).unwrap(), "# mine\n");
+    }
 }
