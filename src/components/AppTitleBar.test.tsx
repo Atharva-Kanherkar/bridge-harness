@@ -83,6 +83,14 @@ describe("AppTitleBar", () => {
     expect(onOpenNav).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the drawer toggle below sm only, where the rail is a drawer", () => {
+    // From sm up the rail sits on screen with its own panel button, so a
+    // second one here would be a duplicate that does nothing new.
+    mount({ flush: true, hideBrand: true });
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Open navigation"]')!;
+    expect(toggle.className.split(/\s+/)).toContain("sm:hidden");
+  });
+
   it("carries the sidebar's own controls, and its traffic-light corner, while the rail is hidden", () => {
     mount({
       flush: true,
