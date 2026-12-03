@@ -293,46 +293,26 @@ fn nested_team_resolution_respects_depth_and_locks() {
     assert_eq!(by_id["r_lock_parent"], "parent_locked");
 }
 
-#[test]
-fn effective_rules_inject_into_chat_review_and_memory_packet() {
-    let install = Install::new(Some("ana"), "tok_inj");
-    let db = install.core.db.lock().unwrap();
+fn seed_org_hierarchy_and_records(db: &rusqlite::Connection) {
     let now = chrono::Utc::now();
     let now_iso = now.to_rfc3339();
-
-    // Seed sync_owners (org + parent team + child team) and sync_state.
     let tx = db.unchecked_transaction().unwrap();
+    let owner = |id: &str, kind: &str, name: &str, parent: Option<&str>, workos: Option<&str>| store::CloudOwnerRow {
+        owner_id: id.into(),
+        kind: kind.into(),
+        name: name.into(),
+        org_id: Some("org_1".into()),
+        parent_owner_id: parent.map(str::to_owned),
+        role: "member".into(),
+        workos_organization_id: workos.map(str::to_owned),
+    };
     store::replace_owners(
         &tx,
         "ana",
         &[
-            store::CloudOwnerRow {
-                owner_id: "own_org".into(),
-                kind: "org".into(),
-                name: "Acme".into(),
-                org_id: Some("org_1".into()),
-                parent_owner_id: None,
-                role: "member".into(),
-                workos_organization_id: Some("org_w_1".into()),
-            },
-            store::CloudOwnerRow {
-                owner_id: "own_parent".into(),
-                kind: "team".into(),
-                name: "Engineering".into(),
-                org_id: Some("org_1".into()),
-                parent_owner_id: Some("own_org".into()),
-                role: "member".into(),
-                workos_organization_id: None,
-            },
-            store::CloudOwnerRow {
-                owner_id: "own_child".into(),
-                kind: "team".into(),
-                name: "Platform".into(),
-                org_id: Some("org_1".into()),
-                parent_owner_id: Some("own_parent".into()),
-                role: "member".into(),
-                workos_organization_id: None,
-            },
+            owner("own_org", "org", "Acme", None, Some("org_w_1")),
+            owner("own_parent", "team", "Engineering", Some("own_org"), None),
+            owner("own_child", "team", "Platform", Some("own_parent"), None),
         ],
         now,
     )
@@ -341,77 +321,39 @@ fn effective_rules_inject_into_chat_review_and_memory_packet() {
 
     for owner_id in ["own_org", "own_parent", "own_child"] {
         let kind = if owner_id == "own_org" { "org" } else { "team" };
-        store::track(&db, owner_id, kind, "taste_rule", "ana").unwrap();
-        store::track(&db, owner_id, kind, "memory", "ana").unwrap();
+        store::track(db, owner_id, kind, "taste_rule", "ana").unwrap();
+        store::track(db, owner_id, kind, "memory", "ana").unwrap();
     }
 
-    // Put a locked org taste rule, an overridden parent rule, and a child team rule.
-    store::put_shared(
-        &db,
-        &store::SharedRecord {
-            owner_id: "own_org".into(),
-            owner_kind: "org".into(),
-            collection: "taste_rule".into(),
-            record_id: "tr_locked".into(),
-            scope_key: "account".into(),
-            schema_version: 1,
-            rev: 1,
-            locked: true,
-            payload: json!({ "kind": "code_prefer", "body": "Org locked: never log secrets", "status": "active" }),
-            updated_at: now_iso.clone(),
-        },
-    )
-    .unwrap();
-    store::put_shared(
-        &db,
-        &store::SharedRecord {
-            owner_id: "own_parent".into(),
-            owner_kind: "team".into(),
-            collection: "taste_rule".into(),
-            record_id: "tr_nested".into(),
-            scope_key: "account".into(),
-            schema_version: 1,
-            rev: 1,
-            locked: false,
-            payload: json!({ "kind": "code_prefer", "body": "Parent style", "status": "active" }),
-            updated_at: now_iso.clone(),
-        },
-    )
-    .unwrap();
-    store::put_shared(
-        &db,
-        &store::SharedRecord {
-            owner_id: "own_child".into(),
-            owner_kind: "team".into(),
-            collection: "taste_rule".into(),
-            record_id: "tr_nested".into(),
-            scope_key: "account".into(),
-            schema_version: 1,
-            rev: 1,
-            locked: false,
-            payload: json!({ "kind": "code_prefer", "body": "Child platform style", "status": "active" }),
-            updated_at: now_iso.clone(),
-        },
-    )
-    .unwrap();
+    let put = |owner_id: &str, owner_kind: &str, collection: &str, record_id: &str, locked: bool, payload: Value| {
+        store::put_shared(
+            db,
+            &store::SharedRecord {
+                owner_id: owner_id.into(),
+                owner_kind: owner_kind.into(),
+                collection: collection.into(),
+                record_id: record_id.into(),
+                scope_key: "account".into(),
+                schema_version: 1,
+                rev: 1,
+                locked,
+                payload,
+                updated_at: now_iso.clone(),
+            },
+        )
+        .unwrap();
+    };
+    put("own_org", "org", "taste_rule", "tr_locked", true, json!({ "kind": "code_prefer", "body": "Org locked: never log secrets", "status": "active" }));
+    put("own_parent", "team", "taste_rule", "tr_nested", false, json!({ "kind": "code_prefer", "body": "Parent style", "status": "active" }));
+    put("own_child", "team", "taste_rule", "tr_nested", false, json!({ "kind": "code_prefer", "body": "Child platform style", "status": "active" }));
+    put("own_org", "org", "memory", "mem_org_1", true, json!({ "kind": "constraint", "body": "All PRs target release branches only after QA", "status": "active" }));
+}
 
-    // Put a shared org memory record.
-    store::put_shared(
-        &db,
-        &store::SharedRecord {
-            owner_id: "own_org".into(),
-            owner_kind: "org".into(),
-            collection: "memory".into(),
-            record_id: "mem_org_1".into(),
-            scope_key: "account".into(),
-            schema_version: 1,
-            rev: 1,
-            locked: true,
-            payload: json!({ "kind": "constraint", "body": "All PRs target release branches only after QA", "status": "active" }),
-            updated_at: now_iso.clone(),
-        },
-    )
-    .unwrap();
+#[test]
+fn effective_rules_inject_into_chat_review_and_memory_packet() {
+    let install = Install::new(Some("ana"), "tok_inj");
+    let db = install.core.db.lock().unwrap();
+    seed_org_hierarchy_and_records(&db);
 
     // 1. Chat rules resolve org locked + child team winner.
     let chat_rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();

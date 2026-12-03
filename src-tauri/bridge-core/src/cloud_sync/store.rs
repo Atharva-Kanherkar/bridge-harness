@@ -255,9 +255,7 @@ pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(),
 /// and sync change-log triggers (scoped to `visibility = 'private'` so shared
 /// records never enter `sync_local_changes`). Also creates `sync_owners`, the
 /// local cache of the person's organizations and teams from `GET /v1/me`.
-pub(crate) fn install_org_teams(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    transaction.execute_batch(
-        "CREATE TABLE IF NOT EXISTS sync_owners (
+const ORG_TEAMS_MIGRATION_SQL: &str = "CREATE TABLE IF NOT EXISTS sync_owners (
             person_id TEXT NOT NULL,
             owner_id TEXT NOT NULL,
             kind TEXT NOT NULL CHECK (kind IN ('person', 'team', 'org')),
@@ -418,8 +416,10 @@ pub(crate) fn install_org_teams(transaction: &Transaction<'_>) -> Result<(), Bri
         BEGIN
             DELETE FROM sync_local_changes WHERE collection = 'memory' AND record_id = OLD.id;
             INSERT INTO sync_local_changes(collection, record_id) VALUES ('memory', OLD.id);
-        END;",
-    )?;
+        END;";
+
+pub(crate) fn install_org_teams(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(ORG_TEAMS_MIGRATION_SQL)?;
     Ok(())
 }
 
