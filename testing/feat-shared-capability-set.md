@@ -86,7 +86,7 @@ Given shared home `S`, shared config file `S.json`, account folder `A`:
 - The capability inventory line in a chat's launch context names the
   account's own skill and command roots, not the daemon's.
 
-### Shared set view and adopt (wire, protocol 1.77)
+### Shared set view and adopt (wire, protocol 1.78)
 
 | Method | Params | Result |
 | --- | --- | --- |

@@ -568,6 +568,8 @@ typed_methods![
     (SetOpencodeProviderApiKey, SetOpencodeProviderApiKeyParams, _),
     (RemoveOpencodeProviderAuth, RemoveOpencodeProviderAuthParams, _),
     (SetAccountApiKey, SetAccountApiKeyParams, ConfigState),
+    (GetSharedCapabilities, GetSharedCapabilitiesParams, SharedCapabilities),
+    (AdoptSharedCapability, AdoptSharedCapabilityParams, SharedCapabilities),
     (SaveAgentConfig, SaveAgentConfigParams, ConfigState),
     (DeleteAgentConfig, DeleteAgentConfigParams, ConfigState),
     (SetDefaultAgent, SetDefaultAgentParams, ConfigState),

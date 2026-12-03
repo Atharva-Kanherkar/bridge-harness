@@ -2370,6 +2370,29 @@ async fn set_account_api_key(
     blocking("Account key", move || api::set_account_api_key(&core, &harness, &account, &api_key)).await
 }
 
+/// What every account of an agent shares, and what each has on its own.
+#[tauri::command]
+async fn get_shared_capabilities(
+    harness: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedCapabilities, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared capabilities", move || api::get_shared_capabilities(&core, &harness)).await
+}
+
+/// Add an item only one account has to the set every account shares.
+#[tauri::command]
+async fn adopt_shared_capability(
+    harness: String,
+    account: String,
+    kind: bridge_protocol::messages::SharedCapabilityKind,
+    name: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedCapabilities, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Share with every account", move || api::adopt_shared_capability(&core, &harness, &account, kind, &name)).await
+}
+
 #[tauri::command]
 async fn remove_opencode_provider_auth(
     provider_id: String,
@@ -4744,6 +4767,8 @@ pub fn run() -> i32 {
             refresh_opencode_catalog,
             set_opencode_provider_api_key,
             set_account_api_key,
+            get_shared_capabilities,
+            adopt_shared_capability,
             remove_opencode_provider_auth,
             save_agent_config,
             delete_agent_config,

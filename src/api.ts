@@ -5,6 +5,7 @@ import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParam
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
 import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
@@ -347,6 +348,39 @@ const agentListeners = new Set<(event: AgentEvent) => void>();
 const mockRouterPreferences = new Map<string, RouterPreferences>();
 const mockVerifierManifests = new Map<string, VerifierManifest>();
 let mockModelSetup: ModelSetupState = { complete: false, activeVersion: null, profiles: [] };
+// Items a mock "Share" moved into the shared set, as `harness:kind:name`.
+const mockAdopted = new Set<string>();
+/** Browser-mode stand-in for `config/get_shared_capabilities`: a demo set and
+ *  one item only on each of the agent's accounts. */
+function mockSharedCapabilities(harness: string): SharedCapabilities {
+  const codex = harness === "codex";
+  const home = codex ? "~/.codex" : "~/.claude";
+  const config = mockConfigState.harnesses.find(item => item.id === harness);
+  const adopted = (kind: SharedCapabilityKind, name: string) => mockAdopted.has(`${harness}:${kind}:${name}`);
+  const shared: SharedCapabilities["shared"] = [
+    { kind: "skill", name: "review" },
+    { kind: "skill", name: "ship" },
+    { kind: "instructions", name: codex ? "AGENTS.md" : "CLAUDE.md" },
+    { kind: "mcpServer", name: "railway" },
+    ...(codex ? [] : [{ kind: "plugin" as const, name: "vercel@claude-plugins-official" }]),
+  ];
+  const accounts = accountsOf(config).filter(account => account.homePath || account.shadowHomePath).map(account => {
+    const mine = `${account.id}-notes`;
+    if (adopted("skill", mine)) shared.push({ kind: "skill", name: mine });
+    return {
+      id: account.id,
+      label: account.label,
+      home: account.homePath || home,
+      layout: account.shadowHomePath && !account.homePath ? "shadowHome" as const : "linked" as const,
+      onlyHere: adopted("skill", mine) ? [] : [
+        { kind: "skill" as const, name: mine, status: "adoptable" as const },
+        { kind: "mcpServer" as const, name: "railway", status: "conflict" as const },
+      ],
+      kept: ["Sign-in", "Chats and history"],
+    };
+  });
+  return { harness, sharedHome: home, shared, accounts };
+}
 let mockConfigState: ConfigState = {
   harnesses: [
     { id: "bridge", label: "Bridge", enabled: true, defaultModel: null, effort: null, systemPrompt: "", advanced: {}, isOverride: false },
@@ -3257,6 +3291,21 @@ export const bridgeApi = {
     if (!known) return Promise.reject(new Error(`The account "${account}" is no longer in Settings.`));
     if (!apiKey.trim()) return Promise.reject(new Error("The API key cannot be empty"));
     return Promise.resolve(structuredClone(mockConfigState));
+  },
+  /** What every account of an agent shares, and what each has on its own.
+   *  The host only reads the disk for this. */
+  getSharedCapabilities: (harness: string): Promise<SharedCapabilities> => {
+    if (hasBackend()) return call("config/get_shared_capabilities", { harness });
+    return Promise.resolve(mockSharedCapabilities(harness));
+  },
+  /** Add an item only one account has to the set every account shares. */
+  adoptSharedCapability: (harness: string, account: string, kind: SharedCapabilityKind, name: string): Promise<SharedCapabilities> => {
+    if (hasBackend()) return call("config/adopt_shared_capability", { harness, account, kind, name });
+    const view = mockSharedCapabilities(harness);
+    const owner = view.accounts.find(item => item.id === account);
+    if (!owner) return Promise.reject(new Error(`The account "${account}" is no longer in Settings.`));
+    mockAdopted.add(`${harness}:${kind}:${name}`);
+    return Promise.resolve(mockSharedCapabilities(harness));
   },
   removeOpenCodeProviderAuth: (providerId: string, directory?: string): Promise<OpenCodeCatalog> => {
     if (hasBackend()) return call("config/remove_opencode_provider_auth", { providerId, directory: directory || null }) as Promise<OpenCodeCatalog>;

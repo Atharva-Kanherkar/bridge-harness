@@ -402,6 +402,8 @@ methods![
     (SetOpencodeProviderApiKey, "config", "set_opencode_provider_api_key"),
     (RemoveOpencodeProviderAuth, "config", "remove_opencode_provider_auth"),
     (SetAccountApiKey, "config", "set_account_api_key"),
+    (GetSharedCapabilities, "config", "get_shared_capabilities"),
+    (AdoptSharedCapability, "config", "adopt_shared_capability"),
     (SaveAgentConfig, "config", "save_agent_config"),
     (DeleteAgentConfig, "config", "delete_agent_config"),
     (SetDefaultAgent, "config", "set_default_agent"),
