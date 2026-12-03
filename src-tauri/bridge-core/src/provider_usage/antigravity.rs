@@ -1,8 +1,10 @@
-//! Google Antigravity quota, read only through the official `agy usage`
-//! subcommand (agy 1.5.22 and later). Bridge never reads, forwards or reuses
+//! Google Antigravity quota, read only through the official CLI: the
+//! `agy usage` subcommand (agy 1.5.22 and later), or on an older CLI its
+//! print-mode equivalent `agy -p "/usage"`, which the CLI answers itself
+//! (agy 1.1.11 and later). Bridge never reads, forwards or reuses
 //! Antigravity's OAuth tokens and never calls Google's endpoints itself: the
-//! person's own CLI asks, exactly as `agy usage` in a terminal would, and no
-//! conversation is started.
+//! person's own CLI asks, exactly as either command in a terminal would, and
+//! no conversation is started.
 use super::*;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,23 +16,43 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 256 * 1024;
 /// The first release with `agy usage`.
 const MINIMUM_VERSION: &str = "1.5.22";
+const USAGE_COMMAND: [&str; 2] = ["usage", "--json"];
+/// The same report from print mode. The CLI answers it without a model turn.
+const PRINT_USAGE: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
+/// The first release that answers `-p "/usage"` itself. An older one would send
+/// `/usage` to the model as a prompt, so it is never asked.
+const PRINT_USAGE_VERSION: [u64; 3] = [1, 1, 11];
 const NOT_INSTALLED: &str = "Install the Antigravity CLI (agy) and sign in to see Antigravity limits.";
 
 pub(super) fn read() -> Result<AccountUsage, String> {
-    let candidates = candidates();
+    read_from(candidates())
+}
+
+/// `agy usage` from the first copy that has it. Only when none does is an older
+/// copy asked through print mode, and only one new enough to answer it itself.
+fn read_from(candidates: Vec<PathBuf>) -> Result<AccountUsage, String> {
     if candidates.is_empty() {
         return Err(NOT_INSTALLED.into());
     }
-    let mut outdated = None;
+    let mut outdated = Vec::new();
     for binary in candidates {
-        match run(&binary)? {
+        match run(&binary, &USAGE_COMMAND)? {
             Run::Report(text) => return parse(&text, chrono::Utc::now().timestamp()),
-            Run::NoUsageCommand => outdated = outdated.or(Some(binary)),
+            Run::NoUsageCommand => outdated.push(binary),
         }
     }
-    let version = outdated
-        .as_deref()
-        .and_then(crate::binary::version_at)
+    let versions: Vec<Option<String>> = outdated.iter().map(|binary| crate::binary::version_at(binary)).collect();
+    for (binary, version) in outdated.iter().zip(&versions) {
+        if version.as_deref().is_some_and(answers_print_usage) {
+            if let Run::Report(text) = run(binary, &PRINT_USAGE)? {
+                return parse(&text, chrono::Utc::now().timestamp());
+            }
+        }
+    }
+    let version = versions
+        .into_iter()
+        .next()
+        .flatten()
         .map(|version| format!(" {version}"))
         .unwrap_or_default();
     Err(format!(
@@ -72,11 +94,28 @@ enum Run {
     NoUsageCommand,
 }
 
-fn run(binary: &Path) -> Result<Run, String> {
+/// Whether `agy --version` names a release that answers `-p "/usage"` itself.
+/// Text that holds no version counts as too old.
+fn answers_print_usage(version: &str) -> bool {
+    version
+        .split_whitespace()
+        .find_map(|word| {
+            let parts: Option<Vec<u64>> = word
+                .trim_start_matches('v')
+                .split('.')
+                .take(3)
+                .map(|part| part.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok())
+                .collect();
+            parts.filter(|parts| parts.len() >= 2)
+        })
+        .is_some_and(|parts| parts.as_slice() >= PRINT_USAGE_VERSION.as_slice())
+}
+
+fn run(binary: &Path, args: &[&str]) -> Result<Run, String> {
     let mut command = Command::new(binary);
     crate::binary::hydrate_command_path(&mut command);
     command
-        .args(["usage", "--json"])
+        .args(args)
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -135,7 +174,8 @@ fn failure(stderr: &str) -> String {
     }
 }
 
-/// Parse `agy usage --json`. Each group (Gemini, Claude and GPT, ...) shares a
+/// Parse `agy usage --json` or `agy -p "/usage" --output-format json`, which
+/// carry the same `command.data`. Each group (Gemini, Claude and GPT, ...) shares a
 /// weekly and a five-hour limit; each becomes its own window.
 pub(super) fn parse(text: &str, now: i64) -> Result<AccountUsage, String> {
     let value: Value = serde_json::from_str(text.trim()).map_err(|_| "Antigravity usage could not be read.")?;
@@ -304,14 +344,98 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let Run::Report(text) = run(&script).unwrap() else { panic!("expected a report") };
+        let Run::Report(text) = run(&script, &USAGE_COMMAND).unwrap() else { panic!("expected a report") };
         assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "usage --json");
         assert_eq!(parse(&text, NOW).unwrap().windows.len(), 4);
 
         std::fs::write(&script, "#!/bin/sh\necho 'Error: unexpected argument \"usage\".' >&2\nexit 1\n").unwrap();
-        assert!(matches!(run(&script).unwrap(), Run::NoUsageCommand));
+        assert!(matches!(run(&script, &USAGE_COMMAND).unwrap(), Run::NoUsageCommand));
 
         std::fs::write(&script, "#!/bin/sh\necho 'not logged in' >&2\nexit 1\n").unwrap();
-        assert_eq!(run(&script).err().unwrap(), "Sign in to Antigravity (run agy) to see its limits.");
+        assert_eq!(run(&script, &USAGE_COMMAND).err().unwrap(), "Sign in to Antigravity (run agy) to see its limits.");
+    }
+
+    #[test]
+    fn print_mode_is_only_asked_of_a_cli_that_answers_it_itself() {
+        for version in ["1.1.11", "1.5.5", "agy 1.5.5", "v1.2.0", "1.5.5-rc1", "2.0", "1.10.0"] {
+            assert!(answers_print_usage(version), "{version}");
+        }
+        for version in ["1.1.10", "1.0.8", "1.1", "", "agy", "dev build", "2026"] {
+            assert!(!answers_print_usage(version), "{version}");
+        }
+    }
+
+    proptest::proptest! {
+        /// Whatever `--version` prints, reading it never panics, and a version
+        /// among other words is asked exactly when it is 1.1.11 or later.
+        #[test]
+        fn the_print_mode_gate_matches_the_version_it_reads(
+            noise in "\\PC{0,40}",
+            major in 0u64..4, minor in 0u64..14, patch in 0u64..30,
+            prefix in proptest::sample::select(vec!["", "agy ", "Antigravity CLI v", "v"]),
+            suffix in proptest::sample::select(vec!["", "-rc1", " (abc123)", "+build.7"]),
+        ) {
+            answers_print_usage(&noise);
+            let line = format!("{prefix}{major}.{minor}.{patch}{suffix}");
+            proptest::prop_assert_eq!(answers_print_usage(&line), [major, minor, patch] >= PRINT_USAGE_VERSION, "{}", line);
+        }
+    }
+
+    #[test]
+    fn a_print_mode_report_reads_like_the_usage_command() {
+        let usage = parse(include_str!("fixtures/antigravity-print-usage.json"), NOW).unwrap();
+        let labels: Vec<_> = usage.windows.iter().map(|window| window.label.as_str()).collect();
+        assert_eq!(labels, ["Gemini · Weekly", "Gemini · 5-hour", "Claude and GPT · Weekly", "Claude and GPT · 5-hour"]);
+        assert!(usage.windows.iter().all(|window| window.used_percent.value.is_some()));
+        assert_eq!(usage.windows[2].resets_at, None);
+    }
+
+    /// A fake `agy` that logs every invocation and has no `usage` subcommand.
+    #[cfg(unix)]
+    fn outdated_cli(directory: &Path, name: &str, version: Option<&str>) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = directory.join("print.json");
+        std::fs::write(&fixture, include_str!("fixtures/antigravity-print-usage.json")).unwrap();
+        let log = directory.join(format!("{name}.log"));
+        let script = directory.join(name);
+        let version = match version {
+            Some(version) => format!("echo '{version}'"),
+            None => "exit 1".into(),
+        };
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1\" in\n  --version) {version} ;;\n  usage) echo 'Error: unexpected argument \"usage\".' >&2; exit 2 ;;\n  -p) cat '{fixture}' ;;\nesac\n",
+                log = log.display(),
+                fixture = fixture.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_outdated_cli_answers_through_print_mode_and_a_too_old_one_is_never_prompted() {
+        let directory = tempfile::tempdir().unwrap();
+        let (ancient, ancient_log) = outdated_cli(directory.path(), "ancient", Some("1.1.10"));
+        let (unknown, unknown_log) = outdated_cli(directory.path(), "unknown", None);
+        let (helper, helper_log) = outdated_cli(directory.path(), "helper", Some("1.5.5"));
+
+        let usage = read_from(vec![ancient.clone(), unknown.clone(), helper]).unwrap();
+        assert_eq!(usage.windows.len(), 4);
+        assert_eq!(usage.source.as_deref(), Some("Antigravity CLI"));
+        let helper_calls = std::fs::read_to_string(&helper_log).unwrap();
+        assert!(helper_calls.lines().any(|line| line == "-p /usage --output-format json"), "{helper_calls}");
+        for log in [&ancient_log, &unknown_log] {
+            let calls = std::fs::read_to_string(log).unwrap();
+            assert!(calls.lines().any(|line| line == "usage --json"), "{calls}");
+            assert!(!calls.contains("-p"), "a CLI that might send /usage to the model was asked: {calls}");
+        }
+
+        let error = read_from(vec![ancient]).unwrap_err();
+        assert!(error.starts_with("Antigravity CLI 1.1.10 cannot report usage."), "{error}");
+        assert!(!std::fs::read_to_string(&ancient_log).unwrap().contains("-p"));
     }
 }

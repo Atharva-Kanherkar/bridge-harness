@@ -3,14 +3,15 @@ import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logRequest } from "./log";
-import { ROUTES, type Context, type Route } from "./routes";
+import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { parseDeviceHeader } from "./validate";
 
+export { CompanionHub } from "./companion-hub";
 export { OwnerStore } from "./owner-store";
 
 const KNOWN_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
-type Match = { route: Route; params: string[] } | { allow: string[] } | null;
+type Match = { route: Route | PublicRoute; params: string[] } | { allow: string[] } | null;
 
 function match(method: string, pathname: string): Match {
   const allow: string[] = [];
@@ -25,10 +26,14 @@ function match(method: string, pathname: string): Match {
 
 /**
  * Every request: route, then the token (401 before any read or write), then
- * the device header, then the handler. Access to an owner is decided by the
+ * the device header, then the handler. A phone route checks its own pairing
+ * code or credential instead (`companion.ts`). Access to an owner is decided by the
  * handler against the directory, never by anything the client asserts.
  */
-async function handle(request: Request, env: Env, route: Route, params: string[], now: number) {
+async function handle(request: Request, env: Env, route: Route | PublicRoute, params: string[], now: number) {
+  if ("public" in route) {
+    return route.handle({ request, env, url: new URL(request.url), params, now });
+  }
   const caller = await verifyCaller(
     request.headers.get("authorization"),
     parseAllowlist(env.WORKOS_CLIENT_IDS),

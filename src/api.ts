@@ -5,6 +5,9 @@ import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParam
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
+import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
+import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
 import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
@@ -345,6 +348,39 @@ const agentListeners = new Set<(event: AgentEvent) => void>();
 const mockRouterPreferences = new Map<string, RouterPreferences>();
 const mockVerifierManifests = new Map<string, VerifierManifest>();
 let mockModelSetup: ModelSetupState = { complete: false, activeVersion: null, profiles: [] };
+// Items a mock "Share" moved into the shared set, as `harness:kind:name`.
+const mockAdopted = new Set<string>();
+/** Browser-mode stand-in for `config/get_shared_capabilities`: a demo set and
+ *  one item only on each of the agent's accounts. */
+function mockSharedCapabilities(harness: string): SharedCapabilities {
+  const codex = harness === "codex";
+  const home = codex ? "~/.codex" : "~/.claude";
+  const config = mockConfigState.harnesses.find(item => item.id === harness);
+  const adopted = (kind: SharedCapabilityKind, name: string) => mockAdopted.has(`${harness}:${kind}:${name}`);
+  const shared: SharedCapabilities["shared"] = [
+    { kind: "skill", name: "review" },
+    { kind: "skill", name: "ship" },
+    { kind: "instructions", name: codex ? "AGENTS.md" : "CLAUDE.md" },
+    { kind: "mcpServer", name: "railway" },
+    ...(codex ? [] : [{ kind: "plugin" as const, name: "vercel@claude-plugins-official" }]),
+  ];
+  const accounts = accountsOf(config).filter(account => account.homePath || account.shadowHomePath).map(account => {
+    const mine = `${account.id}-notes`;
+    if (adopted("skill", mine)) shared.push({ kind: "skill", name: mine });
+    return {
+      id: account.id,
+      label: account.label,
+      home: account.homePath || home,
+      layout: account.shadowHomePath && !account.homePath ? "shadowHome" as const : "linked" as const,
+      onlyHere: adopted("skill", mine) ? [] : [
+        { kind: "skill" as const, name: mine, status: "adoptable" as const },
+        { kind: "mcpServer" as const, name: "railway", status: "conflict" as const },
+      ],
+      kept: ["Sign-in", "Chats and history"],
+    };
+  });
+  return { harness, sharedHome: home, shared, accounts };
+}
 let mockConfigState: ConfigState = {
   harnesses: [
     { id: "bridge", label: "Bridge", enabled: true, defaultModel: null, effort: null, systemPrompt: "", advanced: {}, isOverride: false },
@@ -2285,6 +2321,14 @@ export const bridgeApi = {
   revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
   /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */
   deleteCloudData: async (): Promise<SyncStatus> => hasBackend() ? call("sync/delete_cloud_data") : mockDeleteCloudData(),
+  /** The person's paired iPhones and this Mac's forwarding switches. Asks Bridge Cloud; signed out it answers at once. */
+  listCompanions: async (): Promise<CompanionList> => hasBackend() ? call("companion/list_companions") : mockListCompanions(),
+  /** A single-use pairing link (valid ten minutes) and its QR code. */
+  beginCompanionPairing: async (): Promise<CompanionPairing> => hasBackend() ? call("companion/begin_companion_pairing") : mockBeginCompanionPairing(),
+  removeCompanion: async (companionId: string): Promise<CompanionList> => hasBackend() ? call("companion/remove_companion", { companionId }) : mockRemoveCompanion(companionId),
+  /** Local only: what this Mac forwards. */
+  saveCompanionSettings: async (settings: CompanionSettings): Promise<CompanionSettings> => hasBackend() ? call("companion/save_companion_settings", { settings }) : mockSaveCompanionSettings(settings),
+  sendCompanionTest: async (): Promise<CompanionTestResult> => hasBackend() ? call("companion/send_companion_test") : mockSendCompanionTest(),
   /** Refetch hint: read `syncStatus` and `listSyncDevices` again. Carries nothing. */
   onSyncChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("sync/changed", () => handler());
@@ -3248,6 +3292,21 @@ export const bridgeApi = {
     if (!apiKey.trim()) return Promise.reject(new Error("The API key cannot be empty"));
     return Promise.resolve(structuredClone(mockConfigState));
   },
+  /** What every account of an agent shares, and what each has on its own.
+   *  The host only reads the disk for this. */
+  getSharedCapabilities: (harness: string): Promise<SharedCapabilities> => {
+    if (hasBackend()) return call("config/get_shared_capabilities", { harness });
+    return Promise.resolve(mockSharedCapabilities(harness));
+  },
+  /** Add an item only one account has to the set every account shares. */
+  adoptSharedCapability: (harness: string, account: string, kind: SharedCapabilityKind, name: string): Promise<SharedCapabilities> => {
+    if (hasBackend()) return call("config/adopt_shared_capability", { harness, account, kind, name });
+    const view = mockSharedCapabilities(harness);
+    const owner = view.accounts.find(item => item.id === account);
+    if (!owner) return Promise.reject(new Error(`The account "${account}" is no longer in Settings.`));
+    mockAdopted.add(`${harness}:${kind}:${name}`);
+    return Promise.resolve(mockSharedCapabilities(harness));
+  },
   removeOpenCodeProviderAuth: (providerId: string, directory?: string): Promise<OpenCodeCatalog> => {
     if (hasBackend()) return call("config/remove_opencode_provider_auth", { providerId, directory: directory || null }) as Promise<OpenCodeCatalog>;
     mockOpenCodeCatalog = { ...mockOpenCodeCatalog, providers: mockOpenCodeCatalog.providers.map(provider => provider.id === providerId ? { ...provider, connected: false, models: [] } : provider) };
@@ -3493,7 +3552,19 @@ export const bridgeApi = {
   // stamps against stale code; `refresh` is the explicit choice the warning offers.
   workspaceBaseDivergence: async (sessionId: string, fetch: boolean): Promise<BaseBranchDivergence> => {
     if (hasBackend()) return call("worktrees/workspace_base_divergence", { sessionId, fetch });
+    const workspace = mockState.workspaces.find(item => item.id === mockState.sessions.find(session => session.id === sessionId)?.workspaceId);
+    const pushed = mockPushedHeads.get(sessionId);
+    if (workspace?.branch && pushed?.branch === workspace.branch) return { baseRef: `origin/${pushed.branch}`, baseCommit: pushed.head, head: mockChatHead, branch: pushed.branch, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: workspace.dirtyFiles > 0, unavailableReason: null };
     return { baseRef: null, baseCommit: null, head: null, branch: null, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: false, unavailableReason: "Base-branch comparison needs the desktop app" };
+  },
+  /** Local tracking evidence for the chat checkout; never fetches or updates the work board. */
+  sessionCheckoutDivergence: async (sessionId: string): Promise<BaseBranchDivergence> => {
+    if (hasBackend()) return call("worktrees/session_checkout_divergence", { sessionId });
+    const pushed = mockPushedHeads.get(sessionId);
+    const workspace = mockState.workspaces.find(item => item.id === mockState.sessions.find(session => session.id === sessionId)?.workspaceId);
+    const dirtyFiles = workspace?.dirtyFiles ?? 0;
+    if (pushed) return { baseRef: `origin/${pushed.branch}`, baseCommit: pushed.head, head: mockChatHead, branch: pushed.branch, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: dirtyFiles > 0, dirtyFiles, unavailableReason: null };
+    return { baseRef: null, baseCommit: null, head: mockChatHead, branch: mockPushBranch(sessionId), ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: dirtyFiles > 0, dirtyFiles, unavailableReason: "No upstream" };
   },
   refreshWorkspaceBase: async (sessionId: string): Promise<BaseBranchDivergence> => {
     if (hasBackend()) return call("worktrees/refresh_workspace_base", { sessionId });
@@ -4750,7 +4821,7 @@ export const bridgeApi = {
     mockState.sessions = mockState.sessions.filter(session => session.workspaceId !== workspaceId); mockState.workspaces = mockState.workspaces.filter(workspace => workspace.id !== workspaceId); emitState(); return snapshot();
   },
   workspaceChanges: (workspaceId: string): Promise<WorkspaceChangesResult> =>
-    hasBackend() ? call("workspaces/workspace_changes", { workspaceId }) : Promise.resolve(mockWorkspaceChanges()),
+    hasBackend() ? call("workspaces/workspace_changes", { workspaceId }) : Promise.resolve(mockWorkspaceChanges(workspaceId)),
   /** What one chat's own turns changed. Without `includePatches` only the
    *  counts come back, which is what the header badge polls for. */
   sessionChanges: (sessionId: string, includePatches = false): Promise<SessionChangesResult> =>
@@ -4758,7 +4829,7 @@ export const bridgeApi = {
   /** Commit what is in the chat's checkout: everything, or exactly `paths`.
    *  Person-initiated only; never offered to an agent. */
   commitSessionChanges: (sessionId: string, message: string, paths?: string[]): Promise<CommitSessionChangesResult> =>
-    hasBackend() ? call("workspaces/commit_session_changes", { sessionId, message, paths }) : Promise.resolve(mockCommitSessionChanges(message, paths)),
+    hasBackend() ? call("workspaces/commit_session_changes", { sessionId, message, paths }) : Promise.resolve(mockCommitSessionChanges(sessionId, message, paths)),
   /** Records the chat's branch, head and remote server-side and issues a single-use push approval. */
   preparePushSessionBranch: (sessionId: string): Promise<PreparePushSessionBranchResult> =>
     hasBackend() ? call("workspaces/prepare_push_session_branch", { sessionId }) : Promise.resolve(mockPreparePushSessionBranch(sessionId)),
@@ -5140,27 +5211,33 @@ const mockExecuteGithubAct = (workspaceId: string, approvalId: string): GithubAc
   return mockGithubAct(approval.action);
 };
 let mockChatHead = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
-const mockCommitSessionChanges = (message: string, paths?: string[]): CommitSessionChangesResult => {
+const mockPushedHeads = new Map<string, { branch: string; head: string }>();
+const mockPushBranch = (sessionId: string) => mockState.workspaces.find(item => item.id === mockState.sessions.find(session => session.id === sessionId)?.workspaceId)?.branch ?? "feat/mock-chat";
+const mockCommitSessionChanges = (sessionId: string, message: string, paths?: string[]): CommitSessionChangesResult => {
   if (!message.trim()) return { status: "refused", reason: "empty_message", message: "Write a commit message first." };
   if (paths?.some(path => path.startsWith("/") || path.split("/").includes(".."))) {
     return { status: "refused", reason: "path_outside_checkout", message: "That path is not inside this chat's checkout." };
   }
   mockChatHead = Array.from(crypto.getRandomValues(new Uint8Array(20)), byte => byte.toString(16).padStart(2, "0")).join("");
-  const filesChanged = paths?.length ?? 2;
+  const workspaceId = mockState.sessions.find(session => session.id === sessionId)?.workspaceId;
+  const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+  const filesChanged = paths?.length ?? workspace?.dirtyFiles ?? 2;
+  if (workspace && !paths) { workspace.dirtyFiles = 0; workspace.additions = 0; workspace.deletions = 0; emitState(); }
   return { status: "committed", sha: mockChatHead, branch: "feat/mock-chat", filesChanged, insertions: 12, deletions: 3 };
 };
-const mockPushApprovals = new Map<string, { sessionId: string; expiresAt: number }>();
+const mockPushApprovals = new Map<string, { sessionId: string; expiresAt: number; headSha: string; branch: string }>();
 const mockPreparePushSessionBranch = (sessionId: string): PreparePushSessionBranchResult => {
   const approvalId = crypto.randomUUID();
   const expiresAt = Date.now() + 120_000;
-  mockPushApprovals.set(approvalId, { sessionId, expiresAt });
+  const branch = mockPushBranch(sessionId);
+  mockPushApprovals.set(approvalId, { sessionId, expiresAt, headSha: mockChatHead, branch });
   return {
     status: "prepared",
     approvalId,
     expiresAt: new Date(expiresAt).toISOString(),
-    statement: `Push 1 commit on \`feat/mock-chat\` (head ${mockChatHead.slice(0, 7)}) to \`origin\` at github.com/example/bridge.`,
+    statement: `Push 1 commit on \`${branch}\` (head ${mockChatHead.slice(0, 7)}) to \`origin\` at github.com/example/bridge.`,
     remote: "origin",
-    branch: "feat/mock-chat",
+    branch,
     headSha: mockChatHead,
   };
 };
@@ -5170,7 +5247,11 @@ const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessi
   if (!approval) return { status: "refused", reason: "approval_unknown", message: "That push approval is unknown or was already used. Prepare the push again." };
   if (approval.expiresAt <= Date.now()) return { status: "refused", reason: "approval_expired", message: "That push approval expired. Prepare the push again." };
   if (approval.sessionId !== sessionId) return { status: "refused", reason: "approval_wrong_session", message: "That push approval belongs to another chat." };
-  return { status: "pushed", remote: "origin", branch: "feat/mock-chat", headSha: mockChatHead, upToDate: false, setUpstream: true };
+  if (approval.branch !== mockPushBranch(sessionId)) return { status: "refused", reason: "branch_changed", message: "The branch changed after approval. Prepare the push again." };
+  if (approval.headSha !== mockChatHead) return { status: "refused", reason: "head_moved", message: "The branch moved after approval. Prepare the push again." };
+  const branch = mockPushBranch(sessionId);
+  mockPushedHeads.set(sessionId, { branch, head: mockChatHead });
+  return { status: "pushed", remote: "origin", branch, headSha: mockChatHead, upToDate: false, setUpstream: true };
 };
 const MOCK_CHAT_BRANCH = "feat/mock-chat";
 type MockPullRequestApproval = { sessionId: string; expiresAt: number; title: string; body: string; draft: boolean; base: string; headSha: string };
@@ -5485,7 +5566,10 @@ function mockSessionChanges(sessionId: string, includePatches: boolean): Session
   };
 }
 
-function mockWorkspaceChanges(): WorkspaceChangesResult {
+function mockWorkspaceChanges(workspaceId?: string): WorkspaceChangesResult {
+  if (workspaceId && mockState.workspaces.find(workspace => workspace.id === workspaceId)?.dirtyFiles === 0) {
+    return { baseCommit: mockChatHead, repositoryState: "normal", totalFiles: 0, filesTruncated: false, files: [] };
+  }
   return {
     baseCommit: "a1b2c3d4",
     repositoryState: "normal",

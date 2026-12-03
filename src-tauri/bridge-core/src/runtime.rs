@@ -417,6 +417,9 @@ impl Drop for DbGuard<'_> {
 
 pub struct BridgeCore {
     pub db: DbLock,
+    /// Read-only connections for reads that must not queue behind the writer.
+    /// See [`crate::read_pool`] and [`BridgeCore::with_read`].
+    pub reads: crate::read_pool::ReadPool,
     /// App badge counts worth keeping between reads of the app list.
     pub(crate) app_badges: crate::apps::badges::BadgeCache,
     pub telemetry_db: Mutex<rusqlite::Connection>,
@@ -502,6 +505,8 @@ pub struct BridgeCore {
     /// Bridge Cloud sync's worker: registered collections, its wake signal
     /// and the last pass. See `cloud_sync`.
     pub sync: crate::cloud_sync::SyncRuntime,
+    /// Forwards notifications and agent limits to paired iPhones.
+    pub companion: crate::companion::CompanionRuntime,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -728,15 +733,24 @@ impl BridgeCore {
             .map_err(|_| BridgeError::Invalid("Bridge hit an internal error and needs a restart to read its data.".into()))
     }
 
+    /// Run a read that does not depend on uncommitted writes. It sees every
+    /// committed transaction without waiting on the primary lock; an
+    /// in-memory store falls back to that lock. Never write through it: the
+    /// pooled connections are read-only.
+    #[track_caller]
+    pub fn with_read<T>(&self, read: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        self.reads.with(&self.db, read)
+    }
+
     /// The aggregate application snapshot the frontend renders.
     /// The app's state, without Bridge's background runs. See [`store::state`].
     pub fn state_snapshot(&self) -> Result<crate::model::BridgeState, BridgeError> {
-        store::state(&self.db.lock().unwrap())
+        self.with_read(store::state)
     }
 
     /// Every session, background runs included: `state/get_state`'s document.
     pub fn full_state_snapshot(&self) -> Result<crate::model::BridgeState, BridgeError> {
-        store::state_with_background_runs(&self.db.lock().unwrap_or_else(PoisonError::into_inner))
+        self.with_read(store::state_with_background_runs)
     }
 
     /// Flip the reader-launch gate for `session_id` so its reader thread stops
@@ -796,6 +810,7 @@ impl BridgeCore {
         let browser_clone_orchestrator = build_clone_orchestrator(Arc::clone(&browser_clones)).unwrap();
         BridgeCore {
             app_badges: Default::default(),
+            reads: crate::read_pool::ReadPool::in_memory(),
             db: DbLock::new(store::open(std::path::Path::new(":memory:")).unwrap()),
             telemetry_db: Mutex::new(
                 store::open_telemetry(std::path::Path::new(":memory:")).unwrap(),
@@ -842,6 +857,7 @@ impl BridgeCore {
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
             sync: Default::default(),
+            companion: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
@@ -1009,6 +1025,7 @@ impl BridgeCore {
         early_compaction.set_enabled(crate::early_compaction_settings::stored_switch(&connection));
         Ok(Self {
             app_badges: Default::default(),
+            reads: crate::read_pool::ReadPool::for_primary(&connection),
             db: DbLock::new(connection),
             telemetry_db: Mutex::new(telemetry_connection),
             runtimes: Mutex::new(HashMap::new()),
@@ -1047,6 +1064,7 @@ impl BridgeCore {
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
             sync: Default::default(),
+            companion: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
@@ -1154,6 +1172,42 @@ mod tests {
         drop(lock_operation(&operation));
         let reacquired = core.workspace_operation("workspace-1");
         let _still_usable = lock_operation(&reacquired);
+    }
+
+    #[test]
+    fn reads_that_do_not_need_the_writer_never_wait_on_its_lock() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::boot(seeded_config(fixture.path())).unwrap());
+        assert!(core.reads.path().is_some());
+        let chat = core
+            .create_chat_id(&crate::model::Harness::Claude, None, Some("pooled read"))
+            .unwrap();
+
+        // A writer holding the primary lock for as long as it likes must not
+        // hold up a state read, a forest page or poll, a replay, or usage.
+        let writer = core.db.lock().unwrap();
+        let reader = Arc::clone(&core);
+        let id = chat.clone();
+        let reads = std::thread::spawn(move || {
+            let state = reader.state_snapshot().unwrap();
+            assert!(state.sessions.iter().any(|session| session.id == id), "the read sees the committed chat");
+            reader.full_state_snapshot().unwrap();
+            reader.session_forest_digest(&id).unwrap();
+            reader
+                .session_forest_page_with_repository_state(&id, crate::repo_stamp::unavailable(), 10)
+                .unwrap();
+            reader.replay_session_events(&id, 0, None, None).unwrap();
+            reader.replay_session_events(&id, 0, None, Some(true)).unwrap();
+            crate::usage_overview::snapshot(&reader).unwrap();
+            crate::usage_overview::provider_snapshots(&reader).unwrap();
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !reads.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "a read waited on the writer's lock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(writer);
+        reads.join().unwrap();
     }
 
     #[test]

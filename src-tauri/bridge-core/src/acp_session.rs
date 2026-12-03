@@ -48,7 +48,7 @@
 use crate::{
     acp_events::{
         approval_settled_event, permission_request_event, runtime_failed_event,
-        session_update_event, turn_completed_event, unknown_frame_event, AcpReplayLedger,
+        session_update_event, turn_completed_event, turn_usage_event, unknown_frame_event, AcpReplayLedger,
         AcpThoughtRun, AcpTurnOutcome,
     },
     adapters::{supervised_acp_parts, terminate_process_group, ShutdownReason},
@@ -1962,6 +1962,9 @@ async fn run_turn(
             if let Some(thought) = thought {
                 events.push(thought);
             }
+            if let Some(usage) = response.usage.as_ref() {
+                events.push(turn_usage_event(usage));
+            }
             events.push(turn_completed_event(outcome));
             Ok(outcome)
         }
@@ -2782,6 +2785,51 @@ mod tests {
             other => panic!("expected session/new to time out, got {other:?}"),
         }
         assert!(agent.methods().iter().any(|method| method == "session/new"));
+    }
+
+    #[test]
+    fn a_prompt_response_with_usage_records_the_turn_before_it_completes() {
+        // agy 1.5.2's second turn of a live probe, verbatim.
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                wire.update(json!({"sessionUpdate": "usage_update", "used": 13176, "size": 1048576}));
+                wire.result(message, json!({"stopReason": "end_turn", "usage": {
+                    "totalTokens": 13176, "inputTokens": 2170, "outputTokens": 29,
+                    "thoughtTokens": 27, "cachedReadTokens": 10977, "cachedWriteTokens": 0,
+                }}));
+            }
+        });
+        assert_eq!(session.prompt("go").expect("the turn completes"), AcpTurnOutcome::EndTurn);
+        let events = session.drain();
+        let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+        assert_eq!(kinds, ["usage.updated", "usage.updated", "turn.completed"]);
+        assert_eq!(events[0].data.pointer("/usage/used_tokens").and_then(Value::as_u64), Some(13176));
+        assert_eq!(
+            events[1].data,
+            json!({"turn_usage": {
+                "totalTokens": 13176, "inputTokens": 2170, "outputTokens": 29,
+                "thoughtTokens": 27, "cachedReadTokens": 10977, "cachedWriteTokens": 0,
+            }})
+        );
+    }
+
+    #[test]
+    fn a_prompt_response_without_usage_records_nothing_extra() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                // A malformed usage is dropped, never a failed turn.
+                wire.result(message, json!({"stopReason": "end_turn", "usage": {"totalTokens": "lots"}}));
+            }
+        });
+        assert_eq!(session.prompt("go").expect("the turn completes"), AcpTurnOutcome::EndTurn);
+        let kinds: Vec<String> = session.drain().into_iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, ["turn.completed"]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { TRAIL_STAGES, TRAIL_STATE_LABEL, stageLabel } from "@/trails";
 import { clsx as cn } from "clsx";
 import { Tip } from "@/components/ui/tooltip";
 import { RowButton } from "@/components/ui/row";
+import { SCREEN_PADDING_X } from "@/components/ui/screen";
 
 export const KIND_LABEL: Record<TrailEventKind, string> = {
   issue: "Issue",
@@ -174,7 +175,7 @@ export function TrailScroll({ title, action, wide = false, resetKey, children }:
             "data-[shown=true]:pointer-events-auto data-[shown=true]:translate-y-0 data-[shown=true]:opacity-100",
           )}
         >
-          <div className={cn("mx-auto flex h-11 w-full items-center gap-3 px-5 sm:px-8", wide ? "max-w-page-wide" : "max-w-page")}>
+          <div className={cn("mx-auto flex h-11 w-full items-center gap-3", SCREEN_PADDING_X, wide ? "max-w-page-wide" : "max-w-page")}>
             <Tip label="Back to top"><RowButton size="bare" tone="default" shape="card"
               onClick={toTop}><span className="min-w-0 flex-1 truncate text-ui font-semibold tracking-tight">
               {title}

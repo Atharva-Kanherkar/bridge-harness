@@ -48,6 +48,12 @@ const GROK_PATHS = [
   "M325.226 695.251C206.128 580.84 226.662 403.776 328.285 301.668C403.431 226.097 526.549 195.254 634.026 240.596L749.454 186.994C728.657 171.88 702.007 155.623 671.424 144.2C533.19 86.9942 367.693 115.465 255.323 228.382C147.234 337.081 113.244 504.215 171.613 646.833C215.216 753.423 143.739 828.818 71.7385 904.916C46.2237 931.893 20.6216 958.87 0 987.429L325.139 695.339",
 ];
 
+/** Google Antigravity's published arch mark on a 16 box, scaled into the 24 box.
+ *  The ACP Registry publishes a monochrome SVG (`fill="currentColor"`), which
+ *  would tint into flat grey; this paints it with Google's four brand stops
+ *  from `src/index.css` so it stays vivid in both Graphite and Paper. */
+const ANTIGRAVITY_PATH = "M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z";
+
 /** A gapped ring: a spinner, which needs no brand knowledge to be right. */
 const UNKNOWN_PATH = "M12 3.4A8.6 8.6 0 1 1 3.4 12";
 
@@ -72,12 +78,14 @@ const CURSOR_FACETS: { points: string; facet: string }[] = [
 const TINTS: Record<string, string> = {
   claude: "text-harness-claude",
   opencode: "text-harness-opencode",
-  // OpenAI and Cursor own their color: the first is drawn in the page's ink,
-  // the second in its own greys. Neither takes a Bridge hue.
+  // OpenAI, Cursor, and Antigravity own their color: OpenAI in page ink,
+  // Cursor in its five facet greys, Antigravity in its four-stop gradient.
   codex: "text-foreground",
   cursor: "text-foreground",
   grok: "text-foreground",
   pi: "text-foreground",
+  antigravity: "text-foreground",
+  "antigravity-acp": "text-foreground",
 };
 
 /** The tint class for a harness id — muted ink for one Bridge does not know. */
@@ -87,13 +95,16 @@ export function harnessTintClass(harness?: string | null): string {
 
 // Chart series colours. Distinct from the mark tints above: Codex and Cursor
 // draw their marks in ink, but a chart needs every series to carry a hue, and
-// the four together are validated as one categorical palette (see index.css).
+// the palette is tuned per appearance (see index.css).
 // Colour follows the harness, never its rank in a legend.
+const ANTIGRAVITY_CHART = { stroke: "stroke-chart-antigravity", fill: "fill-chart-antigravity", wash: "fill-chart-antigravity/15", dot: "bg-chart-antigravity", text: "text-chart-antigravity" };
 const CHART: Record<string, { stroke: string; fill: string; wash: string; dot: string; text: string }> = {
   codex: { stroke: "stroke-chart-codex", fill: "fill-chart-codex", wash: "fill-chart-codex/15", dot: "bg-chart-codex", text: "text-chart-codex" },
   cursor: { stroke: "stroke-chart-cursor", fill: "fill-chart-cursor", wash: "fill-chart-cursor/15", dot: "bg-chart-cursor", text: "text-chart-cursor" },
   claude: { stroke: "stroke-chart-claude", fill: "fill-chart-claude", wash: "fill-chart-claude/15", dot: "bg-chart-claude", text: "text-chart-claude" },
   opencode: { stroke: "stroke-chart-opencode", fill: "fill-chart-opencode", wash: "fill-chart-opencode/15", dot: "bg-chart-opencode", text: "text-chart-opencode" },
+  antigravity: ANTIGRAVITY_CHART,
+  "antigravity-acp": ANTIGRAVITY_CHART,
 };
 const CHART_FALLBACK = { stroke: "stroke-muted-foreground", fill: "fill-muted-foreground", wash: "fill-muted-foreground/15", dot: "bg-muted-foreground", text: "text-muted-foreground" };
 
@@ -122,7 +133,7 @@ export function harnessChartText(harness?: string | null): string {
   return ((harness && CHART[harness]) || CHART_FALLBACK).text;
 }
 
-function figure(harness?: string | null) {
+function figure(harness: string | null | undefined, gradientId: string) {
   switch (harness) {
     case "codex":
       return <path d={OPENAI_PATH} fill="currentColor" />;
@@ -137,6 +148,21 @@ function figure(harness?: string | null) {
       return <>{PI_PATHS.map(d => <path key={d} d={d} fill="currentColor" />)}</>;
     case "grok":
       return <g transform="scale(0.0234375)">{GROK_PATHS.map(d => <path key={d.slice(0, 24)} d={d} fill="currentColor" />)}</g>;
+    case "antigravity":
+    case "antigravity-acp":
+      return <>
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="15" x2="16" y2="1" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="var(--antigravity-blue)" />
+            <stop offset="38%" stopColor="var(--antigravity-red)" />
+            <stop offset="70%" stopColor="var(--antigravity-yellow)" />
+            <stop offset="100%" stopColor="var(--antigravity-green)" />
+          </linearGradient>
+        </defs>
+        <g transform="scale(1.5)">
+          <path d={ANTIGRAVITY_PATH} fill={`url(#${gradientId})`} />
+        </g>
+      </>;
     case "bridge":
       return <g transform="scale(0.75)"><path d={BRIDGE_ICON_PATH} fill="currentColor" fillRule="evenodd" /></g>;
     case "cursor":
@@ -171,7 +197,9 @@ export function HarnessMark({ harness, size = 14, live = false, className }: {
   className?: string;
 }) {
   const registryIcon = useRegistryIcon(harness && !DRAWN_MARKS.has(harness) ? harness : null);
-  const filterId = `harness-ink-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const filterId = `harness-ink-${uid}`;
+  const gradientId = `harness-grad-${uid}`;
   return (
     <svg
       width={size}
@@ -182,27 +210,39 @@ export function HarnessMark({ harness, size = 14, live = false, className }: {
       className={cn("shrink-0", harnessTintClass(harness), live && "harness-mark-live", className)}
       aria-hidden="true"
     >
-      {registryIcon ? <RegistryFigure icon={registryIcon} filterId={filterId} /> : figure(harness)}
+      {registryIcon ? <RegistryFigure icon={registryIcon} filterId={filterId} /> : figure(harness, gradientId)}
     </svg>
   );
 }
 
 /**
  * A registry entry's logo before it is installed (the catalog row), in the
- * same tinted frame as a harness mark; the generic mark when there is none.
+ * same tinted frame as a harness mark; uses Bridge's drawn mark when one
+ * exists for `harness`, else the registry SVG or the generic mark.
  */
-export function RegistryLogo({ icon, size = 14, className }: { icon?: string; size?: number; className?: string }) {
-  const filterId = `registry-ink-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+export function RegistryLogo({ icon, harness, size = 14, className }: { icon?: string; harness?: string; size?: number; className?: string }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const filterId = `registry-ink-${uid}`;
+  const gradientId = `registry-grad-${uid}`;
+  const drawn = Boolean(harness && DRAWN_MARKS.has(harness));
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" className={cn("shrink-0 text-foreground", className)} aria-hidden="true" data-registry-icon={icon ? "true" : undefined}>
-      {icon ? <RegistryFigure icon={icon} filterId={filterId} /> : figure(null)}
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      data-harness={drawn ? harness : undefined}
+      className={cn("shrink-0 text-foreground", className)}
+      aria-hidden="true"
+      data-registry-icon={!drawn && icon ? "true" : undefined}
+    >
+      {drawn ? figure(harness, gradientId) : icon ? <RegistryFigure icon={icon} filterId={filterId} /> : figure(null, gradientId)}
     </svg>
   );
 }
 
 /** Harnesses with a mark drawn in this file; every other id may borrow its
  *  logo from the ACP Registry. */
-const DRAWN_MARKS = new Set(["codex", "claude", "opencode", "pi", "grok", "bridge", "cursor"]);
+const DRAWN_MARKS = new Set(["codex", "claude", "opencode", "pi", "grok", "antigravity", "antigravity-acp", "bridge", "cursor"]);
 
 /**
  * A registry agent's own logo, recoloured to the mark's ink.

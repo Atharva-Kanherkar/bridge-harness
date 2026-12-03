@@ -14,8 +14,11 @@
 //!
 //! - [`plan`] and [`guard`] are pure. They decide what to schedule and whether
 //!   a due row may still act, from plain facts and an injected clock.
-//! - [`observe`] is the hook `live_turn` calls from the error frame, with the
-//!   database lock it already holds. It only writes a row.
+//! - [`observe`] and its variants write the row for one limit frame.
+//!   `live_turn` calls [`observe_with_registry`], which in `Failover` mode
+//!   also asks each ranked candidate harness, through [`check_candidate`],
+//!   whether it could take the chat: its `HostCapabilities` and the
+//!   registry's side-effect-free `prepare`. Nothing is started there.
 //! - [`tick`] runs due rows through an [`Actions`] implementation. The live
 //!   one ([`LiveActions`]) switches the model with `api::update_chat_model`
 //!   and sends the turn through the same input path a person's message takes.
@@ -28,7 +31,10 @@
 //! person's call.
 
 use crate::{
-    model::{AdapterDescriptor, CapabilityTier},
+    adapters::{AdapterRegistry, StartRequest},
+    delegation::WriteMode,
+    harness_lifecycle::LaunchPlan,
+    model::{AdapterDescriptor, CapabilityTier, SandboxMode},
     provider_limit::LimitKind,
     BridgeError,
 };
@@ -460,6 +466,9 @@ pub enum IneligibleReason {
     AccessIncompatible,
     CooledDown(DateTime<Utc>),
     NoEligibleModel,
+    /// The harness's capabilities do not cover the chat, or its prepare
+    /// refused the launch the failover would make. Holds the reason.
+    LaunchRefused(String),
 }
 
 /// Pure result of choosing an alternate harness after a provider limit.
@@ -639,6 +648,20 @@ fn summarize_no_fallback(
             "No alternate harness is installed besides {current_harness}. Install or enable another harness in Settings, or wait for the limit to reset."
         );
     }
+    let refused: Vec<String> = others
+        .iter()
+        .filter_map(|(harness, reason)| match reason {
+            IneligibleReason::LaunchRefused(why) => Some(format!("{harness}: {why}")),
+            _ => None,
+        })
+        .collect();
+    // A refusal is the reason a person can act on, so every message below
+    // that can sit beside one names it.
+    let refusals = if refused.is_empty() {
+        String::new()
+    } else {
+        format!(" Could not take this chat: {}.", refused.join("; "))
+    };
     let cooled: Vec<DateTime<Utc>> = others
         .iter()
         .filter_map(|(_, reason)| match reason {
@@ -651,7 +674,7 @@ fn summarize_no_fallback(
     }
     if let Some(pin) = constraints.pinned_harness.as_deref() {
         return format!(
-            "Workspace routing is pinned to {pin}, which is unavailable for failover right now. Unpin it in Routing settings, enable {pin}, or wait for the limit to reset."
+            "Workspace routing is pinned to {pin}, which is unavailable for failover right now.{refusals} Unpin it in Routing settings, enable {pin}, or wait for the limit to reset."
         );
     }
     if others
@@ -672,7 +695,13 @@ fn summarize_no_fallback(
     {
         return "No alternate harness is installed and enabled. Enable or sign in to another harness in Settings, or wait for the limit to reset.".to_owned();
     }
-    "No eligible alternate harness is available right now (others are unavailable, disabled, excluded by routing, or at their limit). Enable another harness in Settings, switch models manually, or wait for the limit to reset.".to_owned()
+    if refused.len() == others.len() {
+        return format!(
+            "No alternate harness could take this chat ({}). Switch models manually, adjust access settings, or wait for the limit to reset.",
+            refused.join("; ")
+        );
+    }
+    format!("No eligible alternate harness is available right now (others are unavailable, disabled, excluded by routing, or at their limit).{refusals} Enable another harness in Settings, switch models manually, or wait for the limit to reset.")
 }
 
 fn candidate_ineligible_reason(
@@ -726,6 +755,53 @@ pub fn select_fallback(
     constraints: &RoutingConstraints,
     now: DateTime<Utc>,
 ) -> FallbackSelection {
+    select_fallback_checked(current, current_tier, preferred_backup, candidates, constraints, now, &mut |_| Ok(()))
+}
+
+/// [`select_fallback`], then `check` on the ranked candidates in order: the
+/// first it admits is selected, and each it refuses is recorded as
+/// [`IneligibleReason::LaunchRefused`]. Candidates below the selected one are
+/// not asked. The check can only remove a candidate, never add or reorder
+/// one.
+pub fn select_fallback_checked(
+    current: &Selection,
+    current_tier: Option<CapabilityTier>,
+    preferred_backup: Option<&Selection>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+    check: &mut dyn FnMut(&Selection) -> Result<(), String>,
+) -> FallbackSelection {
+    let (ranked, mut excluded) =
+        match ranked_fallbacks(current, current_tier, preferred_backup, candidates, constraints, now) {
+            Ok(ranked) => ranked,
+            Err(paused) => return paused,
+        };
+    for (target, reason) in ranked {
+        match check(&target) {
+            Ok(()) => return FallbackSelection::Selected { target, reason },
+            Err(refusal) => excluded.push((target.harness, IneligibleReason::LaunchRefused(refusal))),
+        }
+    }
+    FallbackSelection::NoneAvailable {
+        explanation: summarize_no_fallback(&current.harness, &excluded, constraints),
+        excluded,
+    }
+}
+
+type RankedFallbacks = (Vec<(Selection, String)>, Vec<(String, IneligibleReason)>);
+
+/// The eligible fallbacks best first, each with the reason it would be
+/// chosen, and the candidates ruled out. `Err` is the pause for a routing pin
+/// on the exhausted harness itself.
+fn ranked_fallbacks(
+    current: &Selection,
+    current_tier: Option<CapabilityTier>,
+    preferred_backup: Option<&Selection>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+) -> Result<RankedFallbacks, FallbackSelection> {
     if let Some(pin) = constraints
         .pinned_harness
         .as_deref()
@@ -742,12 +818,12 @@ pub fn select_fallback(
                 (candidate.harness.clone(), reason)
             })
             .collect();
-        return FallbackSelection::NoneAvailable {
+        return Err(FallbackSelection::NoneAvailable {
             explanation: format!(
                 "Workspace routing is pinned to {pin}. Unpin it in Routing settings, switch models manually, or wait for the limit to reset."
             ),
             excluded,
-        };
+        });
     }
 
     let mut excluded = Vec::new();
@@ -792,14 +868,8 @@ pub fn select_fallback(
     }
 
     eligible.sort_by(|left, right| left.0.cmp(&right.0));
-    if let Some((_, target, reason)) = eligible.into_iter().next() {
-        return FallbackSelection::Selected { target, reason };
-    }
-
-    FallbackSelection::NoneAvailable {
-        explanation: summarize_no_fallback(&current.harness, &excluded, constraints),
-        excluded,
-    }
+    let ranked = eligible.into_iter().map(|(_, target, reason)| (target, reason)).collect();
+    Ok((ranked, excluded))
 }
 
 /// Verify that a manually configured backup target is currently eligible under
@@ -1037,6 +1107,35 @@ pub fn plan_with_fallback(
     prior: Option<&Recovery>,
     now: DateTime<Utc>,
 ) -> Decision {
+    plan_with_fallback_checked(
+        settings,
+        kind,
+        reset_at,
+        current,
+        current_tier,
+        candidates,
+        constraints,
+        prior,
+        now,
+        &mut |_| Ok(()),
+    )
+}
+
+/// [`plan_with_fallback`] whose failover candidates must also pass `check`
+/// (see [`select_fallback_checked`]). Resume and Backup plans never call it.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_with_fallback_checked(
+    settings: &LimitRecoverySettings,
+    kind: LimitKind,
+    reset_at: Option<DateTime<Utc>>,
+    current: &Selection,
+    current_tier: Option<CapabilityTier>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    prior: Option<&Recovery>,
+    now: DateTime<Utc>,
+    check: &mut dyn FnMut(&Selection) -> Result<(), String>,
+) -> Decision {
     if settings.mode == LimitRecoveryMode::Off {
         return Decision::Ignore("off");
     }
@@ -1052,13 +1151,14 @@ pub fn plan_with_fallback(
     }
     if settings.mode == LimitRecoveryMode::Failover {
         let preferred_backup = settings.backup.as_ref().map(Selection::from_target);
-        return match select_fallback(
+        return match select_fallback_checked(
             current,
             current_tier,
             preferred_backup.as_ref(),
             candidates,
             constraints,
             now,
+            check,
         ) {
             FallbackSelection::Selected { target, .. } => {
                 Decision::Schedule { due_at: now, target, switches_model: true, attempts }
@@ -1174,10 +1274,51 @@ pub fn observe_with_descriptors(
     reset_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<Decision, BridgeError> {
+    observe_with_descriptors_checked(db, descriptors, session_id, kind, signal, reset_at, now, &mut |_| Ok(()))
+}
+
+/// [`observe_with_descriptors`] whose failover candidates must also pass
+/// `check` (see [`select_fallback_checked`]).
+#[allow(clippy::too_many_arguments)]
+fn observe_with_descriptors_checked(
+    db: &Connection,
+    descriptors: &[AdapterDescriptor],
+    session_id: &str,
+    kind: LimitKind,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    check: &mut dyn FnMut(&Selection) -> Result<(), String>,
+) -> Result<Decision, BridgeError> {
     let settings = load_settings(db)?;
     if settings.mode == LimitRecoveryMode::Off {
         return Ok(Decision::Ignore("off"));
     }
+    let (_, current_tier, candidates, constraints) = descriptor_inputs(db, descriptors, session_id, now)?;
+    observe_with_candidates_checked(
+        db,
+        session_id,
+        kind,
+        signal,
+        reset_at,
+        current_tier,
+        &candidates,
+        &constraints,
+        now,
+        check,
+    )
+}
+
+type DescriptorInputs = (Option<Selection>, Option<CapabilityTier>, Vec<FallbackCandidate>, RoutingConstraints);
+
+/// The chat's selection and model tier, the candidates the descriptors and
+/// settings allow, and the chat's routing constraints.
+fn descriptor_inputs(
+    db: &Connection,
+    descriptors: &[AdapterDescriptor],
+    session_id: &str,
+    now: DateTime<Utc>,
+) -> Result<DescriptorInputs, BridgeError> {
     let current: Option<Selection> = db
         .query_row(
             "SELECT harness,model,effort FROM sessions WHERE id=?1",
@@ -1190,17 +1331,179 @@ pub fn observe_with_descriptors(
         .and_then(|selection| current_model_tier(descriptors, selection));
     let candidates = candidates_from_descriptors(db, descriptors, session_id, now);
     let constraints = routing_constraints_for_session(db, session_id);
-    observe_with_candidates(
-        db,
-        session_id,
-        kind,
-        signal,
-        reset_at,
-        current_tier,
-        &candidates,
-        &constraints,
-        now,
-    )
+    Ok((current, current_tier, candidates, constraints))
+}
+
+// ---------------------------------------------------------------- failover launch check
+
+/// The launch a failover makes on the harness it picks, as far as the chat
+/// decides it. Failover acts only on a root chat that is not a workflow run,
+/// so the start is interactive, with no briefing, no read-only sandbox and
+/// no extra account: a harness change leaves the account behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailoverLaunch {
+    pub session_id: String,
+    pub cwd: String,
+    pub write_mode: Option<WriteMode>,
+    pub speed: Option<String>,
+}
+
+impl FailoverLaunch {
+    /// Read from the chat row. `None` for an unknown chat.
+    pub fn read(db: &Connection, session_id: &str) -> Result<Option<Self>, BridgeError> {
+        let Some((cwd, workspace_id, speed)) = db
+            .query_row(
+                "SELECT cwd,workspace_id,speed FROM sessions WHERE id=?1",
+                [session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let cwd = match cwd.filter(|value| !value.is_empty()) {
+            Some(cwd) => cwd,
+            None => workspace_id
+                .and_then(|workspace| {
+                    db.query_row("SELECT path FROM workspaces WHERE id=?1", [workspace], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })
+                    .ok()
+                    .flatten()
+                })
+                .unwrap_or_default(),
+        };
+        Ok(Some(Self {
+            session_id: session_id.to_owned(),
+            cwd,
+            write_mode: crate::chat_defaults::root_write_mode(db, session_id)?,
+            speed,
+        }))
+    }
+
+    /// The sandbox mode the start gate checks for this write mode.
+    pub fn sandbox(&self) -> Option<SandboxMode> {
+        self.write_mode.map(|mode| match mode {
+            WriteMode::ReadOnly => SandboxMode::ReadOnly,
+            WriteMode::Shared | WriteMode::Isolated => SandboxMode::WorkspaceWrite,
+            WriteMode::Full => SandboxMode::DangerFullAccess,
+        })
+    }
+
+    fn request<'a>(&'a self, target: &'a Selection) -> StartRequest<'a> {
+        StartRequest {
+            session_id: Some(&self.session_id),
+            cwd: &self.cwd,
+            model: target.model.as_deref(),
+            effort: target.effort.as_deref(),
+            speed: self.speed.as_deref(),
+            // Compiled at launch from the chat's checkpoint; no gate reads it.
+            instructions: None,
+            write_mode: self.write_mode,
+            read_only_sandbox: None,
+            briefing: None,
+            interactive: true,
+            account: None,
+            on_progress: None,
+        }
+    }
+}
+
+/// Whether `target.harness` can take this chat: its [`HostCapabilities`]
+/// cover what the chat needs, and the registry's prepare passes for the chat
+/// start the failover would make. Starts nothing and touches no provider
+/// session, but reads descriptors, so call it without the store lock held.
+///
+/// [`HostCapabilities`]: crate::harness_lifecycle::HostCapabilities
+pub fn check_candidate(registry: &AdapterRegistry, launch: &FailoverLaunch, target: &Selection) -> Result<(), String> {
+    let capabilities = registry
+        .host_capabilities(&target.harness)
+        .ok_or_else(|| format!("{} is not registered", target.harness))?;
+    if let Some(mode) = launch.sandbox().filter(|mode| !capabilities.supports_sandbox(*mode)) {
+        return Err(format!("{} cannot enforce this chat's {} access", target.harness, sandbox_name(mode)));
+    }
+    registry
+        .prepare(&target.harness, LaunchPlan::chat(launch.request(target), None))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn sandbox_name(mode: SandboxMode) -> &'static str {
+    match mode {
+        SandboxMode::ReadOnly => "read-only",
+        SandboxMode::WorkspaceWrite => "workspace-write",
+        SandboxMode::DangerFullAccess => "full",
+    }
+}
+
+/// [`observe_with_descriptors`] for the live path: in `Failover` mode each
+/// ranked candidate is also checked through [`check_candidate`], in order
+/// until one passes. Descriptors and checks run with the store lock dropped;
+/// the decision is made and written under it. A candidate the checks did not
+/// see (the chat changed in between) is refused, so the gap can only narrow.
+pub fn observe_with_registry(
+    db: &crate::runtime::DbLock,
+    registry: &AdapterRegistry,
+    session_id: &str,
+    kind: LimitKind,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Decision, BridgeError> {
+    let descriptors = registry.descriptors();
+    let preview = failover_preview(&lock(db), &descriptors, session_id, kind, now)?;
+    let mut checked: Vec<(Selection, Result<(), String>)> = Vec::new();
+    if let Some((launch, ranked)) = preview {
+        for target in ranked {
+            let result = check_candidate(registry, &launch, &target);
+            let passed = result.is_ok();
+            checked.push((target, result));
+            if passed {
+                break;
+            }
+        }
+    }
+    let db = lock(db);
+    observe_with_descriptors_checked(&db, &descriptors, session_id, kind, signal, reset_at, now, &mut |target| {
+        checked
+            .iter()
+            .find(|(seen, _)| seen == target)
+            .map(|(_, result)| result.clone())
+            .unwrap_or_else(|| Err(format!("{} was not checked for this chat", target.harness)))
+    })
+}
+
+/// The chat's failover launch and its ranked candidates, when a usage limit
+/// in `Failover` mode will pick one. `None` when no candidate will be asked.
+fn failover_preview(
+    db: &Connection,
+    descriptors: &[AdapterDescriptor],
+    session_id: &str,
+    kind: LimitKind,
+    now: DateTime<Utc>,
+) -> Result<Option<(FailoverLaunch, Vec<Selection>)>, BridgeError> {
+    let settings = load_settings(db)?;
+    if settings.mode != LimitRecoveryMode::Failover || kind != LimitKind::Usage {
+        return Ok(None);
+    }
+    let (Some(current), current_tier, candidates, constraints) = descriptor_inputs(db, descriptors, session_id, now)? else {
+        return Ok(None);
+    };
+    let Some(launch) = FailoverLaunch::read(db, session_id)? else {
+        return Ok(None);
+    };
+    let preferred_backup = settings.backup.as_ref().map(Selection::from_target);
+    let ranked = match ranked_fallbacks(&current, current_tier, preferred_backup.as_ref(), &candidates, &constraints, now) {
+        Ok((ranked, _)) => ranked.into_iter().map(|(target, _)| target).collect(),
+        Err(_) => Vec::new(),
+    };
+    Ok(Some((launch, ranked)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1308,6 +1611,35 @@ pub fn observe_with_candidates(
     constraints: &RoutingConstraints,
     now: DateTime<Utc>,
 ) -> Result<Decision, BridgeError> {
+    observe_with_candidates_checked(
+        db,
+        session_id,
+        kind,
+        signal,
+        reset_at,
+        current_tier,
+        candidates,
+        constraints,
+        now,
+        &mut |_| Ok(()),
+    )
+}
+
+/// [`observe_with_candidates`] whose failover candidates must also pass
+/// `check` (see [`select_fallback_checked`]).
+#[allow(clippy::too_many_arguments)]
+pub fn observe_with_candidates_checked(
+    db: &Connection,
+    session_id: &str,
+    kind: LimitKind,
+    signal: &str,
+    reset_at: Option<DateTime<Utc>>,
+    current_tier: Option<CapabilityTier>,
+    candidates: &[FallbackCandidate],
+    constraints: &RoutingConstraints,
+    now: DateTime<Utc>,
+    check: &mut dyn FnMut(&Selection) -> Result<(), String>,
+) -> Result<Decision, BridgeError> {
     let settings = load_settings(db)?;
     if settings.mode == LimitRecoveryMode::Off {
         return Ok(Decision::Ignore("off"));
@@ -1344,7 +1676,7 @@ pub fn observe_with_candidates(
     }) {
         return Ok(Decision::Ignore("already scheduled"));
     }
-    let decision = plan_with_fallback(
+    let decision = plan_with_fallback_checked(
         &settings,
         kind,
         reset_at,
@@ -1354,6 +1686,7 @@ pub fn observe_with_candidates(
         constraints,
         prior.as_ref(),
         now,
+        check,
     );
     persist_observation_decision(
         db,
@@ -2952,6 +3285,404 @@ mod tests {
         assert_eq!(get(&guard, "chat-resume").unwrap().unwrap().outcome.as_deref(), Some("continued after the reset"));
         assert_eq!(get(&guard, "chat-backup").unwrap().unwrap().outcome.as_deref(), Some("switched to the backup model and continued"));
         assert_eq!(get(&guard, "chat-failover").unwrap().unwrap().outcome.as_deref(), Some("failed over from claude to codex and continued"));
+    }
+
+    // ------------------------------------------------------------ candidates via prepare
+
+    type Calls = std::sync::Arc<Mutex<Vec<String>>>;
+
+    /// A harness that records each lifecycle question and starts nothing.
+    /// Every call asserts the store lock is not held on this thread, the way
+    /// a real descriptor's `--version` run would.
+    struct Candidate {
+        id: &'static str,
+        sandbox_modes: Vec<SandboxMode>,
+        /// Narrower sandbox modes than the descriptor lists, stated in
+        /// `host_capabilities`.
+        capability_sandboxes: Option<Vec<SandboxMode>>,
+        refuse: Option<&'static str>,
+        calls: Calls,
+    }
+
+    impl Candidate {
+        fn new(id: &'static str, calls: &Calls) -> Self {
+            Self {
+                id,
+                sandbox_modes: SandboxMode::ALL.to_vec(),
+                capability_sandboxes: None,
+                refuse: None,
+                calls: calls.clone(),
+            }
+        }
+
+        fn note(&self, what: &str) {
+            crate::runtime::assert_not_holding_db_for_process("failover candidate check");
+            self.calls.lock().unwrap().push(format!("{what} {}", self.id));
+        }
+    }
+
+    impl crate::adapters::HarnessAdapter for Candidate {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> AdapterDescriptor {
+            crate::runtime::assert_not_holding_db_for_process("failover candidate descriptor");
+            let model = |id: &str| crate::model::ModelOption {
+                id: id.into(),
+                label: id.into(),
+                tier: CapabilityTier::Strong,
+                available: true,
+                compatible: true,
+                lifecycle: crate::model::ModelLifecycle::Stable,
+                source: crate::model::ModelCatalogSource::RuntimeApi,
+                supported_effort_levels: vec![],
+                speed_tiers: vec![],
+                default_for_tier: true,
+            };
+            let default_model = if self.id == "claude" { "opus" } else { "gpt" };
+            AdapterDescriptor {
+                id: self.id.into(),
+                label: self.id.into(),
+                available: true,
+                unavailable_kind: None,
+                unavailable_reason: None,
+                auth_state: crate::model::AuthState::SignedIn,
+                version: None,
+                capabilities: vec![],
+                sandbox_modes: self.sandbox_modes.clone(),
+                default_model: Some(default_model.into()),
+                models: vec![model(default_model)],
+                model_catalog: crate::model::ModelCatalogDiagnostics::default(),
+            }
+        }
+        fn start(&self, _request: StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> {
+            self.note("start");
+            Err(BridgeError::Invalid("a candidate is never started".into()))
+        }
+        fn start_chat(
+            &self,
+            _request: StartRequest<'_>,
+            _tools: Option<&crate::tool_selection::ToolLaunch>,
+        ) -> Result<crate::adapters::StartedAdapter, BridgeError> {
+            self.note("start_chat");
+            Err(BridgeError::Invalid("a candidate is never started".into()))
+        }
+        fn resume(&self, _request: crate::adapters::ResumeRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> {
+            self.note("resume");
+            Err(BridgeError::Invalid("a candidate is never resumed".into()))
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _value: &serde_json::Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+        fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> crate::harness_lifecycle::HostCapabilities {
+            self.note("capabilities");
+            let mut capabilities = crate::harness_lifecycle::HostCapabilities::derive(descriptor, false, false, false);
+            if let Some(modes) = &self.capability_sandboxes {
+                capabilities.sandbox_modes = modes.clone();
+            }
+            capabilities
+        }
+        fn prepare(&self, launch: &crate::harness_lifecycle::PreparedLaunch<'_>) -> Result<(), BridgeError> {
+            self.note("prepare");
+            let request = launch.start_request();
+            // The failover start carries the chat's authority and nothing more.
+            assert!(request.interactive);
+            assert!(request.briefing.is_none() && request.read_only_sandbox.is_none() && request.account.is_none());
+            match self.refuse {
+                Some(reason) => Err(BridgeError::Invalid(reason.into())),
+                None => Ok(()),
+            }
+        }
+    }
+
+    fn registry_of(candidates: Vec<Candidate>) -> AdapterRegistry {
+        let mut registry = AdapterRegistry::empty();
+        for candidate in candidates {
+            registry.register(Box::new(candidate)).unwrap();
+        }
+        registry
+    }
+
+    fn launch(write_mode: Option<WriteMode>) -> FailoverLaunch {
+        FailoverLaunch { session_id: "chat".into(), cwd: "/tmp/chat".into(), write_mode, speed: None }
+    }
+
+    fn launches(calls: &Calls) -> Vec<String> {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("start") || call.starts_with("resume"))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn failover_launch_reads_the_chat_cwd_and_speed_and_maps_its_write_mode() {
+        let db = db();
+        assert_eq!(FailoverLaunch::read(&db, "nobody").unwrap(), None);
+        db.execute("INSERT INTO workspaces(id,title,status,created_at,path) VALUES('w1','W','idle','2026-11-15T00:00:00Z','/work/w1')", []).unwrap();
+        db.execute("UPDATE sessions SET workspace_id='w1',speed='fast' WHERE id='chat'", []).unwrap();
+        // No cwd of its own: the workspace path. No settings snapshot: no write mode.
+        assert_eq!(
+            FailoverLaunch::read(&db, "chat").unwrap(),
+            Some(FailoverLaunch {
+                session_id: "chat".into(),
+                cwd: "/work/w1".into(),
+                write_mode: None,
+                speed: Some("fast".into()),
+            })
+        );
+        db.execute("UPDATE sessions SET cwd='/work/w1/sub' WHERE id='chat'", []).unwrap();
+        assert_eq!(FailoverLaunch::read(&db, "chat").unwrap().unwrap().cwd, "/work/w1/sub");
+
+        // The same mapping the start gate uses.
+        assert_eq!(launch(None).sandbox(), None);
+        assert_eq!(launch(Some(WriteMode::ReadOnly)).sandbox(), Some(SandboxMode::ReadOnly));
+        assert_eq!(launch(Some(WriteMode::Shared)).sandbox(), Some(SandboxMode::WorkspaceWrite));
+        assert_eq!(launch(Some(WriteMode::Isolated)).sandbox(), Some(SandboxMode::WorkspaceWrite));
+        assert_eq!(launch(Some(WriteMode::Full)).sandbox(), Some(SandboxMode::DangerFullAccess));
+    }
+
+    #[test]
+    fn check_candidate_needs_the_chat_sandbox_in_host_capabilities() {
+        let calls = Calls::default();
+        // The descriptor lists every mode, so the start gate alone would pass;
+        // the harness states it cannot enforce full access.
+        let mut claude = Candidate::new("claude", &calls);
+        claude.capability_sandboxes = Some(vec![SandboxMode::ReadOnly, SandboxMode::WorkspaceWrite]);
+        let registry = registry_of(vec![claude]);
+        let target = sel("claude", "opus");
+
+        let refused = check_candidate(&registry, &launch(Some(WriteMode::Full)), &target).unwrap_err();
+        assert_eq!(refused, "claude cannot enforce this chat's full access");
+        assert_eq!(*calls.lock().unwrap(), vec!["capabilities claude"], "prepare is not asked after a capability refusal");
+
+        calls.lock().unwrap().clear();
+        assert_eq!(check_candidate(&registry, &launch(Some(WriteMode::Shared)), &target), Ok(()));
+        assert_eq!(check_candidate(&registry, &launch(None), &target), Ok(()));
+        assert!(calls.lock().unwrap().contains(&"prepare claude".to_owned()));
+
+        assert_eq!(
+            check_candidate(&registry, &launch(None), &sel("nobody", "x")).unwrap_err(),
+            "nobody is not registered"
+        );
+        assert!(launches(&calls).is_empty());
+    }
+
+    #[test]
+    fn check_candidate_returns_a_refused_prepare_and_starts_nothing() {
+        let calls = Calls::default();
+        let mut codex = Candidate::new("codex", &calls);
+        codex.refuse = Some("codex cannot take this chat");
+        // The start gate in prepare refuses a sandbox the descriptor lacks.
+        let mut claude = Candidate::new("claude", &calls);
+        claude.sandbox_modes = vec![SandboxMode::ReadOnly];
+        claude.capability_sandboxes = Some(SandboxMode::ALL.to_vec());
+        let registry = registry_of(vec![codex, claude]);
+
+        assert_eq!(
+            check_candidate(&registry, &launch(None), &sel("codex", "gpt")).unwrap_err(),
+            "codex cannot take this chat"
+        );
+        let gate = check_candidate(&registry, &launch(Some(WriteMode::Shared)), &sel("claude", "opus")).unwrap_err();
+        assert!(gate.contains("cannot enforce the requested worker sandbox"), "{gate}");
+        assert!(launches(&calls).is_empty(), "{:?}", calls.lock().unwrap());
+    }
+
+    #[test]
+    fn checked_selection_drops_a_refused_candidate_and_asks_in_rank_order() {
+        let candidates = [
+            candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]),
+            candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]),
+            candidate("opencode", vec![model_opt("kimi", CapabilityTier::Strong, true)]),
+            candidate("grok", vec![model_opt("grok-4", CapabilityTier::Strong, true)]),
+        ];
+        let current = sel("claude", "opus");
+        let unchecked = select_fallback(&current, Some(CapabilityTier::Strong), None, &candidates, &RoutingConstraints::default(), now());
+        let FallbackSelection::Selected { target: first, .. } = unchecked else { panic!("{unchecked:?}") };
+        assert_eq!(first.harness, "codex");
+
+        let mut asked = Vec::new();
+        let selection = select_fallback_checked(
+            &current,
+            Some(CapabilityTier::Strong),
+            None,
+            &candidates,
+            &RoutingConstraints::default(),
+            now(),
+            &mut |target| {
+                asked.push(target.harness.clone());
+                if target.harness == "codex" {
+                    Err("codex refused".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(
+            selection,
+            FallbackSelection::Selected {
+                target: Selection { harness: "opencode".into(), model: Some("kimi".into()), effort: None },
+                reason: "selected eligible alternate harness opencode".into(),
+            }
+        );
+        // The exhausted harness is never asked, and nothing below the pick is.
+        assert_eq!(asked, vec!["codex", "opencode"]);
+
+        // A refused preferred backup gives way to the next in rank too.
+        let preferred = sel("grok", "grok-4");
+        let selection = select_fallback_checked(
+            &current,
+            Some(CapabilityTier::Strong),
+            Some(&preferred),
+            &candidates,
+            &RoutingConstraints::default(),
+            now(),
+            &mut |target| if target.harness == "grok" { Err("grok refused".into()) } else { Ok(()) },
+        );
+        assert!(matches!(selection, FallbackSelection::Selected { ref target, .. } if target.harness == "codex"), "{selection:?}");
+    }
+
+    #[test]
+    fn every_candidate_refused_pauses_with_each_refusal() {
+        let candidates = [
+            candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]),
+            candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]),
+            candidate("grok", vec![model_opt("grok-4", CapabilityTier::Strong, true)]),
+        ];
+        let selection = select_fallback_checked(
+            &sel("claude", "opus"),
+            None,
+            None,
+            &candidates,
+            &RoutingConstraints::default(),
+            now(),
+            &mut |target| Err(format!("{} said no", target.harness)),
+        );
+        let FallbackSelection::NoneAvailable { explanation, excluded } = selection else { panic!("{selection:?}") };
+        assert_eq!(
+            excluded,
+            vec![
+                ("claude".to_owned(), IneligibleReason::SameAsExhausted),
+                ("codex".to_owned(), IneligibleReason::LaunchRefused("codex said no".into())),
+                ("grok".to_owned(), IneligibleReason::LaunchRefused("grok said no".into())),
+            ]
+        );
+        assert_eq!(
+            explanation,
+            "No alternate harness could take this chat (codex: codex said no; grok: grok said no). Switch models manually, adjust access settings, or wait for the limit to reset."
+        );
+
+        // The plan pauses with that explanation rather than failing.
+        let decision = plan_with_fallback_checked(
+            &failover_settings(None),
+            LimitKind::Usage,
+            None,
+            &sel("claude", "opus"),
+            None,
+            &candidates,
+            &RoutingConstraints::default(),
+            None,
+            now(),
+            &mut |target| Err(format!("{} said no", target.harness)),
+        );
+        assert_eq!(decision, Decision::Pause { reason: explanation });
+    }
+
+    #[test]
+    fn a_refusal_beside_other_exclusions_still_names_its_reason() {
+        let mut disabled = candidate("opencode", vec![model_opt("kimi", CapabilityTier::Strong, true)]);
+        disabled.enabled = false;
+        let candidates = [
+            candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]),
+            candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]),
+            disabled,
+        ];
+        let refuse_codex = |target: &Selection| -> Result<(), String> {
+            if target.harness == "codex" { Err("credential policy".into()) } else { Ok(()) }
+        };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback_checked(
+            &sel("claude", "opus"),
+            None,
+            None,
+            &candidates,
+            &RoutingConstraints::default(),
+            now(),
+            &mut |target| refuse_codex(target),
+        ) else { panic!() };
+        assert!(explanation.starts_with("No eligible alternate harness"), "{explanation}");
+        assert!(explanation.contains("codex: credential policy"), "{explanation}");
+
+        // A refused pin names its refusal too.
+        let pin = RoutingConstraints { pinned_harness: Some("codex".into()), ..RoutingConstraints::default() };
+        let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback_checked(
+            &sel("claude", "opus"),
+            None,
+            None,
+            &candidates,
+            &pin,
+            now(),
+            &mut |target| refuse_codex(target),
+        ) else { panic!() };
+        assert!(explanation.starts_with("Workspace routing is pinned to codex"), "{explanation}");
+        assert!(explanation.contains("codex: credential policy"), "{explanation}");
+    }
+
+    #[test]
+    fn observe_with_registry_prepares_outside_the_store_lock_and_starts_nothing() {
+        let calls = Calls::default();
+        let mut codex = Candidate::new("codex", &calls);
+        codex.refuse = Some("codex cannot take this chat");
+        let registry = registry_of(vec![Candidate::new("claude", &calls), codex]);
+        let db = crate::runtime::DbLock::new(db());
+        set(&lock(&db), &failover_settings(None));
+
+        let decision = observe_with_registry(&db, &registry, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
+        let Decision::Pause { reason } = decision else { panic!("{decision:?}") };
+        assert!(reason.contains("codex: codex cannot take this chat"), "{reason}");
+        let row = get(&lock(&db), "chat").unwrap().unwrap();
+        assert_eq!(row.state, LimitRecoveryState::Paused);
+        assert_eq!(row.target, sel("claude", "opus"));
+        assert!(calls.lock().unwrap().contains(&"prepare codex".to_owned()));
+        assert!(!calls.lock().unwrap().contains(&"prepare claude".to_owned()), "the exhausted harness is not prepared");
+        assert!(launches(&calls).is_empty());
+
+        // The same chat, once codex would take it, fails over to codex.
+        let registry = registry_of(vec![Candidate::new("claude", &calls), Candidate::new("codex", &calls)]);
+        let decision = observe_with_registry(&db, &registry, "chat", LimitKind::Usage, "usage limit", None, now() + Duration::seconds(5)).unwrap();
+        assert!(
+            matches!(decision, Decision::Schedule { ref target, switches_model: true, .. } if target.harness == "codex" && target.model.as_deref() == Some("gpt")),
+            "{decision:?}"
+        );
+        assert!(launches(&calls).is_empty());
+    }
+
+    #[test]
+    fn observe_with_registry_leaves_resume_mode_alone() {
+        let calls = Calls::default();
+        let mut codex = Candidate::new("codex", &calls);
+        codex.refuse = Some("codex cannot take this chat");
+        let registry = registry_of(vec![Candidate::new("claude", &calls), codex]);
+        let db = crate::runtime::DbLock::new(db());
+        set(&lock(&db), &resume());
+
+        let decision = observe_with_registry(&db, &registry, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
+        assert!(
+            matches!(decision, Decision::Schedule { ref target, switches_model: false, .. } if *target == sel("claude", "opus")),
+            "{decision:?}"
+        );
+        let asked: Vec<String> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| !call.starts_with("descriptor"))
+            .cloned()
+            .collect();
+        assert!(asked.is_empty(), "resume asks no candidate: {asked:?}");
     }
 
     // ------------------------------------------------------------ fuzz

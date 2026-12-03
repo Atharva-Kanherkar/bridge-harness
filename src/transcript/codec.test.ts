@@ -46,7 +46,7 @@ const VOCABULARY: [kind: string, type: string][] = [
   ["plan.updated", "plan.updated"],
   ["approval.requested", "approval.requested"],
   ["approval.resolved", "approval.resolved"],
-  ["approval.settled", "notice"],
+  ["approval.settled", "runtime.state"],
   ["permission.requested", "interaction.requested"],
   ["permission.resolving", "interaction.settled"],
   ["permission.resolved", "interaction.settled"],
@@ -82,9 +82,9 @@ const VOCABULARY: [kind: string, type: string][] = [
   ["provider.unknown", "raw"],
   ["workspace.stale_base", "notice"],
   ["model.rerouted", "model.change"],
-  ["mode.updated", "notice"],
-  ["commands.updated", "notice"],
-  ["config.updated", "notice"],
+  ["mode.updated", "runtime.state"],
+  ["commands.updated", "runtime.state"],
+  ["config.updated", "runtime.state"],
   ["todo.updated", "notice"],
   ["extension.handled", "notice"],
   ["effort.changed", "notice"],
@@ -183,6 +183,23 @@ describe("normalizeAgentEvent", () => {
 });
 
 describe("normalizeSessionEntry", () => {
+  it.each(["approval.settled", "commands.updated", "mode.updated", "config.updated"])(
+    "keeps a replayed ACP %s out of the conversation, as the live frame is",
+    kind => {
+      // The payloads `acp_events.rs` and `acp_session.rs` persist. Replayed as
+      // notices they drew "Approval settled" and "3 commands" as tool rows, so
+      // every ACP run read "used 2 tools" more than it ran.
+      const payloads: Record<string, Record<string, unknown>> = {
+        "approval.settled": { status: "selected", data: { requestId: 0, outcome: "selected" }, providerMeta: { adapter: "antigravity-acp" } },
+        "commands.updated": { title: "3 commands", data: { sessionUpdate: "available_commands_update", availableCommands: [] } },
+        "mode.updated": { title: "Mode updated", data: { sessionUpdate: "current_mode_update", currentModeId: "default" } },
+        "config.updated": { title: "Config updated", data: { sessionUpdate: "config_option_update" } },
+      };
+      expect(normalizeSessionEntry(durable(kind, payloads[kind]))).toBeNull();
+      expect(normalizeAgentEvent(live(kind, { title: (payloads[kind].title as string) ?? null })).type).toBe("runtime.state");
+    },
+  );
+
   it("draws an imported harness compaction as Context compacted, not a Bridge checkpoint", () => {
     // The exact payload the importer stores (bridge-core import_bundle::lower_compaction).
     const imported = normalizeSessionEntry(durable("context.compacted", {

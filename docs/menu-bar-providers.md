@@ -21,10 +21,19 @@ for the main window. A grouped versioned snapshot supplies the native switcher.
   connected Zen web account supplies rolling/weekly quota or monthly spend and
   prepaid balance. Local model API keys do not imply a Zen subscription.
 - Antigravity: the official `agy usage --json` subcommand (Antigravity CLI
-  1.5.22 or later), which reports quota without starting a conversation. Each
+  1.5.22 or later), which reports quota without starting a conversation. An
+  older CLI that lacks it is asked `agy -p "/usage" --output-format json`
+  instead, which returns the same report and also runs no model turn. Each
   group (Gemini, Claude and GPT) shares a weekly and a five-hour limit; each
   bucket becomes one window. `remaining_fraction` becomes used percent, and an
-  unused bucket's epoch reset time means no reset.
+  unused bucket's epoch reset time means no reset. Tokens and cost come from
+  the local history importer instead: every Antigravity surface keeps one
+  SQLite file per conversation under `~/.gemini/antigravity*/conversations`,
+  each `gen_metadata` row one model call's `ModelUsageStats` (input net of
+  cache, output including thinking). A Bridge chat also records each turn's
+  `session/prompt` usage as it finishes; once its conversation is imported,
+  the import counts and the live rows are set aside. agy's serving ids
+  (`-control`, `-tiered`, thinking levels) price as their base model.
 
 The provider switcher and settings choose the displayed provider independently
 from enabling collection. Disabled providers do not start scheduled probes.
@@ -65,7 +74,10 @@ high rate: a background refresh reads Antigravity at most every 15 minutes,
 whatever the menu's refresh interval, and only Refresh reads it sooner.
 Collection is off until the person turns it on. Bridge tries the `agy` on
 `PATH`, then `~/.local/bin/agy`, then the helper inside `Antigravity.app` or
-`Gemini.app`, and skips a copy too old to have `usage`. The CLI's own error
+`Gemini.app`, and prefers a copy that has `usage`. If none has it, a copy that
+reports 1.1.11 or later is asked through print mode; an older or unreadable
+version is never asked, because before 1.1.11 `-p "/usage"` went to the model
+as a prompt and started a conversation. The CLI's own error
 text never reaches the menu, because it can name the account. A failed read
 drops the previous windows rather than showing another login's limits.
 

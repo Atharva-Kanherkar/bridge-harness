@@ -149,7 +149,8 @@ pub fn dream_records(db: &Connection, scope_key: &str) -> Result<Vec<DreamRecord
     let held = held_ids(db)?;
     let mut statement = db.prepare(
         "SELECT id, last_used_at FROM memory_records
-         WHERE scope_key=?1 AND layer='memory' AND status IN ('active','proposed')
+         WHERE scope_key=?1 AND layer='memory' AND synced_from_remote=0
+           AND status IN ('active','proposed')
          ORDER BY created_at, id LIMIT ?2",
     )?;
     let rows = statement

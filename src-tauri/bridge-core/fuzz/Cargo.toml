@@ -6,6 +6,7 @@
 #   cargo +nightly fuzz run handoff corpus/handoff seeds/handoff -- -max_total_time=300
 #   cargo +nightly fuzz run chats_history corpus/chats_history seeds/chats_history -- -max_total_time=300
 #   cargo +nightly fuzz run recovery_record corpus/recovery_record seeds/recovery_record -- -max_total_time=300
+#   cargo +nightly fuzz run shared_capabilities corpus/shared_capabilities seeds/shared_capabilities -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -26,6 +27,7 @@ serde_json = "1"
 chrono = "0.4"
 tempfile = "3"
 sha2 = "0.10"
+toml = "0.9"
 
 [workspace]
 members = ["."]
@@ -68,6 +70,13 @@ bench = false
 [[bin]]
 name = "agent_updates"
 path = "fuzz_targets/agent_updates.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shared_capabilities"
+path = "fuzz_targets/shared_capabilities.rs"
 test = false
 doc = false
 bench = false

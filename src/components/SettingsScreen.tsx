@@ -3,6 +3,7 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
 import { MenuBarSettingsPage } from "../features/menu-bar/MenuBarSettingsPage";
+import { IphonePage } from "./settings/IphonePage";
 import { profileDraftsFromSetup } from "../modelProfiles";
 import type { AdapterDescriptor, AgentDefinition, BridgeEvent, ConfigState, HarnessConfig, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PermissionPolicy } from "../types";
 import { useManagedAgents } from "./ManagedAgentsPanel";
@@ -311,7 +312,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {/* Continue the draggable title strip across the page column. */}
     <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block" />
-    <div ref={contentRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
+    <div ref={contentRef} className="@container/settings-pane relative min-h-0 min-w-0 flex-1 overflow-y-auto">
 
       {/* The same loading look as every page that fetches its own data: the
           real title, then skeleton rows where the groups will be. */}
@@ -325,6 +326,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       {section === "data" && <StoragePage onError={onError} copilot={storageCopilot} />}
       {section === "updates" && <UpdatesPage availableUpdate={availableUpdate} onUpdate={onUpdate} />}
       {section === "menuBar" && <MenuBarSettingsPage />}
+      {section === "iphone" && <IphonePage onOpenAccount={() => navigate("account")} />}
       {section === "notifications" && <NotificationsPage />}
 
       {section === "permissions" && config && <PermissionsSection

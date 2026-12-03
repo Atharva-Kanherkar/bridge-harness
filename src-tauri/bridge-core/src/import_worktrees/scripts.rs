@@ -572,6 +572,7 @@ pub fn to_bundle_setups(
                 })),
                 source_ref: format!("{}#{phase}", source.source_ref),
                 source_label: source.source_label.clone(),
+                warnings: Vec::new(),
             }
         })
         .collect()

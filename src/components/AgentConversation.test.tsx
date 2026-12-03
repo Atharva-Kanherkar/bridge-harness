@@ -748,12 +748,19 @@ describe("AgentConversation", () => {
     expect(html).not.toContain("Allow for session");
     expect(html).not.toContain("Decline");
 
+    // A grant the person made in advance is not news: no card at all, as with
+    // Claude and Codex in Full access, which never ask.
     const automatic = event(42, "permission.requested", { status:"settling", title:"Run command", data:{resolvedBy:"policy",reason:"Auto-approve provider permissions",actions:[{decision:"accept",label:"Allow once"}]} });
     const policyHtml = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[automatic]}/>);
-    expect(policyHtml).toContain("Applying decision");
-    expect(policyHtml).toContain("by policy · Auto-approve provider permissions");
-    expect(policyHtml).not.toContain("—");
-    expect(policyHtml).not.toContain("Allow once</button>");
+    expect(policyHtml).not.toContain("Run command");
+    expect(policyHtml).not.toContain("by policy");
+
+    // One that could not be delivered is the person's to see, and stays inert.
+    const undelivered = event(43, "permission.requested", { status:"failed", title:"Run command", data:{resolvedBy:"policy",reason:"agent exited",actions:[{decision:"accept",label:"Allow once"}]} });
+    const failedHtml = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[undelivered]}/>);
+    expect(failedHtml).toContain("Could not be delivered by policy");
+    expect(failedHtml).not.toContain("—");
+    expect(failedHtml).not.toContain("Allow once</button>");
   });
 
   it("shows a permission's command once, in its well", () => {

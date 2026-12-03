@@ -265,6 +265,7 @@ methods![
     (VerifierCandidates, "completion", "verifier_candidates"),
     // base-branch divergence
     (WorkspaceBaseDivergence, "worktrees", "workspace_base_divergence"),
+    (SessionCheckoutDivergence, "worktrees", "session_checkout_divergence"),
     (RefreshWorkspaceBase, "worktrees", "refresh_workspace_base"),
     // worker worktree adoption
     (PendingWorkerAdoptions, "worktrees", "pending_worker_adoptions"),
@@ -389,6 +390,12 @@ methods![
     (ListSyncDevices, "sync", "list_sync_devices"),
     (RevokeSyncDevice, "sync", "revoke_sync_device"),
     (DeleteCloudData, "sync", "delete_cloud_data"),
+    // companion — a paired iPhone; no method carries a token or a push token
+    (ListCompanions, "companion", "list_companions"),
+    (BeginCompanionPairing, "companion", "begin_companion_pairing"),
+    (RemoveCompanion, "companion", "remove_companion"),
+    (SaveCompanionSettings, "companion", "save_companion_settings"),
+    (SendCompanionTest, "companion", "send_companion_test"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),
@@ -397,6 +404,8 @@ methods![
     (SetOpencodeProviderApiKey, "config", "set_opencode_provider_api_key"),
     (RemoveOpencodeProviderAuth, "config", "remove_opencode_provider_auth"),
     (SetAccountApiKey, "config", "set_account_api_key"),
+    (GetSharedCapabilities, "config", "get_shared_capabilities"),
+    (AdoptSharedCapability, "config", "adopt_shared_capability"),
     (SaveAgentConfig, "config", "save_agent_config"),
     (DeleteAgentConfig, "config", "delete_agent_config"),
     (SetDefaultAgent, "config", "set_default_agent"),

@@ -5,7 +5,7 @@ import { groupTrails, stageLabel } from "@/trails";
 import { friendlyError } from "@/errors";
 import { HarnessMark } from "@/components/harnessMarks";
 import { Button } from "@/components/ui/button";
-import { ScreenHeading } from "@/components/ui/screen";
+import { SCREEN_CONTENT, ScreenHeading } from "@/components/ui/screen";
 import { StageBar, StateWord, TrailScroll, riseDelay } from "./TrailParts";
 import { TrailListSkeleton } from "./TrailSkeletons";
 import { RowButton } from "@/components/ui/row";
@@ -125,7 +125,7 @@ export function TrailsList({ trails, loading, error, workspaces, defaultWorkspac
       title="Trails"
       action={<Button size="sm" variant="ghost" onClick={() => setCreating(true)}><Plus aria-hidden="true" />New trail</Button>}
     >
-      <div className="mx-auto w-full max-w-page px-5 pb-12 pt-6 sm:px-8">
+      <div className={SCREEN_CONTENT}>
         <ScreenHeading
           title="Trails"
           action={<Button size="sm" onClick={() => setCreating(true)}><Plus aria-hidden="true" />New trail</Button>}

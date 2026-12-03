@@ -296,9 +296,9 @@ export interface TranscriptError extends Framed {
 
 /**
  * A frame Bridge knows about that has no card of its own: a handoff brief, a
- * stale base warning, a settled ACP approval. It draws as an activity row.
- * Distinct from `unknown`, which is a kind nothing here has a name for.
- * (A model switch used to land here too; it has its own card now, below.)
+ * stale base warning. It draws as an activity row. Distinct from `unknown`,
+ * which is a kind nothing here has a name for. (A model switch used to land
+ * here too; it has its own card now, below.)
  */
 export interface TranscriptNotice extends Framed {
   type: "notice";
@@ -337,6 +337,17 @@ export interface SessionLifecycle extends Framed {
 
 export interface UsageReported extends Framed {
   type: "usage";
+}
+
+/**
+ * A frame that keeps a runtime's own state in step and says nothing about the
+ * work: an ACP agent's settled approval, its slash-command list, its mode and
+ * its config options. Claude and Codex report the same things through
+ * channels the transcript never sees, so drawing them made an ACP chat read
+ * differently from every other one ("Approval settled", "3 commands").
+ */
+export interface RuntimeState extends Framed {
+  type: "runtime.state";
 }
 
 /* ── Raw and unknown ───────────────────────────────────────────────────── */
@@ -394,6 +405,7 @@ export type TranscriptEvent =
   | TurnCompleted
   | SessionLifecycle
   | UsageReported
+  | RuntimeState
   | RawProviderFrame
   | UnknownEvent;
 

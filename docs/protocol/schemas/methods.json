@@ -1416,6 +1416,13 @@
       "resultSchema": "base-branch-divergence.json"
     },
     {
+      "command": "session_checkout_divergence",
+      "domain": "worktrees",
+      "method": "worktrees/session_checkout_divergence",
+      "paramsSchema": "session-checkout-divergence-params.json",
+      "resultSchema": "base-branch-divergence.json"
+    },
+    {
       "command": "refresh_workspace_base",
       "domain": "worktrees",
       "method": "worktrees/refresh_workspace_base",
@@ -2165,6 +2172,41 @@
       "resultSchema": "sync-status.json"
     },
     {
+      "command": "list_companions",
+      "domain": "companion",
+      "method": "companion/list_companions",
+      "paramsSchema": null,
+      "resultSchema": "companion-list.json"
+    },
+    {
+      "command": "begin_companion_pairing",
+      "domain": "companion",
+      "method": "companion/begin_companion_pairing",
+      "paramsSchema": null,
+      "resultSchema": "companion-pairing.json"
+    },
+    {
+      "command": "remove_companion",
+      "domain": "companion",
+      "method": "companion/remove_companion",
+      "paramsSchema": "remove-companion-params.json",
+      "resultSchema": "companion-list.json"
+    },
+    {
+      "command": "save_companion_settings",
+      "domain": "companion",
+      "method": "companion/save_companion_settings",
+      "paramsSchema": "save-companion-settings-params.json",
+      "resultSchema": "companion-settings.json"
+    },
+    {
+      "command": "send_companion_test",
+      "domain": "companion",
+      "method": "companion/send_companion_test",
+      "paramsSchema": null,
+      "resultSchema": "companion-test-result.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2212,6 +2254,20 @@
       "method": "config/set_account_api_key",
       "paramsSchema": "set-account-api-key-params.json",
       "resultSchema": "config-state.json"
+    },
+    {
+      "command": "get_shared_capabilities",
+      "domain": "config",
+      "method": "config/get_shared_capabilities",
+      "paramsSchema": "get-shared-capabilities-params.json",
+      "resultSchema": "shared-capabilities.json"
+    },
+    {
+      "command": "adopt_shared_capability",
+      "domain": "config",
+      "method": "config/adopt_shared_capability",
+      "paramsSchema": "adopt-shared-capability-params.json",
+      "resultSchema": "shared-capabilities.json"
     },
     {
       "command": "save_agent_config",
@@ -2937,7 +2993,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 76
+    "minor": 80
   },
   "reserved": {
     "cancel": "$/cancel",

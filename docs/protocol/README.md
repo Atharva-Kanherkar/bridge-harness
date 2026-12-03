@@ -173,9 +173,41 @@ background worker does the talking to Bridge Cloud. The device and delete
 methods call Bridge Cloud directly and answer when it does; while sync is
 unavailable they answer an invalid-request error carrying the same `reason`
 and make no request. **No method carries a token or a record payload.**
+
+## Paired iPhones
+
+`companion/*` pairs the person's iPhone through Bridge Cloud
+(`bridge_core::companion`, `cloud/src/companion.ts`). The phone gets Bridge's
+notifications, and the menu bar's agent limits in a Live Activity on the
+Dynamic Island. A relay in core forwards new attention rows and a changed
+status; signed out, with both switches off, or with no phone paired it makes
+no request.
+
+| Method | Answers |
+| --- | --- |
+| `companion/list_companions` | `{ available, reason?, companions: [{ id, name, platform, model?, appVersion?, pairedAt, lastSeenAt?, notifications, liveActivity }], settings, lastError? }`; unavailable answers at once with the reason |
+| `companion/begin_companion_pairing` | `{ url, qr, expiresAt }`: a single-use `bridge-companion://pair` link valid ten minutes, and its QR code as rows of `0`/`1` |
+| `companion/remove_companion` | `{ companionId }` unpairs a phone and answers the fresh list |
+| `companion/save_companion_settings` | `{ settings: { notifications, limits, notifyKinds } }` saves this Mac's switches and answers them; local only |
+| `companion/send_companion_test` | `{ companions, delivered }`: one test notification to every paired phone |
+
+The pairing link is shown once and never stored on the Mac. **No method
+carries a WorkOS token, a phone credential or a push token.**
 `available` is false, with a `reason` in plain words, when the host has no
 cloud address (`BRIDGE_CLOUD_URL`, staging by default in debug builds), has no
 Bridge sign-in, or nobody is signed in.
+## Shared capabilities (1.78)
+
+Every account of an agent sees the own login's skills, plugins, MCP servers
+and instructions (`bridge_core::shared_capabilities`). Bridge links and merges
+them into an account's folder before each launch; logins, sessions and
+claude.ai synced items stay with the account.
+
+| Method | Answers |
+| --- | --- |
+| `config/get_shared_capabilities` | `{ harness }` → `{ harness, sharedHome, shared: [{ kind, name }], accounts: [{ id, label, home, layout, onlyHere: [{ kind, name, status }], kept }] }`. Reads only. `claude` and `codex`; other harnesses answer invalid params |
+| `config/adopt_shared_capability` | `{ harness, account, kind, name }` adds an item only that account has (`status: adoptable`) to the shared set, shares it into every account, and answers the fresh view. A conflict is refused |
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

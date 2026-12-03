@@ -220,7 +220,7 @@ export function NotePageView(props: NotePageViewProps) {
 
     <NoteHistoryDialog page={page} open={historyOpen} chatTitle={chatTitle} onClose={() => setHistoryOpen(false)} onRestore={restore} />
 
-    <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-[44rem] flex-1 px-8 pb-24 pt-10">
+    <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-[44rem] flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-8 @min-[760px]/main:pt-10">
       <TitleField note={note} onCommit={title => void update({ id: note.id, title })} onEnter={() => editor.current?.focus("start")} />
 
       <dl className="m-0 mt-5">

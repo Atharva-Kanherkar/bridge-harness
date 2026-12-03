@@ -161,6 +161,7 @@
     --color-chart-cursor: var(--chart-cursor);
     --color-chart-claude: var(--chart-claude);
     --color-chart-opencode: var(--chart-opencode);
+    --color-chart-antigravity: var(--chart-antigravity);
     /* Context lens segments: an ordinal ramp for what fills a window, worn
        by the composition bar and its legend in rank order. */
     --color-ctx-1: var(--ctx-1);
@@ -276,6 +277,13 @@
     --chart-cursor: #2f6cb3;
     --chart-claude: #b8542f;
     --chart-opencode: #7a58c9;
+    --chart-antigravity: #2f854d;
+
+    /* Google Antigravity's four-stop brand mark on paper. */
+    --antigravity-blue: #4285f4;
+    --antigravity-red: #ea4335;
+    --antigravity-yellow: #fbbc04;
+    --antigravity-green: #34a853;
 
     /* Context lens segments on paper: six hues in one lightness band, ranked
        largest first, so a window's composition reads at a glance. */
@@ -448,6 +456,13 @@
     --chart-cursor: #5688cf;
     --chart-claude: #c8684a;
     --chart-opencode: #9378e6;
+    --chart-antigravity: #4db86e;
+
+    /* Google Antigravity's four-stop brand mark, lifted for graphite. */
+    --antigravity-blue: #5e97f6;
+    --antigravity-red: #ee675c;
+    --antigravity-yellow: #fdd663;
+    --antigravity-green: #5bb974;
 
     /* Context lens segments on graphite — lifted like the chart series. */
     --ctx-1: #5688cf;

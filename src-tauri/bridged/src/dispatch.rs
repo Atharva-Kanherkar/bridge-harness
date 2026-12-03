@@ -845,6 +845,10 @@ pub fn dispatch(
             let p: wire::WorkspaceBaseDivergenceParams = decode(method, params)?;
             reply(api::workspace_base_divergence(core, &p.session_id, p.fetch))
         }
+        MethodName::SessionCheckoutDivergence => {
+            let p: wire::SessionCheckoutDivergenceParams = decode(method, params)?;
+            reply(api::session_checkout_divergence(core, &p.session_id))
+        }
         MethodName::RefreshWorkspaceBase => {
             let p: wire::RefreshWorkspaceBaseParams = decode(method, params)?;
             reply(api::refresh_workspace_base(core, &p.session_id))
@@ -995,6 +999,11 @@ pub fn dispatch(
         MethodName::ListSyncDevices => reply(api::list_sync_devices(core)),
         MethodName::RevokeSyncDevice => { let p:wire::RevokeSyncDeviceParams=decode(method,params)?; reply(api::revoke_sync_device(core,&p)) },
         MethodName::DeleteCloudData => reply(api::delete_cloud_data(core)),
+        MethodName::ListCompanions => reply(api::list_companions(core)),
+        MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
+        MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
+        MethodName::SaveCompanionSettings => { let p:wire::SaveCompanionSettingsParams=decode(method,params)?; reply(api::save_companion_settings(core,&p)) },
+        MethodName::SendCompanionTest => reply(api::send_companion_test(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
@@ -1204,6 +1213,14 @@ pub fn dispatch(
         MethodName::SetAccountApiKey => {
             let p: wire::SetAccountApiKeyParams = decode(method, params)?;
             reply(api::set_account_api_key(core, &p.harness, &p.account, &p.api_key))
+        }
+        MethodName::GetSharedCapabilities => {
+            let p: wire::GetSharedCapabilitiesParams = decode(method, params)?;
+            reply(api::get_shared_capabilities(core, &p.harness))
+        }
+        MethodName::AdoptSharedCapability => {
+            let p: wire::AdoptSharedCapabilityParams = decode(method, params)?;
+            reply(api::adopt_shared_capability(core, &p.harness, &p.account, p.kind, &p.name))
         }
         MethodName::RemoveOpencodeProviderAuth => {
             let p: wire::RemoveOpencodeProviderAuthParams = decode(method, params)?;

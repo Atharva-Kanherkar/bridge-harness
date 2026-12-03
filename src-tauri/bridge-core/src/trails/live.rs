@@ -49,16 +49,20 @@ pub fn relevance(event: &CoreEvent) -> Relevance {
 /// trail. With `hint`, also publish a plain refetch hint when there are
 /// trails, whether or not anything was added.
 pub fn sweep_and_publish(core: &Arc<BridgeCore>, hint: bool) -> Vec<TrailMemberAdded> {
-    let any = {
-        let db = core.db.lock().unwrap();
-        super::store::list(&db, false).map(|trails| !trails.is_empty()).unwrap_or(false)
-    };
+    let any = core.with_read(|db| super::store::list(db, false)).map(|trails| !trails.is_empty()).unwrap_or(false);
     if !any {
         return Vec::new();
     }
     let notes = NoteSnapshot::all(core.notes.as_ref());
     let now = chrono::Utc::now().to_rfc3339();
-    let added = {
+    // Look for something to add on a read connection first: the walk over
+    // every trail's chats, drafts and notes used to run under the store
+    // mutex on every state change, for seconds on a large history, and
+    // almost always found nothing.
+    let pending = core.with_read(|db| auto::has_pending(db, &notes)).unwrap_or(true);
+    let added = if !pending {
+        Vec::new()
+    } else {
         let db = core.db.lock().unwrap();
         match auto::sweep(&db, &notes, &now) {
             Ok(added) => added,

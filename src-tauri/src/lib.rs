@@ -1503,6 +1503,14 @@ async fn workspace_base_divergence(
 }
 
 #[tauri::command]
+async fn session_checkout_divergence(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::git::BaseBranchDivergence, BridgeError> {
+    api::session_checkout_divergence(state.inner(), &session_id)
+}
+
+#[tauri::command]
 async fn refresh_workspace_base(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -1600,6 +1608,31 @@ async fn revoke_sync_device(device_id: String, state: State<'_, Arc<BridgeCore>>
 async fn delete_cloud_data(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> {
     let core = state.inner().clone();
     blocking("Delete cloud data", move || api::delete_cloud_data(&core)).await
+}
+#[tauri::command]
+async fn list_companions(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List paired iPhones", move || api::list_companions(&core)).await
+}
+#[tauri::command]
+async fn begin_companion_pairing(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionPairing, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Pair an iPhone", move || api::begin_companion_pairing(&core)).await
+}
+#[tauri::command]
+async fn remove_companion(companion_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Remove a paired iPhone", move || api::remove_companion(&core, &bridge_protocol::messages::RemoveCompanionParams { companion_id })).await
+}
+#[tauri::command]
+async fn save_companion_settings(settings: bridge_protocol::messages::CompanionSettings, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionSettings, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save iPhone settings", move || api::save_companion_settings(&core, &bridge_protocol::messages::SaveCompanionSettingsParams { settings })).await
+}
+#[tauri::command]
+async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionTestResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
 }
 #[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
@@ -2355,6 +2388,29 @@ async fn set_account_api_key(
 ) -> Result<agent_config::ConfigState, BridgeError> {
     let core = state.inner().clone();
     blocking("Account key", move || api::set_account_api_key(&core, &harness, &account, &api_key)).await
+}
+
+/// What every account of an agent shares, and what each has on its own.
+#[tauri::command]
+async fn get_shared_capabilities(
+    harness: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedCapabilities, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared capabilities", move || api::get_shared_capabilities(&core, &harness)).await
+}
+
+/// Add an item only one account has to the set every account shares.
+#[tauri::command]
+async fn adopt_shared_capability(
+    harness: String,
+    account: String,
+    kind: bridge_protocol::messages::SharedCapabilityKind,
+    name: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedCapabilities, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Share with every account", move || api::adopt_shared_capability(&core, &harness, &account, kind, &name)).await
 }
 
 #[tauri::command]
@@ -4401,6 +4457,7 @@ fn start_embedded(
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
+    bridge_core::companion::start_companion_relay(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
@@ -4604,6 +4661,7 @@ pub fn run() -> i32 {
             reverify_superseded,
             waive_completion,
             workspace_base_divergence,
+            session_checkout_divergence,
             refresh_workspace_base,
             pending_worker_adoptions,
             list_worktrees,
@@ -4625,6 +4683,11 @@ pub fn run() -> i32 {
             list_sync_devices,
             revoke_sync_device,
             delete_cloud_data,
+            list_companions,
+            begin_companion_pairing,
+            remove_companion,
+            save_companion_settings,
+            send_companion_test,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,
@@ -4726,6 +4789,8 @@ pub fn run() -> i32 {
             refresh_opencode_catalog,
             set_opencode_provider_api_key,
             set_account_api_key,
+            get_shared_capabilities,
+            adopt_shared_capability,
             remove_opencode_provider_auth,
             save_agent_config,
             delete_agent_config,

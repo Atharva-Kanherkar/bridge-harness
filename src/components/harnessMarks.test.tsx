@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
-import { HarnessMark, RegistryLogo, countLogoColours, detectLogoOwnColours, harnessTintClass } from "./harnessMarks";
+import { HarnessMark, RegistryLogo, countLogoColours, detectLogoOwnColours, harnessChartDot, harnessTintClass } from "./harnessMarks";
 import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 
@@ -131,6 +131,21 @@ describe("HarnessMark for agents from the ACP Registry", () => {
   it("draws a catalog row's logo before the agent is installed", () => {
     expect(renderToStaticMarkup(<RegistryLogo icon={icon} />)).toContain(`href="${icon}"`);
     expect(renderToStaticMarkup(<RegistryLogo />)).not.toContain("<image");
+  });
+
+  it("draws Antigravity with its four-colour brand gradient instead of the monochrome registry icon", () => {
+    rememberRegistryAgents({ agents: [agent("antigravity-acp")] });
+    for (const id of ["antigravity-acp", "antigravity"]) {
+      const html = markup(id);
+      expect(html).toContain("<linearGradient");
+      expect(html).toContain("var(--antigravity-blue)");
+      expect(html).toContain("var(--antigravity-green)");
+      expect(html).not.toContain("<image");
+      expect(harnessChartDot(id)).toBe("bg-chart-antigravity");
+    }
+    const catalog = renderToStaticMarkup(<RegistryLogo harness="antigravity-acp" icon={icon} />);
+    expect(catalog).toContain("<linearGradient");
+    expect(catalog).not.toContain("<image");
   });
 });
 

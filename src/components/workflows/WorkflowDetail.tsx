@@ -87,6 +87,13 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
         <Card><Section title="Budget">
           <p className="text-meta text-muted-foreground">{Math.round(budget.maxWallSeconds / 60)} min · {budget.maxToolCalls} tool calls per run</p>
         </Section></Card>
+        {(workflow.repoFilePath || workflow.repoFileError) && <Card><Section title="Repo file">
+          {workflow.repoFilePath && <>
+            <p className="break-all font-mono text-meta text-foreground">{workflow.repoFilePath}</p>
+            <p className="mt-1 text-caption text-muted-foreground">Exported to the repository on save.</p>
+          </>}
+          {workflow.repoFileError && <p role="alert" className="mt-1.5 text-caption text-destructive">Couldn&apos;t export repo file: {workflow.repoFileError}</p>}
+        </Section></Card>}
       </div>
     </div>
   </div>;

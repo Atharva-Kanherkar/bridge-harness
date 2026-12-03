@@ -21,6 +21,7 @@ import { ManagedAgentDetail, ManagedAgentRows, type ManagedAgents } from "../Man
 import { OpenCodeHarnessSettings, type OpenCodeAdvancedSettings } from "../OpenCodeHarnessSettings";
 import { accountsOf, supportsAccounts } from "../../providerAccounts";
 import { ProviderAccountsSettings } from "./ProviderAccountsSettings";
+import { SharedCapabilitiesSettings } from "./SharedCapabilitiesSettings";
 import { AcpRegistryPanel } from "./AcpRegistryPanel";
 import { PAGES } from "./sections";
 import {
@@ -222,6 +223,12 @@ function HarnessDetail({
         try { await onSaveHarness({ ...harness, advanced: accounts.length ? { ...rest, accounts } : rest }); }
         catch (error) { onError(friendlyError(error, `Couldn't save the ${harness.label} accounts.`)); throw error; }
       }}
+    />}
+
+    {(harness.id === "claude" || harness.id === "codex") && accountsOf(harness).length > 0 && <SharedCapabilitiesSettings
+      harness={harness.id}
+      label={harness.label}
+      accountKey={accountsOf(harness).map(account => `${account.id}:${account.homePath ?? ""}:${account.shadowHomePath ?? ""}`).join("|")}
     />}
 
     <SettingsGroup label="Custom instructions" note="Used in new chats with this agent. Permissions still apply.">

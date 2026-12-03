@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 119;
+const LATEST_SCHEMA_VERSION: i64 = 122;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +82,19 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_sessions_checkpointing ON sessions(id) WHERE status='checkpointing';",
     )?;
+    // Every open chat polls `session_forest_digest`, which asks for the newest
+    // usage row of the active turn and the newest event of the workspace.
+    // Without these, the first walked every usage row of the workspace and the
+    // second scanned every session row and the event log backwards: up to
+    // 1.7 s a poll on a long-lived install, under the store mutex.
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_workspace_turn ON usage_ledger(workspace_id, turn_id);
+         CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+         CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_id);",
+    )?;
+    // The writer's page cache, in KiB. SQLite's 2 MiB default holds a few
+    // hundred pages of a store that grows to gigabytes of history.
+    connection.execute_batch("PRAGMA cache_size=-16384;")?;
     // The audit of early compaction attempts, added the same version-less way.
     crate::early_compaction::install_store(&connection)?;
     // A chat's speed tier (Claude fast mode, Codex service tier). One nullable
@@ -961,9 +974,21 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // A project can be archived with its chats and restored: the
             // project's own mark, and which chats its archive put away.
             117 => migration_117_archived_projects(&transaction)?,
-            // Keep cloud records and the re-verification marker in separate migrations.
+            // Bridge Cloud org mode: records pulled from a team or
+            // organization owner, kept with that owner so they go when the
+            // membership does. See `cloud_sync::store`.
             118 => crate::cloud_sync::store::install_shared_records(&transaction)?,
-            119 => add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?,
+            // Bridge Cloud opt-in About me memory sync: change-log triggers
+            // for `account:local` memories and `synced_from_remote` so local
+            // dreaming and consolidation ignore pulled rows.
+            119 => crate::cloud_sync::store::install_memory_sync(&transaction)?,
+            // Bridge Cloud opt-in workflow definitions sync: change-log
+            // triggers for `workflows` definition/binding updates.
+            120 => crate::cloud_sync::store::install_workflow_sync(&transaction)?,
+            // Exported repository file tracking for project workflows.
+            121 => crate::workflow_repo_file::install_store(&transaction)?,
+            // A proof superseded by a changed checkout is re-verified once.
+            122 => add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -5221,13 +5246,17 @@ fn parse_json_column(row: &rusqlite::Row<'_>, index: usize) -> serde_json::Value
 /// [`HIDDEN_VISIBILITY`]: the context projector admits only `eligible` entries
 /// and the recall trigger indexes only `eligible`/`visible`, so recording them
 /// widens the record without widening either the prompt or search.
-const HIDDEN_CONTROL_KINDS: [&str; 6] = [
+const HIDDEN_CONTROL_KINDS: [&str; 10] = [
     "turn.started",
     "turn.completed",
     "usage.updated",
     "plan.updated",
     "subagent.started",
     "subagent.completed",
+    "commands.updated",
+    "mode.updated",
+    "config.updated",
+    "approval.settled",
 ];
 
 /// Written, replayed and exported — never projected into model context and
@@ -5437,6 +5466,31 @@ mod tests {
         let events = state(&db).unwrap().events;
         assert!(events.iter().all(|event| event.source != "latency"));
         assert!(events.iter().any(|event| event.kind == "session.input.steered"), "a real event outlives any number of latency rows");
+    }
+
+    #[test]
+    fn the_forest_digest_reads_indexes_not_whole_tables() {
+        let db = open(Path::new(":memory:")).unwrap();
+        let plan = |sql: &str| -> Vec<String> {
+            db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let usage = plan("SELECT MAX(id) FROM usage_ledger WHERE workspace_id='w' AND turn_id='t'");
+        assert!(usage.iter().any(|step| step.contains("idx_usage_ledger_workspace_turn")), "{usage:?}");
+        let events = plan(
+            "SELECT id FROM events WHERE entity_id='w'
+                OR entity_id IN (SELECT id FROM sessions WHERE workspace_id='w')
+                OR entity_id IN (SELECT id FROM worker_queue WHERE workspace_id='w')
+             ORDER BY id DESC LIMIT 1",
+        );
+        assert!(
+            events.iter().all(|step| !step.starts_with("SCAN events") && !step.starts_with("SCAN sessions")),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -10021,6 +10075,38 @@ mod tests {
         assert_eq!(title, "Old task");
         assert!(date.is_none());
         assert!(crate::work::board(&db).unwrap().tasks.is_empty());
+    }
+
+    #[test]
+    fn migration_121_workflow_repo_file_is_additive_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
+                VALUES('wf-legacy','Legacy',NULL,1,NULL,'rev-1','now','now');
+             ALTER TABLE workflows DROP COLUMN repo_file_path;
+             ALTER TABLE workflows DROP COLUMN repo_file_error;
+             DELETE FROM schema_version WHERE version>=121;",
+        )
+        .unwrap();
+        drop(db);
+
+        let mut db = open(&path).unwrap();
+        let (file_path, file_error): (Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT repo_file_path, repo_file_error FROM workflows WHERE id='wf-legacy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(file_path, None);
+        assert_eq!(file_error, None);
+
+        // Re-running install_store directly is a no-op.
+        let tx = db.transaction().unwrap();
+        crate::workflow_repo_file::install_store(&tx).unwrap();
+        tx.commit().unwrap();
     }
 
 }

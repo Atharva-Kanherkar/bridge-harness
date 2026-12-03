@@ -347,18 +347,43 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// Additive: a 1.74 client still pairs and never calls it; a 1.74 daemon
 /// refuses a 1.75 client, which needs it to scroll past 1,500 entries.
 ///
-/// **1.76** adds `completion/reverify_superseded`.
+/// **1.76 pairs an iPhone**: `companion/list_companions`,
+/// `companion/begin_companion_pairing`, `companion/remove_companion`,
+/// `companion/save_companion_settings` and `companion/send_companion_test`.
+/// None carries a token or a push token. Additive: a 1.75 client still pairs
+/// and never calls them; a 1.75 daemon refuses a 1.76 client, which needs them.
+///
+/// **1.77 reports a workflow's exported repository file**:
+/// optional `repoFilePath` and `repoFileError` on `Workflow` and
+/// `WorkflowSummary`. Additive: a 1.76 client still pairs and ignores them; a
+/// 1.76 daemon refuses a 1.77 client.
+/// **1.78 shares one capability set with every account**:
+/// `config/get_shared_capabilities { harness }` reads what every account of an
+/// agent shares and what each has on its own, and
+/// `config/adopt_shared_capability { harness, account, kind, name }` adds an
+/// item only one account has to the shared set. Additive: a 1.77 client still
+/// pairs and never calls them; a 1.77 daemon refuses a 1.78 client.
+///
+/// **1.79 reads Git action state from the chat's own checkout**:
+/// `worktrees/session_checkout_divergence` reports the branch, tracking ref,
+/// and checkout-wide dirty file count without fetching or updating the
+/// workspace cache. Additive: a 1.78 client still pairs and never calls it; a
+/// 1.78 daemon refuses a 1.79 client.
+///
+/// **1.80 re-verifies a superseded proof**:
+/// `completion/reverify_superseded { attemptId }` opens one fresh attempt of
+/// the stored plan against the current checkout. Additive: a 1.79 client
+/// still pairs and never calls it; a 1.79 daemon refuses a 1.80 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 76,
+    minor: REVERIFY_SUPERSEDED_MINOR,
 };
 
 /// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
 
 /// First minor supporting manual re-verification of superseded proofs.
-pub const REVERIFY_SUPERSEDED_MINOR: u32 = 76;
-
+pub const REVERIFY_SUPERSEDED_MINOR: u32 = 80;
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
@@ -367,6 +392,9 @@ pub const SESSION_PUSH_MINOR: u32 = 69;
 /// The first minor with the open-pull-request methods. Not a minimum-client
 /// boundary: the methods are additive, so older clients pair.
 pub const OPEN_PULL_REQUEST_MINOR: u32 = 72;
+
+/// The first minor with the session checkout divergence read.
+pub const SESSION_CHECKOUT_DIVERGENCE_MINOR: u32 = 79;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -818,13 +846,52 @@ mod tests {
     }
 
     #[test]
+    fn companion_methods_are_additive_over_1_75() {
+        let before = ProtocolVersion { major: 1, minor: 75 };
+        let companion = ProtocolVersion { major: 1, minor: 76 };
+        assert!(PROTOCOL_VERSION.minor >= companion.minor);
+        assert!(companion.accepts(before), "a 1.75 client never calls the companion methods");
+        assert!(!before.accepts(companion), "a 1.76 client needs companion/list_companions");
+        for method in [
+            "companion/list_companions",
+            "companion/begin_companion_pairing",
+            "companion/remove_companion",
+            "companion/save_companion_settings",
+            "companion/send_companion_test",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_capability_methods_are_additive_over_1_77() {
+        let before = ProtocolVersion { major: 1, minor: 77 };
+        let shared = ProtocolVersion { major: 1, minor: 78 };
+        assert!(PROTOCOL_VERSION.minor >= shared.minor);
+        assert!(shared.accepts(before), "a 1.77 client never calls the shared capability methods");
+        assert!(!before.accepts(shared), "a 1.78 client needs config/get_shared_capabilities");
+        for method in ["config/get_shared_capabilities", "config/adopt_shared_capability"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn earlier_entries_are_additive_over_1_74() {
         let before = ProtocolVersion { major: 1, minor: 74 };
         let earlier = ProtocolVersion { major: 1, minor: 75 };
-        assert!(PROTOCOL_VERSION.accepts(earlier));
+        assert!(PROTOCOL_VERSION.minor >= earlier.minor);
         assert!(earlier.accepts(before), "a 1.74 client never calls sessions/get_earlier_entries");
         assert!(!before.accepts(earlier), "a 1.75 client needs sessions/get_earlier_entries");
         assert!(MethodName::parse("sessions/get_earlier_entries").is_some());
+    }
+
+    #[test]
+    fn workflow_repo_file_fields_are_additive_over_1_76() {
+        let before = ProtocolVersion { major: 1, minor: 76 };
+        let repo_file = ProtocolVersion { major: 1, minor: 77 };
+        assert!(PROTOCOL_VERSION.minor >= repo_file.minor);
+        assert!(repo_file.accepts(before), "a 1.76 client ignores optional repo file fields");
+        assert!(!before.accepts(repo_file), "a 1.77 client expects repo file fields from the daemon");
     }
 
     #[test]
@@ -918,7 +985,7 @@ mod tests {
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
-        for minor in [72, 73, 74, 75] {
+        for minor in [76, 77, 78, 79] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
             assert!(!before.accepts(current));
@@ -938,6 +1005,13 @@ mod tests {
             open.accepts(ProtocolVersion { major: 1, minor: 67 }),
             "a 1.67 client still pairs; its GitHub writes are refused at decode"
         );
+    }
+
+    #[test]
+    fn session_checkout_divergence_is_additive() {
+        let before = ProtocolVersion { major: 1, minor: SESSION_CHECKOUT_DIVERGENCE_MINOR - 1 };
+        assert!(PROTOCOL_VERSION.accepts(before));
+        assert!(!before.accepts(PROTOCOL_VERSION));
     }
 
     #[test]

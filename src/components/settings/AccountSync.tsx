@@ -25,8 +25,10 @@ function markPending(setter: React.Dispatch<React.SetStateAction<Set<string>>>, 
 }
 
 const COLLECTION_COPY: Record<string, { label: string; description: string }> = {
+  memory: { label: "About me memory", description: "Approved memories about you and your preferences. Proposals waiting for review stay on this Mac." },
   settings: { label: "Settings", description: "Appearance and chat defaults. Provider logins and tokens stay on this Mac." },
   taste_rule: { label: "Taste rules", description: "The rules Bridge learned from your reviews. The findings behind them stay on this Mac." },
+  workflow: { label: "Workflows", description: "Workflow definitions and triggers. Runs, outputs, and workflows tied to a local project or path stay on this Mac." },
 };
 
 const PLATFORM_LABEL: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
@@ -268,7 +270,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       <DialogContent aria-label="Delete my cloud data" className="max-w-md" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>Delete your cloud data?</DialogTitle>
-          <DialogDescription>Bridge Cloud erases your synced settings and taste rules, and every collection turns off. This Mac keeps everything it has. Turn sync off on your other Macs first, or they will upload their copies again.</DialogDescription>
+          <DialogDescription>Bridge Cloud erases your synced data, and every collection turns off. This Mac keeps everything it has. Turn sync off on your other Macs first, or they will upload their copies again.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2 px-6 pb-2">
           <Label htmlFor="delete-cloud-data-word">Type {CONFIRM_WORD} to confirm</Label>

@@ -244,6 +244,7 @@ mod tests {
             fetch_attempted: false,
             fetched: false,
             dirty: false,
+            dirty_files: None,
             unavailable_reason: None,
         }
     }
@@ -517,6 +518,59 @@ mod tests {
         let stored: git::BaseBranchDivergence =
             serde_json::from_str(&payload.expect("the reading was cached")).unwrap();
         assert_eq!(stored, divergence, "the cache holds exactly what the caller was told");
+    }
+
+    #[test]
+    fn session_checkout_evidence_survives_reopen_without_changing_workspace_observation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data = fixture.path();
+        let root = data.join("repo");
+        let checkout = data.join("checkout");
+        std::fs::create_dir(&root).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.email", "test@bridge.invalid"]);
+        git(&root, &["config", "user.name", "Bridge Test"]);
+        git(&root, &["commit", "--allow-empty", "-q", "-m", "root"]);
+        git(&root, &["remote", "add", "origin", root.to_str().unwrap()]);
+        git(&root, &["worktree", "add", "-q", "-b", "feature", checkout.to_str().unwrap()]);
+        git(&checkout, &["commit", "--allow-empty", "-q", "-m", "feature"]);
+        git(&checkout, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        git(&checkout, &["config", "branch.feature.remote", "origin"]);
+        git(&checkout, &["config", "branch.feature.merge", "refs/heads/feature"]);
+        std::fs::write(root.join("workspace-only"), "root").unwrap();
+        std::fs::write(checkout.join("one"), "one").unwrap();
+        std::fs::write(checkout.join("two"), "two").unwrap();
+        {
+            let db = store::open(&data.join("bridge.db")).unwrap();
+            db.execute_batch("INSERT INTO projects(id,name,path,created_at) VALUES('p','Bridge','/tmp/p','now'); INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('s',NULL,'codex','Codex','idle','reported');").unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','Task','main',?1,'idle','now')", params![root.to_string_lossy()]).unwrap();
+            db.execute("UPDATE sessions SET workspace_id='w',cwd=?1 WHERE id='s'", params![checkout.to_string_lossy()]).unwrap();
+        }
+        let boot = || Arc::new(crate::BridgeCore::boot(crate::BootConfig { data_dir: data.to_path_buf(), browser_extension_path: data.join("no-extension"), events: None }).unwrap());
+        let core = boot();
+        let workspace = crate::api::workspace_base_divergence(&core, "s", false).unwrap();
+        assert_eq!(workspace.branch.as_deref(), Some("main"));
+        let evidence = crate::api::session_checkout_divergence(&core, "s").unwrap();
+        assert_eq!(evidence.branch.as_deref(), Some("feature"));
+        assert_eq!(git::stats(&root).unwrap().0, 1);
+        assert_eq!(evidence.dirty_files, Some(2));
+        assert_eq!(evidence.base_ref.as_deref(), Some("origin/feature"));
+        assert_eq!(evidence.head, evidence.base_commit);
+        assert!(!evidence.fetch_attempted);
+        let stored: git::BaseBranchDivergence = serde_json::from_str(&cached(&core.db.lock().unwrap()).1.unwrap()).unwrap();
+        assert_eq!(stored, workspace);
+        drop(core);
+        let reopened = boot();
+        let after = crate::api::session_checkout_divergence(&reopened, "s").unwrap();
+        assert_eq!(after.branch, evidence.branch);
+        assert_eq!(after.base_ref, evidence.base_ref);
+        assert_eq!(after.head, evidence.head);
+        assert_eq!(after.base_commit, evidence.base_commit);
+        assert!(!after.fetch_attempted);
     }
 
     /// Issue #306: the board showed a fresh measurement of the workspace root
