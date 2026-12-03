@@ -7,7 +7,7 @@ import { Smartphone } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { SkeletonRows } from "@/components/ui/skeleton";
+import { SkeletonDot, SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
 import type { Companion, CompanionList, CompanionNotifyKind, CompanionPairing, CompanionSettings } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
@@ -260,7 +260,8 @@ export function IphonePage({ api = bridgeApi, onOpenAccount }: { api?: IphoneApi
             <li className="list-none pt-1">
               <span className="flex items-center gap-2">
                 <GhostButton disabled={expired} onClick={() => void copyLink()}>Copy link</GhostButton>
-                <span role="status" className="text-meta">Waiting for your iPhone…</span>
+                <SkeletonDot label="Waiting for your iPhone" />
+                <span className="text-meta">This closes when your iPhone connects.</span>
               </span>
             </li>
           </ol>
