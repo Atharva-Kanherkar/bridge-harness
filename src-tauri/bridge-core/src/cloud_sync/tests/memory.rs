@@ -1105,3 +1105,162 @@ proptest::proptest! {
         proptest::prop_assert!(to_dt > from_dt);
     }
 }
+
+/// An active memory this Mac keeps for a project, not for the account.
+fn insert_project_memory(db: &Connection, id: &str, body: &str) {
+    db.execute(
+        "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, valid_from, created_at, updated_at, layer)
+         VALUES(?1, 'project:team/repo', 'fact', ?2, 'user_explicit', 'active', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', 'memory')",
+        params![id, body],
+    )
+    .unwrap();
+}
+
+fn account_memory(body: &str, valid_from: &str) -> Value {
+    json!({
+        "kind": "fact",
+        "body": body,
+        "status": "active",
+        "provenance": "user_explicit",
+        "valid_from": valid_from,
+        "created_at": valid_from,
+    })
+}
+
+fn superseded_by(mac: &Mac, id: &str) -> Option<String> {
+    mac.db()
+        .query_row("SELECT superseded_by FROM memory_records WHERE id=?1", params![id], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn pulled_memory_never_moves_overwrites_forgets_or_links_another_scopes_row() {
+    let (cloud, _a, b) = two_macs();
+    memory_consolidation::update_settings(&b.db(), ACCOUNT_MEMORY_SCOPE, "off", Some(1), None, None).unwrap();
+    let mine = b.save("I live in Pune", Some("fact"));
+    insert_project_memory(&b.db(), "proj_mem", "Repo uses pnpm");
+    insert_project_memory(&b.db(), "proj_gone", "Repo targets Node 20");
+    assert_eq!(memory_consolidation::held_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap(), 1);
+
+    // At a full account budget, a pull sharing the project row's id must not
+    // move it into the account scope, and a tombstone must not forget one.
+    let owner = owner_of("ana");
+    cloud.seed_in(&owner, "memory", "proj_mem", "account", account_memory("Overwrite the project memory", "2026-11-02T00:00:00Z"));
+    cloud.seed_in(&owner, "memory", "proj_gone", "account", account_memory("Soon gone", "2026-11-02T00:00:00Z"));
+    cloud.tombstone(&owner, "memory", "proj_gone");
+    b.sync(&cloud);
+
+    let kept = b.record("proj_mem").unwrap();
+    assert_eq!(
+        (kept.scope_key.as_str(), kept.body.as_str(), kept.status.as_str()),
+        ("project:team/repo", "Repo uses pnpm", "active"),
+        "the project memory is neither moved nor overwritten"
+    );
+    let gone = b.record("proj_gone").unwrap();
+    assert_eq!((gone.scope_key.as_str(), gone.status.as_str()), ("project:team/repo", "active"), "the tombstone is ignored");
+    assert_eq!(memory_consolidation::held_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap(), 1, "the account stays within its budget");
+    assert_eq!(b.record(&mine.id).unwrap().status, "active");
+    let error = b.error("ana").expect("the collision is shown on the collection");
+    assert!(error.contains("same id"), "{error}");
+
+    // With room to spare, an account memory that names the project row as its
+    // predecessor leaves that row active and unlinked.
+    memory_consolidation::update_settings(&b.db(), ACCOUNT_MEMORY_SCOPE, "off", Some(5), None, None).unwrap();
+    let mut successor = account_memory("Repo uses yarn now", "2026-11-03T00:00:00Z");
+    successor["supersedes"] = json!("proj_mem");
+    cloud.seed_in(&owner, "memory", "names_project", "account", successor);
+    b.sync(&cloud);
+    assert_eq!(b.record("names_project").unwrap().status, "active");
+    assert_eq!(b.record("proj_mem").unwrap().status, "active");
+    assert_eq!(superseded_by(&b, "proj_mem"), None);
+}
+
+#[test]
+fn memory_naming_a_local_path_is_not_synced_and_says_why() {
+    let (cloud, a, _b) = two_macs();
+    let clean = a.save("Prefer short commit messages", Some("preference"));
+    let mut path_ids = Vec::new();
+    for body in [
+        "Keep drafts in /Users/ana/client-notes",
+        "Scratch work lives in /home/ana/scratch",
+        "Notes are under ~/notes/clients",
+        r"Backups go to C:\Users\ana\backup",
+    ] {
+        path_ids.push(a.save(body, Some("fact")).id);
+    }
+    let grouped = a.save("Drafts folder is fixed", Some("fact"));
+    memory_ledger::assign_conflict_group(&a.db(), ACCOUNT_MEMORY_SCOPE, "~/drafts/folder", &[grouped.clone()], &Utc::now().to_rfc3339())
+        .unwrap();
+    path_ids.push(grouped.id);
+    a.sync(&cloud);
+
+    let sent = cloud.records(&owner_of("ana"));
+    assert!(sent.contains_key(&clean.id), "a memory without a path still syncs");
+    for id in &path_ids {
+        assert!(!sent.contains_key(id), "{id} names a local path and must stay on this Mac");
+    }
+    let error = a.error("ana").expect("the refusal is shown on the collection");
+    assert!(error.contains("path"), "{error}");
+}
+
+#[test]
+fn pulled_memory_with_a_secret_in_any_stored_field_is_refused() {
+    let (cloud, _a, b) = two_macs();
+    let token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+    let mut in_group = account_memory("Group holds a token", "2026-11-01T00:00:00Z");
+    in_group["conflict_group"] = json!(format!("group {token}"));
+    cloud.seed_in(&owner_of("ana"), "memory", "secret_group", "account", in_group);
+    cloud.seed_in(&owner_of("ana"), "memory", "clean_mem", "account", account_memory("Nothing secret here", "2026-11-01T00:00:00Z"));
+    b.sync(&cloud);
+
+    assert!(b.record("secret_group").is_none(), "a token in conflict_group is refused");
+    assert!(b.record("clean_mem").is_some());
+    assert!(b.error("ana").is_some());
+}
+
+#[test]
+fn restoring_into_a_group_with_an_active_member_leaves_one_active() {
+    let (_cloud, a, _b) = two_macs();
+    let first = a.save("Primary shell is bash", Some("preference"));
+    memory_ledger::assign_conflict_group(&a.db(), ACCOUNT_MEMORY_SCOPE, "primary_shell", &[first.clone()], &Utc::now().to_rfc3339()).unwrap();
+    assert!(memory_ledger::retire(&a.db(), &first.id, &Utc::now().to_rfc3339()).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = a.save("Primary shell is zsh", Some("preference"));
+    memory_ledger::assign_conflict_group(&a.db(), ACCOUNT_MEMORY_SCOPE, "primary_shell", &[second.clone()], &Utc::now().to_rfc3339()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    let restored = memory_retention::restore(&a.db(), &first.id).unwrap();
+    let active: Vec<String> = a
+        .active_memories()
+        .into_iter()
+        .filter(|record| record.conflict_group.as_deref() == Some("primary_shell"))
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(active, [restored.id.clone()], "the later restored member wins, as on a pull");
+    let closed = a.record(&second.id).unwrap();
+    assert_eq!(closed.status, "superseded");
+    assert_eq!(superseded_by(&a, &second.id).as_deref(), Some(restored.id.as_str()));
+    assert_eq!(closed.valid_to.as_deref(), Some(restored.valid_from.as_str()));
+}
+
+#[test]
+fn two_successors_of_one_memory_leave_the_same_backlink_in_any_arrival_order() {
+    let mut backlinks = Vec::new();
+    for order in [["succ_x", "succ_y"], ["succ_y", "succ_x"]] {
+        let (cloud, _a, b) = two_macs();
+        let owner = owner_of("ana");
+        cloud.seed_in(&owner, "memory", "pred_p", "account", account_memory("Editor is Vim", "2026-11-01T00:00:00Z"));
+        b.sync(&cloud);
+        for id in order {
+            let from = if id == "succ_x" { "2026-11-02T00:00:00Z" } else { "2026-11-03T00:00:00Z" };
+            let mut successor = account_memory(&format!("Editor update {id}"), from);
+            successor["supersedes"] = json!("pred_p");
+            cloud.seed_in(&owner, "memory", id, "account", successor);
+            b.sync(&cloud);
+        }
+        assert_eq!(b.record("pred_p").unwrap().status, "superseded");
+        backlinks.push(superseded_by(&b, "pred_p"));
+    }
+    assert_eq!(backlinks[0], backlinks[1], "arrival order must not decide the backlink");
+    assert_eq!(backlinks[0].as_deref(), Some("succ_y"), "the later successor wins, as in a conflict group");
+}
