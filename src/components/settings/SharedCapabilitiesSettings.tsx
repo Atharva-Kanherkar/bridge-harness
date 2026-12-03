@@ -92,8 +92,10 @@ export function SharedCapabilitiesSettings({ harness, label, accountKey, api = b
   return <SettingsGroup label="Shared with all accounts" note="Install once, every account has it">
     <SettingsRow
       label="Skills, plugins, MCP servers and instructions"
-      description={view ? `${sharedSummary(view)} · from ${view.sharedHome}` : "Reading…"}
-      mono={!!view}
+      description={view ? <>
+        {sharedSummary(view)}
+        <span className="block truncate font-mono text-caption" title={view.sharedHome}>from {view.sharedHome}</span>
+      </> : "Reading…"}
       control={<StatusPill>Your own login</StatusPill>}
     />
     {view?.accounts.map(account => <AccountRows
