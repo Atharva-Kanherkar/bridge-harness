@@ -714,6 +714,10 @@ mod tests {
         let second = choose_relative_path(dir.path(), "33334444-bbbb", "Daily Triage", &taken);
         assert_eq!(second, ".bridge/workflows/daily-triage-33334444.toml");
 
+        // Non-alphanumeric workflow id falls back cleanly to "id".
+        let fallback_id = choose_relative_path(dir.path(), "---", "Daily Triage", &taken);
+        assert_eq!(fallback_id, ".bridge/workflows/daily-triage-id.toml");
+
         // Pre-existing untracked file on disk also triggers disambiguation.
         write_file(dir.path(), &first, "unrelated").unwrap();
         let on_disk = choose_relative_path(dir.path(), "55556666-cccc", "Daily Triage", &BTreeSet::new());
@@ -728,6 +732,10 @@ mod tests {
     #[test]
     fn validate_relative_path_rejects_escapes_and_non_toml() {
         assert_eq!(validate_relative_path(".bridge/workflows/a-b_1.toml").unwrap(), "a-b_1.toml");
+        assert_eq!(validate_relative_path(".bridge/workflows/abc.toml").unwrap(), "abc.toml");
+        assert_eq!(validate_relative_path(".bridge/workflows/0123.toml").unwrap(), "0123.toml");
+        assert_eq!(validate_relative_path(".bridge/workflows/a_b.toml").unwrap(), "a_b.toml");
+        assert_eq!(validate_relative_path(".bridge/workflows/a-b.toml").unwrap(), "a-b.toml");
         for bad in [
             "../evil.toml",
             ".bridge/workflows/../evil.toml",
@@ -736,6 +744,9 @@ mod tests {
             ".bridge/workflows/.toml",
             ".bridge/workflows/a.yaml",
             ".bridge/workflows/Upper.toml",
+            ".bridge/workflows/a b.toml",
+            ".other/workflows/a.toml",
+            ".bridge/other/a.toml",
             "/abs/.bridge/workflows/a.toml",
             ".bridge//workflows/a.toml",
         ] {
@@ -753,10 +764,49 @@ mod tests {
         assert!(!write_file(dir.path(), path, &content).unwrap(), "identical content skips rewrite");
         assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), content);
 
+        let updated = format!("{content}\n");
+        assert!(write_file(dir.path(), path, &updated).unwrap(), "changed content rewrites");
+        assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), updated);
+
         assert!(remove_file(dir.path(), path).unwrap());
         assert!(!dir.path().join(path).exists());
         assert!(!dir.path().join(".bridge").exists(), "empty .bridge dirs are cleaned up");
         assert!(!remove_file(dir.path(), path).unwrap(), "second remove is a no-op");
+
+        // Missing root, missing .bridge/workflows, and missing file all return Ok(false).
+        assert!(!remove_file(&dir.path().join("no-such-root"), path).unwrap());
+        fs::create_dir(dir.path().join(".bridge")).unwrap();
+        assert!(!remove_file(dir.path(), path).unwrap());
+        fs::create_dir(dir.path().join(".bridge/workflows")).unwrap();
+        assert!(!remove_file(dir.path(), path).unwrap());
+    }
+
+    #[test]
+    fn non_directory_parents_and_directory_targets_are_refused() {
+        // File at .bridge
+        let repo1 = tempfile::tempdir().unwrap();
+        fs::write(repo1.path().join(".bridge"), "not a dir").unwrap();
+        assert!(write_file(repo1.path(), ".bridge/workflows/a.toml", "x").is_err());
+        assert!(remove_file(repo1.path(), ".bridge/workflows/a.toml").is_err());
+
+        // File at .bridge/workflows
+        let repo2 = tempfile::tempdir().unwrap();
+        fs::create_dir(repo2.path().join(".bridge")).unwrap();
+        fs::write(repo2.path().join(".bridge/workflows"), "not a dir").unwrap();
+        assert!(write_file(repo2.path(), ".bridge/workflows/a.toml", "x").is_err());
+        assert!(remove_file(repo2.path(), ".bridge/workflows/a.toml").is_err());
+
+        // Directory at target .toml path
+        let repo3 = tempfile::tempdir().unwrap();
+        fs::create_dir_all(repo3.path().join(".bridge/workflows/a.toml")).unwrap();
+        assert!(write_file(repo3.path(), ".bridge/workflows/a.toml", "x").is_err());
+        assert!(remove_file(repo3.path(), ".bridge/workflows/a.toml").is_err());
+
+        // Non-directory project root
+        let repo4 = tempfile::tempdir().unwrap();
+        let file_root = repo4.path().join("not-a-dir");
+        fs::write(&file_root, "plain file").unwrap();
+        assert!(write_file(&file_root, ".bridge/workflows/a.toml", "x").is_err());
     }
 
     #[cfg(unix)]

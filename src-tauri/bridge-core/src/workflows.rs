@@ -1743,7 +1743,9 @@ mod tests {
         assert_eq!(summaries[0].repo_file_path.as_deref(), Some(".bridge/workflows/daily-pr-triage.toml"));
         assert_eq!(summaries[0].repo_file_error, None);
 
-        // A second workflow with the same name gets a distinct file and never clobbers the first.
+        // A second workflow with the same name gets a distinct file even if
+        // the first workflow's file was removed from disk (DB taken-path guard).
+        std::fs::remove_file(&full).unwrap();
         let mut second_def = definition();
         second_def.name = "Daily PR Triage".into();
         second_def.project_id = Some("p1".into());
@@ -1751,6 +1753,8 @@ mod tests {
         let second_path = second.repo_file_path.clone().unwrap();
         assert_ne!(second_path, ".bridge/workflows/daily-pr-triage.toml");
         assert!(repo.path().join(&second_path).is_file());
+        // Re-saving the first workflow restores its original path without touching the second.
+        save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap();
         assert_eq!(std::fs::read_to_string(&full).unwrap(), updated_text);
     }
 
@@ -1830,6 +1834,15 @@ mod tests {
         let recovered = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
         assert_eq!(recovered.repo_file_path.as_deref(), Some(".bridge/workflows/morning-brief.toml"));
         assert_eq!(recovered.repo_file_error, None);
-        assert!(missing_repo.join(".bridge/workflows/morning-brief.toml").is_file());
+        let exported = missing_repo.join(".bridge/workflows/morning-brief.toml");
+        assert!(exported.is_file());
+
+        // If a later save fails on the same project (target replaced by a dir),
+        // the previously assigned repo_file_path is kept while repo_file_error reports the problem.
+        std::fs::remove_file(&exported).unwrap();
+        std::fs::create_dir(&exported).unwrap();
+        let broken = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
+        assert_eq!(broken.repo_file_path.as_deref(), Some(".bridge/workflows/morning-brief.toml"));
+        assert!(broken.repo_file_error.is_some());
     }
 }
