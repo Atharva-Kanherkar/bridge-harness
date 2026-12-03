@@ -1,4 +1,4 @@
-# feat/terminal-tabs — test contract
+# feat/terminal-tabs: test contract
 
 Locked before implementation. One workstream: the Terminals page (Agent
 Fleet, `src/components/TerminalWorkspace.tsx`) takes Orca's tab-first
