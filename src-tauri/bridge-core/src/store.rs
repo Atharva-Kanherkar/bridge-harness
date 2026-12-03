@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 120;
+const LATEST_SCHEMA_VERSION: i64 = 121;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -969,8 +969,11 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // for `account:local` memories and `synced_from_remote` so local
             // dreaming and consolidation ignore pulled rows.
             119 => crate::cloud_sync::store::install_memory_sync(&transaction)?,
+            // Bridge Cloud opt-in workflow definitions sync: change-log
+            // triggers for `workflows` definition/binding updates.
+            120 => crate::cloud_sync::store::install_workflow_sync(&transaction)?,
             // Exported repository file tracking for project workflows.
-            120 => crate::workflow_repo_file::install_store(&transaction)?,
+            121 => crate::workflow_repo_file::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -10035,7 +10038,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_120_workflow_repo_file_is_additive_and_idempotent() {
+    fn migration_121_workflow_repo_file_is_additive_and_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
         let db = open(&path).unwrap();
@@ -10044,7 +10047,7 @@ mod tests {
                 VALUES('wf-legacy','Legacy',NULL,1,NULL,'rev-1','now','now');
              ALTER TABLE workflows DROP COLUMN repo_file_path;
              ALTER TABLE workflows DROP COLUMN repo_file_error;
-             DELETE FROM schema_version WHERE version>=120;",
+             DELETE FROM schema_version WHERE version>=121;",
         )
         .unwrap();
         drop(db);

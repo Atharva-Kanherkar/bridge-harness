@@ -1180,7 +1180,7 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
             .iter()
             .map(|collection| (collection["collection"].as_str().unwrap(), collection["enabled"].as_bool().unwrap()))
             .collect();
-        assert_eq!(collections, [("memory", false), ("settings", false), ("taste_rule", false)], "{method}");
+        assert_eq!(collections, [("memory", false), ("settings", false), ("taste_rule", false), ("workflow", false)], "{method}");
     }
     let (turned_on, _) = client.call(5, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true})));
     assert!(turned_on.get("error").is_some(), "nothing syncs while nobody is signed in: {turned_on}");

@@ -181,6 +181,7 @@ pub(crate) fn builtin_collections() -> Vec<Arc<dyn Collection>> {
         Arc::new(super::memory::Memory::default()),
         Arc::new(super::settings::Settings::default()),
         Arc::new(super::taste_rules::TasteRules::default()),
+        Arc::new(super::workflows::Workflows::default()),
     ]
 }
 

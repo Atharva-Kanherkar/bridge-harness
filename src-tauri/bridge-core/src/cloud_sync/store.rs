@@ -219,6 +219,35 @@ pub(crate) fn install_memory_sync(transaction: &Transaction<'_>) -> Result<(), B
     Ok(())
 }
 
+/// Migration 120: change-log triggers for the `workflow` collection. Only
+/// definition and binding changes (`INSERT`, `DELETE`, or `UPDATE` of
+/// `current_revision_id`, `name`, or `project_id`) are logged; local-only
+/// enablement (`enabled`, `disabled_reason`), approvals, and run/effect/event/
+/// ingress tables stay on this device.
+pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS sync_log_workflow_insert AFTER INSERT ON workflows
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_workflow_update AFTER UPDATE ON workflows
+        WHEN NEW.current_revision_id IS NOT OLD.current_revision_id
+          OR NEW.name IS NOT OLD.name
+          OR NEW.project_id IS NOT OLD.project_id
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_workflow_delete AFTER DELETE ON workflows
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = OLD.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', OLD.id);
+        END;",
+    )?;
+    Ok(())
+}
+
 /// What changed in `collection` after `after` (a change-log `seq`), in order,
 /// and the highest `seq` it holds.
 pub(crate) fn local_changes(db: &Connection, collection: &str, after: i64) -> Result<(Vec<String>, i64), BridgeError> {
@@ -636,6 +665,35 @@ pub(crate) fn refusal_count(db: &Connection, person_id: &str, collection: &str) 
         params![person_id, collection],
         |row| row.get(0),
     )?)
+}
+
+/// The visible refusal reason recorded for one local record, if any.
+#[cfg(test)]
+pub(crate) fn local_refusal(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT reason FROM sync_local_refusals WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+            params![owner_id, collection, record_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// One remaining refusal reason for a person's collection, ordered
+/// deterministically by record id so clearing another refusal replaces stale
+/// error text with a still-active reason.
+pub(crate) fn any_refusal_reason(db: &Connection, person_id: &str, collection: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT reason FROM sync_local_refusals
+             WHERE collection = ?2
+               AND owner_id IN (SELECT owner_id FROM sync_state WHERE person_id = ?1 AND collection = ?2)
+             ORDER BY record_id
+             LIMIT 1",
+            params![person_id, collection],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 // ---------------------------------------------------------------- outbox

@@ -36,6 +36,8 @@ pub const MAX_EXPECTED_RESULT_CHARS: usize = 2_000;
 pub const MAX_STEPS: usize = 5;
 /// Why Bridge disabled a workflow whose project row or folder is gone.
 pub const DISABLED_PROJECT_REMOVED: &str = "project_removed";
+/// Why Bridge left a workflow turned off when it arrived from Bridge Cloud sync.
+pub const DISABLED_SYNCED: &str = "synced";
 
 /// Who wrote a revision. Stored, so an approval can be traced to its origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,7 +362,7 @@ pub fn validate(definition: &wire::WorkflowDefinition, context: &ValidationConte
 }
 
 /// The same bounds Work briefings enforce, for the same reasons.
-fn validate_budget(budget: &wire::WorkBriefLimits) -> Result<(), String> {
+pub(crate) fn validate_budget(budget: &wire::WorkBriefLimits) -> Result<(), String> {
     use crate::work::{MAX_TOOL_CALLS_CEILING, MAX_TURNS_CEILING, MAX_WALL_SECONDS, MIN_WALL_SECONDS};
     if !(MIN_WALL_SECONDS..=MAX_WALL_SECONDS).contains(&budget.max_wall_seconds) {
         return Err(format!("A run's time limit is between {MIN_WALL_SECONDS} and {MAX_WALL_SECONDS} seconds"));
@@ -587,6 +589,22 @@ fn remove_exported_file(workflow_id: &str, root: &Path, relative: &str) {
     if let Err(error) = crate::workflow_repo_file::remove_file(root, relative) {
         eprintln!("[bridge] workflow {workflow_id} left {relative} in {}: {error}", root.display());
     }
+}
+
+/// The checkout and relative path of the file a project workflow exported, if
+/// it has one. Read before the row changes, removed after.
+fn exported_file(db: &Connection, workflow_id: &str) -> Result<Option<(PathBuf, String)>, BridgeError> {
+    let row: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT project_id, repo_file_path FROM workflows WHERE id=?1",
+            params![workflow_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(project_id), Some(relative))) = row else {
+        return Ok(None);
+    };
+    Ok(project_path(db, &project_id)?.map(|root| (root, relative)))
 }
 
 fn export_repo_file_after_save(
@@ -908,11 +926,8 @@ pub fn set_enabled(db: &Connection, workflow_id: &str, enabled: bool) -> Result<
 
 /// Delete a workflow, its revisions, runs and effects, and its folder.
 pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(), BridgeError> {
-    let existing = require(db, workflow_id)?;
-    let exported_file = match (existing.definition.project_id.as_deref(), existing.repo_file_path.as_deref()) {
-        (Some(project_id), Some(rel)) => project_path(db, project_id)?.map(|root| (root, rel.to_owned())),
-        _ => None,
-    };
+    require(db, workflow_id)?;
+    let exported = exported_file(db, workflow_id)?;
     let transaction = db.unchecked_transaction()?;
     transaction.execute(
         "DELETE FROM workflow_run_effects WHERE run_id IN (SELECT id FROM workflow_runs WHERE workflow_id=?1)",
@@ -927,7 +942,7 @@ pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(),
         std::fs::remove_dir_all(&home)
             .map_err(|error| BridgeError::Invalid(format!("deleted, but its folder remains: {error}")))?;
     }
-    if let Some((root, rel)) = exported_file {
+    if let Some((root, rel)) = exported {
         remove_exported_file(workflow_id, &root, &rel);
     }
     Ok(())
@@ -964,6 +979,143 @@ pub fn reconcile_projects(db: &Connection) -> Result<(Vec<String>, Vec<String>),
     }
     let cancelled = crate::workflow_trigger::cancel_disabled_waiting(db, None, chrono::Utc::now())?;
     Ok((changed, cancelled))
+}
+
+// --- sync helpers --------------------------------------------------------------
+
+/// Every workflow id on this device, in deterministic order, for initial sync gather.
+pub(crate) fn workflow_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare("SELECT id FROM workflows ORDER BY id")?;
+    let ids = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+/// What applying a pulled workflow definition did locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApplyWorkflowOutcome {
+    Created,
+    Updated,
+    Unchanged,
+}
+
+/// Apply a validated, portable workflow definition pulled from Bridge Cloud.
+///
+/// A workflow new to this device arrives disabled (`enabled = 0`,
+/// `disabled_reason = "synced"`) and unapproved (`approved_at = NULL`), so its
+/// schedule, event and manual triggers stay off until the person enables and
+/// approves it here. Updating an existing workflow inserts the next immutable
+/// revision and clears approval whenever the new revision widens authority.
+pub(crate) fn apply_synced_workflow(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    definition: &wire::WorkflowDefinition,
+    at: &str,
+) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    let digest = definition_digest(definition)?;
+    let json = serde_json::to_string(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    let revision_id = Uuid::new_v4().to_string();
+    let trimmed_name = definition.name.trim();
+
+    match get(tx, workflow_id)? {
+        None => {
+            tx.execute(
+                "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
+                 VALUES(?1,?2,NULL,0,?3,?4,?5,?5)",
+                params![workflow_id, trimmed_name, DISABLED_SYNCED, revision_id, at],
+            )?;
+            tx.execute(
+                "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
+                 VALUES(?1,?2,1,?3,?4,?5,NULL,?6,?7)",
+                params![revision_id, workflow_id, DEFINITION_SCHEMA_VERSION, json, digest, CreatedBy::User.as_str(), at],
+            )?;
+            Ok(ApplyWorkflowOutcome::Created)
+        }
+        Some(current) => {
+            if current.definition == *definition {
+                return Ok(ApplyWorkflowOutcome::Unchanged);
+            }
+            let approved_at = if widens(&current.definition, definition) {
+                None
+            } else {
+                current.approved_at.clone()
+            };
+            let exported = exported_file(tx, workflow_id)?;
+            let disabled_reason = if !current.enabled && current.disabled_reason.as_deref() == Some(DISABLED_PROJECT_REMOVED) {
+                Some(DISABLED_SYNCED)
+            } else {
+                current.disabled_reason.as_deref()
+            };
+            tx.execute(
+                "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    revision_id,
+                    workflow_id,
+                    current.revision + 1,
+                    DEFINITION_SCHEMA_VERSION,
+                    json,
+                    digest,
+                    approved_at,
+                    CreatedBy::User.as_str(),
+                    at,
+                ],
+            )?;
+            // Synced workflows carry no project, so a repo file it exported
+            // while bound to one goes with the binding.
+            tx.execute(
+                "UPDATE workflows SET name=?2, project_id=NULL, disabled_reason=?3, current_revision_id=?4, updated_at=?5,
+                    repo_file_path=NULL, repo_file_error=NULL
+                 WHERE id=?1",
+                params![workflow_id, trimmed_name, disabled_reason, revision_id, at],
+            )?;
+            if let Some((root, rel)) = exported {
+                remove_exported_file(workflow_id, &root, &rel);
+            }
+            Ok(ApplyWorkflowOutcome::Updated)
+        }
+    }
+}
+
+/// Remove a workflow in response to a cloud tombstone inside `tx`. Returns
+/// `None` if the workflow did not exist locally, or `Some(active_session_ids)`
+/// for any in-flight runs whose sessions the caller should stop after commit.
+pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) -> Result<Option<Vec<String>>, BridgeError> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=?1)",
+        params![workflow_id],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    let exported = exported_file(tx, workflow_id)?;
+    let active_sessions: Vec<String> = {
+        let mut statement = tx.prepare(
+            "SELECT session_id FROM workflow_runs
+             WHERE workflow_id=?1
+               AND status IN ('queued','waiting_quota','running','waiting_approval')
+               AND session_id IS NOT NULL",
+        )?;
+        let sessions = statement.query_map(params![workflow_id], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+        sessions
+    };
+    tx.execute(
+        "DELETE FROM workflow_run_effects WHERE run_id IN (SELECT id FROM workflow_runs WHERE workflow_id=?1)",
+        params![workflow_id],
+    )?;
+    tx.execute(
+        "DELETE FROM workflow_run_steps WHERE run_id IN (SELECT id FROM workflow_runs WHERE workflow_id=?1)",
+        params![workflow_id],
+    )?;
+    tx.execute("DELETE FROM workflow_runs WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflow_events WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflow_event_sources WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflow_revisions WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflows WHERE id=?1", params![workflow_id])?;
+    if let Some((root, rel)) = exported {
+        remove_exported_file(workflow_id, &root, &rel);
+    }
+    Ok(Some(active_sessions))
 }
 
 /// A test core with stub Claude and Codex adapters, shared by the workflow
@@ -1818,6 +1970,44 @@ mod tests {
         assert!(repo_a.path().join(&final_path).is_file());
         delete(&db, dir.path(), &saved.id).unwrap();
         assert!(!repo_a.path().join(&final_path).exists());
+    }
+
+    #[test]
+    fn a_synced_update_or_tombstone_removes_the_exported_repo_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let mut db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+        db.execute(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('p1','App',?1,'now')",
+            params![repo.path().to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        let mut def = definition();
+        def.project_id = Some("p1".into());
+
+        // A pulled update detaches the workflow from its project.
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        let exported = repo.path().join(saved.repo_file_path.as_deref().unwrap());
+        assert!(exported.is_file());
+        let mut pulled = def.clone();
+        pulled.project_id = None;
+        pulled.expected_result = "Synced from another Mac.".into();
+        let tx = db.transaction().unwrap();
+        assert_eq!(apply_synced_workflow(&tx, &saved.id, &pulled, "now").unwrap(), ApplyWorkflowOutcome::Updated);
+        tx.commit().unwrap();
+        let synced = get(&db, &saved.id).unwrap().unwrap();
+        assert_eq!(synced.repo_file_path, None);
+        assert_eq!(synced.repo_file_error, None);
+        assert!(!exported.exists(), "the detached workflow's repo file is removed");
+
+        // A tombstone deletes the workflow and its repo file.
+        let saved = save(&db, dir.path(), None, &def, CreatedBy::User).unwrap().workflow;
+        let exported = repo.path().join(saved.repo_file_path.as_deref().unwrap());
+        assert!(exported.is_file());
+        let tx = db.transaction().unwrap();
+        assert!(delete_synced_workflow(&tx, &saved.id).unwrap().is_some());
+        tx.commit().unwrap();
+        assert!(!exported.exists(), "a tombstoned workflow's repo file is removed");
     }
 
     #[test]

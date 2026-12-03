@@ -1,0 +1,740 @@
+//! The `workflow` collection: portable workflow definitions and triggers, so a
+//! second Mac starts with the same repeatable jobs.
+//!
+//! Only the current revision's definition travels. Runs, effects, run steps,
+//! events, ingress items, approvals, and local enablement stay on the Mac that
+//! owns them. Any definition tied to a local project or containing an absolute
+//! path, local project/workspace id, credential reference/secret, or connector
+//! account id is refused before queueing with a visible reason rather than
+//! stripped and sent. Pulled workflows arrive disabled with their triggers off
+//! until the person enables and approves them on this device.
+
+use super::collection::{Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
+use super::store;
+use crate::events::CoreEvent;
+use crate::runtime::BridgeCore;
+use crate::workflow_schedule::Schedule;
+use crate::workflows::{self, ApplyWorkflowOutcome};
+use crate::BridgeError;
+use bridge_protocol::messages as wire;
+use chrono::Utc;
+use regex::Regex;
+use rusqlite::{Connection, Transaction};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+pub(crate) const NAME: &str = "workflow";
+const SCHEMA_VERSION: u32 = 1;
+const ACCOUNT: &str = "account";
+const MAX_MODEL_CHARS: usize = 200;
+const MAX_EFFORT_CHARS: usize = 64;
+const MIN_LOCAL_ID_MATCH_LEN: usize = 8;
+const REFUSED: &str = "A workflow from another device could not be used by this version of Bridge, so it was not applied.";
+
+#[derive(Default)]
+pub(crate) struct Workflows {
+    /// Workflows created or updated on the page being applied.
+    touched: Mutex<BTreeSet<String>>,
+    /// Workflows removed by tombstones on the page being applied.
+    deleted: Mutex<BTreeSet<String>>,
+    /// Active run sessions to stop after a tombstone commits.
+    stop_sessions: Mutex<Vec<String>>,
+}
+
+impl Workflows {
+    fn mark_touched(&self, id: &str) {
+        self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+        self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_owned());
+    }
+
+    fn mark_deleted(&self, id: &str, active_sessions: Vec<String>) {
+        self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+        self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_owned());
+        if !active_sessions.is_empty() {
+            self.stop_sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(active_sessions);
+        }
+    }
+}
+
+/// Local project/workspace identifiers and paths present on this Mac, loaded
+/// once per gather pass so definitions naming them are refused before queueing.
+#[derive(Default)]
+struct LocalDeviceRefs {
+    ids: Vec<String>,
+    paths: Vec<String>,
+}
+
+fn load_local_device_refs(db: &Connection) -> Result<LocalDeviceRefs, BridgeError> {
+    let mut refs = LocalDeviceRefs::default();
+    for query in [
+        "SELECT id, path FROM projects",
+        "SELECT id, path FROM workspaces",
+    ] {
+        let mut statement = db.prepare(query)?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, path) = row?;
+            if id.len() >= MIN_LOCAL_ID_MATCH_LEN {
+                refs.ids.push(id);
+            }
+            if path.len() >= 2 {
+                refs.paths.push(path);
+            }
+        }
+    }
+    Ok(refs)
+}
+
+// --- portability / refusal checks -------------------------------------------
+
+static URL_SCHEME_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:https?|mailto|slack|linear|notion|github)://[^\s"'`)\]}]+"#).ok()
+});
+static FILE_URI_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)\bfile://").ok());
+static HOME_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])~/[^\s"'`)\]}]+"#).ok());
+static UNIX_ROOT_PATH_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?:^|[\s"'`(\[{=,:])/(?:Users|home|tmp|var|etc|opt|usr|bin|sbin|Applications|Library|Volumes|private|System|dev|mnt|srv|root|proc|run|nix|workspace|workspaces)(?:/[^\s"'`)\]}]*)?(?:$|[\s"'`)\]},;:.])"#,
+    )
+    .ok()
+});
+static MULTI_SEGMENT_POSIX_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])/[A-Za-z0-9._-]+/[A-Za-z0-9._~/-]+"#).ok());
+static WINDOWS_DRIVE_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])[A-Za-z]:[/\\][^\s"'`)\]}]+"#).ok());
+static WINDOWS_UNC_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?:^|[\s"'`(\[{=,:])\\\\[A-Za-z0-9._-]+\\[^\s"'`)\]}]+"#).ok());
+static LOCAL_ID_ASSIGNMENT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:project_id|projectId|workspace_id|workspaceId|session_id|sessionId)\s*[:=]\s*["']?[A-Za-z0-9._:-]+"#)
+        .ok()
+});
+static LOCAL_SCOPE_TOKEN_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)\bworkspace:[A-Za-z0-9._:-]+").ok());
+static CREDENTIAL_REF_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?:\bsec_[A-Za-z0-9_-]{6,}\b|(?i:\b(?:credential_id|credentialId|secret_ref|secretRef|secret_id|secretId)\s*[:=]\s*["']?[A-Za-z0-9._:-]+)|\$\{?[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY|TOKEN|CREDENTIAL)[A-Z0-9_]*\}?)"#,
+    )
+    .ok()
+});
+static CONNECTOR_ACCOUNT_REF_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?:(?i:\b(?:connector_account_id|connectorAccountId|account_id|accountId|account_identity|accountIdentity|installation_id|installationId|team_id|teamId|org_id|orgId|tenant_id|tenantId)\s*[:=]\s*["']?[A-Za-z0-9._/@:-]+)|\b(?:acct|conn|conacct|inst|oauth)_[A-Za-z0-9_-]{4,}\b|\bT[A-Z0-9]{4,}/[UW][A-Z0-9]{4,}\b)"#,
+    )
+    .ok()
+});
+static UUID_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b").ok()
+});
+
+fn re_is_match(re: &LazyLock<Option<Regex>>, text: &str) -> bool {
+    re.as_ref().is_some_and(|compiled| compiled.is_match(text))
+}
+
+fn contains_token(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    let step = needle.chars().next().map_or(1, char::len_utf8);
+    while let Some(offset) = haystack[start..].find(needle) {
+        let begin = start + offset;
+        let end = begin + needle.len();
+        let left_ok = haystack[..begin]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        let right_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = begin + step;
+    }
+    false
+}
+
+fn has_absolute_path(text: &str) -> bool {
+    if re_is_match(&FILE_URI_RE, text) {
+        return true;
+    }
+    let without_urls = URL_SCHEME_RE
+        .as_ref()
+        .map_or_else(|| std::borrow::Cow::Borrowed(text), |re| re.replace_all(text, " "));
+    re_is_match(&HOME_PATH_RE, &without_urls)
+        || re_is_match(&UNIX_ROOT_PATH_RE, &without_urls)
+        || re_is_match(&MULTI_SEGMENT_POSIX_PATH_RE, &without_urls)
+        || re_is_match(&WINDOWS_DRIVE_PATH_RE, &without_urls)
+        || re_is_match(&WINDOWS_UNC_PATH_RE, &without_urls)
+}
+
+fn has_local_project_or_workspace_id(text: &str, local: Option<&LocalDeviceRefs>) -> bool {
+    if re_is_match(&LOCAL_ID_ASSIGNMENT_RE, text) || re_is_match(&LOCAL_SCOPE_TOKEN_RE, text) {
+        return true;
+    }
+    if let Some(local) = local {
+        if local.ids.iter().any(|id| contains_token(text, id)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_local_device_path(text: &str, local: Option<&LocalDeviceRefs>) -> bool {
+    local.is_some_and(|local| local.paths.iter().any(|path| text.contains(path.as_str())))
+}
+
+fn has_credential_reference(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("[secret:")
+        || lower.contains("/credential-proxy/")
+        || lower.contains("bridge_proxy_pass")
+        || lower.contains("x-bridge-proxy-auth")
+        || lower.contains("keychain://")
+        || lower.contains("op://")
+        || lower.contains("vault://")
+        || re_is_match(&CREDENTIAL_REF_RE, text)
+    {
+        return true;
+    }
+    let sanitized = crate::secret_interception::sanitize(text);
+    !sanitized.interceptions.is_empty() || sanitized.text != text
+}
+
+fn has_connector_account_id(text: &str) -> bool {
+    re_is_match(&CONNECTOR_ACCOUNT_REF_RE, text)
+}
+
+fn server_has_account_id(server: &str) -> bool {
+    server.contains('@')
+        || re_is_match(&UUID_TOKEN_RE, server)
+        || re_is_match(&CONNECTOR_ACCOUNT_REF_RE, server)
+}
+
+/// Every free-text field in a workflow definition inspected for local paths,
+/// project/workspace ids, credentials, and connector account ids.
+fn definition_text_fields(definition: &wire::WorkflowDefinition) -> Vec<&str> {
+    let mut fields = vec![definition.name.as_str(), definition.expected_result.as_str()];
+    for step in &definition.steps {
+        fields.push(step.instructions.as_str());
+        fields.push(step.model.as_str());
+        if let Some(effort) = step.effort.as_deref() {
+            fields.push(effort);
+        }
+        if let Some(servers) = &step.servers {
+            for server in servers {
+                fields.push(server.as_str());
+            }
+        }
+    }
+    for grant in &definition.grants {
+        fields.push(grant.server.as_str());
+    }
+    for identity in &definition.always_allow {
+        fields.push(identity.as_str());
+    }
+    if let wire::WorkflowTrigger::Event { repo, channel, from, .. } = &definition.trigger {
+        if let Some(repo) = repo.as_deref() {
+            fields.push(repo);
+        }
+        if let Some(channel) = channel.as_deref() {
+            fields.push(channel);
+        }
+        if let Some(from) = from.as_deref() {
+            fields.push(from);
+        }
+    }
+    fields
+}
+
+/// Why `definition` cannot sync as a portable workflow, or `None` if clean.
+/// Never strips and sends: any non-portable field refuses the whole workflow
+/// with a plain-word reason naming it.
+pub(crate) fn portability_refusal(definition: &wire::WorkflowDefinition) -> Option<String> {
+    portability_refusal_with(definition, None)
+}
+
+fn portability_refusal_with(definition: &wire::WorkflowDefinition, local: Option<&LocalDeviceRefs>) -> Option<String> {
+    let label = match definition.name.trim() {
+        "" => "Unnamed workflow",
+        name => name,
+    };
+    if definition.project_id.is_some()
+        || definition.files == wire::WorkflowFiles::Worktree
+        || definition.steps.iter().any(|step| step.files == Some(wire::WorkflowFiles::Worktree))
+    {
+        return Some(format!("Workflow \"{label}\" was not synced: it is tied to a local project."));
+    }
+    let fields = definition_text_fields(definition);
+    if fields.iter().any(|text| has_credential_reference(text)) {
+        return Some(format!("Workflow \"{label}\" was not synced: it contains a credential or secret reference."));
+    }
+    if fields.iter().any(|text| has_absolute_path(text) || has_local_device_path(text, local)) {
+        return Some(format!("Workflow \"{label}\" was not synced: it contains a local file path."));
+    }
+    if fields.iter().any(|text| has_local_project_or_workspace_id(text, local)) {
+        return Some(format!("Workflow \"{label}\" was not synced: it references a local project or workspace id."));
+    }
+    let server_account = definition.grants.iter().any(|grant| server_has_account_id(&grant.server))
+        || definition
+            .steps
+            .iter()
+            .filter_map(|step| step.servers.as_ref())
+            .flatten()
+            .any(|server| server_has_account_id(server));
+    if server_account || fields.iter().any(|text| has_connector_account_id(text)) {
+        return Some(format!("Workflow \"{label}\" was not synced: it contains a connector account id."));
+    }
+    None
+}
+
+// --- wire format -------------------------------------------------------------
+
+fn step_payload(step: &wire::WorkflowStep) -> Value {
+    json!({
+        "harness": step.harness.as_str(),
+        "model": step.model.trim(),
+        "effort": step.effort.as_deref().map(str::trim),
+        "instructions": step.instructions,
+        "servers": step.servers,
+        "files": step.files.map(|_| "none"),
+    })
+}
+
+fn trigger_payload(trigger: &wire::WorkflowTrigger) -> Value {
+    match trigger {
+        wire::WorkflowTrigger::Manual => json!({ "kind": "manual" }),
+        wire::WorkflowTrigger::Schedule { cron, timezone } => json!({
+            "kind": "schedule",
+            "cron": cron,
+            "timezone": timezone,
+        }),
+        wire::WorkflowTrigger::Event { event, repo, channel, from, batch } => json!({
+            "kind": "event",
+            "event": event,
+            "repo": repo,
+            "channel": channel,
+            "from": from,
+            "batch": batch.as_ref().map(|batch| json!({ "cron": batch.cron, "timezone": batch.timezone })),
+        }),
+    }
+}
+
+fn grant_payload(grant: &wire::WorkflowGrant) -> Value {
+    json!({
+        "server": grant.server,
+        "read": grant.read,
+        "write": grant.write,
+    })
+}
+
+fn workflow_payload(definition: &wire::WorkflowDefinition) -> Value {
+    let steps: Vec<Value> = definition.steps.iter().map(step_payload).collect();
+    let grants: Vec<Value> = definition.grants.iter().map(grant_payload).collect();
+    json!({
+        "name": definition.name.trim(),
+        "expected_result": definition.expected_result,
+        "steps": steps,
+        "trigger": trigger_payload(&definition.trigger),
+        "grants": grants,
+        "always_allow": definition.always_allow,
+        "files": "none",
+        "budget": {
+            "max_wall_seconds": definition.budget.max_wall_seconds,
+            "max_turns": definition.budget.max_turns,
+            "max_tool_calls": definition.budget.max_tool_calls,
+            "max_output_tokens": definition.budget.max_output_tokens,
+            "cost_ceiling_microusd": definition.budget.cost_ceiling_microusd,
+        },
+        "notify": {
+            "on_success": definition.notify.on_success,
+        },
+    })
+}
+
+/// Pulled workflow payload. Unknown extra fields from newer Bridge versions
+/// are ignored so a newer Mac's workflow still applies here.
+#[derive(Deserialize)]
+struct WireWorkflow {
+    name: String,
+    #[serde(default)]
+    expected_result: String,
+    steps: Vec<WireStep>,
+    trigger: WireTrigger,
+    #[serde(default)]
+    grants: Vec<WireGrant>,
+    #[serde(default)]
+    always_allow: Vec<String>,
+    #[serde(default = "default_files")]
+    files: wire::WorkflowFiles,
+    budget: WireBudget,
+    #[serde(default)]
+    notify: WireNotify,
+}
+
+fn default_files() -> wire::WorkflowFiles {
+    wire::WorkflowFiles::None
+}
+
+#[derive(Deserialize)]
+struct WireStep {
+    harness: String,
+    model: String,
+    #[serde(default)]
+    effort: Option<String>,
+    instructions: String,
+    #[serde(default)]
+    servers: Option<Vec<String>>,
+    #[serde(default)]
+    files: Option<wire::WorkflowFiles>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WireTrigger {
+    Manual,
+    Schedule {
+        cron: String,
+        timezone: String,
+    },
+    Event {
+        event: wire::WorkflowEventKind,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        channel: Option<String>,
+        #[serde(default)]
+        from: Option<String>,
+        #[serde(default)]
+        batch: Option<WireBatch>,
+    },
+}
+
+#[derive(Deserialize)]
+struct WireBatch {
+    cron: String,
+    timezone: String,
+}
+
+#[derive(Deserialize)]
+struct WireGrant {
+    server: String,
+    read: bool,
+    write: wire::WorkflowWriteAccess,
+}
+
+#[derive(Deserialize)]
+struct WireBudget {
+    max_wall_seconds: i64,
+    max_turns: i64,
+    max_tool_calls: i64,
+    #[serde(default)]
+    max_output_tokens: Option<i64>,
+    #[serde(default)]
+    cost_ceiling_microusd: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+struct WireNotify {
+    #[serde(default)]
+    on_success: bool,
+}
+
+fn printable(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
+}
+
+fn parse_steps(raw_steps: Vec<WireStep>) -> Option<Vec<wire::WorkflowStep>> {
+    if raw_steps.is_empty() || raw_steps.len() > workflows::MAX_STEPS {
+        return None;
+    }
+    let mut steps = Vec::with_capacity(raw_steps.len());
+    for raw in raw_steps {
+        let harness = wire::HarnessId::parse(&raw.harness).ok()?;
+        let model = raw.model.trim().to_owned();
+        if !printable(&model, MAX_MODEL_CHARS) {
+            return None;
+        }
+        let effort = match raw.effort {
+            Some(effort) => {
+                let trimmed = effort.trim().to_owned();
+                if !printable(&trimmed, MAX_EFFORT_CHARS) {
+                    return None;
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let instructions_trimmed = raw.instructions.trim();
+        if instructions_trimmed.is_empty() || instructions_trimmed.chars().count() > workflows::MAX_INSTRUCTIONS_CHARS {
+            return None;
+        }
+        if raw.files.is_some_and(|files| files != wire::WorkflowFiles::None) {
+            return None;
+        }
+        steps.push(wire::WorkflowStep {
+            harness,
+            model,
+            effort,
+            instructions: raw.instructions,
+            servers: raw.servers,
+            files: raw.files,
+        });
+    }
+    Some(steps)
+}
+
+fn validate_grants_and_steps(
+    grants: &[wire::WorkflowGrant],
+    always_allow: &[String],
+    steps: &[wire::WorkflowStep],
+) -> bool {
+    let mut servers = BTreeSet::new();
+    let mut wire_names = BTreeSet::new();
+    for grant in grants {
+        let trimmed = grant.server.trim();
+        if trimmed.is_empty() || trimmed != grant.server || trimmed.chars().any(char::is_control) {
+            return false;
+        }
+        if !servers.insert(grant.server.as_str()) {
+            return false;
+        }
+        if !grant.read && grant.write == wire::WorkflowWriteAccess::Never {
+            return false;
+        }
+        if !wire_names.insert(workflows::wire_server_name(&grant.server)) {
+            return false;
+        }
+    }
+    let mut used = BTreeSet::new();
+    for step in steps {
+        match &step.servers {
+            Some(step_servers) => {
+                let mut seen = BTreeSet::new();
+                for server in step_servers {
+                    if !servers.contains(server.as_str()) || !seen.insert(server.as_str()) {
+                        return false;
+                    }
+                    used.insert(server.as_str());
+                }
+            }
+            None => {
+                for server in &servers {
+                    used.insert(*server);
+                }
+            }
+        }
+    }
+    if servers.iter().any(|server| !used.contains(*server)) {
+        return false;
+    }
+    let mut seen_allow = BTreeSet::new();
+    for identity in always_allow {
+        let Some((server, _tool)) = workflows::split_identity(identity) else {
+            return false;
+        };
+        let writable = grants
+            .iter()
+            .any(|grant| workflows::wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask);
+        if !writable || !seen_allow.insert(identity.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parse and validate a pulled workflow payload. Returns `None` if the payload
+/// is malformed, out of bounds, or fails any portability check.
+pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::WorkflowDefinition> {
+    if scope_key != ACCOUNT {
+        return None;
+    }
+    let raw: WireWorkflow = serde_json::from_value(payload.clone()).ok()?;
+    let name = raw.name.trim().to_owned();
+    if !printable(&name, workflows::MAX_NAME_CHARS) {
+        return None;
+    }
+    if raw.files != wire::WorkflowFiles::None {
+        return None;
+    }
+    if raw.expected_result.chars().count() > workflows::MAX_EXPECTED_RESULT_CHARS {
+        return None;
+    }
+    let steps = parse_steps(raw.steps)?;
+    let trigger = match raw.trigger {
+        WireTrigger::Manual => wire::WorkflowTrigger::Manual,
+        WireTrigger::Schedule { cron, timezone } => {
+            Schedule::parse(&cron, &timezone).ok()?;
+            wire::WorkflowTrigger::Schedule { cron, timezone }
+        }
+        WireTrigger::Event { event, repo, channel, from, batch } => {
+            let trigger = wire::WorkflowTrigger::Event {
+                event,
+                repo,
+                channel,
+                from,
+                batch: batch.map(|batch| wire::WorkflowBatch { cron: batch.cron, timezone: batch.timezone }),
+            };
+            let event_trigger = crate::workflow_events::EventTrigger::of(&trigger)?;
+            crate::workflow_events::validate(&event_trigger).ok()?;
+            trigger
+        }
+    };
+    let grants: Vec<wire::WorkflowGrant> = raw
+        .grants
+        .into_iter()
+        .map(|grant| wire::WorkflowGrant { server: grant.server, read: grant.read, write: grant.write })
+        .collect();
+    if !validate_grants_and_steps(&grants, &raw.always_allow, &steps) {
+        return None;
+    }
+    let budget = wire::WorkBriefLimits {
+        max_wall_seconds: raw.budget.max_wall_seconds,
+        max_turns: raw.budget.max_turns,
+        max_tool_calls: raw.budget.max_tool_calls,
+        max_output_tokens: raw.budget.max_output_tokens,
+        cost_ceiling_microusd: raw.budget.cost_ceiling_microusd,
+    };
+    workflows::validate_budget(&budget).ok()?;
+    let definition = wire::WorkflowDefinition {
+        name,
+        project_id: None,
+        steps,
+        trigger,
+        grants,
+        always_allow: raw.always_allow,
+        files: wire::WorkflowFiles::None,
+        budget,
+        expected_result: raw.expected_result,
+        notify: wire::WorkflowNotify { on_success: raw.notify.on_success },
+    };
+    if portability_refusal(&definition).is_some() {
+        return None;
+    }
+    Some(definition)
+}
+
+fn now() -> String {
+    Utc::now().to_rfc3339()
+}
+
+impl Collection for Workflows {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn schema_version(&self) -> u32 {
+        SCHEMA_VERSION
+    }
+
+    fn changes_since(&self, db: &Connection, watermark: Option<&str>) -> Result<LocalChanges, BridgeError> {
+        let (ids, top) = match watermark.and_then(|mark| mark.parse::<i64>().ok()) {
+            Some(after) => store::local_changes(db, NAME, after)?,
+            None => (workflows::workflow_ids(db)?, store::latest_change(db, NAME)?),
+        };
+        let local_refs = if ids.is_empty() {
+            LocalDeviceRefs::default()
+        } else {
+            load_local_device_refs(db)?
+        };
+        let mut changes = Vec::new();
+        let mut refused = Vec::new();
+        for id in ids {
+            match workflows::get(db, &id)? {
+                Some(workflow) => {
+                    if let Some(reason) = portability_refusal_with(&workflow.definition, Some(&local_refs)) {
+                        refused.push(LocalRefusal { record_id: id, reason });
+                    } else {
+                        changes.push(LocalChange {
+                            record_id: id,
+                            scope_key: ACCOUNT.into(),
+                            payload: Some(workflow_payload(&workflow.definition)),
+                        });
+                    }
+                }
+                None => {
+                    changes.push(LocalChange {
+                        record_id: id,
+                        scope_key: ACCOUNT.into(),
+                        payload: None,
+                    });
+                }
+            }
+        }
+        Ok(LocalChanges { changes, refused, watermark: Some(top.to_string()) })
+    }
+
+    fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, BridgeError> {
+        let Some(definition) = parse_workflow(record.scope_key, record.payload) else {
+            return Ok(Applied::Refused(REFUSED.into()));
+        };
+        match workflows::apply_synced_workflow(tx, record.record_id, &definition, &now())? {
+            ApplyWorkflowOutcome::Created | ApplyWorkflowOutcome::Updated => {
+                self.mark_touched(record.record_id);
+                Ok(Applied::Done)
+            }
+            ApplyWorkflowOutcome::Unchanged => Ok(Applied::Done),
+        }
+    }
+
+    fn apply_tombstone(&self, tx: &Transaction<'_>, record_id: &str) -> Result<Applied, BridgeError> {
+        if let Some(active_sessions) = workflows::delete_synced_workflow(tx, record_id)? {
+            self.mark_deleted(record_id, active_sessions);
+        }
+        Ok(Applied::Done)
+    }
+
+    fn applied(&self, core: &BridgeCore) {
+        let stop = std::mem::take(&mut *self.stop_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for session_id in stop {
+            crate::workflow_run::stop_process(core, &session_id);
+        }
+        let data_dir = core
+            .database_path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let touched = std::mem::take(&mut *self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for workflow_id in touched {
+            if let Err(err) = std::fs::create_dir_all(workflows::workflow_home(&data_dir, &workflow_id)) {
+                eprintln!("bridge cloud sync: failed to create workflow home for {workflow_id}: {err}");
+            }
+            core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
+        }
+        let deleted = std::mem::take(&mut *self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for workflow_id in deleted {
+            let home = workflows::workflow_home(&data_dir, &workflow_id);
+            if home.exists() {
+                if let Err(err) = std::fs::remove_dir_all(&home) {
+                    eprintln!("bridge cloud sync: failed to remove workflow home for {workflow_id}: {err}");
+                }
+            }
+            core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
+        }
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+
+    #[test]
+    fn portability_regexes_compile() {
+        assert!(URL_SCHEME_RE.is_some());
+        assert!(FILE_URI_RE.is_some());
+        assert!(HOME_PATH_RE.is_some());
+        assert!(UNIX_ROOT_PATH_RE.is_some());
+        assert!(MULTI_SEGMENT_POSIX_PATH_RE.is_some());
+        assert!(WINDOWS_DRIVE_PATH_RE.is_some());
+        assert!(WINDOWS_UNC_PATH_RE.is_some());
+        assert!(LOCAL_ID_ASSIGNMENT_RE.is_some());
+        assert!(LOCAL_SCOPE_TOKEN_RE.is_some());
+        assert!(CREDENTIAL_REF_RE.is_some());
+        assert!(CONNECTOR_ACCOUNT_REF_RE.is_some());
+        assert!(UUID_TOKEN_RE.is_some());
+    }
+}

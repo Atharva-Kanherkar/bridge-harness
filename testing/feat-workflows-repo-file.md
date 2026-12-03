@@ -19,6 +19,7 @@ save. Two-way repo-to-Bridge sync moves to Phase 3.
 | R4 | Filenames use an ASCII-lowercase slug (`[a-z0-9-]`, max 64 chars, fallback `workflow`). Two workflows in the same project never overwrite each other: if `.bridge/workflows/<slug>.toml` is already owned by another workflow in the database or already exists on disk when assigning a new path, Bridge appends `-<short-id>` (and a numeric suffix if needed). Re-saving the same workflow in the same project keeps its assigned `repo_file_path` stable. |
 | R5 | No-project workflows (`project_id = None`) write no file and keep `repo_file_path = None` and `repo_file_error = None`. |
 | R6 | Moving a workflow from no-project to a project exports a new file. Moving from project A to project B removes the file in A (if present and safe) and exports in B. Moving from project A to no-project removes the file in A and clears `repo_file_path` and `repo_file_error`. Deleting a workflow in Bridge removes its exported file (if present and safe). Deleting the file manually on disk never deletes the workflow or its run history; the next save writes the file again. |
+| R6b | A Bridge Cloud sync update detaches a workflow from its project and a sync tombstone deletes it; either removes the workflow's exported file (if present and safe) and clears `repo_file_path` and `repo_file_error`. |
 
 ## Main-checkout write safety
 
@@ -32,7 +33,7 @@ save. Two-way repo-to-Bridge sync moves to Phase 3.
 
 | ID | Expectation |
 |----|-------------|
-| R10 | Migration 120 adds `repo_file_path` and `repo_file_error` to `workflows` idempotently; existing rows survive with `NULL`. |
+| R10 | Migration 121 adds `repo_file_path` and `repo_file_error` to `workflows` idempotently; existing rows survive with `NULL`. |
 | R11 | `Workflow` and `WorkflowSummary` carry optional `repoFilePath` and `repoFileError` (`#[serde(default, skip_serializing_if = "Option::is_none")]`). Protocol 1.76 is additive: a 1.75 client pairs with a 1.76 daemon, and a 1.75 daemon refuses a 1.76 client. |
 
 ## UI
@@ -45,7 +46,7 @@ save. Two-way repo-to-Bridge sync moves to Phase 3.
 ## Tests
 
 - `bridge-core`: `workflow_repo_file.rs` units + `proptest` round-trip/slug/parse tests covering R1–R9.
-- `bridge-core`: `store.rs` migration 120 test (R10).
+- `bridge-core`: `store.rs` migration 121 test (R10).
 - `bridge-protocol`: round-trip and handshake 1.76 tests (R11).
 - `bridged/tests/workflows.rs`: journey E10 proving save, edit, move, delete, and no-project export behavior through the daemon against a real temp project directory.
 - Vitest: `WorkflowDetail` and `WorkflowsScreen` coverage for R12–R13.
