@@ -13,6 +13,13 @@ function duration(run: WorkflowRun): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+function runTriggerLabel(run: WorkflowRun): string {
+  if (run.triggerKind === "catch_up") return "catch-up";
+  if (run.triggerKind === "manual") return run.dryRun ? "dry run" : "Run now";
+  if (run.triggerKind === "event") return (run.eventCount ?? 0) > 1 ? `${run.eventCount} events` : run.event?.title ?? "event";
+  return "schedule";
+}
+
 export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBack, onRun, onToggle, onApprove, onEdit, onDelete, onOpenRun }: {
   workflow: Workflow;
   runs: WorkflowRun[];
@@ -29,6 +36,9 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
 }) {
   const definition = workflow.definition;
   const step = definition.steps[0];
+  const stepSummary = definition.steps.length === 1
+    ? `${step.harness} · ${step.model}`
+    : `${definition.steps.length} steps · ${definition.steps.map(candidate => candidate.harness).join(" → ")}`;
   const project = definition.projectId ? projects.find(candidate => candidate.id === definition.projectId)?.name ?? "missing project" : "No project";
   const now = useNow(60_000);
   const status = !workflow.approved ? { label: "needs approval", tone: "warn" as const }
@@ -40,7 +50,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
   return <div>
     <Button variant="text" size="xs" className="mb-3" onClick={onBack}><ArrowLeft size={12}/>Workflows</Button>
     <ScreenHeading title={definition.name}
-      description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={status.label} tone={status.tone}/><span>{[project, `${step.harness} · ${step.model}`, next ? `next run ${next}` : null].filter(Boolean).join(" · ")}</span></span>}
+      description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={status.label} tone={status.tone}/><span>{[project, stepSummary, next ? `next run ${next}` : null].filter(Boolean).join(" · ")}</span></span>}
       action={<>
         {!workflow.approved && <Button size="xs" disabled={busy} onClick={onApprove}><ShieldCheck size={11}/>Approve</Button>}
         <Button size="xs" variant={workflow.approved ? "default" : "secondary"} disabled={busy || !workflow.approved || !workflow.enabled} onClick={() => onRun(false)}><Play size={11}/>Run now</Button>
@@ -51,7 +61,25 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
       </>}/>
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
       <Card>
-        <Section title="Instructions"><p className="whitespace-pre-wrap text-ui leading-relaxed text-foreground">{step.instructions}</p></Section>
+        {definition.steps.length === 1
+          ? <Section title="Instructions"><p className="whitespace-pre-wrap text-ui leading-relaxed text-foreground">{step.instructions}</p></Section>
+          : <Section title="Steps">
+            <ol className="space-y-3">
+              {definition.steps.map((candidate, index) => {
+                const stepFiles = candidate.files ?? definition.files;
+                const stepServers = candidate.servers ?? (definition.grants ?? []).map(grant => grant.server);
+                return <li key={index} className="rounded-panel border border-border bg-background/40 p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
+                    <span className="font-semibold text-foreground">Step {index + 1}</span>
+                    <span>{candidate.harness} · {candidate.model}</span>
+                    {stepFiles === "worktree" && <span className={CHIP}>worktree</span>}
+                    {stepFiles !== "worktree" && stepServers.map(server => <span key={server} className={CHIP}>{server}</span>)}
+                  </div>
+                  <p className="mt-1.5 whitespace-pre-wrap text-ui leading-relaxed text-foreground">{candidate.instructions}</p>
+                </li>;
+              })}
+            </ol>
+          </Section>}
         {definition.expectedResult && <Section title="Expected result"><p className="text-meta text-muted-foreground">{definition.expectedResult}</p></Section>}
         <Section title="Last runs">
           {runs.length === 0 && <p className="text-caption text-muted-foreground">No runs yet.</p>}
@@ -62,7 +90,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
             {/* One unit, so a narrow card drops how it ran, how long and how
                 much to a second line together instead of a column at a time. */}
             <span className="flex min-w-56 flex-1 items-center gap-3">
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{run.triggerKind === "catch_up" ? "catch-up" : run.triggerKind === "manual" ? (run.dryRun ? "dry run" : "Run now") : "schedule"}</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{runTriggerLabel(run)}</span>
               <span className="w-14 shrink-0 text-right text-muted-foreground">{duration(run)}</span>
               <span className="w-20 shrink-0 text-right font-mono text-muted-foreground">{run.tokens ? `${run.tokens.toLocaleString()} tok` : ""}</span>
             </span>

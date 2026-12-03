@@ -239,6 +239,16 @@ export function query({ prompt, options = {} }) {
       yield* finish(summary + resultBlock("done", summary));
       return;
     }
+    if (brief.includes("E2E:p2-triage")) {
+      // Step 1 of an event-triggered multi-step run: read Slack (its own connector)
+      // and carry the triggering event forward in its summary.
+      const read = yield* tool("mcp__claude_ai_Slack__slack_read_thread", { channel: "#eng" }, () => appendFileSync(writes, "step 1 read slack\n"));
+      const event = text.match(/```workflow-event\n([\s\S]*?)\n```/);
+      const titles = event ? JSON.parse(event[1]).map((record) => record.title).join("; ") : "no event";
+      const summary = read ? `Triaged ${titles}.` : "Could not read Slack.";
+      yield* finish(summary + resultBlock(read ? "done" : "not_done", summary));
+      return;
+    }
     if (brief.includes("E2E:step-read")) {
       // Step 1 of a multi-step run: read Slack, which only this step has.
       const read = yield* tool("mcp__claude_ai_Slack__slack_read_thread", { channel: "#bugs" }, () => appendFileSync(writes, "step 1 read slack\n"));
