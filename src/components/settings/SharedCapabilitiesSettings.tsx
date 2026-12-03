@@ -9,6 +9,7 @@ import { friendlyError } from "../../errors";
 import type {
   AccountCapabilities, AccountOnlyCapability, SharedCapabilities, SharedCapabilityKind,
 } from "../../protocol/generated/protocol";
+import { SkeletonRows } from "../ui/skeleton";
 import { Tip } from "../ui/tooltip";
 import { SettingsBlockRow, SettingsGroup, SettingsRow, StatusPill, TextButton } from "./kit";
 
@@ -91,14 +92,14 @@ export function SharedCapabilitiesSettings({ harness, label, accountKey, api = b
   };
 
   return <SettingsGroup label="Shared with all accounts" note="Install once, every account has it">
-    <SettingsRow
+    {view ? <SettingsRow
       label="Skills, plugins, MCP servers and instructions"
-      description={view ? <>
+      description={<>
         {sharedSummary(view)}
         <Tip label={view.sharedHome}><span className="block truncate font-mono text-caption">from {view.sharedHome}</span></Tip>
-      </> : "Reading…"}
+      </>}
       control={<StatusPill>Your own login</StatusPill>}
-    />
+    /> : !error && <SkeletonRows label="Loading what every account shares" rows={1} trailing framed={false} />}
     {view?.accounts.map(account => <AccountRows
       key={account.id}
       account={account}
