@@ -409,7 +409,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   }
   if (isKnownKind(kind)) {
     // A family Bridge owns with no card of its own: a stale-base warning, a
-    // handoff brief.
+    // handoff brief, a todo update.
     return { type: "notice", envelope, title, text, status, role: raw.role ? messageRole(raw.role) : undefined };
   }
   reportUnknown(kind, "live");

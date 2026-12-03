@@ -5222,13 +5222,17 @@ fn parse_json_column(row: &rusqlite::Row<'_>, index: usize) -> serde_json::Value
 /// [`HIDDEN_VISIBILITY`]: the context projector admits only `eligible` entries
 /// and the recall trigger indexes only `eligible`/`visible`, so recording them
 /// widens the record without widening either the prompt or search.
-const HIDDEN_CONTROL_KINDS: [&str; 6] = [
+const HIDDEN_CONTROL_KINDS: [&str; 10] = [
     "turn.started",
     "turn.completed",
     "usage.updated",
     "plan.updated",
     "subagent.started",
     "subagent.completed",
+    "commands.updated",
+    "mode.updated",
+    "config.updated",
+    "approval.settled",
 ];
 
 /// Written, replayed and exported — never projected into model context and

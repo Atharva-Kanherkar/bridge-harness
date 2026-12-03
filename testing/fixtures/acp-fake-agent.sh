@@ -52,8 +52,13 @@ while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)","method".*/\1/p')
     case "$line" in
         *'"method":"initialize"'*)
-            printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"%s","version":"%s"},"authMethods":%s}}\n' \
-                "$id" "${BRIDGE_ACP_FAKE_AGENT_NAME:-fake-agent}" "${BRIDGE_ACP_FAKE_AGENT_VERSION:-0.0.1}" \
+            if [ "${BRIDGE_ACP_FAKE_PROMPT_IMAGES:-}" = "1" ]; then
+                prompt_caps=',"promptCapabilities":{"image":true}'
+            else
+                prompt_caps=''
+            fi
+            printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true%s},"agentInfo":{"name":"%s","version":"%s"},"authMethods":%s}}\n' \
+                "$id" "$prompt_caps" "${BRIDGE_ACP_FAKE_AGENT_NAME:-fake-agent}" "${BRIDGE_ACP_FAKE_AGENT_VERSION:-0.0.1}" \
                 "${BRIDGE_ACP_FAKE_AUTH_METHODS:-[]}"
             ;;
         *'"method":"authenticate"'*)
@@ -64,6 +69,9 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","id":"%s","result":{}}\n' "$id"
             ;;
         *'"method":"session/new"'*)
+            if [ -n "${BRIDGE_ACP_FAKE_LOG:-}" ]; then
+                printf '%s\n' "$line" >> "$BRIDGE_ACP_FAKE_LOG"
+            fi
             if [ "${BRIDGE_ACP_FAKE_REQUIRE_AUTH:-}" = "1" ]; then
                 printf '{"jsonrpc":"2.0","id":"%s","error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
             elif [ -n "${BRIDGE_ACP_FAKE_SESSION_ERROR:-}" ]; then
@@ -88,6 +96,9 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","id":"%s","result":{"configOptions":%s}}\n' "$id" "$(cat "$reply")"
             ;;
         *'"method":"session/prompt"'*)
+            if [ -n "${BRIDGE_ACP_FAKE_LOG:-}" ]; then
+                printf '%s\n' "$line" >> "$BRIDGE_ACP_FAKE_LOG"
+            fi
             # BRIDGE_ACP_FAKE_PROMPT_LOG keeps every prompt request, one per
             # line, so a test can read exactly what the agent was sent.
             if [ -n "${BRIDGE_ACP_FAKE_PROMPT_LOG:-}" ]; then
@@ -98,6 +109,11 @@ while IFS= read -r line; do
                 exit "${BRIDGE_ACP_FAKE_EXIT_CODE:-9}"
             fi
             printf '{"jsonrpc":"2.0","id":"%s","result":{"stopReason":"end_turn"}}\n' "$id"
+            ;;
+        *'"method":"session/cancel"'*)
+            if [ -n "${BRIDGE_ACP_FAKE_LOG:-}" ]; then
+                printf '%s\n' "$line" >> "$BRIDGE_ACP_FAKE_LOG"
+            fi
             ;;
         *)
             ;;
