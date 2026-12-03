@@ -873,8 +873,8 @@ mod tests {
     #[test]
     fn descriptor_uses_registry_id_label_and_version() {
         let directory = tempfile::tempdir().unwrap();
-        let adapter = RegistryAcpAdapter::new(fake_receipt(directory.path(), &[]), None);
-        settled(&adapter);
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[]), None);
+        adapter.state.record_discovery(discover(&adapter.receipt));
         let descriptor = adapter.descriptor();
         assert_eq!(descriptor.id, "fake-registry-agent");
         assert_eq!(descriptor.label, "Fake Agent");

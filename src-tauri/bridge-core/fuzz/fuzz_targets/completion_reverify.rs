@@ -45,4 +45,19 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(summary.checks.len(), plan.checks.len());
         assert!(completion::reverify_superseded(&db, &attempt, Path::new("/tmp/w"), &stamp).is_err());
     }
+    // A blocked replacement check still reaches the normal deadline, while a
+    // blocked legacy attempt and optional checks retain their old behavior.
+    let deadline_db = store::open(Path::new(":memory:")).unwrap();
+    deadline_db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','p','/tmp/p','now')", []).unwrap();
+    deadline_db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','x','w','main','/tmp/w','idle','now')", []).unwrap();
+    deadline_db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,continuation_fidelity) VALUES('s','w','codex','s','waiting','estimated','orchestrator','native')", []).unwrap();
+    let current = completion::create_flow(&deadline_db, &contract, &plan, "s", "/tmp/w", &stamp, None).unwrap();
+    let claimed = data[0] & 1 != 0;
+    let expired = data[1] & 1 != 0;
+    let required = data[2] & 4 != 0;
+    deadline_db.execute("INSERT INTO eval_attempts(id,plan_id,session_id,repository_head,dirty_digest,repository_path,status,adoption_reverify,started_at) SELECT 'old',plan_id,session_id,repository_head,dirty_digest,repository_path,'superseded',?2,'2000-01-01T00:00:00Z' FROM eval_attempts WHERE id=?1", params![current, if claimed {2} else {0}]).unwrap();
+    deadline_db.execute("UPDATE eval_attempts SET started_at=?2 WHERE id=?1", params![current, if expired {"2000-01-01T00:00:00Z"} else {"2999-01-01T00:00:00Z"}]).unwrap();
+    deadline_db.execute("UPDATE eval_check_runs SET status='blocked',required=?2 WHERE attempt_id=?1", params![current, required]).unwrap();
+    let stalled = bridge_core::check_runner::stalled_attempts(&deadline_db).unwrap();
+    assert_eq!(stalled.iter().any(|(id, _, _)| id == &current), claimed && expired && required);
 });
