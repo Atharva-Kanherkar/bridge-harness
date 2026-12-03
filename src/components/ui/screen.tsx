@@ -3,7 +3,11 @@ import { cn } from "@/lib/utils";
 
 /** Shared page rhythm for desktop destinations. Toolbars stay outside the
  * scroll region; a title describes the destination, not a second navigation. */
-export const SCREEN_CONTENT = "mx-auto w-full max-w-page px-5 pb-12 pt-6 sm:px-8";
+export const SCREEN_PADDING_X = "px-4 @min-[540px]/main:px-6 @min-[760px]/main:px-8";
+
+export const SCREEN_CONTENT = `mx-auto w-full max-w-page ${SCREEN_PADDING_X} pb-12 pt-5 @min-[760px]/main:pt-6`;
+
+export const SCREEN_CONTENT_WIDE = `mx-auto w-full max-w-page-wide ${SCREEN_PADDING_X} pb-12 pt-5 @min-[760px]/main:pt-6`;
 
 export function ScreenHeading({ title, description, action, id, className }: {
   title: string;

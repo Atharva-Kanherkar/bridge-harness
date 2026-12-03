@@ -310,7 +310,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
             const last = row.lastRun;
             const trouble = connectorTrouble(row);
             const cost = costLine(row.averageRunCostMicrousd, row.monthlyCostEstimateMicrousd);
-            const needsYou = !row.approved || last?.status === "waiting_approval" || last?.status === "failed" || Boolean(trouble);
+            const needsYou = !row.approved || last?.status === "waiting_approval" || last?.status === "failed" || Boolean(trouble) || Boolean(row.repoFileError);
             return <article key={row.id} className="flex items-start gap-3.5 px-4 py-3.5 hover:bg-accent">
               <RowButton size="bare" tone="plain" className="flex-1 items-start" onClick={() => open(row.id)}><span className="flex min-w-0 flex-1 items-start gap-3.5 text-foreground">
                 <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground">
@@ -327,6 +327,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
                     {cost && <span>{cost}</span>}
                   </div>
                   {trouble && <p className="mt-1.5 text-caption text-foreground">{trouble} in Claude.</p>}
+                  {row.repoFileError && <p role="alert" className="mt-1.5 text-caption text-destructive">Repo file export failed: {row.repoFileError}</p>}
                 </div>
               </span></RowButton>
               {trouble

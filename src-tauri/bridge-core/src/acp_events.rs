@@ -433,6 +433,16 @@ pub fn turn_completed_event(outcome: AcpTurnOutcome) -> NormalizedEvent {
     event
 }
 
+/// The token counts a turn's `session/prompt` response carried, exactly as
+/// the agent sent them (ACP's still-unstable end-of-turn usage, camelCase).
+/// The `usage_update` gauge says how full the context is; this says what
+/// the turn spent, which is what the usage ledger counts. Kept apart from the
+/// gauge's `usage` key so nothing that reads the gauge mistakes one for the
+/// other.
+pub fn turn_usage_event(usage: &agent_client_protocol::schema::v1::Usage) -> NormalizedEvent {
+    with_data("usage.updated", json!({ "turn_usage": usage }))
+}
+
 /// The runtime stopped being able to serve the session. Carries the bounded
 /// failure context, never a transcript, matching what the built-in adapters
 /// already report.

@@ -252,7 +252,7 @@ impl Collection for TasteRules {
                 }
             }
         }
-        Ok(LocalChanges { changes, watermark: Some(top.to_string()) })
+        Ok(LocalChanges { changes, refused: Vec::new(), watermark: Some(top.to_string()) })
     }
 
     fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, BridgeError> {

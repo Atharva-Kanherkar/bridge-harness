@@ -52,7 +52,7 @@ export function NoteTabsSkeleton({ className }: { className?: string }) {
  */
 export function NotePageSkeleton({ title }: { title?: string | null }) {
   return <SkeletonRegion label={title ? `Opening ${title}` : "Opening the page"} className="mx-auto w-full max-w-[44rem] flex-1">
-    <div className="px-8 pb-24 pt-10">
+    <div className="px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-8 @min-[760px]/main:pt-10">
     {title
       ? <p aria-hidden="true" className="m-0 break-words text-4xl font-bold leading-tight tracking-tight text-foreground">{title}</p>
       : <span className="flex h-[2.7rem] items-center"><Skeleton className="h-7 w-3/5 rounded-md" /></span>}

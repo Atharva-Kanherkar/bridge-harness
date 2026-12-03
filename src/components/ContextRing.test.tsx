@@ -35,6 +35,12 @@ describe("ContextRing", () => {
     expect(container.querySelectorAll("circle")).toHaveLength(2);
   });
 
+  // A fixed reading width left an empty run after a short value like 7%.
+  it("sizes the reading to its digits", () => {
+    const reading = [...render(7).querySelectorAll("span")].find(span => span.textContent === "7%")!;
+    expect(reading.className).not.toMatch(/(^|\s)min-w-/);
+  });
+
   it("draws no fill and no zero when there is no reading", () => {
     for (const value of [null, undefined]) {
       const button = render(value);

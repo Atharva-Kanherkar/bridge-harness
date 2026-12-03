@@ -2158,6 +2158,41 @@
       "resultSchema": "sync-status.json"
     },
     {
+      "command": "list_companions",
+      "domain": "companion",
+      "method": "companion/list_companions",
+      "paramsSchema": null,
+      "resultSchema": "companion-list.json"
+    },
+    {
+      "command": "begin_companion_pairing",
+      "domain": "companion",
+      "method": "companion/begin_companion_pairing",
+      "paramsSchema": null,
+      "resultSchema": "companion-pairing.json"
+    },
+    {
+      "command": "remove_companion",
+      "domain": "companion",
+      "method": "companion/remove_companion",
+      "paramsSchema": "remove-companion-params.json",
+      "resultSchema": "companion-list.json"
+    },
+    {
+      "command": "save_companion_settings",
+      "domain": "companion",
+      "method": "companion/save_companion_settings",
+      "paramsSchema": "save-companion-settings-params.json",
+      "resultSchema": "companion-settings.json"
+    },
+    {
+      "command": "send_companion_test",
+      "domain": "companion",
+      "method": "companion/send_companion_test",
+      "paramsSchema": null,
+      "resultSchema": "companion-test-result.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -2930,7 +2965,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 75
+    "minor": 77
   },
   "reserved": {
     "cancel": "$/cancel",

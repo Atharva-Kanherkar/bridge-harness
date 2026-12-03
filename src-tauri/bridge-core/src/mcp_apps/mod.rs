@@ -165,7 +165,7 @@ impl ServerLaunch {
     }
 
     /// ACP `session/new` entry, for agents driven over the Agent Client
-    /// Protocol (Cursor).
+    /// Protocol (Cursor, Grok, and ACP Registry agents).
     pub fn acp_entry(&self) -> agent_client_protocol::schema::v1::McpServer {
         use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio};
         let mut server = McpServerStdio::new(tool::SERVER_NAME, self.command.clone());

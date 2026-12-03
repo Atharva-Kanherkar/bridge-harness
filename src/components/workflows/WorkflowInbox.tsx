@@ -100,11 +100,11 @@ export function WorkflowRunsStrip({ runs, names, onOpenRun, variant = "card" }: 
   const active = activeWorkflowRuns(runs);
   if (active.length === 0) return null;
   return <div role="group" aria-label="Workflows running" className={variant === "chips"
-    ? "flex min-w-0 items-center gap-1.5 overflow-hidden"
+    ? "flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     : "mb-3 flex flex-wrap items-center gap-2 rounded-panel border border-border bg-card px-3 py-2"}>
     <span className={variant === "chips" ? "sr-only" : "text-caption font-medium text-muted-foreground"}>Workflows</span>
     {active.map(run => <Button variant="outline" size="2xs" className="max-w-48 shrink-0" key={run.id} onClick={() => onOpenRun(run)}>
-      <Dot tone={runTone(run.status)}/>{names.get(run.workflowId) ?? "Workflow"} · {RUN_STATUS_LABEL[run.status]}
+      <Dot tone={runTone(run.status)}/><span className="min-w-0 truncate">{names.get(run.workflowId) ?? "Workflow"} · {RUN_STATUS_LABEL[run.status]}</span>
     </Button>)}
   </div>;
 }

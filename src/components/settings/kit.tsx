@@ -53,12 +53,12 @@ export function SettingsPage({ title, description, breadcrumb, action, children 
           : <span className="text-foreground">{crumb.label}</span>}
       </span>)}
     </nav>}
-    <header className="mb-5 flex flex-wrap items-center gap-4">
-      <div className="min-w-0 flex-1">
+    <header className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="min-w-0 grow basis-48">
         <h2 className="font-display text-title font-semibold leading-tight tracking-tight text-foreground">{title}</h2>
         {description && <p className="mt-1 text-ui leading-relaxed text-muted-foreground">{description}</p>}
       </div>
-      {action && <div className="flex shrink-0 items-center gap-2 pt-0.5">{action}</div>}
+      {action && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 pt-0.5">{action}</div>}
     </header>
     <div className="space-y-6">{children}</div>
   </div>;
@@ -171,7 +171,7 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
       onClick={onOpen}
       className={className}
     >
-      <span className="flex min-h-11 w-full min-w-0 items-center gap-3 px-3.5 py-2.5 transition-colors duration-300 in-data-search-highlight:bg-accent">
+      <span className="flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5 transition-colors duration-300 in-data-search-highlight:bg-accent">
         {lead && <RowLead>{lead}</RowLead>}{text}{trailing}
       </span>
     </RowButton>;
@@ -182,7 +182,7 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
   // full-bleed button underneath and the action sits above it. One accessible
   // name each, and the whole row is still the target for "open this".
   if (onOpen) {
-    return <div data-settings-row={anchor} className={cn("relative flex min-h-11 flex-wrap items-center gap-3 px-3.5 py-2.5", ROW_HIGHLIGHT, className)}>
+    return <div data-settings-row={anchor} className={cn("relative flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5", ROW_HIGHLIGHT, className)}>
       <RowButton
         size="bare"
         shape="flush"
@@ -192,12 +192,12 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
         className="absolute inset-0 z-0"
       />
       {lead && <span className="pointer-events-none relative z-10"><RowLead>{lead}</RowLead></span>}
-      <span className="pointer-events-none relative z-10 flex min-w-0 flex-1">{text}</span>
-      <span className="relative z-10 flex shrink-0 flex-wrap items-center gap-2">{trailing}</span>
+      <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 basis-40">{text}</span>
+      <span className="relative z-10 flex max-w-full shrink-0 flex-wrap items-center gap-2">{trailing}</span>
     </div>;
   }
 
-  return <div data-settings-row={anchor} className={cn("flex min-h-11 flex-wrap items-center gap-3 px-3.5 py-2.5", ROW_HIGHLIGHT, disabled && "opacity-45", className)}>
+  return <div data-settings-row={anchor} className={cn("flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5", ROW_HIGHLIGHT, disabled && "opacity-45", className)}>
     {lead && <RowLead>{lead}</RowLead>}{text}{trailing}
   </div>;
 }
@@ -213,8 +213,8 @@ export function SettingsBlockRow({ label, description, children, action, classNa
   anchor?: string;
 }) {
   return <div data-settings-row={anchor} className={cn("px-3.5 py-3", ROW_HIGHLIGHT, className)}>
-    {(label || action) && <div className="mb-2 flex items-baseline gap-3">
-      <div className="min-w-0 flex-1">
+    {(label || action) && <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+      <div className="min-w-0 flex-1 basis-40">
         {label && <span className="block text-ui text-foreground">{label}</span>}
         {description && <span className="mt-0.5 block text-meta text-muted-foreground">{description}</span>}
       </div>
@@ -281,7 +281,7 @@ export type SelectOption = {
  * A select that renders no native select element: the shared Select primitive
  * with the kit's width and option shape (lead, description, groups).
  */
-export function Select({ value, options, onChange, disabled, label, placeholder = "Choose", width = "w-56" }: {
+export function Select({ value, options, onChange, disabled, label, placeholder = "Choose", width = "w-full @min-[440px]/settings:w-56" }: {
   value: string;
   options: SelectOption[];
   onChange: (next: string) => void;
@@ -326,7 +326,7 @@ export function Select({ value, options, onChange, disabled, label, placeholder 
 }
 
 /** A single-line text field. Same box as the select, without the chevron. */
-export function Field({ value, onChange, disabled, label, placeholder, type = "text", width = "w-56", mono, onKeyDown }: {
+export function Field({ value, onChange, disabled, label, placeholder, type = "text", width = "w-full @min-[440px]/settings:w-56", mono, onKeyDown }: {
   value: string;
   onChange: (next: string) => void;
   disabled?: boolean;

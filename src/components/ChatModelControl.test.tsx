@@ -98,6 +98,13 @@ describe("ChatModelControl accounts", () => {
     expect(onChange).toHaveBeenCalledWith("claude", "sonnet", null);
   });
 
+  it("never hides the account in a narrow composer, only the harness word", async () => {
+    await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} account="work" harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
+    expect(trigger().textContent).toBe("Work · Codex · GPT Balanced");
+    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-md/composer:hidden"));
+    expect(hidden.map(span => span.textContent)).toEqual(["Codex · "]);
+  });
+
   it("treats the harness id as the user's own login", async () => {
     await act(async () => root.render(<ChatModelControl adapters={claudeAdapters} accounts={accounts} account="claude" harness="claude" model="sonnet" onChange={vi.fn()} />));
     expect(trigger().textContent).not.toContain("Personal");
@@ -173,6 +180,19 @@ describe("ChatModelControl", () => {
     const label = trigger().querySelector("span")!;
     expect(label.className).toContain("overflow-hidden");
     expect(label.className).toContain("text-ellipsis");
+  });
+
+  // The mark beside the label already names the harness, so a narrow composer
+  // spends its room on the model: "GPT Balanced", not "Codex · GPT…".
+  it("drops the harness word in a narrow composer and keeps the model", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={vi.fn()} />,
+    ));
+    const label = trigger().querySelector("span")!;
+    expect(label.textContent).toBe("Codex · GPT Balanced");
+    const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
+    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex GPT Balanced");
   });
 
   it("exposes the full, unpolluted label via title even while ellipsized", async () => {
@@ -800,6 +820,18 @@ describe("ChatModelControl effort control", () => {
       await act(async () => trigger().click());
       expect(panel().className).toContain("bottom-full");
       expect(panel().style.maxHeight).toBe("");
+    });
+
+    it("shifts horizontally back inside the viewport when the trigger sits near the right edge", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        top: 450, bottom: 478, left: 260, right: 410, width: 150, height: 28, x: 260, y: 450, toJSON: () => ({}),
+      } as DOMRect);
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 420 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
+      await act(async () => trigger().click());
+      // Panel width is 380, viewport is 420, margin is 12 -> clampedLeft = 28 -> leftOffset = 28 - 260 = -232.
+      expect(panel().style.left).toBe("-232px");
     });
   });
 

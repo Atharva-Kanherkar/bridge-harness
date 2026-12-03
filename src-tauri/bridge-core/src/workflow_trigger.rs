@@ -375,6 +375,7 @@ fn claim_in(
     if !workflow.enabled {
         let reason = match workflow.disabled_reason.as_deref() {
             Some(workflows::DISABLED_PROJECT_REMOVED) => "its project is gone",
+            Some(workflows::DISABLED_SYNCED) => "it synced from another device and is turned off here",
             _ => "it is turned off",
         };
         return Ok(ClaimOutcome::Refused(format!("{} cannot run: {reason}", workflow.definition.name)));
@@ -1542,7 +1543,8 @@ mod tests {
             };
             let mut events = core.events.subscribe();
             if removed_project {
-                std::fs::remove_dir(&project).unwrap();
+                // Saving exported `.bridge/workflows/` into the folder, so it is not empty.
+                std::fs::remove_dir_all(&project).unwrap();
                 crate::api::list_workflows(&core).unwrap();
             } else {
                 crate::api::set_workflow_enabled(&core, &wire::SetWorkflowEnabledParams { workflow_id: first.run.workflow_id.clone(), enabled: false }).unwrap();

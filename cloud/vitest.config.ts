@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
@@ -14,6 +14,9 @@ const migrationDigests = readdirSync(migrationsDir)
     sha256: createHash("sha256").update(readFileSync(path.join(migrationsDir, name))).digest("hex"),
   }));
 
+/** An APNs signing key made per run, so tests can check the provider token's signature. */
+const apnsKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+
 export default defineConfig({
   plugins: [
     cloudflareTest(async () => ({
@@ -24,6 +27,11 @@ export default defineConfig({
           WORKOS_CLIENT_IDS: "client_test_primary, client_test_secondary",
           TEST_MIGRATIONS: await readD1Migrations(migrationsDir),
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
+          APNS_TEAM_ID: "TEAMID1234",
+          APNS_KEY_ID: "KEYID12345",
+          APNS_TOPIC: "dev.bridge.companion",
+          APNS_PRIVATE_KEY: apnsKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          TEST_APNS_PUBLIC_KEY: apnsKey.publicKey.export({ type: "spki", format: "pem" }).toString(),
         },
       },
     })),

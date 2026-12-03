@@ -32,9 +32,10 @@ export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: 
       if (current) return false;
       const rect = triggerRef.current?.getBoundingClientRect();
       if (rect) {
+        const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
         setAnchor({
-          left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
-          top: Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - height)),
+          left: Math.max(8, Math.min(rect.right - clampedWidth, window.innerWidth - clampedWidth - 8)),
+          top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - height - 8)),
         });
       }
       return true;
@@ -147,7 +148,7 @@ export function MenuPanel<T extends HTMLElement>({
         left: controller.anchor.left,
         top: controller.anchor.top,
         width: controller.width,
-        maxHeight: `min(${controller.height}px, calc(100dvh - 16px))`,
+        maxHeight: `min(${controller.height}px, calc(100dvh - ${controller.anchor.top + 8}px))`,
       }}
       className={cn("u-glass-popover fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-float p-1.5 text-popover-foreground", className)}
     >

@@ -1590,6 +1590,31 @@ async fn delete_cloud_data(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_p
     blocking("Delete cloud data", move || api::delete_cloud_data(&core)).await
 }
 #[tauri::command]
+async fn list_companions(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List paired iPhones", move || api::list_companions(&core)).await
+}
+#[tauri::command]
+async fn begin_companion_pairing(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionPairing, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Pair an iPhone", move || api::begin_companion_pairing(&core)).await
+}
+#[tauri::command]
+async fn remove_companion(companion_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Remove a paired iPhone", move || api::remove_companion(&core, &bridge_protocol::messages::RemoveCompanionParams { companion_id })).await
+}
+#[tauri::command]
+async fn save_companion_settings(settings: bridge_protocol::messages::CompanionSettings, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionSettings, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save iPhone settings", move || api::save_companion_settings(&core, &bridge_protocol::messages::SaveCompanionSettingsParams { settings })).await
+}
+#[tauri::command]
+async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionTestResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
+}
+#[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
@@ -4389,6 +4414,7 @@ fn start_embedded(
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
+    bridge_core::companion::start_companion_relay(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
@@ -4612,6 +4638,11 @@ pub fn run() -> i32 {
             list_sync_devices,
             revoke_sync_device,
             delete_cloud_data,
+            list_companions,
+            begin_companion_pairing,
+            remove_companion,
+            save_companion_settings,
+            send_companion_test,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,

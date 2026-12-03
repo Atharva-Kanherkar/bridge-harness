@@ -466,18 +466,23 @@ fn launch(
     model: Option<&str>,
     instructions: Option<&str>,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
+    mcp_server: Option<crate::mcp_apps::ServerLaunch>,
 ) -> Result<(StartedAdapter, GrokProfile), BridgeError> {
     let keys = configured_keys();
     if let Some(on_progress) = on_progress {
         on_progress(StartupPhase::Spawning);
     }
-    let session = AcpSession::connect(launch_for(
+    let mut spawn = launch_for(
         &profile.executable,
         Path::new(cwd),
         &keys,
         crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT,
-    ))
-    .map_err(|error| launch_error(&error, &keys))?;
+    );
+    if let Some(server) = mcp_server {
+        spawn = spawn.mcp_server(server.acp_entry());
+    }
+    let session = AcpSession::connect(spawn)
+        .map_err(|error| launch_error(&error, &keys))?;
     let established_profile = profile_after_session(profile, &session);
     let started = acp_harness::run_session(
         identity(),
@@ -738,6 +743,14 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
             request.model,
             request.instructions,
             request.on_progress,
+            crate::mcp_apps::attaches_to(
+                request.interactive,
+                request.write_mode,
+                request.read_only_sandbox,
+                request.briefing,
+            )
+            .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
+            .flatten(),
         )?;
         *self.probe.write().unwrap() = Some(CachedProbe {
             executable: established_profile.executable.clone(),

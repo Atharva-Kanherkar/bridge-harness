@@ -1,0 +1,64 @@
+# Bridge for iPhone. Generate the Xcode project with XcodeGen:
+#   brew install xcodegen && cd ios && xcodegen
+# See README.md. The bundle id is the APNs topic Bridge Cloud pushes to
+# (APNS_TOPIC in cloud/wrangler.jsonc).
+name: BridgeCompanion
+options:
+  bundleIdPrefix: dev.bridge
+  deploymentTarget:
+    iOS: "17.2"
+settings:
+  base:
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+packages:
+  BridgeCompanionKit:
+    path: BridgeCompanionKit
+targets:
+  BridgeCompanion:
+    type: application
+    platform: iOS
+    sources: [BridgeCompanion]
+    dependencies:
+      - package: BridgeCompanionKit
+      - target: BridgeIsland
+    entitlements:
+      path: BridgeCompanion/BridgeCompanion.entitlements
+      properties:
+        aps-environment: development
+    info:
+      path: BridgeCompanion/Info.plist
+      properties:
+        CFBundleDisplayName: Bridge
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [remote-notification]
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.bridge.companion
+            CFBundleURLSchemes: [bridge-companion]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.bridge.companion
+        TARGETED_DEVICE_FAMILY: "1"
+  BridgeIsland:
+    type: app-extension
+    platform: iOS
+    sources: [BridgeIsland]
+    dependencies:
+      - package: BridgeCompanionKit
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: BridgeIsland/Info.plist
+      properties:
+        CFBundleDisplayName: Bridge
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.bridge.companion.island
+        TARGETED_DEVICE_FAMILY: "1"

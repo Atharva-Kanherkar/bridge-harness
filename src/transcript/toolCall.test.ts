@@ -235,3 +235,42 @@ describe("tool marks", () => {
     expect(tool).toMatchObject({ glyph: "mcp", server: "linear", target: "list issues" });
   });
 });
+
+describe("ACP rawInput and rawOutput payloads", () => {
+  it("reads command line, exit code, and combined output from rawOutput", () => {
+    const tool = readToolCall({
+      title: "Run tests",
+      text: "",
+      status: "failed",
+      surface: "activity",
+      data: {
+        kind: "execute",
+        rawInput: { CommandLine: "bun run test" },
+        rawOutput: {
+          commandLine: "bun run test",
+          exitCode: 1,
+          combinedOutput: "FAIL src/app.test.ts",
+        },
+      },
+    });
+    expect(tool.command).toBe("bun run test");
+    expect(tool.intent).toBe("Run tests");
+    expect(tool.exitCode).toBe(1);
+    expect(tool.output).toBe("FAIL src/app.test.ts");
+  });
+
+  it("reads file path from update.rawInput and string output from rawOutput", () => {
+    const tool = readToolCall({
+      title: "view_file",
+      text: "",
+      status: "completed",
+      surface: "activity",
+      data: {
+        kind: "read",
+        update: { rawInput: { file_path: "/repo/src/index.css" } },
+        rawOutput: "Read index.css",
+      },
+    });
+    expect(tool).toMatchObject({ verb: "read", done: "Read", target: "index.css", path: "/repo/src/index.css", output: "Read index.css" });
+  });
+});

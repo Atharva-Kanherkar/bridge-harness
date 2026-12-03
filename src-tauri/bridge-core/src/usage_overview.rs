@@ -28,6 +28,38 @@ pub struct UsageOverviewService {
     /// One gate per extra account, keyed by its cache id.
     pub(crate) accounts: Mutex<std::collections::HashMap<String, Arc<Mutex<ProviderRefreshState>>>>,
     history: Mutex<Option<CachedSummary>>,
+    /// This service's own read-only connection. The 30-day aggregate used to
+    /// run on the primary connection, holding the store mutex for seconds on
+    /// every poll while any chat streamed. One pinned connection keeps
+    /// `PRAGMA data_version` comparable between calls, which a pool would not.
+    reader: Mutex<Option<Connection>>,
+}
+
+/// Run `read` on the service's read-only connection, or on the primary
+/// connection when the store is in memory or a reader cannot be opened.
+fn with_reader<T>(
+    core: &BridgeCore,
+    read: impl FnOnce(&Connection) -> Result<T, BridgeError>,
+) -> Result<T, BridgeError> {
+    if let Some(path) = core.reads.path() {
+        let mut reader = core
+            .usage_overview
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reader.is_none() {
+            match crate::read_pool::open_reader(path) {
+                Ok(connection) => *reader = Some(connection),
+                Err(error) => crate::diagnostics::record(&format!(
+                    "usage overview: reading on the primary connection: {error}"
+                )),
+            }
+        }
+        if let Some(connection) = reader.as_ref() {
+            return read(connection);
+        }
+    }
+    read(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 #[derive(Default)]
@@ -202,10 +234,11 @@ pub fn snapshot(core: &BridgeCore) -> Result<UsageOverviewSnapshot, BridgeError>
     let zone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into());
     let tz: chrono_tz::Tz = zone.parse().unwrap_or(chrono_tz::UTC);
     let today = now.with_timezone(&tz).date_naive();
-    let db = core.db.lock().unwrap();
-    let cache = load_cache(&db)?;
-    let summary = menu_summary(&core.usage_overview, &db, today, &tz.to_string())?;
-    Ok(codex_snapshot(cache, &summary, now, today))
+    with_reader(core, |db| {
+        let cache = load_cache(db)?;
+        let summary = menu_summary(&core.usage_overview, db, today, &tz.to_string())?;
+        Ok(codex_snapshot(cache, &summary, now, today))
+    })
 }
 
 pub fn refresh(core: &BridgeCore) -> Result<UsageOverviewSnapshot, BridgeError> {
@@ -933,20 +966,57 @@ pub(crate) fn load_provider(db: &Connection, provider: &str) -> Result<CachedPro
         .unwrap_or_default())
 }
 
+/// Each menu-bar provider's quota windows as its collector last read them,
+/// with the staleness rules [`provider_snapshots`] applies, and without the
+/// usage history that makes a snapshot expensive. Never refreshes a provider.
+/// Disabled providers are left out, as the menu bar leaves them out.
+pub fn cached_quota_windows(
+    db: &Connection,
+    now: i64,
+) -> Result<Vec<(bridge_protocol::messages::MenuBarProvider, Vec<UsageQuotaWindow>)>, BridgeError> {
+    use bridge_protocol::messages::MenuBarProvider;
+    let settings = crate::menu_bar::load(db)?;
+    let mut out = Vec::new();
+    for provider in MenuBarProvider::ALL {
+        if !settings.provider_enabled(provider) {
+            continue;
+        }
+        if provider == MenuBarProvider::Codex {
+            let cache = load_cache(db)?;
+            out.push((provider, windows(cache.quota.as_ref(), cache.error.is_some(), now)));
+        } else {
+            let cache = load_provider(db, provider.id())?;
+            let mut quota = cache.usage.unwrap_or_default();
+            expire_provider(&mut quota, cache.error.is_some(), now);
+            out.push((provider, quota.windows));
+        }
+    }
+    Ok(out)
+}
+
 pub fn provider_snapshots(
     core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {
-    use bridge_protocol::messages::{MenuBarProvider, ProviderUsageOverviews};
     let now = Utc::now();
     let zone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into());
     let tz: chrono_tz::Tz = zone.parse().unwrap_or(chrono_tz::UTC);
     let today = now.with_timezone(&tz).date_naive();
-    let db = core.db.lock().unwrap();
-    let summary = menu_summary(&core.usage_overview, &db, today, &tz.to_string())?;
-    let mut providers = vec![codex_snapshot(load_cache(&db)?, &summary, now, today)];
-    providers.extend(crate::account_usage::snapshots(&db, "codex", now));
+    with_reader(core, |db| provider_snapshots_from(core, db, now, today, tz))
+}
+
+fn provider_snapshots_from(
+    core: &BridgeCore,
+    db: &Connection,
+    now: chrono::DateTime<Utc>,
+    today: NaiveDate,
+    tz: chrono_tz::Tz,
+) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {
+    use bridge_protocol::messages::{MenuBarProvider, ProviderUsageOverviews};
+    let summary = menu_summary(&core.usage_overview, db, today, &tz.to_string())?;
+    let mut providers = vec![codex_snapshot(load_cache(db)?, &summary, now, today)];
+    providers.extend(crate::account_usage::snapshots(db, "codex", now));
     for provider in MenuBarProvider::ALL.into_iter().skip(1) {
-        let cache = load_provider(&db, provider.id())?;
+        let cache = load_provider(db, provider.id())?;
         let mut quota = cache.usage.unwrap_or_default();
         let history_error = quota.history_error.clone();
         expire_provider(&mut quota, cache.error.is_some(), now.timestamp());
@@ -1010,7 +1080,7 @@ pub fn provider_snapshots(
             account_id: None,
             account_label: None,
         });
-        providers.extend(crate::account_usage::snapshots(&db, provider.id(), now));
+        providers.extend(crate::account_usage::snapshots(db, provider.id(), now));
     }
     Ok(ProviderUsageOverviews {
         schema_version: 1,

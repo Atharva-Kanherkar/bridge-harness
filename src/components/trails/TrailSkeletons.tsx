@@ -1,5 +1,5 @@
 import { Route } from "lucide-react";
-import { ScreenHeading } from "@/components/ui/screen";
+import { SCREEN_CONTENT, SCREEN_CONTENT_WIDE, ScreenHeading } from "@/components/ui/screen";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { TrailScroll } from "./TrailParts";
 
@@ -109,7 +109,7 @@ export function TrailsScreenSkeleton({ trailOpen }: { trailOpen: boolean }) {
   if (!trailOpen) {
     return (
       <TrailScroll title="Trails">
-        <div className="mx-auto w-full max-w-page px-5 pb-12 pt-6 sm:px-8">
+        <div className={SCREEN_CONTENT}>
           <ScreenHeading title="Trails" />
           <TrailListSkeleton />
         </div>
@@ -118,7 +118,7 @@ export function TrailsScreenSkeleton({ trailOpen }: { trailOpen: boolean }) {
   }
   return (
     <TrailScroll wide title="Trails">
-      <div className="mx-auto w-full max-w-page-wide px-5 pb-12 pt-6 sm:px-8">
+      <div className={SCREEN_CONTENT_WIDE}>
         <p className="mb-2 flex items-center gap-1 text-caption text-muted-foreground"><Route className="size-3.5" aria-hidden="true" />Trails</p>
         <div className="mb-6"><TrailHeaderSkeleton /></div>
         <div className="flex flex-col gap-8 lg:flex-row">

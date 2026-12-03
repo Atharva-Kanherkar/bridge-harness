@@ -13,23 +13,26 @@
 //! never pushed, and dropped when the cloud stops listing that owner;
 //! `effective` resolves them with the person's own.
 
-mod client;
+pub(crate) mod client;
 pub mod collection;
 mod config;
 mod devices;
 pub mod effective;
 pub(crate) mod engine;
+pub(crate) mod memory;
 pub(crate) mod settings;
 mod status;
 pub(crate) mod store;
 pub(crate) mod taste_rules;
 mod worker;
+pub(crate) mod workflows;
 
-pub use collection::{Applied, Collection, LocalChange, LocalChanges, PulledRecord};
+pub use collection::{Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};
 pub use devices::{delete_cloud_data, list_devices, revoke_device};
 pub use status::{run_now, set_collection, status};
 pub use worker::{notify_local_change, register_collection, start_cloud_sync, wake, SyncRuntime};
+pub(crate) use worker::AccountAuth;
 
 use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;

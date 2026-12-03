@@ -615,8 +615,7 @@ impl BridgeCore {
         repository_state: serde_json::Value,
         entry_limit: usize,
     ) -> Result<SessionForestSnapshot, BridgeError> {
-        let db = self.db.lock().unwrap();
-        session_forest_page_with_repository_state(&db, session_id, repository_state, entry_limit)
+        self.with_read(|db| session_forest_page_with_repository_state(db, session_id, repository_state, entry_limit))
     }
 
     /// The page of the chat just older than `before_entry_id`, on that
@@ -1185,19 +1184,20 @@ impl BridgeCore {
                 bridge_protocol::messages::MAX_REPLAY_EVENT_LIMIT
             )));
         }
-        let db = self.db.lock().unwrap();
-        if tail == Some(true) {
-            store::session_events_tail(&db, session_id, limit)
-        } else {
-            store::session_events_after(&db, session_id, after_sequence, limit)
-        }
+        self.with_read(|db| {
+            if tail == Some(true) {
+                store::session_events_tail(db, session_id, limit)
+            } else {
+                store::session_events_after(db, session_id, after_sequence, limit)
+            }
+        })
     }
 
-    /// The change token for one session's forest, holding the store lock only
-    /// for a handful of indexed lookups.
+    /// The change token for one session's forest: a handful of indexed
+    /// lookups on a read connection, so every open chat can poll it without
+    /// queueing behind the writer.
     pub fn session_forest_digest(&self, session_id: &str) -> Result<String, BridgeError> {
-        let db = self.db.lock().unwrap();
-        session_forest_digest(&db, session_id)
+        self.with_read(|db| session_forest_digest(db, session_id))
     }
 
     /// The bounded, source-labelled context breakdown for one session. Live
@@ -1500,16 +1500,16 @@ impl BridgeCore {
     /// falls back to Codex's own on-disk record, because "no chat is open" is
     /// not the same as "no limits exist".
     pub fn request_codex_usage(&self) -> Result<bool, BridgeError> {
-        let codex_sessions: Vec<String> = {
-            let db = self.db.lock().unwrap();
+        // Every session row is walked; never under the writer's lock.
+        let codex_sessions: Vec<String> = self.with_read(|db| -> Result<_, BridgeError> {
             let mut statement =
                 db.prepare("SELECT id FROM sessions WHERE harness='codex' AND ended_at IS NULL")?;
             let ids = statement
                 .query_map([], |row| row.get::<_, String>(0))?
                 .filter_map(Result::ok)
                 .collect::<Vec<_>>();
-            ids
-        };
+            Ok(ids)
+        })?;
         let adapters = self.adapters.lock().unwrap();
         for session_id in codex_sessions {
             if let Some(runtime) = adapters.get(&session_id) {

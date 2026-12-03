@@ -161,7 +161,21 @@ function basename(path: string): string {
 function readExitCode(data: Record<string, unknown>): number | undefined {
   const state = objectValue(data.state);
   const metadata = { ...objectValue(data.metadata), ...objectValue(state.metadata) };
-  for (const candidate of [data.exitCode, data.exit_code, state.exitCode, state.exit_code, metadata.exitCode, metadata.exit_code, metadata.exit]) {
+  const rawOutput = objectValue(data.rawOutput);
+  const updateRawOutput = objectValue(objectValue(data.update).rawOutput);
+  for (const candidate of [
+    data.exitCode,
+    data.exit_code,
+    state.exitCode,
+    state.exit_code,
+    metadata.exitCode,
+    metadata.exit_code,
+    metadata.exit,
+    rawOutput.exitCode,
+    rawOutput.exit_code,
+    updateRawOutput.exitCode,
+    updateRawOutput.exit_code,
+  ]) {
     const parsed = numberValue(candidate);
     if (parsed !== undefined) return Math.trunc(parsed);
   }
@@ -236,9 +250,11 @@ function readPath(data: Record<string, unknown>): string | undefined {
   const state = objectValue(data.state);
   const stateInput = objectValue(state.input);
   const update = objectValue(data.update);
+  const rawInput = { ...objectValue(update.rawInput), ...objectValue(data.rawInput) };
   const locations = Array.isArray(update.locations) ? update.locations : data.locations;
   const direct = text(input.file_path) ?? text(input.notebook_path) ?? text(input.path)
-    ?? text(data.path) ?? text(stateInput.filePath) ?? text(stateInput.file_path) ?? text(stateInput.path);
+    ?? text(data.path) ?? text(stateInput.filePath) ?? text(stateInput.file_path) ?? text(stateInput.path)
+    ?? text(rawInput.file_path) ?? text(rawInput.filePath) ?? text(rawInput.TargetFile) ?? text(rawInput.AbsolutePath) ?? text(rawInput.path);
   if (direct) return direct;
   if (Array.isArray(data.paths) && data.paths.length) {
     const first = text(data.paths[0]);
@@ -311,6 +327,20 @@ function acpContentText(data: Record<string, unknown>): string | undefined {
   return joined || undefined;
 }
 
+/** ACP agents can also place tool output in `rawOutput` (a string or structured result bag). */
+function acpRawOutput(data: Record<string, unknown>): string | undefined {
+  const candidate = data.rawOutput ?? objectValue(data.update).rawOutput;
+  const plain = text(candidate);
+  if (plain) return plain;
+  const bag = objectValue(candidate);
+  const direct = text(bag.combinedOutput) ?? text(bag.formatted_output) ?? text(bag.output);
+  if (direct) return direct;
+  const stdout = text(bag.stdout);
+  const stderr = text(bag.stderr);
+  if (stdout && stderr) return `${stdout}\n${stderr}`;
+  return stdout ?? stderr;
+}
+
 /** Read a child subagent's result out of a Codex `agentsStates` bag. */
 function readAgentsStatesOutput(data: Record<string, unknown>): string | undefined {
   const state = objectValue(data.state);
@@ -326,6 +356,7 @@ function readOutput(source: ToolCallSource, data: Record<string, unknown>): stri
   const state = objectValue(data.state);
   const direct = text(data.aggregatedOutput) ?? text(data.output) ?? text(state.output)
     ?? acpContentText(data)
+    ?? acpRawOutput(data)
     ?? readAgentsStatesOutput(data);
   if (direct) return direct;
   const body = source.text ?? "";
@@ -557,8 +588,15 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
     const named = file ?? (title.replace(/^read /i, "") || undefined);
     return { verb: "read", glyph: "file", doing: "Reading", done: "Read", target: named ?? "file" };
   }
-  if (dataType === "commandExecution" || data.command) {
-    const command = text(data.command) ?? (title ? unticked(title) : undefined);
+  const rawInput = { ...objectValue(objectValue(data.update).rawInput), ...objectValue(data.rawInput) };
+  const rawOutput = { ...objectValue(objectValue(data.update).rawOutput), ...objectValue(data.rawOutput) };
+  const acpCommand = text(data.command)
+    ?? text(rawInput.command)
+    ?? text(rawInput.commandLine)
+    ?? text(rawInput.CommandLine)
+    ?? text(rawOutput.commandLine);
+  if (dataType === "commandExecution" || acpCommand) {
+    const command = acpCommand ?? (title ? unticked(title) : undefined);
     // An ACP title is intent only when it says something the command does not;
     // a Codex title is the command again.
     const intent = data.kind === "execute" && title && unticked(title) !== command ? title : undefined;

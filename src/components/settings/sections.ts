@@ -4,7 +4,7 @@
 
 /** A page the rail can land on. */
 export type PageId =
-  | "account" | "general" | "notifications" | "voice" | "composer" | "menuBar"
+  | "account" | "general" | "notifications" | "voice" | "composer" | "menuBar" | "iphone"
   | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys"
   | "import" | "archives" | "data"
   | "workers" | "prompts" | "work"
@@ -26,6 +26,7 @@ export const PAGES: Record<PageId, PageInfo> = {
   voice: { label: "Voice", description: "Dictate, review, then send. Private English speech recognition on your Mac.", group: "basics" },
   composer: { label: "Typing & search", description: "Text suggestions while you type, and how Bridge searches chat history.", group: "basics" },
   menuBar: { label: "Menu bar", description: "Account limits, tokens, and spend at a glance.", group: "basics" },
+  iphone: { label: "iPhone", description: "Notifications and agent limits on your iPhone's Dynamic Island.", group: "basics" },
   chatDefaults: { label: "New chats", description: "How new chats start. Each chat can change its own settings.", group: "agents" },
   codingAgents: { label: "Coding agents", description: "Install, sign in to, and set defaults for each coding agent.", group: "agents" },
   models: { label: "Models", description: "Models for your chats and the tasks Bridge runs for you.", group: "agents" },
@@ -42,7 +43,7 @@ export const PAGES: Record<PageId, PageInfo> = {
 };
 
 export const RAIL_GROUPS: { id: RailGroupId; label: string; pages: PageId[] }[] = [
-  { id: "basics", label: "Basics", pages: ["account", "general", "notifications", "voice", "composer", "menuBar"] },
+  { id: "basics", label: "Basics", pages: ["account", "general", "notifications", "voice", "composer", "menuBar", "iphone"] },
   { id: "agents", label: "Agents & models", pages: ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys"] },
   { id: "data", label: "Data", pages: ["import", "archives", "data"] },
   { id: "advanced", label: "Advanced", pages: ["workers", "prompts", "work"] },

@@ -58,7 +58,10 @@ test('wrangler environments are separate', () => {
     assert.match(db.database_id, UUID, `${envName}: real database id`);
     assert.doesNotMatch(db.database_id, PLACEHOLDER, `${envName}: not the placeholder`);
     assert.equal(db.migrations_dir, 'migrations');
-    assert.deepEqual(env.durable_objects?.bindings, [{ name: 'OWNER_STORE', class_name: 'OwnerStore' }]);
+    assert.deepEqual(env.durable_objects?.bindings, [
+      { name: 'OWNER_STORE', class_name: 'OwnerStore' },
+      { name: 'COMPANION_HUB', class_name: 'CompanionHub' },
+    ]);
     seen.name.add(env.name);
     seen.database_name.add(db.database_name);
     seen.database_id.add(db.database_id);

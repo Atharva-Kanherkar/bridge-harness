@@ -204,7 +204,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // window; measure the room on each side, cap the height to it, and flip when
   // the requested side is too short and the other has more.
   const wrapper = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState<{ side: "up" | "down"; maxHeight: number } | null>(null);
+  const [fit, setFit] = useState<{ side: "up" | "down"; maxHeight: number; leftOffset: number } | null>(null);
   useResetOnChange([open], () => { if (!open) setFit(null); });
   useLayoutEffect(() => {
     if (!open) return;
@@ -232,8 +232,10 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       const room = side === "up" ? above : below;
       const other = side === "up" ? below : above;
       if (room < MIN_POPOVER_HEIGHT && other > room) side = side === "up" ? "down" : "up";
+      const panelWidth = Math.min(380, Math.max(0, window.innerWidth - 2 * VIEWPORT_MARGIN));
+      const clampedLeft = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - panelWidth - VIEWPORT_MARGIN));
       // The preferred minimum is a reason to flip, never a reason to overflow.
-      setFit({ side, maxHeight: Math.min(MAX_POPOVER_HEIGHT, side === "up" ? above : below) });
+      setFit({ side, maxHeight: Math.min(MAX_POPOVER_HEIGHT, side === "up" ? above : below), leftOffset: clampedLeft - rect.left });
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -315,6 +317,15 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // The account leads, so a narrow pill truncates the model rather than
   // hiding which subscription the chat bills.
   const compactLabel = activeAccountLabel ? `${activeAccountLabel} · ${modelWithHarness}` : modelWithHarness;
+  // The same words for the pill, with the harness word set apart: the mark
+  // beside it already names the harness, so a narrow composer drops the word
+  // and spends the room on the model.
+  const harnessWord = modelWithHarness === modelLabel ? null : `${baseHarnessName} · `;
+  const pillLabel = <>
+    {activeAccountLabel && `${activeAccountLabel} · `}
+    {harnessWord && <span className="@max-md/composer:hidden">{harnessWord}</span>}
+    {modelLabel}
+  </>;
   const effortLevels = effortLevelsFrom(currentModel?.supportedEffortLevels?.filter(value => !allowedEfforts || allowedEfforts.includes(value)));
   // A surface that wires neither the value nor a setter does not do effort at
   // all; one that wires either shows the current level, editable or not.
@@ -618,7 +629,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : compactLabel} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}`}>
       {showAwaiting
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="whitespace-nowrap overflow-hidden text-ellipsis">{compactLabel}</span></>}
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span></>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
     {open && <>
@@ -626,8 +637,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       <div
         ref={dialogRef}
         role="dialog" aria-label="Choose a model"
-        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-float border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
-        style={fit ? { maxHeight: fit.maxHeight } : undefined}
+        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-float border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
+        style={fit ? { maxHeight: fit.maxHeight, left: fit.leftOffset } : undefined}
         onKeyDown={onPickerKeyDown}
       >
         {/* One column, top to bottom: search, the harness strip, the list,

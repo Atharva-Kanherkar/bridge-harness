@@ -1,7 +1,8 @@
 //! History importers for usage the machine's agent CLIs already recorded.
 //!
 //! Claude Code and Codex keep append-only JSONL transcripts, OpenCode keeps a
-//! SQLite database, and Cursor keeps stores that hold no token counts at all.
+//! SQLite database, Antigravity keeps one SQLite database per conversation,
+//! and Cursor keeps stores that hold no token counts at all.
 //! Each importer reads exact, provider-reported numbers out of those files and
 //! nothing else: no prompt, no completion, no tool output ever crosses into
 //! `agent_usage_*`. Scans are incremental — a per-file byte offset with a
@@ -9,6 +10,7 @@
 //! database source — so a warm scan over a gigabyte of history costs only the
 //! bytes appended since the last one.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
@@ -92,6 +94,11 @@ impl SourceEnv {
     pub fn cursor_dir(&self) -> PathBuf {
         self.home.join(".cursor")
     }
+
+    /// Antigravity keeps every surface's conversations under `~/.gemini`.
+    pub fn gemini_dir(&self) -> PathBuf {
+        self.home.join(".gemini")
+    }
 }
 
 fn non_empty_path(name: &str) -> Option<PathBuf> {
@@ -113,6 +120,7 @@ pub fn discover_sources(env: &SourceEnv) -> Vec<DiscoveredAnalyticsSource> {
         claude::discover(env),
         codex::discover(env),
         opencode::discover(env),
+        antigravity::discover(env),
         cursor::discover(env),
     ]
 }
@@ -389,12 +397,12 @@ mod tests {
     }
 
     #[test]
-    fn discovery_lists_all_four_agents_and_marks_cursor_unsupported() {
+    fn discovery_lists_every_agent_and_marks_cursor_unsupported() {
         let dir = tempfile::tempdir().unwrap();
         let env = SourceEnv::for_home(dir.path());
         let sources = discover_sources(&env);
         let agents: Vec<&str> = sources.iter().map(|s| s.agent.as_str()).collect();
-        assert_eq!(agents, ["claude", "codex", "opencode", "cursor"]);
+        assert_eq!(agents, ["claude", "codex", "opencode", "antigravity-acp", "cursor"]);
         for source in &sources {
             source.validate().unwrap();
         }
@@ -888,7 +896,7 @@ mod tests {
             &claude_lines("s", 2, 0),
         );
         let report = scan_all(&h.db, &h.env, 500).unwrap();
-        assert_eq!(report.sources.len(), 4);
+        assert_eq!(report.sources.len(), 5);
         assert_eq!(report.records_imported, 2);
         let claude = report.sources.iter().find(|s| s.agent == "claude").unwrap();
         assert_eq!(claude.coverage, CoverageState::Complete);
@@ -896,6 +904,9 @@ mod tests {
         let codex = report.sources.iter().find(|s| s.agent == "codex").unwrap();
         assert_eq!(codex.coverage, CoverageState::Empty);
         assert!(codex.warning.is_some());
+        let antigravity = report.sources.iter().find(|s| s.agent == "antigravity-acp").unwrap();
+        assert_eq!(antigravity.coverage, CoverageState::Empty);
+        assert_eq!(antigravity.warning.as_deref(), Some("Antigravity history not found"));
         let cursor = report.sources.iter().find(|s| s.agent == "cursor").unwrap();
         assert_eq!(cursor.capability, ImporterCapability::Unsupported);
         let json = serde_json::to_string(&report).unwrap();

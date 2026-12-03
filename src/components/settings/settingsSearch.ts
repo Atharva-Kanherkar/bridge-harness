@@ -56,6 +56,10 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "menuBar", id: "menu-usage", label: "Usage & spend", description: "Account, overview, daily history, tokens and spend" },
   { page: "menuBar", id: "menu-refresh", label: "Refresh account usage", description: "How often the menu bar refreshes usage" },
 
+  { page: "iphone", id: "iphone-devices", label: "Connect your iPhone", description: "Pair an iPhone with a QR code, or remove one" },
+  { page: "iphone", id: "iphone-limits", label: "Agent limits on the Dynamic Island", description: "Claude, Codex and other limits as a Live Activity on your iPhone" },
+  { page: "iphone", id: "iphone-notifications", label: "Notifications on iPhone", description: "Which notices this Mac sends to your iPhone" },
+
   { page: "chatDefaults", id: "default-target", label: "Agent or chat mode", description: "Which agent a new chat starts with" },
   { page: "chatDefaults", id: "default-model", label: "Default model", description: "The model a new chat starts on" },
   { page: "chatDefaults", id: "default-effort", label: "Default thinking effort", description: "Thinking effort for new chats" },

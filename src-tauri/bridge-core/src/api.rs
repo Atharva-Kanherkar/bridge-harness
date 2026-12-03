@@ -3710,6 +3710,7 @@ pub fn save_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -4224,6 +4225,7 @@ pub fn undo_dream_operation(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: memory_ledger::account_memory_scope().to_string(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::MemoryDreamUndoResult { report: stored.wire(), skipped: Vec::new() })
 }
 
@@ -4233,6 +4235,7 @@ pub fn undo_dream(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::MemoryDr
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: memory_ledger::account_memory_scope().to_string(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::MemoryDreamUndoResult {
         report: stored.wire(),
         skipped: skipped
@@ -8973,6 +8976,7 @@ pub fn save_workflow(core: &Arc<BridgeCore>, params: &wire::SaveWorkflowParams) 
         crate::workflows::CreatedBy::User,
     )?;
     publish_workflows_changed(core, [result.workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(result)
 }
 
@@ -8995,6 +8999,7 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
     }
     crate::workflows::delete(&core.db.lock().unwrap(), &workflow_data_dir(core), &params.workflow_id)?;
     publish_workflows_changed(core, [params.workflow_id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::UnitResult(()))
 }
 
@@ -9218,6 +9223,7 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
         crate::workflows::CreatedBy::AlwaysAllow,
     )?;
     publish_workflows_changed(core, [workflow_id]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::AlwaysAllowToolResult { workflow: saved.workflow, resolution })
 }
 
@@ -11278,6 +11284,25 @@ pub fn revoke_sync_device(core: &Arc<BridgeCore>, params: &wire::RevokeSyncDevic
 }
 pub fn delete_cloud_data(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::delete_cloud_data(core)
+}
+/// The person's paired iPhones and this Mac's forwarding switches. Talks to
+/// Bridge Cloud while the caller waits; signed out it answers at once.
+pub fn list_companions(core: &Arc<BridgeCore>) -> Result<wire::CompanionList, BridgeError> {
+    crate::companion::list(core)
+}
+/// A single-use pairing link and its QR code. The link is never stored.
+pub fn begin_companion_pairing(core: &Arc<BridgeCore>) -> Result<wire::CompanionPairing, BridgeError> {
+    crate::companion::begin_pairing(core)
+}
+pub fn remove_companion(core: &Arc<BridgeCore>, params: &wire::RemoveCompanionParams) -> Result<wire::CompanionList, BridgeError> {
+    crate::companion::remove(core, &params.companion_id)
+}
+/// Local only: never waits on the cloud.
+pub fn save_companion_settings(core: &Arc<BridgeCore>, params: &wire::SaveCompanionSettingsParams) -> Result<wire::CompanionSettings, BridgeError> {
+    crate::companion::save_settings(core, &params.settings)
+}
+pub fn send_companion_test(core: &Arc<BridgeCore>) -> Result<wire::CompanionTestResult, BridgeError> {
+    crate::companion::send_test(core)
 }
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())
