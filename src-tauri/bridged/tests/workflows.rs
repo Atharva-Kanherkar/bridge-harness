@@ -339,6 +339,9 @@ fn e2_a_project_workflow_edits_its_own_worktree_and_leaves_the_checkout_alone() 
         "budget": budget(),
     }}));
     let workflow_id = saved["workflow"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(saved["workflow"]["repoFilePath"], json!(".bridge/workflows/changelog.toml"));
+    assert!(repo.join(".bridge/workflows/changelog.toml").is_file(), "saving exports the project workflow file");
+    let status_before_run = git(&repo, &["status", "--porcelain"]);
     rpc.call("workflows/approve_workflow", json!({ "workflowId": workflow_id, "revisionId": saved["workflow"]["revisionId"] }));
     let started = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "edit" }));
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
@@ -355,7 +358,8 @@ fn e2_a_project_workflow_edits_its_own_worktree_and_leaves_the_checkout_alone() 
     assert_eq!(std::fs::read_to_string(cwd.join("CHANGELOG.md")).unwrap(), "- Workflows can edit code.\n");
     assert_eq!(std::fs::read_to_string(cwd.join("tests-ran.txt")).unwrap(), "passed", "user Bash allows still run a test command");
     assert!(!repo.join("CHANGELOG.md").exists(), "the checkout does not get the edit");
-    assert_eq!(git(&repo, &["status", "--porcelain"]), status_before, "the checkout's status is unchanged");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), status_before_run, "the run leaves the checkout's status unchanged");
+    let _ = status_before;
 
     running.stop();
 }
@@ -772,5 +776,86 @@ fn e7_a_burst_of_runs_never_exceeds_the_cap_and_every_run_finishes() {
     }
     assert!(most_running <= 2, "at most two ran at once, saw {most_running}");
     assert!(saw_queue, "the burst waited in line");
+    running.stop();
+}
+
+#[test]
+fn e10_project_workflow_exports_updates_and_removes_its_repo_file() {
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    let data_dir = fixture.path().join("data");
+    let repo = fixture.path().join("repo");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "e2e@bridge.test"]);
+    git(&repo, &["config", "user.name", "Bridge E2E"]);
+    std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+
+    seed_data_dir(&data_dir);
+    let running = RunningDaemon::start(&data_dir);
+    let mut rpc = running.rpc();
+    let state = rpc.call("projects/add_project", json!({ "path": repo.to_string_lossy() }));
+    let project_id = state["projects"].as_array().unwrap()[0]["id"].as_str().unwrap().to_owned();
+    let model = claude_model(&mut rpc);
+
+    // 1. No-project workflow writes no repo file.
+    let no_project = rpc.call("workflows/save_workflow", json!({ "definition": {
+        "name": "Personal Brief",
+        "projectId": null,
+        "steps": [{ "harness": "claude", "model": model, "instructions": "Summarise." }],
+        "trigger": { "kind": "manual" },
+        "files": "none",
+        "budget": budget(),
+    }}));
+    assert!(no_project["workflow"].get("repoFilePath").is_none());
+    assert!(!repo.join(".bridge").exists());
+
+    // 2. Project workflow exports `.bridge/workflows/<slug>.toml` in the main checkout.
+    let saved = rpc.call("workflows/save_workflow", json!({ "definition": {
+        "name": "PR Triage",
+        "projectId": project_id,
+        "steps": [{ "harness": "claude", "model": model, "instructions": "Review open PRs." }],
+        "trigger": { "kind": "schedule", "cron": "0 9 * * 1-5", "timezone": "UTC" },
+        "files": "worktree",
+        "budget": budget(),
+    }}));
+    let workflow_id = saved["workflow"]["id"].as_str().unwrap().to_owned();
+    let rel_path = saved["workflow"]["repoFilePath"].as_str().expect("repoFilePath returned on save").to_owned();
+    assert_eq!(rel_path, ".bridge/workflows/pr-triage.toml");
+    assert!(saved["workflow"].get("repoFileError").is_none());
+
+    let full_path = repo.join(&rel_path);
+    let file_text = std::fs::read_to_string(&full_path).expect("exported file exists on disk");
+    let parsed = bridge_core::workflow_repo_file::parse(&file_text, &project_id).expect("exported file parses cleanly");
+    let expected: bridge_protocol::messages::WorkflowDefinition =
+        serde_json::from_value(saved["workflow"]["definition"].clone()).unwrap();
+    assert_eq!(parsed, expected);
+    assert_eq!(
+        bridge_core::workflows::definition_digest(&parsed).unwrap(),
+        bridge_core::workflows::definition_digest(&expected).unwrap()
+    );
+
+    // 3. Editing updates the same file and keeps the path stable in both get and list.
+    let mut updated_def = saved["workflow"]["definition"].clone();
+    updated_def["name"] = json!("Morning PR Triage");
+    updated_def["steps"][0]["instructions"] = json!("Check PRs and note flaky tests.");
+    let updated = rpc.call("workflows/save_workflow", json!({
+        "workflowId": workflow_id,
+        "definition": updated_def,
+    }));
+    assert_eq!(updated["workflow"]["repoFilePath"], json!(rel_path));
+    let listed = rpc.call("workflows/list_workflows", Value::Null);
+    let row = listed["workflows"].as_array().unwrap().iter().find(|row| row["id"] == json!(workflow_id)).unwrap();
+    assert_eq!(row["repoFilePath"], json!(rel_path));
+    let updated_text = std::fs::read_to_string(&full_path).unwrap();
+    assert!(updated_text.contains("Check PRs and note flaky tests."));
+
+    // 4. Deleting the workflow removes its exported file.
+    rpc.call("workflows/delete_workflow", json!({ "workflowId": workflow_id }));
+    assert!(!full_path.exists(), "deleting the workflow removes its exported repo file");
+
     running.stop();
 }
