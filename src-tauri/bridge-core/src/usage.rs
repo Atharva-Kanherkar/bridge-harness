@@ -4,7 +4,8 @@
 //! Every harness describes a request differently — Codex reports a cumulative
 //! thread counter beside the last request, Claude folds a multi-model turn into
 //! one `result`, OpenCode puts tokens and cost on a `step-finish` part, ACP
-//! agents send a context gauge — and the ledger wants one row per request per
+//! agents send a context gauge during the turn and the turn's tokens in the
+//! prompt response — and the ledger wants one row per request per
 //! model with mutually exclusive token buckets. This module is that mapping.
 //! It never invents a figure: a bucket a provider did not report stays `None`,
 //! and the documented cache-inclusion formula is applied per provider through
@@ -70,6 +71,9 @@ pub fn normalize(source: &str, data: &Value) -> Vec<UsageRecord> {
         UsageProvider::OpenCode => normalize_opencode(data).into_iter().collect(),
         UsageProvider::Acp => normalize_acp(data).into_iter().collect(),
         UsageProvider::Pi => normalize_pi(data).into_iter().collect(),
+        // A registry agent's id is whatever the registry named it, so an ACP
+        // agent is known by the payload Bridge's ACP client wrote instead.
+        UsageProvider::Other if is_acp_payload(data) => normalize_acp(data).into_iter().collect(),
         UsageProvider::Other => normalize_generic(data).into_iter().collect(),
     }
 }
@@ -338,7 +342,70 @@ fn normalize_opencode(data: &Value) -> Option<UsageRecord> {
 /// ACP `usage_update`: a context gauge, never an input/output split. The
 /// normalizer has already kept `total_cost_usd` only when the agent priced in
 /// USD, so any other currency arrives as `null` here and is ignored.
+/// The two shapes `acp_events` writes: a turn's tokens, or the context gauge.
+fn is_acp_payload(data: &Value) -> bool {
+    data.get("turn_usage").is_some()
+        || data.pointer("/usage/used_tokens").is_some()
+        || data.pointer("/usage/context_window").is_some()
+}
+
+/// A count ACP sent as an unsigned integer; anything else is not reported.
+fn acp_count(usage: &Value, key: &str) -> Option<i64> {
+    usage.get(key)?.as_u64().and_then(|count| i64::try_from(count).ok())
+}
+
+/// One turn's tokens from a `session/prompt` response.
+///
+/// ACP leaves two things to the agent: whether `inputTokens` includes the
+/// cached tokens, and whether `outputTokens` includes `thoughtTokens`. agy,
+/// for one, reports input net of cache with thoughts inside output, "to match
+/// ModelUsageStats and other ACP agents". `totalTokens` is the sum of every
+/// bucket, so the reading it balances is the one the agent used; when it
+/// balances none, input net of cache with thoughts inside output, the
+/// separate-fields reading of the schema, is kept.
+fn acp_turn_tokens(usage: &Value) -> Option<TokenUsage> {
+    let total = acp_count(usage, "totalTokens")?;
+    let input = acp_count(usage, "inputTokens")?;
+    let output = acp_count(usage, "outputTokens")?;
+    let thought = acp_count(usage, "thoughtTokens");
+    let cache_read = acp_count(usage, "cachedReadTokens");
+    let cache_write = acp_count(usage, "cachedWriteTokens");
+    let cache = cache_read.unwrap_or(0).checked_add(cache_write.unwrap_or(0))?;
+    let thoughts = thought.unwrap_or(0);
+    let sum = |values: &[i64]| values.iter().try_fold(0_i64, |total, value| total.checked_add(*value));
+    // (input includes cache, output excludes thoughts), most common first.
+    let readings = [
+        (false, false, sum(&[input, cache, output])),
+        (false, true, sum(&[input, cache, output, thoughts])),
+        (true, false, sum(&[input, output])),
+        (true, true, sum(&[input, output, thoughts])),
+    ];
+    let (inclusive, separate) = readings
+        .into_iter()
+        .find(|(inclusive, _, balanced)| *balanced == Some(total) && (!inclusive || input >= cache))
+        .map_or((false, false), |(inclusive, separate, _)| (inclusive, separate));
+    let uncached = if inclusive { input - cache } else { input };
+    let output = if separate { output.checked_add(thoughts)? } else { output };
+    Some(TokenUsage {
+        total_input_tokens: uncached.checked_add(cache),
+        uncached_input_tokens: Some(uncached),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+        output_tokens: Some(output),
+        reasoning_tokens: clamp_reasoning(thought, Some(output)),
+        tool_use_tokens: None,
+        provider_reported_total_tokens: Some(total),
+        exact_total_formula: ExactTotalFormula::ProviderReported,
+    })
+}
+
 fn normalize_acp(data: &Value) -> Option<UsageRecord> {
+    if let Some(usage) = data.get("turn_usage") {
+        return Some(UsageRecord {
+            tokens: acp_turn_tokens(usage)?,
+            ..UsageRecord::default()
+        });
+    }
     let used = data.pointer("/usage/used_tokens").and_then(Value::as_i64);
     let window = data.pointer("/usage/context_window").and_then(Value::as_i64);
     let context_percent = integer(data, &["context_percent", "contextPercent"]);
@@ -717,4 +784,78 @@ mod tests {
         assert_eq!(eur[0].reported_cost_microusd, None);
         assert_eq!(eur[0].context_percent, Some(12));
     }
+    fn turn(usage: Value) -> Vec<UsageRecord> {
+        let usage: agent_client_protocol::schema::v1::Usage = serde_json::from_value(usage).unwrap();
+        let event = crate::acp_events::turn_usage_event(&usage);
+        assert_eq!(event.kind, "usage.updated");
+        normalize("provider.antigravity-acp", &event.data)
+    }
+
+    #[test]
+    fn an_antigravity_turn_records_its_exact_buckets() {
+        // agy 1.5.2, live probe: input net of cache, thoughts inside output.
+        let records = turn(json!({"totalTokens":13176,"inputTokens":2170,"outputTokens":29,"thoughtTokens":27,"cachedReadTokens":10977,"cachedWriteTokens":0}));
+        assert_eq!(records.len(), 1);
+        let tokens = &records[0].tokens;
+        assert_eq!(tokens.uncached_input_tokens, Some(2170));
+        assert_eq!(tokens.cache_read_tokens, Some(10977));
+        assert_eq!(tokens.cache_write_tokens, Some(0));
+        assert_eq!(tokens.output_tokens, Some(29));
+        assert_eq!(tokens.reasoning_tokens, Some(27));
+        assert_eq!(tokens.total_input_tokens, Some(13147));
+        assert_eq!(tokens.exact_total(), Some(13176));
+        assert_eq!(records[0].model, None, "the session's model prices it");
+        assert_eq!(records[0].context_percent, None);
+    }
+
+    #[test]
+    fn the_turn_total_decides_how_an_agent_counted_cache_and_thoughts() {
+        let read = |usage: Value| {
+            let t = turn(usage).remove(0).tokens;
+            (t.uncached_input_tokens.unwrap(), t.output_tokens.unwrap(), t.reasoning_tokens)
+        };
+        // Exclusive input, thoughts outside output: 100 + 50 + 10 + 5.
+        assert_eq!(read(json!({"totalTokens":165,"inputTokens":100,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":50})), (100, 15, Some(5)));
+        // Inclusive input, thoughts inside output: 150 + 10.
+        assert_eq!(read(json!({"totalTokens":160,"inputTokens":150,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":40,"cachedWriteTokens":10})), (100, 10, Some(5)));
+        // Inclusive input, thoughts outside output: 150 + 10 + 5.
+        assert_eq!(read(json!({"totalTokens":165,"inputTokens":150,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":50})), (100, 15, Some(5)));
+        // A total that balances nothing keeps the schema's separate-fields reading.
+        assert_eq!(read(json!({"totalTokens":9999,"inputTokens":100,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":50})), (100, 10, Some(5)));
+        // Input smaller than the cache cannot be cache-inclusive, even when it balances.
+        assert_eq!(read(json!({"totalTokens":20,"inputTokens":10,"outputTokens":10,"cachedReadTokens":50})), (10, 10, None));
+        // No cache or thought figures at all: nothing to decide.
+        let bare = turn(json!({"totalTokens":30,"inputTokens":20,"outputTokens":10})).remove(0).tokens;
+        assert_eq!((bare.uncached_input_tokens, bare.cache_read_tokens, bare.cache_write_tokens, bare.reasoning_tokens), (Some(20), None, None, None));
+        assert_eq!(bare.exact_total(), Some(30));
+    }
+
+    #[test]
+    fn a_turn_without_its_required_counts_is_not_a_record() {
+        let record = |data: Value| normalize("provider.antigravity-acp", &data);
+        assert!(record(json!({"turn_usage":{"inputTokens":1,"outputTokens":1}})).is_empty());
+        assert!(record(json!({"turn_usage":{"totalTokens":2,"outputTokens":1}})).is_empty());
+        assert!(record(json!({"turn_usage":{"totalTokens":2,"inputTokens":1}})).is_empty());
+        assert!(record(json!({"turn_usage":{"totalTokens":2,"inputTokens":-1,"outputTokens":3}})).is_empty());
+        let huge = record(json!({"turn_usage":{"totalTokens":u64::MAX,"inputTokens":u64::MAX,"outputTokens":1}}));
+        assert!(huge.is_empty(), "a count past i64 is not a count");
+    }
+
+    #[test]
+    fn registry_acp_agents_use_the_acp_normalizer() {
+        // The gauge: the generic alias search only ever found the percent.
+        let gauge = normalize("provider.antigravity-acp", &json!({"usage":{"used_tokens":13176,"context_window":1048576},"context_percent":1,"total_cost_usd":null}));
+        assert_eq!(gauge[0].context_used_tokens, Some(13176));
+        assert_eq!(gauge[0].context_window_tokens, Some(1048576));
+        assert_eq!(gauge[0].context_percent, Some(1));
+        assert_eq!(gauge[0].tokens, TokenUsage::default());
+        // The same turn reaches built-in ACP agents the same way.
+        let cursor = normalize("provider.cursor", &json!({"turn_usage":{"totalTokens":30,"inputTokens":20,"outputTokens":10}}));
+        assert_eq!(cursor[0].tokens.uncached_input_tokens, Some(20));
+        // Any other provider still goes through the alias search.
+        let other = normalize("provider.somebody", &json!({"input_tokens":5,"output_tokens":2}));
+        assert_eq!(other[0].tokens.total_input_tokens, Some(5));
+        assert_eq!(other[0].context_used_tokens, None);
+    }
 }
+
