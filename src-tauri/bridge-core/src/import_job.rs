@@ -1021,6 +1021,12 @@ pub(crate) fn add_batch(job: &mut wire::ImportJob, candidates: &[ImportCandidate
             } else if diagnostic.code.starts_with("excluded_") {
                 let (count, text) = leading_count(&diagnostic.message);
                 not_carried(job, text, count);
+            } else if diagnostic.code == crate::import_flags::DROPPED_CODE {
+                // The Import result shows warnings; a candidate's diagnostics alone reach no one.
+                let text = format!("{}: {}", candidate.title, diagnostic.message);
+                if !job.warnings.contains(&text) {
+                    job.warnings.push(text);
+                }
             }
         }
     }

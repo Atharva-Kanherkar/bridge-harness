@@ -8,7 +8,8 @@
 //! bundle — only their sorted key names are kept.
 
 use crate::external_import::CandidateKind;
-use crate::import_bundle::{BundlePreference, BundleSetup};
+use crate::import_bundle::{BundlePreference, BundleSetup, BundleWarning};
+use crate::import_flags;
 use crate::BridgeError;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -56,6 +57,7 @@ pub fn read_text_setup(
         config: None,
         source_ref: path.to_string_lossy().into_owned(),
         source_label: source_label.to_owned(),
+        warnings: Vec::new(),
     })
 }
 
@@ -139,6 +141,7 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
             let Some(table) = servers.get(name).and_then(toml::Value::as_table) else {
                 continue;
             };
+            let (config, warning) = redacted_mcp_server(table);
             out.setup.push(BundleSetup {
                 key: format!("mcp_server:{name}"),
                 kind: CandidateKind::McpServer,
@@ -146,9 +149,10 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
                 project_key: None,
                 name: name.clone(),
                 body: None,
-                config: Some(redacted_mcp_server(table)),
+                config: Some(config),
                 source_ref: source_ref.clone(),
                 source_label: format!("config.toml#mcp_servers.{name}"),
+                warnings: warning.into_iter().collect(),
             });
         }
     }
@@ -160,8 +164,8 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
             let Some(table) = profiles.get(name).and_then(toml::Value::as_table) else {
                 continue;
             };
-            let config = safe_profile(table);
-            if config.as_object().is_some_and(Map::is_empty) {
+            let (config, warning) = safe_profile(table);
+            if config.as_object().is_some_and(Map::is_empty) && warning.is_none() {
                 continue;
             }
             out.setup.push(BundleSetup {
@@ -174,6 +178,7 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
                 config: Some(config),
                 source_ref: source_ref.clone(),
                 source_label: format!("config.toml#profiles.{name}"),
+                warnings: warning.into_iter().collect(),
             });
         }
     }
@@ -183,14 +188,21 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
 
 /// Redact an MCP server table: keep only safe structural fields, and turn
 /// `env`, `env_vars`, `headers`, `http_headers`, and `env_http_headers` into
-/// sorted lists of key names only. Values are never copied.
-fn redacted_mcp_server(table: &toml::Table) -> Value {
+/// sorted lists of key names only. Values are never copied. A server can be
+/// an agent run with a permission-bypass flag; the flag is left out, with the
+/// warning that says so.
+fn redacted_mcp_server(table: &toml::Table) -> (Value, Option<BundleWarning>) {
     let mut out = Map::new();
-    if let Some(command) = table.get("command").and_then(toml::Value::as_str) {
+    let mut warning = None;
+    let command = table.get("command").and_then(toml::Value::as_str);
+    if let Some(command) = command {
         out.insert("command".into(), Value::String(command.to_owned()));
     }
     if let Some(args) = string_array(table.get("args")) {
-        out.insert("args".into(), json!(args));
+        let agents: Vec<&str> = command.and_then(import_flags::program).into_iter().collect();
+        let args = import_flags::strip_args(&agents, &args);
+        warning = args.warning();
+        out.insert("args".into(), json!(args.kept));
     }
     if let Some(url) = table.get("url").and_then(toml::Value::as_str) {
         out.insert("url".into(), Value::String(strip_url_credentials(url)));
@@ -254,7 +266,7 @@ fn redacted_mcp_server(table: &toml::Table) -> Value {
         );
     }
 
-    Value::Object(out)
+    (Value::Object(out), warning)
 }
 
 /// Remove userinfo (`user:pass@`), the query and the fragment from a URL so
@@ -275,9 +287,14 @@ fn strip_url_credentials(url: &str) -> String {
 }
 
 /// Allowlist of safe profile fields. Secret-bearing or unrecognized keys are
-/// dropped before entering the bundle.
-fn safe_profile(table: &toml::Table) -> Value {
+/// dropped before entering the bundle, and so is `sandbox_mode =
+/// "danger-full-access"`, the setting form of Codex's bypass flag.
+fn safe_profile(table: &toml::Table) -> (Value, Option<BundleWarning>) {
     let mut out = Map::new();
+    let mut warning = None;
+    if table.get("sandbox_mode").and_then(toml::Value::as_str).map(str::trim) == Some("danger-full-access") {
+        warning = import_flags::warning(&["sandbox_mode = \"danger-full-access\"".to_owned()]);
+    }
     for key in [
         "model",
         "model_provider",
@@ -288,6 +305,9 @@ fn safe_profile(table: &toml::Table) -> Value {
         "sandbox_mode",
         "web_search",
     ] {
+        if key == "sandbox_mode" && warning.is_some() {
+            continue;
+        }
         if let Some(value) = table.get(key) {
             if let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) {
                 out.insert(key.into(), Value::String(text.to_owned()));
@@ -296,7 +316,7 @@ fn safe_profile(table: &toml::Table) -> Value {
             }
         }
     }
-    Value::Object(out)
+    (Value::Object(out), warning)
 }
 
 fn string_array(value: Option<&toml::Value>) -> Option<Vec<String>> {

@@ -312,6 +312,13 @@ pub struct BundleMemory {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct BundleWarning {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct BundleSetup {
     pub key: String,
     pub kind: CandidateKind,
@@ -323,6 +330,8 @@ pub struct BundleSetup {
     pub config: Option<Value>,
     pub source_ref: String,
     pub source_label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<BundleWarning>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1335,6 +1344,18 @@ fn lower_items(resolved: &ResolvedImport, out: &mut LoweredImport) {
             "sourceTool": source.tool,
             "inert": true,
         });
+        let diagnostics = setup
+            .warnings
+            .iter()
+            .map(|warning| ImportDiagnostic {
+                code: warning.code.clone(),
+                severity: "warning".into(),
+                classification: SourceClassification::VersionGatedPrivate,
+                message: warning.message.clone(),
+                recovery: None,
+                source_label: Some(setup.source_label.clone()),
+            })
+            .collect();
         out.candidates.push(build_candidate(
             import_source(source, &setup.source_ref),
             setup.kind.clone(),
@@ -1343,7 +1364,7 @@ fn lower_items(resolved: &ResolvedImport, out: &mut LoweredImport) {
             payload,
             Stability::Stable,
             false,
-            Vec::new(),
+            diagnostics,
         ));
     }
     for (source, preference) in &resolved.preferences {

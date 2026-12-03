@@ -1892,6 +1892,26 @@ mod superset {
     }
 
     #[test]
+    fn the_import_result_says_which_agent_configuration_lost_a_bypass_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let home = home(root.path());
+        home.fixture
+            .host
+            .execute("UPDATE host_agent_configs SET args_json = '[\"--verbose\",\"--dangerously-skip-permissions\"]' WHERE id = 'cfg-key'", [])
+            .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+        let job = run_superset(&core, &home);
+        assert!(
+            job.warnings.contains(&"Claude (work key): Bridge left out --dangerously-skip-permissions: it turns off the agent's permission checks.".to_owned()),
+            "{:?}",
+            job.warnings
+        );
+        let payload: String = core.db.lock().unwrap().query_row("SELECT payload FROM import_setup_candidates", [], |row| row.get(0)).unwrap();
+        assert!(payload.contains("--verbose") && !payload.contains("dangerously"), "{payload}");
+    }
+
+    #[test]
     fn importing_opencode_or_claude_code_after_superset_brings_nothing_twice() {
         let root = tempfile::tempdir().unwrap();
         let home = home(root.path());
