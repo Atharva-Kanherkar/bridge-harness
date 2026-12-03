@@ -3801,6 +3801,84 @@ mod tests {
     }
 
     #[test]
+    fn reverification_missing_contract_reason_waits_for_worker_to_report() {
+        let db = fixture();
+        let contract = contract();
+        let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+        let stamp = RepositoryStamp { head: "head".into(), dirty_digest: "digest".into() };
+        let old = create_flow(&db, &contract, &plan, "s", "/tmp/w", &stamp, None).unwrap();
+        db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id) VALUES('child','w','claude','child','working','estimated','s')", []).unwrap();
+        db.execute("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,retry_count,updated_at) VALUES('child','s','working','implementation','key','pending',0,'now')", []).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        db.execute("DELETE FROM completion_contracts WHERE id=?1", params![contract.id]).unwrap();
+        assert!(!reconcile_parent_readiness(&db, "s").unwrap());
+        assert_eq!(latest_summary(&db, "s").unwrap().unwrap().reverify_reason, None);
+        db.execute("UPDATE worker_runtime SET result_status='reported' WHERE session_id='child'", []).unwrap();
+        assert!(!reconcile_parent_readiness(&db, "s").unwrap());
+        assert!(latest_summary(&db, "s").unwrap().unwrap().reverify_reason.unwrap().contains("contract"));
+    }
+
+    #[test]
+    fn reverification_waits_for_each_unsettled_worker_or_adoption() {
+        for pending_adoption in [false, true] {
+            let (_fixture, repo) = repository();
+            let db = fixture();
+            wire_workspace_to(&db, &repo);
+            let contract = contract();
+            let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+            let stamp = repository_stamp(Path::new(&repo)).unwrap();
+            let old = create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
+            db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+            db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,continuation_fidelity) VALUES('child','w','codex','child','idle','estimated','orchestrator','native')", []).unwrap();
+            if pending_adoption {
+                db.execute("INSERT INTO worker_worktree_adoptions(session_id,parent_session_id,workspace_id,worktree_path,worktree_branch,task_worktree_path,state,created_at,updated_at) VALUES('child','s','w','/child','branch',?1,'pending_adoption','now','now')", params![repo]).unwrap();
+            } else {
+                db.execute("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,retry_count,updated_at) VALUES('child','s','working','implementation','key','pending',0,'now')", []).unwrap();
+            }
+            let ids: Vec<String> = plan.checks.iter().filter(|check| check.required).map(|check| check.id.clone()).collect();
+            let snapshot = crate::api::reverify_adoption_snapshot(&db, "s").unwrap();
+            // The fuzz witness also reached this guard on an older marker.
+            db.execute("UPDATE eval_attempts SET adoption_reverify=0 WHERE id=?1", params![old]).unwrap();
+            assert!(reverify_superseded(&db, &old, Path::new(&repo), &stamp).is_err());
+            db.execute("UPDATE eval_attempts SET adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+            assert!(reverify_superseded(&db, &old, Path::new(&repo), &stamp).is_err());
+            assert!(waive_superseded(&db, &old, &repo, &stamp, &snapshot, &ids, "reviewed", "user").is_err());
+            assert_eq!(latest_summary(&db, "s").unwrap().unwrap().attempt_id, old);
+            if pending_adoption {
+                db.execute("UPDATE worker_worktree_adoptions SET state='adopted' WHERE session_id='child'", []).unwrap();
+            } else {
+                db.execute("UPDATE worker_runtime SET result_status='reported' WHERE session_id='child'", []).unwrap();
+            }
+            assert!(reverify_superseded(&db, &old, Path::new(&repo), &stamp).is_ok());
+        }
+    }
+
+    #[test]
+    fn reverification_waiver_requires_a_reason_actor_and_exact_check_scope() {
+        let (_fixture, repo) = repository();
+        let db = fixture();
+        wire_workspace_to(&db, &repo);
+        let contract = contract();
+        let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+        let stamp = repository_stamp(Path::new(&repo)).unwrap();
+        let old = create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
+        db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+        let ids: Vec<String> = plan.checks.iter().filter(|check| check.required).map(|check| check.id.clone()).collect();
+        assert!(!ids.is_empty());
+        let snapshot = crate::api::reverify_adoption_snapshot(&db, "s").unwrap();
+        let mut duplicate = ids.clone();
+        duplicate.push(ids[0].clone());
+        let invalid_scope = vec!["unknown-check".to_string()];
+        for (checks, reason, actor) in [(&ids[..], " ", "user"), (&ids[..], "reviewed", " "), (&[][..], "reviewed", "user"), (&duplicate[..], "reviewed", "user"), (&invalid_scope[..], "reviewed", "user")] {
+            assert!(waive_superseded(&db, &old, &repo, &stamp, &snapshot, checks, reason, actor).is_err());
+            assert_eq!(latest_summary(&db, "s").unwrap().unwrap().attempt_id, old);
+        }
+        let count: i64 = db.query_row("SELECT COUNT(*) FROM eval_waivers", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
     fn superseded_proof_can_be_waived_before_automatic_reverification() {
         let (_fixture, repo) = repository();
         let db = fixture();
