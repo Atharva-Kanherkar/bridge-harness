@@ -1177,6 +1177,27 @@ pub(crate) fn stop(core: &Arc<BridgeCore>, session_id: &str) {
     }
 }
 
+/// Stop a run's adapter process when only `&BridgeCore` is available (such as
+/// after a synced workflow delete).
+pub(crate) fn stop_process(core: &BridgeCore, session_id: &str) {
+    core.deactivate_reader_launch(session_id);
+    core.browser_bridge.revoke_session(session_id);
+    #[cfg(target_os = "macos")]
+    core.browser_clone_orchestrator.destroy(session_id);
+    if let Some(mut runtime) = core.adapters.lock().unwrap().remove(session_id) {
+        core.user_stop_requested.lock().unwrap().insert(session_id.to_owned());
+        let _ = runtime.interrupt();
+        runtime.stop(crate::adapters::ShutdownReason::UserStopped);
+    }
+    if let Ok(db) = core.db.lock() {
+        let _ = crate::session_supervisor::SessionSupervisor::clear_adapter_process(&db, session_id);
+        let _ = db.execute(
+            "UPDATE sessions SET status='stopped',ended_at=?2,stop_reason=NULL WHERE id=?1",
+            params![session_id, Utc::now().to_rfc3339()],
+        );
+    }
+}
+
 fn settle(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,

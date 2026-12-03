@@ -25,6 +25,7 @@ mod status;
 pub(crate) mod store;
 pub(crate) mod taste_rules;
 mod worker;
+pub(crate) mod workflows;
 
 pub use collection::{Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};

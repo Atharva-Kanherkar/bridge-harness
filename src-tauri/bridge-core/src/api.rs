@@ -8976,6 +8976,7 @@ pub fn save_workflow(core: &Arc<BridgeCore>, params: &wire::SaveWorkflowParams) 
         crate::workflows::CreatedBy::User,
     )?;
     publish_workflows_changed(core, [result.workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(result)
 }
 
@@ -8998,6 +8999,7 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
     }
     crate::workflows::delete(&core.db.lock().unwrap(), &workflow_data_dir(core), &params.workflow_id)?;
     publish_workflows_changed(core, [params.workflow_id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::UnitResult(()))
 }
 
@@ -9221,6 +9223,7 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
         crate::workflows::CreatedBy::AlwaysAllow,
     )?;
     publish_workflows_changed(core, [workflow_id]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::AlwaysAllowToolResult { workflow: saved.workflow, resolution })
 }
 
