@@ -793,6 +793,17 @@ export function BridgeSidebar({
 
   const toggleCollapsed = useCallback(() => setCollapsed(value => !value), [setCollapsed]);
 
+  // The drawer only exists below sm. A window widened past it would otherwise
+  // keep the drawer's state alive with nothing on screen to show for it.
+  useEffect(() => {
+    if (!mobileOpen || !onCloseMobile || typeof window.matchMedia !== "function") return;
+    const wide = window.matchMedia("(width >= 40rem)");
+    const closeWhenWide = () => { if (wide.matches) onCloseMobile(); };
+    closeWhenWide();
+    wide.addEventListener("change", closeWhenWide);
+    return () => wide.removeEventListener("change", closeWhenWide);
+  }, [mobileOpen, onCloseMobile]);
+
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setQuery("");
@@ -983,8 +994,11 @@ export function BridgeSidebar({
         <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-24 pr-1.5" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
-            collapsed={collapsed}
-            onToggleCollapsed={toggleCollapsed}
+            // In the drawer this is the one visible way to put the rail
+            // away, so it closes the drawer rather than flipping the desktop
+            // collapse, which shows nothing below sm.
+            collapsed={hidden}
+            onToggleCollapsed={mobileOpen && onCloseMobile ? onCloseMobile : toggleCollapsed}
             canBack={canBack}
             canForward={canForward}
             onBack={onBack ?? (() => {})}

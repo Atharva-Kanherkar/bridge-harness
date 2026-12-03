@@ -12214,6 +12214,7 @@ fn prepare_input(
             };
             if let Some(scope_key) = changed_scope {
                 core.events.publish(CoreEvent::MemoryChanged { scope_key });
+                crate::cloud_sync::notify_local_change(core);
             }
             emit_local_assistant(core, &session_id, &session_harness, &text)?;
             return Ok(InputPreparation::Handled { interceptions });
@@ -12265,6 +12266,7 @@ fn prepare_input(
             };
             if let Some(scope_key) = changed_scope {
                 core.events.publish(CoreEvent::MemoryChanged { scope_key });
+                crate::cloud_sync::notify_local_change(core);
             }
             emit_local_assistant(core, &session_id, &session_harness, &text)?;
             return Ok(InputPreparation::Handled { interceptions });

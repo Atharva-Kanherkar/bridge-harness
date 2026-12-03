@@ -225,7 +225,7 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
 
   return <div data-testid={`acp-entry-${entry.id}`} data-state={state}>
     <SettingsRow
-      lead={<RegistryLogo icon={registryIconAllowed(entry.icon) ? entry.icon : undefined} size={16} />}
+      lead={<RegistryLogo harness={entry.id} icon={registryIconAllowed(entry.icon) ? entry.icon : undefined} size={16} />}
       label={<span className="inline-flex flex-wrap items-center gap-2">
         {entry.name}
         {entry.delisted && <StatusPill tone="warning">No longer listed</StatusPill>}

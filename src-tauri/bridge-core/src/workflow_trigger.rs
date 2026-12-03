@@ -375,6 +375,7 @@ fn claim_in(
     if !workflow.enabled {
         let reason = match workflow.disabled_reason.as_deref() {
             Some(workflows::DISABLED_PROJECT_REMOVED) => "its project is gone",
+            Some(workflows::DISABLED_SYNCED) => "it synced from another device and is turned off here",
             _ => "it is turned off",
         };
         return Ok(ClaimOutcome::Refused(format!("{} cannot run: {reason}", workflow.definition.name)));

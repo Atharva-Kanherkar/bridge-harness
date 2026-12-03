@@ -3710,6 +3710,7 @@ pub fn save_memory_record(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: record.scope_key.clone(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(record)
 }
 
@@ -4224,6 +4225,7 @@ pub fn undo_dream_operation(
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: memory_ledger::account_memory_scope().to_string(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::MemoryDreamUndoResult { report: stored.wire(), skipped: Vec::new() })
 }
 
@@ -4233,6 +4235,7 @@ pub fn undo_dream(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::MemoryDr
     core.events.publish(CoreEvent::MemoryChanged {
         scope_key: memory_ledger::account_memory_scope().to_string(),
     });
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::MemoryDreamUndoResult {
         report: stored.wire(),
         skipped: skipped
@@ -8973,6 +8976,7 @@ pub fn save_workflow(core: &Arc<BridgeCore>, params: &wire::SaveWorkflowParams) 
         crate::workflows::CreatedBy::User,
     )?;
     publish_workflows_changed(core, [result.workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(result)
 }
 
@@ -8995,6 +8999,7 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
     }
     crate::workflows::delete(&core.db.lock().unwrap(), &workflow_data_dir(core), &params.workflow_id)?;
     publish_workflows_changed(core, [params.workflow_id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::UnitResult(()))
 }
 
@@ -9218,6 +9223,7 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
         crate::workflows::CreatedBy::AlwaysAllow,
     )?;
     publish_workflows_changed(core, [workflow_id]);
+    crate::cloud_sync::notify_local_change(core);
     Ok(wire::AlwaysAllowToolResult { workflow: saved.workflow, resolution })
 }
 

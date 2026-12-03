@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 118;
+const LATEST_SCHEMA_VERSION: i64 = 120;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -965,6 +965,13 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // organization owner, kept with that owner so they go when the
             // membership does. See `cloud_sync::store`.
             118 => crate::cloud_sync::store::install_shared_records(&transaction)?,
+            // Bridge Cloud opt-in About me memory sync: change-log triggers
+            // for `account:local` memories and `synced_from_remote` so local
+            // dreaming and consolidation ignore pulled rows.
+            119 => crate::cloud_sync::store::install_memory_sync(&transaction)?,
+            // Bridge Cloud opt-in workflow definitions sync: change-log
+            // triggers for `workflows` definition/binding updates.
+            120 => crate::cloud_sync::store::install_workflow_sync(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -5222,13 +5229,17 @@ fn parse_json_column(row: &rusqlite::Row<'_>, index: usize) -> serde_json::Value
 /// [`HIDDEN_VISIBILITY`]: the context projector admits only `eligible` entries
 /// and the recall trigger indexes only `eligible`/`visible`, so recording them
 /// widens the record without widening either the prompt or search.
-const HIDDEN_CONTROL_KINDS: [&str; 6] = [
+const HIDDEN_CONTROL_KINDS: [&str; 10] = [
     "turn.started",
     "turn.completed",
     "usage.updated",
     "plan.updated",
     "subagent.started",
     "subagent.completed",
+    "commands.updated",
+    "mode.updated",
+    "config.updated",
+    "approval.settled",
 ];
 
 /// Written, replayed and exported — never projected into model context and

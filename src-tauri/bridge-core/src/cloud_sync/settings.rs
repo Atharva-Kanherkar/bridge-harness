@@ -69,8 +69,8 @@ pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("memory_model_settings", "*", "names a harness and model installed on this Mac"),
     ("memory_extraction_settings", "*", "names a harness and model installed on this Mac"),
     ("memory_consolidation_settings", "*", "names a harness and model, and budgets this Mac's own jobs"),
-    ("memory_retention_settings", "*", "retention for this Mac's memory, which does not sync yet"),
-    ("memory_injection_settings", "*", "memory, which does not sync yet"),
+    ("memory_retention_settings", "*", "local retention thresholds and proposal limits for this Mac"),
+    ("memory_injection_settings", "*", "controls whether this Mac injects memories into local chats"),
     ("routing_evaluation_settings", "*", "names a harness and model installed on this Mac"),
 ];
 
@@ -172,7 +172,7 @@ impl Collection for Settings {
                 });
             }
         }
-        Ok(LocalChanges { changes, watermark: Some(top.to_string()) })
+        Ok(LocalChanges { changes, refused: Vec::new(), watermark: Some(top.to_string()) })
     }
 
     fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, BridgeError> {

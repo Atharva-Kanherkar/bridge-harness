@@ -214,8 +214,10 @@ pub fn sweep_stale_proposals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<
 }
 
 /// Retire active memories nothing has used for the configured number of days.
-/// A pin a person saved on purpose never retires. The interval closes now, so
-/// an as-of read before this instant still finds the memory.
+/// A pin a person saved on purpose never retires, and memories pulled from
+/// another Mac are left to their origin Mac so a quiet device cannot retire a
+/// memory another Mac uses daily. The interval closes now, so an as-of read
+/// before this instant still finds the memory.
 pub fn sweep_unused(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let Some(days) = settings(db)?.retire_unused_after_days else {
         return Ok(Vec::new());
@@ -224,6 +226,7 @@ pub fn sweep_unused(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, 
     let mut statement = db.prepare(
         "SELECT id FROM memory_records
          WHERE scope_key=?1 AND layer='memory' AND status='active' AND provenance<>'user_explicit'
+           AND synced_from_remote=0
            AND COALESCE(last_used_at, created_at) <= ?2
          ORDER BY id",
     )?;

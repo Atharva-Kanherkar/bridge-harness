@@ -36,6 +36,8 @@ pub const MAX_EXPECTED_RESULT_CHARS: usize = 2_000;
 pub const MAX_STEPS: usize = 5;
 /// Why Bridge disabled a workflow whose project row or folder is gone.
 pub const DISABLED_PROJECT_REMOVED: &str = "project_removed";
+/// Why Bridge left a workflow turned off when it arrived from Bridge Cloud sync.
+pub const DISABLED_SYNCED: &str = "synced";
 
 /// Who wrote a revision. Stored, so an approval can be traced to its origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,7 +362,7 @@ pub fn validate(definition: &wire::WorkflowDefinition, context: &ValidationConte
 }
 
 /// The same bounds Work briefings enforce, for the same reasons.
-fn validate_budget(budget: &wire::WorkBriefLimits) -> Result<(), String> {
+pub(crate) fn validate_budget(budget: &wire::WorkBriefLimits) -> Result<(), String> {
     use crate::work::{MAX_TOOL_CALLS_CEILING, MAX_TURNS_CEILING, MAX_WALL_SECONDS, MIN_WALL_SECONDS};
     if !(MIN_WALL_SECONDS..=MAX_WALL_SECONDS).contains(&budget.max_wall_seconds) {
         return Err(format!("A run's time limit is between {MIN_WALL_SECONDS} and {MAX_WALL_SECONDS} seconds"));
@@ -828,6 +830,131 @@ pub fn reconcile_projects(db: &Connection) -> Result<(Vec<String>, Vec<String>),
     }
     let cancelled = crate::workflow_trigger::cancel_disabled_waiting(db, None, chrono::Utc::now())?;
     Ok((changed, cancelled))
+}
+
+// --- sync helpers --------------------------------------------------------------
+
+/// Every workflow id on this device, in deterministic order, for initial sync gather.
+pub(crate) fn workflow_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare("SELECT id FROM workflows ORDER BY id")?;
+    let ids = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+/// What applying a pulled workflow definition did locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApplyWorkflowOutcome {
+    Created,
+    Updated,
+    Unchanged,
+}
+
+/// Apply a validated, portable workflow definition pulled from Bridge Cloud.
+///
+/// A workflow new to this device arrives disabled (`enabled = 0`,
+/// `disabled_reason = "synced"`) and unapproved (`approved_at = NULL`), so its
+/// schedule, event and manual triggers stay off until the person enables and
+/// approves it here. Updating an existing workflow inserts the next immutable
+/// revision and clears approval whenever the new revision widens authority.
+pub(crate) fn apply_synced_workflow(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    definition: &wire::WorkflowDefinition,
+    at: &str,
+) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    let digest = digest(definition)?;
+    let json = serde_json::to_string(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    let revision_id = Uuid::new_v4().to_string();
+    let trimmed_name = definition.name.trim();
+
+    match get(tx, workflow_id)? {
+        None => {
+            tx.execute(
+                "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
+                 VALUES(?1,?2,NULL,0,?3,?4,?5,?5)",
+                params![workflow_id, trimmed_name, DISABLED_SYNCED, revision_id, at],
+            )?;
+            tx.execute(
+                "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
+                 VALUES(?1,?2,1,?3,?4,?5,NULL,?6,?7)",
+                params![revision_id, workflow_id, DEFINITION_SCHEMA_VERSION, json, digest, CreatedBy::User.as_str(), at],
+            )?;
+            Ok(ApplyWorkflowOutcome::Created)
+        }
+        Some(current) => {
+            if current.definition == *definition {
+                return Ok(ApplyWorkflowOutcome::Unchanged);
+            }
+            let approved_at = if widens(&current.definition, definition) {
+                None
+            } else {
+                current.approved_at.clone()
+            };
+            let disabled_reason = if !current.enabled && current.disabled_reason.as_deref() == Some(DISABLED_PROJECT_REMOVED) {
+                Some(DISABLED_SYNCED)
+            } else {
+                current.disabled_reason.as_deref()
+            };
+            tx.execute(
+                "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    revision_id,
+                    workflow_id,
+                    current.revision + 1,
+                    DEFINITION_SCHEMA_VERSION,
+                    json,
+                    digest,
+                    approved_at,
+                    CreatedBy::User.as_str(),
+                    at,
+                ],
+            )?;
+            tx.execute(
+                "UPDATE workflows SET name=?2, project_id=NULL, disabled_reason=?3, current_revision_id=?4, updated_at=?5 WHERE id=?1",
+                params![workflow_id, trimmed_name, disabled_reason, revision_id, at],
+            )?;
+            Ok(ApplyWorkflowOutcome::Updated)
+        }
+    }
+}
+
+/// Remove a workflow in response to a cloud tombstone inside `tx`. Returns
+/// `None` if the workflow did not exist locally, or `Some(active_session_ids)`
+/// for any in-flight runs whose sessions the caller should stop after commit.
+pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) -> Result<Option<Vec<String>>, BridgeError> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=?1)",
+        params![workflow_id],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    let active_sessions: Vec<String> = {
+        let mut statement = tx.prepare(
+            "SELECT session_id FROM workflow_runs
+             WHERE workflow_id=?1
+               AND status IN ('queued','waiting_quota','running','waiting_approval')
+               AND session_id IS NOT NULL",
+        )?;
+        let sessions = statement.query_map(params![workflow_id], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+        sessions
+    };
+    tx.execute(
+        "DELETE FROM workflow_run_effects WHERE run_id IN (SELECT id FROM workflow_runs WHERE workflow_id=?1)",
+        params![workflow_id],
+    )?;
+    tx.execute(
+        "DELETE FROM workflow_run_steps WHERE run_id IN (SELECT id FROM workflow_runs WHERE workflow_id=?1)",
+        params![workflow_id],
+    )?;
+    tx.execute("DELETE FROM workflow_runs WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflow_events WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflow_event_sources WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflow_revisions WHERE workflow_id=?1", params![workflow_id])?;
+    tx.execute("DELETE FROM workflows WHERE id=?1", params![workflow_id])?;
+    Ok(Some(active_sessions))
 }
 
 /// A test core with stub Claude and Codex adapters, shared by the workflow

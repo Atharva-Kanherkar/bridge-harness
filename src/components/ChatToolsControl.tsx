@@ -257,7 +257,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       className="min-w-0"
     >
       <Wrench size={13} aria-hidden="true" className="shrink-0" />
-      <span className="whitespace-nowrap">Tools</span>
+      <span className="whitespace-nowrap @max-md/composer:hidden">Tools</span>
       {loading
         ? <Skeleton className="h-2.5 w-8" />
         : choiceNotApplied

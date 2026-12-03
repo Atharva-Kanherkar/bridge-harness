@@ -315,6 +315,15 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // The account leads, so a narrow pill truncates the model rather than
   // hiding which subscription the chat bills.
   const compactLabel = activeAccountLabel ? `${activeAccountLabel} · ${modelWithHarness}` : modelWithHarness;
+  // The same words for the pill, with the harness word set apart: the mark
+  // beside it already names the harness, so a narrow composer drops the word
+  // and spends the room on the model.
+  const harnessWord = modelWithHarness === modelLabel ? null : `${baseHarnessName} · `;
+  const pillLabel = <>
+    {activeAccountLabel && `${activeAccountLabel} · `}
+    {harnessWord && <span className="@max-md/composer:hidden">{harnessWord}</span>}
+    {modelLabel}
+  </>;
   const effortLevels = effortLevelsFrom(currentModel?.supportedEffortLevels?.filter(value => !allowedEfforts || allowedEfforts.includes(value)));
   // A surface that wires neither the value nor a setter does not do effort at
   // all; one that wires either shows the current level, editable or not.
@@ -618,7 +627,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : compactLabel} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}`}>
       {showAwaiting
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="whitespace-nowrap overflow-hidden text-ellipsis">{compactLabel}</span></>}
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span></>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
     {open && <>

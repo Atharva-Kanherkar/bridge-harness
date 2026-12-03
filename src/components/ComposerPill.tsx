@@ -232,7 +232,7 @@ export function ComposerPill({
         <form
           ref={formRef}
           className={cn(
-            "relative flex flex-col rounded-composer",
+            "@container/composer relative flex flex-col rounded-composer",
             // Resting surface: its own fill a step above the canvas, no blur,
             // with the input tone as its hairline.
             "border border-composer-border bg-composer shadow-control",
@@ -390,17 +390,20 @@ export function ComposerPill({
 
           <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} audioLevel={voiceAudioLevel} error={voiceError} notice={voiceNotice} />
 
-          <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "flex-wrap justify-between")}>
+          <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
             {/* Leading edge of the controls row: the model chip, then the chat's
                 controls behind a hairline divider. Pulled in by the field's own
-                inset so the chip's icon starts on the text column. */}
-            {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1")}>
-              {modelControl}
+                inset so the chip's icon starts on the text column. It is the
+                side that gives way in a narrow composer: the model name
+                truncates so attach, mic and Send never wrap to a row of their
+                own. */}
+            {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
+              {modelControl && <div className="flex min-w-0">{modelControl}</div>}
               {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
-              {accessControl}
+              {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
             </div>}
 
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+            <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
               {trailing}
               {onAttachFiles && <>
                 <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {

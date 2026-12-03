@@ -19,13 +19,15 @@ mod config;
 mod devices;
 pub mod effective;
 pub(crate) mod engine;
+pub(crate) mod memory;
 pub(crate) mod settings;
 mod status;
 pub(crate) mod store;
 pub(crate) mod taste_rules;
 mod worker;
+pub(crate) mod workflows;
 
-pub use collection::{Applied, Collection, LocalChange, LocalChanges, PulledRecord};
+pub use collection::{Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
 pub use config::{Config, CLOUD_URL_ENV};
 pub use devices::{delete_cloud_data, list_devices, revoke_device};
 pub use status::{run_now, set_collection, status};

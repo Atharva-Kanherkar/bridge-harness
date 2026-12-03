@@ -718,7 +718,18 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         if let Some(on_progress) = request.on_progress {
             on_progress(StartupPhase::Spawning);
         }
-        let launch = launch_for(&self.receipt, Path::new(request.cwd), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT);
+        let mut launch = launch_for(&self.receipt, Path::new(request.cwd), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT);
+        if let Some(server) = crate::mcp_apps::attaches_to(
+            request.interactive,
+            request.write_mode,
+            request.read_only_sandbox,
+            request.briefing,
+        )
+        .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
+        .flatten()
+        {
+            launch = launch.mcp_server(server.acp_entry());
+        }
         let session = AcpSession::connect(launch).map_err(|error| {
             let mapped = self.error(&error);
             if matches!(error, AcpError::AuthenticationRequired { .. }) {
@@ -931,6 +942,67 @@ mod tests {
         assert!(kinds.contains(&"turn.started".to_owned()), "{kinds:?}");
         assert!(kinds.contains(&"turn.completed".to_owned()), "{kinds:?}");
         started.runtime.stop(ShutdownReason::Completed);
+    }
+
+    /// Read the prompt requests the fake agent logged, waiting for `count` of them.
+    fn logged_prompts(log: &Path, count: usize) -> Vec<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let prompts: Vec<String> = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let request: Value = serde_json::from_str(line).unwrap();
+                    request["params"]["prompt"][0]["text"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            if prompts.len() >= count || std::time::Instant::now() > deadline {
+                return prompts;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_first_prompt_asks_the_agent_to_say_what_it_is_doing() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let log = directory.path().join("prompts.log");
+        let log_value = log.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_PROMPT_LOG", log_value.as_str())]),
+            None,
+        );
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let mut start = request(&cwd, None);
+        start.instructions = Some("Bridge session rules");
+        let mut started = adapter.start(start).unwrap();
+
+        let finish_turn = |started: &mut StartedAdapter| {
+            let mut line = String::new();
+            while started.reader.read_line(&mut line).unwrap() > 0 {
+                let value: Value = serde_json::from_str(line.trim()).unwrap();
+                line.clear();
+                if adapter.normalize(&value).iter().any(|event| event.kind == "turn.completed") {
+                    return;
+                }
+            }
+            panic!("the turn never completed");
+        };
+        started.runtime.send_turn("first ask").unwrap();
+        finish_turn(&mut started);
+        started.runtime.send_turn("second ask").unwrap();
+        finish_turn(&mut started);
+        let prompts = logged_prompts(&log, 2);
+        started.runtime.stop(ShutdownReason::Completed);
+
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert_eq!(
+            prompts[0],
+            format!("{}\n\nBridge session rules\n\nfirst ask", acp_harness::PROGRESS_NARRATION),
+        );
+        // Said once: the agent keeps its own history, so a later turn is only the ask.
+        assert_eq!(prompts[1], "second ask");
     }
 
     #[test]
@@ -1227,5 +1299,83 @@ mod tests {
         assert_eq!(levels(&restarted, "carbon"), ["low", "medium", "high"]);
         assert_eq!(restarted.descriptor().default_model.as_deref(), Some("neon"));
         assert!(!restarted.signed_in(), "remembered models are not proof of a session");
+    }
+
+    #[test]
+    fn image_turns_follow_the_agents_advertised_prompt_capability() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let log = directory.path().join("wire.log");
+        let log_path = log.to_string_lossy().into_owned();
+        let image = bridge_protocol::messages::TurnImage {
+            media_type: "image/png".into(),
+            base64_data: "iVBORw0KGgo=".into(),
+        };
+
+        let plain = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[]), None);
+        let mut started = plain.start(request(&cwd, None)).unwrap();
+        assert!(!started.runtime.supports_images());
+        let error = started
+            .runtime
+            .send_turn_with_images("describe this", crate::adapters::TurnContext::default(), std::slice::from_ref(&image))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("image attachments"), "{error}");
+        started.runtime.stop(ShutdownReason::Completed);
+
+        let capable = RegistryAcpAdapter::idle(
+            fake_receipt(
+                directory.path(),
+                &[
+                    ("BRIDGE_ACP_FAKE_PROMPT_IMAGES", "1"),
+                    ("BRIDGE_ACP_FAKE_LOG", &log_path),
+                ],
+            ),
+            None,
+        );
+        let mut started = capable.start(request(&cwd, None)).unwrap();
+        assert!(started.runtime.supports_images());
+        started
+            .runtime
+            .send_turn_with_images("describe this", crate::adapters::TurnContext::default(), &[image])
+            .unwrap();
+        let mut line = String::new();
+        while started.reader.read_line(&mut line).unwrap() > 0 {
+            let value: Value = serde_json::from_str(line.trim()).unwrap();
+            let done = capable.normalize(&value).iter().any(|event| event.kind == "turn.completed");
+            line.clear();
+            if done {
+                break;
+            }
+        }
+        let wire = std::fs::read_to_string(&log).unwrap();
+        assert!(wire.contains(r#""type":"image""#) && wire.contains(r#""mimeType":"image/png""#), "{wire}");
+        started.runtime.stop(ShutdownReason::Completed);
+    }
+
+    #[test]
+    fn interrupt_request_sends_session_cancel_without_the_runtime_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let log = directory.path().join("cancel.log");
+        let log_path = log.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_LOG", &log_path)]),
+            None,
+        );
+        let mut started = adapter.start(request(&cwd, None)).unwrap();
+        let cancel = started.runtime.interrupt_request().expect("ACP runtime exposes lock-free cancel");
+        cancel().unwrap();
+        for _ in 0..100 {
+            if std::fs::read_to_string(&log).unwrap_or_default().contains("session/cancel") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let wire = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(wire.contains("session/cancel"), "{wire}");
+        started.runtime.stop(ShutdownReason::Completed);
     }
 }
