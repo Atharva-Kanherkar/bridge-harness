@@ -14,6 +14,18 @@ import {
   type Device,
   type OwnerAccess,
 } from "./directory";
+import {
+  createPairing,
+  deleteCompanion,
+  deletePhone,
+  getPhone,
+  hubForPerson,
+  listCompanions,
+  pairPhone,
+  postEvents,
+  putPhoneTokens,
+  type PublicContext,
+} from "./companion";
 import type { Env } from "./env";
 import type { Page } from "./owner-store";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -43,13 +55,25 @@ export interface Context {
 }
 
 export interface Route {
-  method: "GET" | "POST" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "DELETE";
   pattern: RegExp;
   /** The template logged in place of the path, which carries ids. */
   name: string;
   /** `registered`: the device header must name one of the caller's devices. */
   device: "any" | "registered";
   handle: (ctx: Context) => Promise<Response>;
+}
+
+/**
+ * A route a paired phone calls. No WorkOS token and no device header: the
+ * handler checks the pairing code or the phone's credential itself.
+ */
+export interface PublicRoute {
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  pattern: RegExp;
+  name: string;
+  public: true;
+  handle: (ctx: PublicContext) => Promise<Response>;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -190,11 +214,13 @@ async function deleteOwner(ctx: Context): Promise<Response> {
   if (owner.org_id !== null) throw new HttpError(403, "org_managed");
   if ((await countMembers(ctx.env.DB, owner.id)) !== 1) throw new HttpError(403, "not_sole_member");
   await storeFor(ctx.env, owner.id).wipe(iso(ctx.now));
+  // The person's paired phones and their last status go with their data.
+  await hubForPerson(ctx.env, ctx.caller.personId).wipe();
   await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));
   return json(200, { deleted: true, owner_id: owner.id });
 }
 
-export const ROUTES: Route[] = [
+export const ROUTES: (Route | PublicRoute)[] = [
   { method: "GET", pattern: /^\/v1\/me$/, name: "/v1/me", device: "any", handle: getMe },
   { method: "POST", pattern: /^\/v1\/devices$/, name: "/v1/devices", device: "any", handle: postDevice },
   { method: "GET", pattern: /^\/v1\/devices$/, name: "/v1/devices", device: "any", handle: getDevices },
@@ -226,4 +252,36 @@ export const ROUTES: Route[] = [
     device: "registered",
     handle: deleteOwner,
   },
+  {
+    method: "POST",
+    pattern: /^\/v1\/companions\/pairings$/,
+    name: "/v1/companions/pairings",
+    device: "registered",
+    handle: createPairing,
+  },
+  { method: "GET", pattern: /^\/v1\/companions$/, name: "/v1/companions", device: "any", handle: listCompanions },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/companions\/([^/]+)$/,
+    name: "/v1/companions/:id",
+    device: "any",
+    handle: deleteCompanion,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/companions\/events$/,
+    name: "/v1/companions/events",
+    device: "any",
+    handle: postEvents,
+  },
+  { method: "POST", pattern: /^\/v1\/companion\/pair$/, name: "/v1/companion/pair", public: true, handle: pairPhone },
+  { method: "GET", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: getPhone },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/companion\/tokens$/,
+    name: "/v1/companion/tokens",
+    public: true,
+    handle: putPhoneTokens,
+  },
+  { method: "DELETE", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: deletePhone },
 ];

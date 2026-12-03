@@ -29,6 +29,8 @@ export class FakeWorkOS {
   readonly published = new Map<string, JWK[]>();
   readonly requests: string[] = [];
   down = false;
+  /** Another service a test stands in for (APNs). Answers null for a URL it does not serve. */
+  other: ((request: Request) => Promise<Response | null>) | null = null;
 
   publish(clientId: string, ...keys: SigningKey[]): void {
     this.published.set(clientId, keys.map((key) => key.publicJwk));
@@ -36,8 +38,10 @@ export class FakeWorkOS {
 
   install(): void {
     resetAuthCache();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
+      const answered = this.other ? await this.other(new Request(input, init)) : null;
+      if (answered) return answered;
       this.requests.push(url);
       if (this.down) return new Response("unavailable", { status: 503 });
       const jwks = /^https:\/\/api\.workos\.com\/sso\/jwks\/([^/]+)$/.exec(url);
