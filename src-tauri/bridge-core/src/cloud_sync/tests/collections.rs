@@ -135,7 +135,17 @@ fn migration_116_adds_the_change_log_and_the_synced_evidence_count() {
         .collect();
     assert_eq!(
         triggers,
-        ["sync_log_settings_insert", "sync_log_settings_update", "sync_log_taste_delete", "sync_log_taste_evidence", "sync_log_taste_insert", "sync_log_taste_update"]
+        [
+            "sync_log_memory_delete",
+            "sync_log_memory_insert",
+            "sync_log_memory_update",
+            "sync_log_settings_insert",
+            "sync_log_settings_update",
+            "sync_log_taste_delete",
+            "sync_log_taste_evidence",
+            "sync_log_taste_insert",
+            "sync_log_taste_update",
+        ]
     );
     for column in columns("sync_local_changes") {
         assert!(!column.contains("token") && !column.contains("payload"), "{column}");
