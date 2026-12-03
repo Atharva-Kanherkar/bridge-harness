@@ -64,6 +64,33 @@ pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<T
     Ok(added)
 }
 
+/// Whether [`sweep`] would add anything, found without writing. Nearly every
+/// sweep adds nothing, so the live loop asks this on a read connection and
+/// takes the store's write lock only when something can join. A sweep's later
+/// rounds only follow members its first round added, so the first round
+/// decides.
+pub fn has_pending(db: &Connection, notes: &dyn NoteSource) -> Result<bool, BridgeError> {
+    let trails = store::list(db, false)?;
+    if trails.is_empty() {
+        return Ok(false);
+    }
+    let all_notes = notes.all_notes();
+    for trail in trails {
+        let members = store::members(db, &trail.id)?;
+        let of = |kind: TrailMemberKind| members.iter().filter(|member| member.kind == kind).map(|member| member.reference.clone()).collect::<Vec<_>>();
+        let (sessions, pulls, issues) = (of(TrailMemberKind::Session), of(TrailMemberKind::PullRequest), of(TrailMemberKind::Issue));
+        if sessions.is_empty() && pulls.is_empty() && issues.is_empty() {
+            continue;
+        }
+        for candidate in candidates(db, &sessions, &all_notes)?.into_iter().chain(issue_links(db, &pulls, &issues)?) {
+            if store::trail_of(db, &candidate)?.is_none() && !store::is_dismissed(db, &trail.id, &candidate)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn placeholders(count: usize) -> String {
     (1..=count).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",")
 }
@@ -185,6 +212,15 @@ mod tests {
         added.iter().map(|added| (added.member.kind, added.member.reference.clone())).collect()
     }
 
+    /// The sweep, after checking the read-only probe agrees with it: the
+    /// live loop skips the locked sweep whenever the probe says nothing joins.
+    fn checked_sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<TrailMemberAdded>, BridgeError> {
+        let pending = has_pending(db, notes)?;
+        let added = sweep(db, notes, now)?;
+        assert_eq!(pending, !added.is_empty(), "has_pending must predict whether a sweep adds");
+        Ok(added)
+    }
+
     #[test]
     fn pr_draft_note_and_fork_of_a_member_join() {
         let db = database();
@@ -208,7 +244,7 @@ mod tests {
         let trail = store::create(&db, "Archive", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
 
-        let added = sweep(&db, &notes, "t1").unwrap();
+        let added = checked_sweep(&db, &notes, "t1").unwrap();
         assert_eq!(
             refs(&added),
             vec![
@@ -244,14 +280,14 @@ mod tests {
         let trail = store::create(&db, "Lint", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
 
-        let added = sweep(&db, &notes, "t1").unwrap();
+        let added = checked_sweep(&db, &notes, "t1").unwrap();
         assert_eq!(refs(&added), vec![(TrailMemberKind::Note, "plan".into()), (TrailMemberKind::Note, "pr-notes".into())]);
         assert_eq!(added[0].label, "Note “Plan: lint baseline”");
 
         // Taken off by the person, it stays off.
         let plan = TrailMemberRef { kind: TrailMemberKind::Note, reference: "plan".into() };
         store::remove_member(&db, &trail.id, &plan, "t2").unwrap();
-        assert!(sweep(&db, &notes, "t3").unwrap().is_empty());
+        assert!(checked_sweep(&db, &notes, "t3").unwrap().is_empty());
         assert!(store::trail_of(&db, &plan).unwrap().is_none());
     }
 
@@ -265,7 +301,7 @@ mod tests {
         store::add_member(&db, &first.id, &note, TrailAddedBy::Person, "t0").unwrap();
         let second = store::create(&db, "Second", None, "t0").unwrap();
         store::add_member(&db, &second.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
-        assert!(sweep(&db, &notes, "t1").unwrap().is_empty());
+        assert!(checked_sweep(&db, &notes, "t1").unwrap().is_empty());
         assert_eq!(store::trail_of(&db, &note).unwrap().as_deref(), Some(first.id.as_str()));
     }
 
@@ -278,10 +314,10 @@ mod tests {
         let notes = FakeNotes::default().with("n1", "Other plan", "t", &["other"], "");
         let trail = store::create(&db, "T", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("member"), TrailAddedBy::Person, "t0").unwrap();
-        assert!(sweep(&db, &notes, "t1").unwrap().is_empty());
+        assert!(checked_sweep(&db, &notes, "t1").unwrap().is_empty());
         // A trail with no chats has nothing to follow.
         store::create(&db, "Empty", None, "t0").unwrap();
-        assert!(sweep(&db, &notes, "t1").unwrap().is_empty());
+        assert!(checked_sweep(&db, &notes, "t1").unwrap().is_empty());
     }
 
     #[test]
@@ -299,14 +335,14 @@ mod tests {
         store::add_member(&db, &second.id, &claimed, TrailAddedBy::Person, "t0").unwrap();
         let dismissed = TrailMemberRef { kind: TrailMemberKind::PullRequest, reference: URL.into() };
         store::remove_member(&db, &first.id, &dismissed, "t0").unwrap();
-        assert!(sweep(&db, &FakeNotes::default(), "t1").unwrap().is_empty());
+        assert!(checked_sweep(&db, &FakeNotes::default(), "t1").unwrap().is_empty());
         assert_eq!(store::trail_of(&db, &claimed).unwrap().as_deref(), Some(second.id.as_str()));
         // An archived trail is left alone.
         store::add_member(&db, &first.id, &dismissed, TrailAddedBy::Person, "t2").unwrap();
         store::remove_member(&db, &first.id, &dismissed, "t3").unwrap();
         db.execute("DELETE FROM trail_dismissals", params![]).unwrap();
         store::set_archived(&db, &first.id, true, "t4").unwrap();
-        assert!(sweep(&db, &FakeNotes::default(), "t5").unwrap().is_empty());
+        assert!(checked_sweep(&db, &FakeNotes::default(), "t5").unwrap().is_empty());
     }
 
     #[test]
@@ -316,8 +352,8 @@ mod tests {
         attach_pr(&db, "s1", URL, "t", None);
         let trail = store::create(&db, "T", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
-        assert_eq!(sweep(&db, &FakeNotes::default(), "t1").unwrap().len(), 1);
-        assert!(sweep(&db, &FakeNotes::default(), "t2").unwrap().is_empty());
+        assert_eq!(checked_sweep(&db, &FakeNotes::default(), "t1").unwrap().len(), 1);
+        assert!(checked_sweep(&db, &FakeNotes::default(), "t2").unwrap().is_empty());
     }
     fn issue(number: u64) -> TrailMemberRef {
         TrailMemberRef { kind: TrailMemberKind::Issue, reference: format!("https://github.com/o/r/issues/{number}") }
@@ -330,13 +366,13 @@ mod tests {
         attach_pr(&db, "s1", URL, "2026-11-10T01:00:00Z", None);
         let trail = store::create(&db, "Archive", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
-        assert_eq!(refs(&sweep(&db, &FakeNotes::default(), "t1").unwrap()), vec![(TrailMemberKind::PullRequest, URL.to_string())]);
+        assert_eq!(refs(&checked_sweep(&db, &FakeNotes::default(), "t1").unwrap()), vec![(TrailMemberKind::PullRequest, URL.to_string())]);
         // The PR's closing references arrive later, from GitHub.
         crate::trails::issues::save_closing(&db, URL, &["https://github.com/o/r/issues/41".into()], "t2").unwrap();
-        let added = sweep(&db, &FakeNotes::default(), "t3").unwrap();
+        let added = checked_sweep(&db, &FakeNotes::default(), "t3").unwrap();
         assert_eq!(refs(&added), vec![(TrailMemberKind::Issue, issue(41).reference)]);
         assert_eq!(added[0].label, "Issue #41", "an unread issue is named by its number");
-        assert!(sweep(&db, &FakeNotes::default(), "t4").unwrap().is_empty());
+        assert!(checked_sweep(&db, &FakeNotes::default(), "t4").unwrap().is_empty());
     }
 
     #[test]
@@ -349,7 +385,7 @@ mod tests {
         store::add_member(&db, &trail.id, &issue(41), TrailAddedBy::Person, "t0").unwrap();
         // The issue says which PRs close it; one is attached to a chat, one is not.
         crate::trails::issues::save(&db, &crate::trails::issues::tests::snapshot(41, true, None, &[URL, "https://github.com/o/r/pull/99"])).unwrap();
-        let added = sweep(&db, &FakeNotes::default(), "t1").unwrap();
+        let added = checked_sweep(&db, &FakeNotes::default(), "t1").unwrap();
         assert_eq!(refs(&added), vec![(TrailMemberKind::PullRequest, URL.to_string())], "a PR no chat holds cannot render, so it stays off");
         assert_eq!(store::trail_of(&db, &session("elsewhere")).unwrap(), None, "the PR's chat is not pulled in");
     }
@@ -362,13 +398,13 @@ mod tests {
         crate::trails::issues::save_closing(&db, URL, &["https://github.com/o/r/issues/41".into()], "t").unwrap();
         let trail = store::create(&db, "Archive", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
-        assert_eq!(sweep(&db, &FakeNotes::default(), "t1").unwrap().len(), 2);
+        assert_eq!(checked_sweep(&db, &FakeNotes::default(), "t1").unwrap().len(), 2);
         store::remove_member(&db, &trail.id, &issue(41), "t2").unwrap();
-        assert!(sweep(&db, &FakeNotes::default(), "t3").unwrap().is_empty());
+        assert!(checked_sweep(&db, &FakeNotes::default(), "t3").unwrap().is_empty());
         // On another trail, the issue is not pulled across either.
         let other = store::create(&db, "Other", None, "t0").unwrap();
         store::add_member(&db, &other.id, &issue(41), TrailAddedBy::Person, "t4").unwrap();
-        assert!(sweep(&db, &FakeNotes::default(), "t5").unwrap().is_empty());
+        assert!(checked_sweep(&db, &FakeNotes::default(), "t5").unwrap().is_empty());
         assert_eq!(store::trail_of(&db, &TrailMemberRef { kind: TrailMemberKind::PullRequest, reference: URL.into() }).unwrap().as_deref(), Some(trail.id.as_str()));
     }
 }
