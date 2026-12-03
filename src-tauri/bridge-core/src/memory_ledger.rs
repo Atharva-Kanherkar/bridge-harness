@@ -2421,6 +2421,52 @@ pub(crate) fn apply_synced_memory(
     Ok(ApplyMemoryOutcome::Applied)
 }
 
+/// Leave `record_id`'s conflict group with one active member after a local
+/// write made it active (a restore), by the same rule a pull follows: the
+/// winner closes every other active member, or, when a member already here
+/// wins, `record_id` is closed as superseded by it.
+pub(crate) fn settle_conflict_group(db: &Connection, record_id: &str, at: &str) -> Result<(), BridgeError> {
+    let Some((layer, memory)) = synced_memory(db, record_id)? else {
+        return Ok(());
+    };
+    if layer != MEMORY_LAYER || memory.status != STATUS_ACTIVE || memory.conflict_group.is_none() {
+        return Ok(());
+    }
+    match resolve_pull_conflicts(db, record_id, &memory, &[])? {
+        PullResolution::Keep(to_close) => {
+            for (member_id, member_valid_from) in &to_close {
+                db.execute(
+                    "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?4
+                     WHERE id=?5 AND layer='memory' AND status=?6",
+                    params![
+                        STATUS_SUPERSEDED,
+                        record_id,
+                        contiguous_close(&memory.valid_from, member_valid_from, at),
+                        at,
+                        member_id,
+                        STATUS_ACTIVE
+                    ],
+                )?;
+            }
+        }
+        PullResolution::SupersededBy { id, valid_from } => {
+            db.execute(
+                "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?4
+                 WHERE id=?5 AND layer='memory' AND status=?6",
+                params![
+                    STATUS_SUPERSEDED,
+                    id,
+                    contiguous_close(&valid_from, &memory.valid_from, at),
+                    at,
+                    record_id,
+                    STATUS_ACTIVE
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Another Mac forgot an account memory: forget it here through `forget` when
 /// active, or mark it deleted otherwise, leaving `taste` rows and other
 /// scopes' memories untouched.

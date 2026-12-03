@@ -292,6 +292,8 @@ pub fn restore(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
         "UPDATE memory_records SET status='superseded', superseded_by=?1 WHERE id=?2",
         params![id, old.id],
     )?;
+    // A group that gained an active member since keeps one, chosen as a pull would.
+    memory_ledger::settle_conflict_group(&transaction, &id, &now)?;
     transaction.commit()?;
     memory_ledger::load_record(db, &id)?
         .ok_or_else(|| BridgeError::Invalid("The restored record was not written.".into()))
