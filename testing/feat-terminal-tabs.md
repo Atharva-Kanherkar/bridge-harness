@@ -25,7 +25,7 @@ A tab with one pane draws no pane header: the tab is the header. A tab with
 several panes gives each pane a slim header (grip, icon, title, status,
 split, maximize, close) so panes in a split can be told apart, dragged and
 closed. A maximized pane draws alone with no header; its tab shows a
-"Restore panes" button. Right-click a pane for its menu. One footer under
+"Restore panes" button. Right-click a pane header for its menu. One footer under
 the panes states the focused pane's cwd and branch.
 
 ## Cases
@@ -77,9 +77,11 @@ the panes states the focused pane's cwd and branch.
   header per pane with grip, title, split, maximize and close.
 - [ ] S3 Tab menu "Split right" / "Split down" split that tab's focused pane
   (or its first pane when the tab is not active) and make it active.
-- [ ] S4 Pane menu (right-click a pane): Split right, Split down,
-  Maximize / Restore, Rename, Move to new tab, Restart (only when ended),
-  Close pane; each does what it says.
+- [ ] S4 Pane menu (right-click a split pane's header): Split right, Split
+  down, Maximize / Restore, Move to new tab, Restart (only when ended), Close
+  pane; each does what it says. The terminal body keeps the platform's own
+  right-click (copy, paste), so the menu lives on the header, and rename stays
+  on the header's title.
 - [ ] S5 Maximizing shows only that pane without a header; the active tab
   shows "Restore panes", which brings every pane back without spawning.
 - [ ] S6 "Move focused pane to a new tab" moves without spawning and blurs

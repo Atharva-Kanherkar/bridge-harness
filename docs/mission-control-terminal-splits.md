@@ -2,13 +2,16 @@
 
 Agent Fleet now opens terminals running shells and installed agent CLIs in a selected workspace. Each workspace saves its own tabs, nested splits, pane titles, ratios, focus, and maximized pane. It uses Bridge's existing Graphite & Paper tokens and Tailwind v4.
 
-Use **New Terminal** for a login shell or **New Agent** for Codex, Claude Code, OpenCode, Cursor, or Grok. Agent actions resolve an interactive executable; having a conversation SDK installed alone does not make its CLI available. A missing executable produces an installation error. Bridge preserves the CLI's normal trust, authentication, and permission prompts.
+The page is multiplexed the way Orca does it: one strip of tabs per workspace, where a tab is a terminal or a split of terminals. The **+** button after the last tab opens a menu: **Terminal** for a login shell, or Codex, Claude Code, OpenCode, Cursor, or Grok. Each opens in a new tab. Agent actions resolve an interactive executable; having a conversation SDK installed alone does not make its CLI available. A missing executable produces an installation error. Bridge preserves the CLI's normal trust, authentication, and permission prompts.
 
-Pane headers support rename, split right/down, maximize, and close. Drag a pane header to another pane's edge to move it into a split; drop it onto a tab to move it between tabs. The toolbar can move the focused pane into a new tab. Dividers support pointer dragging and arrow keys, with Home restoring a 50/50 ratio. Small windows scroll the layout instead of shrinking panes below their minimum usable size.
+A tab shows the shell or agent icon, its title, and a pane count once it holds more than one pane. Double-click a tab to rename it, middle-click to close it, and right-click for Split right/down, Rename, Close tab, Close other tabs, and Close tabs to the right. Closing a tab closes every terminal in it. Drag a tab to reorder the strip; an insertion bar shows where it lands.
+
+A one-pane tab draws no pane chrome: the tab is its header. A split tab gives each pane a slim header with rename, split right/down, maximize, and close; right-click the header for the same actions plus Move to new tab and Restart. Drag a pane header to another pane's edge to move it into a split; drop it onto a tab to move it between tabs. The strip's right side splits the focused pane, moves it into a new tab, and searches its scrollback. A maximized pane draws alone, and its tab offers **Restore panes**. One footer shows the focused pane's directory and branch. Dividers are a one-pixel line in a five-pixel grab band and support pointer dragging and arrow keys, with Home restoring a 50/50 ratio. Small windows scroll the layout instead of shrinking panes below their minimum usable size. The terminal body keeps the platform's own right-click menu.
 
 | macOS shortcut | Action |
 | --- | --- |
 | Command+T | New terminal tab |
+| Left / Right, Home / End on a focused tab | Previous / next, first / last tab |
 | Command+D / Command+Shift+D | Split right / down |
 | Command+Shift+W | Close focused pane |
 | Command+Shift+Return | Maximize / restore |
@@ -20,7 +23,9 @@ On other platforms the application modifier is Control+Alt. Plain Control combin
 
 ## Reuse from Orca
 
-The reference revision is [`f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7`](https://github.com/stablyai/orca/tree/f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7). Bridge adapts Orca's recursive split layout, WebGL disposal, absolute-cursor serializer, partial-escape tracking, and mouse-mode mirror. The host history runtime follows Orca's headless xterm, sequenced output, resize journal, and checkpoint design. [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) preserves the MIT license and attribution; the packaged helper includes it too.
+The tab strip follows Orca's tab bar at [`b2d547757`](https://github.com/stablyai/orca/tree/b2d547757) (`tab-bar/strip`, `tab-bar/terminal-tabs`, `tab-group/panel`, `terminal-pane/titles`): tab anatomy, the active underline hidden for a lone tab, hover-revealed close, middle-click close, the insertion bar, the tab menu, and chromeless panes. Orca's side-by-side tab groups, tab colours, and pinning are not adopted.
+
+The layout reference revision is [`f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7`](https://github.com/stablyai/orca/tree/f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7). Bridge adapts Orca's recursive split layout, WebGL disposal, absolute-cursor serializer, partial-escape tracking, and mouse-mode mirror. The host history runtime follows Orca's headless xterm, sequenced output, resize journal, and checkpoint design. [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) preserves the MIT license and attribution; the packaged helper includes it too.
 
 Rendering uses Orca's pinned xterm/addon versions, with the same Unicode 11 tables in the renderer and headless emulator. Orca's Electron-specific GPU configuration is not applied to Tauri's WKWebView.
 
