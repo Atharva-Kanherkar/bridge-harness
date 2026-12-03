@@ -1492,4 +1492,22 @@ mod tests {
             (CapabilityKind::Plugin, "vercel@official".to_owned()),
         ]);
     }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        // A folder where the file should be: the final rename fails.
+        let target = root.path().join("settings.json");
+        fs::create_dir_all(target.join("inside")).unwrap();
+        assert!(write_atomically(&target, b"{}", 0o600).is_err());
+        let left: Vec<_> = fs::read_dir(root.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["settings.json"]);
+        // A good write keeps an existing file's mode.
+        let file = root.path().join("config.toml");
+        write(&file, "a = 1\n");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomically(&file, b"a = 2\n", 0o600).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a = 2\n");
+    }
 }
