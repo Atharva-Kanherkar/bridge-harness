@@ -11853,10 +11853,8 @@ pub fn start_completion_check_maintenance(core: Arc<BridgeCore>) {
 fn run_due_completion_checks(core: &Arc<BridgeCore>) {
     let state = core.clone();
     let candidates: Vec<String> = {
-        let db = state.db.lock().unwrap();
-        db.prepare("SELECT a.id FROM eval_attempts a WHERE a.status='superseded' AND a.adoption_reverify=1 AND a.id=(SELECT b.id FROM eval_attempts b WHERE b.session_id=a.session_id ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1)")
-            .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
-            .unwrap_or_default()
+        let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        completion::superseded_reverify_candidates(&db).unwrap_or_default()
     };
     for attempt_id in candidates {
         let _ = crate::api::reverify_superseded(core, &attempt_id);

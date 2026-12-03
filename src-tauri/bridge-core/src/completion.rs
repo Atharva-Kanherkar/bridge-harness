@@ -1091,6 +1091,19 @@ pub fn reconcile_parent_readiness(db: &Connection, session_id: &str) -> Result<b
     Ok(ready)
 }
 
+/// Superseded proofs the maintenance loop should re-verify now. A chat with a
+/// turn in flight is still changing its tree; verifying it would only spend the
+/// attempt budget, so the rerun waits for the turn to end.
+pub(crate) fn superseded_reverify_candidates(db: &Connection) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT a.id FROM eval_attempts a WHERE a.status='superseded' AND a.adoption_reverify=1
+           AND a.id=(SELECT b.id FROM eval_attempts b WHERE b.session_id=a.session_id ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1)
+           AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=a.session_id AND s.active_turn_id IS NOT NULL)",
+    )?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Re-run the stored plan against the task checkout, once per stale proof.
 pub fn reverify_superseded(db: &Connection, attempt_id: &str, path: &Path, stamp: &RepositoryStamp) -> Result<CompletionSummary, BridgeError> {
     stamp.validate()?;
@@ -2283,14 +2296,15 @@ pub(crate) fn confirm_attempt_stamp(
     path: &str,
     current: &RepositoryStamp,
 ) -> Result<bool, BridgeError> {
-    let (session, stored_path, head, digest, can_compare): (String, String, String, String, bool) = db.query_row(
+    let (session, stored_path, head, digest, can_compare, in_flight): (String, String, String, String, bool, bool) = db.query_row(
         "SELECT a.session_id,a.repository_path,a.repository_head,a.dirty_digest,
                 a.status IN ('verifying','changes_requested','failed') AND NOT EXISTS(
                     SELECT 1 FROM eval_check_runs r WHERE r.attempt_id=a.id
-                      AND r.check_id='gate-error' AND r.executor='bridge.system')
+                      AND r.check_id='gate-error' AND r.executor='bridge.system'),
+                a.status IN ('verifying','changes_requested')
          FROM eval_attempts a WHERE a.id=?1",
         params![attempt_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     )?;
     if !can_compare {
         return Err(BridgeError::Invalid("this attempt cannot receive repository evidence".into()));
@@ -2300,6 +2314,15 @@ pub(crate) fn confirm_attempt_stamp(
     }
     let matches = compare_repository_stamp(db, attempt_id, &head, &digest, current)?;
     if !matches {
+        // The checkout moved under a live gate. Superseded no longer counts as
+        // ready and the deadline only watches live attempts, so without the
+        // rerun marker nothing could ever release this chat.
+        if in_flight {
+            db.execute(
+                "UPDATE eval_attempts SET adoption_reverify=1 WHERE id=?1 AND status='superseded' AND adoption_reverify=0",
+                params![attempt_id],
+            )?;
+        }
         reconcile_parent_readiness(db, &session)?;
     }
     Ok(matches)
@@ -3951,6 +3974,48 @@ mod tests {
         assert_eq!(summary.verdict, CompletionVerdict::Waived);
         assert!(reconcile_parent_readiness(&db, "s").unwrap());
         assert!(waive_superseded(&db, &latest, &repo, &stamp, &snapshot, &ids, "again", "user").is_err());
+    }
+
+    #[test]
+    fn proof_that_goes_stale_mid_check_is_rerun_not_stranded() {
+        let (_fixture, repo) = repository();
+        let db = fixture();
+        wire_workspace_to(&db, &repo);
+        let contract = contract();
+        let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+        let stamp = repository_stamp(Path::new(&repo)).unwrap();
+        let attempt = create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
+        db.execute("UPDATE sessions SET status='waiting' WHERE id='s'", []).unwrap();
+        // Someone edits the checkout by hand while a check is running.
+        std::fs::write(Path::new(&repo).join("README.md"), "edited by hand\n").unwrap();
+        let moved = repository_stamp(Path::new(&repo)).unwrap();
+        assert!(!confirm_attempt_stamp(&db, &attempt, &repo, &moved).unwrap());
+        let summary = latest_summary(&db, "s").unwrap().unwrap();
+        assert_eq!(summary.verdict, CompletionVerdict::Superseded);
+        assert!(!completion_allows_ready(&db, "s").unwrap());
+        // The deadline never sees a superseded attempt, so the automatic rerun
+        // and the waiver are the only ways out. Both must be open.
+        assert!(summary.can_waive_superseded);
+        assert_eq!(superseded_reverify_candidates(&db).unwrap(), vec![attempt.clone()]);
+        let fresh = reverify_superseded(&db, &attempt, Path::new(&repo), &moved).unwrap();
+        assert_eq!(fresh.repository, moved);
+        assert!(superseded_reverify_candidates(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_turn_in_flight_holds_the_automatic_rerun() {
+        let (_fixture, repo) = repository();
+        let db = fixture();
+        wire_workspace_to(&db, &repo);
+        let contract = contract();
+        let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+        let stamp = repository_stamp(Path::new(&repo)).unwrap();
+        let old = create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
+        db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
+        db.execute("UPDATE sessions SET active_turn_id='turn-1' WHERE id='s'", []).unwrap();
+        assert!(superseded_reverify_candidates(&db).unwrap().is_empty());
+        db.execute("UPDATE sessions SET active_turn_id=NULL WHERE id='s'", []).unwrap();
+        assert_eq!(superseded_reverify_candidates(&db).unwrap(), vec![old]);
     }
 
     #[test]
