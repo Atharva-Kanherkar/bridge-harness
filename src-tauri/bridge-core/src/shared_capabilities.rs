@@ -1528,7 +1528,8 @@ mod tests {
         let second = materialize(&homes.shared, &homes.account);
         fs::set_permissions(&homes.shared.home, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(second.removed.is_empty(), "{second:?}");
-        assert!(second.problems.iter().any(|problem| problem.starts_with("could not read")), "{second:?}");
+        let skills = format!("could not read {}", homes.shared.home.join("skills").display());
+        assert!(second.problems.iter().any(|problem| problem.starts_with(&skills)), "{second:?}");
         assert!(link_of(&homes.account.join("skills/adhd")).is_some());
         assert!(link_of(&homes.account.join("CLAUDE.md")).is_some());
     }
@@ -1591,5 +1592,51 @@ mod tests {
     fn kinds_have_plain_labels() {
         let labels = [CapabilityKind::Skill, CapabilityKind::McpServer, CapabilityKind::OutputStyle, CapabilityKind::Prompt].map(CapabilityKind::label);
         assert_eq!(labels, ["skill", "MCP server", "output style", "prompt"]);
+    }
+
+    #[test]
+    fn a_server_bridge_wrote_is_not_listed_after_the_shared_copy_changes() {
+        let h = homes(SharedAgent::Claude);
+        write_json(&h.shared.config, &json!({"mcpServers": {"railway": {"url": "https://old"}}}));
+        assert_eq!(names(&materialize(&h.shared, &h.account).written), ["railway"]);
+        let manifest = json_at(&h.account.join(MANIFEST));
+        assert_eq!(manifest["version"], json!(1), "{manifest}");
+        // The shared copy moves on; the account still holds what Bridge wrote,
+        // which the next launch refreshes, so it is not the account's own.
+        write_json(&h.shared.config, &json!({"mcpServers": {"railway": {"url": "https://new"}}}));
+        assert!(report(&h.shared, &h.account).only_here.is_empty());
+        assert_eq!(names(&materialize(&h.shared, &h.account).written), ["railway"]);
+        // An unreadable manifest starts over at version 1.
+        write(&h.account.join(MANIFEST), "not json");
+        write_json(&h.shared.config, &json!({"mcpServers": {"railway": {"url": "https://new"}, "docs": {"url": "https://d"}}}));
+        let out = materialize(&h.shared, &h.account);
+        assert_eq!(names(&out.written), ["docs"]);
+        assert_eq!(json_at(&h.account.join(MANIFEST))["version"], json!(1));
+    }
+
+    #[test]
+    fn codex_keeps_an_account_server_that_differs() {
+        let h = homes(SharedAgent::Codex);
+        write(&h.shared.config, "[mcp_servers.railway]\ncommand = \"shared\"\n");
+        let own = "# mine\n[mcp_servers.railway]\ncommand = \"mine\"\n";
+        write(&h.account.join("config.toml"), own);
+        let out = materialize(&h.shared, &h.account);
+        assert_eq!(names(&out.conflicts), ["railway"]);
+        assert!(out.written.is_empty());
+        // Not Bridge's, so dropping it from the shared set leaves it alone.
+        write(&h.shared.config, "");
+        let out = materialize(&h.shared, &h.account);
+        assert!(out.removed.is_empty(), "{out:?}");
+        assert_eq!(fs::read_to_string(h.account.join("config.toml")).unwrap(), own);
+    }
+
+    #[test]
+    fn codex_takes_an_identical_account_server_as_shared() {
+        let h = homes(SharedAgent::Codex);
+        write(&h.shared.config, "[mcp_servers.railway]\ncommand = \"same\"\n");
+        write(&h.account.join("config.toml"), "[mcp_servers.railway]\ncommand = \"same\"\n");
+        let out = materialize(&h.shared, &h.account);
+        assert!(out.conflicts.is_empty() && out.written.is_empty(), "{out:?}");
+        assert!(report(&h.shared, &h.account).only_here.is_empty());
     }
 }
