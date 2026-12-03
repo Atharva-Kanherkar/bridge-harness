@@ -8049,7 +8049,7 @@ pub fn set_account_api_key(
 }
 
 fn harness_accounts(core: &BridgeCore, harness: &str) -> Result<Vec<crate::provider_accounts::ProviderAccount>, BridgeError> {
-    let advanced = agent_config::state(&core.db.lock().unwrap())?
+    let advanced = agent_config::state(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?
         .harnesses
         .into_iter()
         .find(|item| item.id == harness)

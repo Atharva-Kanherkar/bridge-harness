@@ -9,6 +9,7 @@ import { friendlyError } from "../../errors";
 import type {
   AccountCapabilities, AccountOnlyCapability, SharedCapabilities, SharedCapabilityKind,
 } from "../../protocol/generated/protocol";
+import { Tip } from "../ui/tooltip";
 import { SettingsBlockRow, SettingsGroup, SettingsRow, StatusPill, TextButton } from "./kit";
 
 type SharedApi = Pick<typeof bridgeApi, "getSharedCapabilities" | "adoptSharedCapability">;
@@ -94,7 +95,7 @@ export function SharedCapabilitiesSettings({ harness, label, accountKey, api = b
       label="Skills, plugins, MCP servers and instructions"
       description={view ? <>
         {sharedSummary(view)}
-        <span className="block truncate font-mono text-caption" title={view.sharedHome}>from {view.sharedHome}</span>
+        <Tip label={view.sharedHome}><span className="block truncate font-mono text-caption">from {view.sharedHome}</span></Tip>
       </> : "Reading…"}
       control={<StatusPill>Your own login</StatusPill>}
     />

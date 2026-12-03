@@ -50,7 +50,7 @@ describe("SharedCapabilitiesSettings", () => {
     const text = mounted.container.textContent ?? "";
     expect(text).toContain("Shared with all accounts");
     expect(text).toContain("2 skills · 1 plugin · 1 MCP server · CLAUDE.md");
-    expect(mounted.container.querySelector(`[title="/Users/ada/.claude"]`)?.textContent).toBe("from /Users/ada/.claude");
+    expect(mounted.container.querySelector(`[data-tip="/Users/ada/.claude"]`)?.textContent).toBe("from /Users/ada/.claude");
     expect(text).toContain("Sees everything above. Keeps its own sign-in, chats and history, claude.ai synced skills.");
     await mounted.unmount();
   });
