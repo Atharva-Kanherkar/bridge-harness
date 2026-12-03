@@ -26,7 +26,14 @@ for the main window. A grouped versioned snapshot supplies the native switcher.
   instead, which returns the same report and also runs no model turn. Each
   group (Gemini, Claude and GPT) shares a weekly and a five-hour limit; each
   bucket becomes one window. `remaining_fraction` becomes used percent, and an
-  unused bucket's epoch reset time means no reset.
+  unused bucket's epoch reset time means no reset. Tokens and cost come from
+  the local history importer instead: every Antigravity surface keeps one
+  SQLite file per conversation under `~/.gemini/antigravity*/conversations`,
+  each `gen_metadata` row one model call's `ModelUsageStats` (input net of
+  cache, output including thinking). A Bridge chat also records each turn's
+  `session/prompt` usage as it finishes; once its conversation is imported,
+  the import counts and the live rows are set aside. agy's serving ids
+  (`-control`, `-tiered`, thinking levels) price as their base model.
 
 The provider switcher and settings choose the displayed provider independently
 from enabling collection. Disabled providers do not start scheduled probes.

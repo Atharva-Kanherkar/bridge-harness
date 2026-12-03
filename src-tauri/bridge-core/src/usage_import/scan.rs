@@ -13,12 +13,13 @@
 //! native_record_id)` keeps the rescan idempotent. The database source
 //! (OpenCode) instead upserts: its native record id is stable across edits,
 //! so a later scan must replace the earlier, possibly preliminary, row
-//! rather than ignore it. A bump of [`IMPORTER_VERSION`] invalidates every
+//! rather than ignore it. Antigravity's per-conversation databases keep a
+//! row cursor per file in the same table and upsert for the same reason. A bump of [`IMPORTER_VERSION`] invalidates every
 //! stored cursor and observation for a source so the next scan reparses its
 //! full history under the new interpretation.
 
 use super::{
-    claude, codex, cursor, opencode, sha256_hex, source_id_for, ParsedUsage, SourceEnv,
+    antigravity, claude, codex, cursor, opencode, sha256_hex, source_id_for, ParsedUsage, SourceEnv,
     IMPORTER_VERSION,
 };
 use crate::analytics::{
@@ -474,6 +475,7 @@ pub(crate) fn run_listed(
             request.max_records,
             env,
         ),
+        antigravity::AGENT => antigravity::scan(&tx, &source_id, source, request.max_records),
         other => Err(BridgeError::Invalid(format!(
             "no usage importer for agent {other:?}"
         ))),
