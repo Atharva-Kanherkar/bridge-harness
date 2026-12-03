@@ -131,6 +131,29 @@ pub struct MemoryRecord {
     /// Taste rules only: why a paused rule paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
+    /// `private` (default), `team`, or `org`. Absent on the wire means `private`.
+    #[serde(default = "private_visibility", skip_serializing_if = "is_private_visibility")]
+    pub visibility: String,
+    /// The cloud team or organization owner that holds this record, when shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_owner_id: Option<String>,
+    /// Display name of the team or organization owner, when shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_owner_name: Option<String>,
+    /// True when an organization locked this rule so lower levels cannot override it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// True when the signed-in person cannot edit, pause, or delete this record locally.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+fn private_visibility() -> String {
+    "private".to_string()
+}
+
+fn is_private_visibility(visibility: &str) -> bool {
+    visibility.is_empty() || visibility == "private"
 }
 
 /// Read a scope as it stood at an instant: exactly the records whose validity

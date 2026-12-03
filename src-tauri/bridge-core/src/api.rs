@@ -3733,7 +3733,9 @@ pub fn list_taste_rules(
     let db = core.db.lock().unwrap();
     let mut never_used: Vec<String> = crate::taste::score::never_used(&db)?.into_iter().collect();
     never_used.sort();
-    Ok(bridge_protocol::messages::ListTasteRulesResult { rules: memory_ledger::list_taste(&db, status)?, never_used })
+    let personal = memory_ledger::list_taste(&db, status)?;
+    let rules = crate::cloud_sync::effective::effective_taste_rules(&db, personal, status)?;
+    Ok(bridge_protocol::messages::ListTasteRulesResult { rules, never_used })
 }
 
 /// The checkouts of a repository Bridge knows, and the one to use.

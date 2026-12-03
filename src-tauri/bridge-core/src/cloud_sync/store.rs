@@ -248,6 +248,181 @@ pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
+/// Migration 122: organizations and teams on the device.
+///
+/// Rebuilds `memory_records` so `visibility` accepts `'private' | 'team' | 'org'`
+/// and adds nullable `cloud_owner_id`, keeping all rows, indexes, FTS triggers,
+/// and sync change-log triggers (scoped to `visibility = 'private'` so shared
+/// records never enter `sync_local_changes`). Also creates `sync_owners`, the
+/// local cache of the person's organizations and teams from `GET /v1/me`.
+pub(crate) fn install_org_teams(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_owners (
+            person_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('person', 'team', 'org')),
+            name TEXT NOT NULL,
+            org_id TEXT,
+            parent_owner_id TEXT,
+            role TEXT NOT NULL,
+            workos_organization_id TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (person_id, owner_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sync_owners_person_kind ON sync_owners(person_id, kind);
+
+        CREATE TABLE memory_records_new (
+            id TEXT PRIMARY KEY,
+            scope_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            body TEXT NOT NULL,
+            provenance TEXT NOT NULL,
+            status TEXT NOT NULL,
+            source_session_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            supersedes TEXT,
+            superseded_by TEXT,
+            confidence_bps INTEGER,
+            rationale TEXT,
+            valid_from TEXT,
+            valid_to TEXT,
+            expires_at TEXT,
+            conflict_group TEXT,
+            last_used_at TEXT,
+            layer TEXT NOT NULL DEFAULT 'memory' CHECK(layer IN ('memory','taste')),
+            path_globs TEXT,
+            outcome_score REAL NOT NULL DEFAULT 0,
+            last_confirmed_at TEXT,
+            visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private', 'team', 'org')),
+            pinned INTEGER NOT NULL DEFAULT 0,
+            paused_reason TEXT,
+            synced_evidence_count INTEGER NOT NULL DEFAULT 0,
+            synced_from_remote INTEGER NOT NULL DEFAULT 0,
+            cloud_owner_id TEXT
+        );
+
+        INSERT INTO memory_records_new(
+            id, scope_key, kind, body, provenance, status, source_session_id,
+            created_at, updated_at, supersedes, superseded_by, confidence_bps,
+            rationale, valid_from, valid_to, expires_at, conflict_group,
+            last_used_at, layer, path_globs, outcome_score, last_confirmed_at,
+            visibility, pinned, paused_reason, synced_evidence_count,
+            synced_from_remote, cloud_owner_id
+        )
+        SELECT
+            id, scope_key, kind, body, provenance, status, source_session_id,
+            created_at, updated_at, supersedes, superseded_by, confidence_bps,
+            rationale, valid_from, valid_to, expires_at, conflict_group,
+            last_used_at, layer, path_globs, outcome_score, last_confirmed_at,
+            visibility, pinned, paused_reason, synced_evidence_count,
+            synced_from_remote, NULL
+        FROM memory_records;
+
+        DROP TRIGGER IF EXISTS sync_log_taste_evidence;
+        DROP TABLE memory_records;
+        ALTER TABLE memory_records_new RENAME TO memory_records;
+
+        CREATE INDEX IF NOT EXISTS idx_memory_records_scope_status
+            ON memory_records(scope_key, status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_memory_records_scope_interval
+            ON memory_records(scope_key, valid_from, valid_to);
+        CREATE INDEX IF NOT EXISTS idx_memory_records_expiry
+            ON memory_records(status, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_memory_records_conflict
+            ON memory_records(scope_key, conflict_group, status);
+        CREATE INDEX IF NOT EXISTS idx_memory_records_last_used
+            ON memory_records(scope_key, status, last_used_at);
+        CREATE INDEX IF NOT EXISTS idx_memory_records_scope_layer_status
+            ON memory_records(scope_key, layer, status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_memory_records_cloud_owner
+            ON memory_records(cloud_owner_id);
+
+        CREATE TRIGGER memory_records_ai_fts AFTER INSERT ON memory_records
+        WHEN NEW.status = 'active'
+        BEGIN
+          INSERT INTO memory_record_fts(record_id, scope_key, body)
+          VALUES (NEW.id, NEW.scope_key, NEW.body);
+        END;
+        CREATE TRIGGER memory_records_ad_fts AFTER DELETE ON memory_records
+        BEGIN
+          DELETE FROM memory_record_fts WHERE record_id = OLD.id;
+        END;
+        CREATE TRIGGER memory_records_au_fts AFTER UPDATE OF status, body, scope_key
+        ON memory_records
+        BEGIN
+          DELETE FROM memory_record_fts WHERE record_id = OLD.id;
+          INSERT INTO memory_record_fts(record_id, scope_key, body)
+          SELECT NEW.id, NEW.scope_key, NEW.body
+          WHERE NEW.status = 'active';
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_insert AFTER INSERT ON memory_records
+        WHEN NEW.layer = 'taste' AND NEW.visibility = 'private'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_update AFTER UPDATE ON memory_records
+        WHEN ((NEW.layer = 'taste' AND NEW.visibility = 'private')
+              OR (OLD.layer = 'taste' AND OLD.visibility = 'private')) AND (
+            NEW.layer IS NOT OLD.layer OR NEW.scope_key IS NOT OLD.scope_key
+            OR NEW.kind IS NOT OLD.kind OR NEW.body IS NOT OLD.body
+            OR NEW.status IS NOT OLD.status OR NEW.provenance IS NOT OLD.provenance
+            OR NEW.path_globs IS NOT OLD.path_globs OR NEW.pinned IS NOT OLD.pinned
+            OR NEW.paused_reason IS NOT OLD.paused_reason
+            OR NEW.last_confirmed_at IS NOT OLD.last_confirmed_at
+            OR NEW.supersedes IS NOT OLD.supersedes OR NEW.superseded_by IS NOT OLD.superseded_by
+            OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to
+            OR NEW.created_at IS NOT OLD.created_at
+            OR NEW.synced_evidence_count IS NOT OLD.synced_evidence_count)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_delete AFTER DELETE ON memory_records
+        WHEN OLD.layer = 'taste' AND OLD.visibility = 'private'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = OLD.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', OLD.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_taste_evidence AFTER INSERT ON memory_evidence
+        WHEN (SELECT layer FROM memory_records WHERE id = NEW.record_id AND visibility = 'private') = 'taste'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'taste_rule' AND record_id = NEW.record_id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('taste_rule', NEW.record_id);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS sync_log_memory_insert AFTER INSERT ON memory_records
+        WHEN NEW.layer = 'memory' AND NEW.scope_key = 'account:local' AND NEW.visibility = 'private'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'memory' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('memory', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_memory_update AFTER UPDATE ON memory_records
+        WHEN ((NEW.layer = 'memory' AND NEW.scope_key = 'account:local' AND NEW.visibility = 'private')
+              OR (OLD.layer = 'memory' AND OLD.scope_key = 'account:local' AND OLD.visibility = 'private'))
+          AND (
+            NEW.layer IS NOT OLD.layer OR NEW.scope_key IS NOT OLD.scope_key
+            OR NEW.kind IS NOT OLD.kind OR NEW.body IS NOT OLD.body
+            OR NEW.status IS NOT OLD.status OR NEW.provenance IS NOT OLD.provenance
+            OR NEW.supersedes IS NOT OLD.supersedes OR NEW.superseded_by IS NOT OLD.superseded_by
+            OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to
+            OR NEW.conflict_group IS NOT OLD.conflict_group OR NEW.created_at IS NOT OLD.created_at)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'memory' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('memory', NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_memory_delete AFTER DELETE ON memory_records
+        WHEN OLD.layer = 'memory' AND OLD.scope_key = 'account:local' AND OLD.visibility = 'private'
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'memory' AND record_id = OLD.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('memory', OLD.id);
+        END;",
+    )?;
+    Ok(())
+}
+
 /// What changed in `collection` after `after` (a change-log `seq`), in order,
 /// and the highest `seq` it holds.
 pub(crate) fn local_changes(db: &Connection, collection: &str, after: i64) -> Result<(Vec<String>, i64), BridgeError> {
@@ -511,7 +686,10 @@ pub(crate) fn drop_shared(db: &Connection, owner_id: &str, collection: &str, rec
 /// The team and organization owners this person synced on this install.
 pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
-        "SELECT DISTINCT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org') ORDER BY owner_id",
+        "SELECT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org')
+         UNION
+         SELECT owner_id FROM sync_owners WHERE person_id = ?1 AND kind IN ('team', 'org')
+         ORDER BY owner_id",
     )?;
     let owners = statement.query_map([person_id], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
     Ok(owners)
@@ -520,10 +698,154 @@ pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<Stri
 /// The cloud no longer serves this owner to this install: drop every local
 /// copy of its records and all the bookkeeping for it.
 pub(crate) fn forget_owner(tx: &Transaction<'_>, owner_id: &str) -> Result<(), BridgeError> {
-    for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state"] {
+    for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state", "sync_owners"] {
         tx.execute(&format!("DELETE FROM {table} WHERE owner_id = ?1"), [owner_id])?;
     }
+    tx.execute("DELETE FROM memory_records WHERE cloud_owner_id = ?1", [owner_id])?;
     Ok(())
+}
+
+/// One owner (personal, team, or organization) cached from `GET /v1/me`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloudOwnerRow {
+    pub owner_id: String,
+    pub kind: String,
+    pub name: String,
+    pub org_id: Option<String>,
+    pub parent_owner_id: Option<String>,
+    pub role: String,
+    pub workos_organization_id: Option<String>,
+}
+
+/// Replace the cached owner list for `person_id` with what `GET /v1/me` just returned.
+pub(crate) fn replace_owners(tx: &Transaction<'_>, person_id: &str, owners: &[CloudOwnerRow], now: DateTime<Utc>) -> Result<(), BridgeError> {
+    let at = stamp(now);
+    tx.execute("DELETE FROM sync_owners WHERE person_id = ?1", [person_id])?;
+    for owner in owners {
+        tx.execute(
+            "INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                person_id,
+                owner.owner_id,
+                owner.kind,
+                owner.name,
+                owner.org_id,
+                owner.parent_owner_id,
+                owner.role,
+                owner.workos_organization_id,
+                at,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn list_owners(db: &Connection, person_id: &str) -> Result<Vec<CloudOwnerRow>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id
+         FROM sync_owners
+         WHERE person_id = ?1
+         ORDER BY CASE kind WHEN 'person' THEN 0 WHEN 'org' THEN 1 ELSE 2 END, name, owner_id",
+    )?;
+    let rows = statement
+        .query_map([person_id], |row| {
+            Ok(CloudOwnerRow {
+                owner_id: row.get(0)?,
+                kind: row.get(1)?,
+                name: row.get(2)?,
+                org_id: row.get(3)?,
+                parent_owner_id: row.get(4)?,
+                role: row.get(5)?,
+                workos_organization_id: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub(crate) fn owner_by_id(db: &Connection, person_id: &str, owner_id: &str) -> Result<Option<CloudOwnerRow>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id
+             FROM sync_owners
+             WHERE person_id = ?1 AND owner_id = ?2",
+            params![person_id, owner_id],
+            |row| {
+                Ok(CloudOwnerRow {
+                    owner_id: row.get(0)?,
+                    kind: row.get(1)?,
+                    name: row.get(2)?,
+                    org_id: row.get(3)?,
+                    parent_owner_id: row.get(4)?,
+                    role: row.get(5)?,
+                    workos_organization_id: row.get(6)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Whether `person_id`'s cached role allows writing records in `owner_id`.
+/// Org owners and org admins can write to their org and any team in it;
+/// team admins can write to their team; plain members are read-only.
+pub(crate) fn can_write_owner(db: &Connection, person_id: &str, owner_id: &str) -> Result<bool, BridgeError> {
+    let Some(owner) = owner_by_id(db, person_id, owner_id)? else {
+        return Ok(false);
+    };
+    if owner.kind == "person" {
+        return Ok(true);
+    }
+    if matches!(owner.role.as_str(), "org_owner" | "org_admin") {
+        return Ok(true);
+    }
+    if owner.kind == "team" && owner.role == "team_admin" {
+        return Ok(true);
+    }
+    if owner.kind == "team" {
+        if let Some(org_id) = owner.org_id.as_deref() {
+            let org_role: Option<String> = db
+                .query_row(
+                    "SELECT role FROM sync_owners WHERE person_id = ?1 AND kind = 'org' AND org_id = ?2 LIMIT 1",
+                    params![person_id, org_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if matches!(org_role.as_deref(), Some("org_owner" | "org_admin")) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Look up a shared record by its `record_id` for `person_id` (across any team/org owner).
+pub(crate) fn shared_record_by_id(db: &Connection, person_id: &str, record_id: &str) -> Result<Option<SharedRecord>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT r.owner_id, r.owner_kind, r.collection, r.record_id, r.scope_key, r.schema_version, r.rev, r.locked, r.payload, r.updated_at
+             FROM sync_shared_records r
+             JOIN sync_state s ON s.owner_id = r.owner_id AND s.collection = r.collection
+             WHERE s.person_id = ?1 AND r.record_id = ?2
+             LIMIT 1",
+            params![person_id, record_id],
+            |row| {
+                let payload: String = row.get(8)?;
+                Ok(SharedRecord {
+                    owner_id: row.get(0)?,
+                    owner_kind: row.get(1)?,
+                    collection: row.get(2)?,
+                    record_id: row.get(3)?,
+                    scope_key: row.get(4)?,
+                    schema_version: row.get(5)?,
+                    rev: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
+                    locked: row.get(7)?,
+                    payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+                    updated_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 /// The records this person holds from team and organization owners, for one

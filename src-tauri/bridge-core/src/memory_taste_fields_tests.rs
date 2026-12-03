@@ -62,11 +62,13 @@ fn every_record_written_without_a_layer_is_a_private_memory() {
 }
 
 #[test]
-fn the_schema_refuses_an_unknown_layer_or_a_shared_visibility() {
+fn the_schema_refuses_an_unknown_layer_or_visibility() {
     let (_dir, db) = ledger_db();
     memory(&db, "m", "Prefers short replies", "active");
     assert!(db.execute("UPDATE memory_records SET layer='team' WHERE id='m'", []).is_err());
-    assert!(db.execute("UPDATE memory_records SET visibility='team' WHERE id='m'", []).is_err());
+    assert!(db.execute("UPDATE memory_records SET visibility='team' WHERE id='m'", []).is_ok());
+    assert!(db.execute("UPDATE memory_records SET visibility='org' WHERE id='m'", []).is_ok());
+    assert!(db.execute("UPDATE memory_records SET visibility='public' WHERE id='m'", []).is_err());
 }
 
 #[test]

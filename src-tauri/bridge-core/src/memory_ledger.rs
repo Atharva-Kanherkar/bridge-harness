@@ -311,6 +311,8 @@ fn require_writable_account_scope() -> String {
 }
 
 fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
+    let visibility: String = row.get(22)?;
+    let cloud_owner_id: Option<String> = row.get(23)?;
     Ok(MemoryRecord {
         id: row.get(0)?,
         scope_key: row.get(1)?,
@@ -336,6 +338,11 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
         evidence_count: row.get::<_, i64>(19)?.clamp(0, i64::from(u32::MAX)) as u32,
         pinned: row.get(20)?,
         paused_reason: row.get(21)?,
+        visibility,
+        cloud_owner_id,
+        cloud_owner_name: None,
+        locked: false,
+        read_only: false,
     })
 }
 
@@ -343,7 +350,67 @@ const RECORD_COLUMNS: &str = "id, scope_key, kind, body, provenance, status, sou
      confidence_bps, rationale, supersedes, valid_from, valid_to, expires_at, conflict_group, \
      created_at, updated_at, layer, path_globs, outcome_score, \
      max((SELECT COUNT(*) FROM memory_evidence WHERE memory_evidence.record_id = memory_records.id), synced_evidence_count), \
-     pinned, paused_reason";
+     pinned, paused_reason, visibility, cloud_owner_id";
+
+/// Refuse local mutations on a record owned by a team or organization unless
+/// the signed-in person's role in `sync_owners` allows writing to that owner
+/// and the record is not locked.
+pub(crate) fn require_writable_record(db: &Connection, record_id: &str) -> Result<(), BridgeError> {
+    let user = crate::bridge_account::stored_user(db)?;
+    if let Some((visibility, cloud_owner_id)) = db
+        .query_row(
+            "SELECT visibility, cloud_owner_id FROM memory_records WHERE id = ?1",
+            params![record_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+    {
+        if visibility != "private" || cloud_owner_id.is_some() {
+            let Some(owner_id) = cloud_owner_id.as_deref() else {
+                return Err(BridgeError::Invalid(
+                    "This rule is managed by your team or organization and is read-only.".into(),
+                ));
+            };
+            let locked: bool = db
+                .query_row(
+                    "SELECT locked FROM sync_shared_records WHERE owner_id = ?1 AND record_id = ?2 LIMIT 1",
+                    params![owner_id, record_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if locked {
+                return Err(BridgeError::Invalid(
+                    "This rule is locked by your organization and cannot be changed.".into(),
+                ));
+            }
+            let can_write = match user.as_ref() {
+                Some(u) => crate::cloud_sync::store::can_write_owner(db, &u.id, owner_id)?,
+                None => false,
+            };
+            if !can_write {
+                return Err(BridgeError::Invalid(
+                    "This rule is managed by your team or organization and is read-only.".into(),
+                ));
+            }
+        }
+    }
+    if let Some(user) = user.as_ref() {
+        if let Some(shared) = crate::cloud_sync::store::shared_record_by_id(db, &user.id, record_id)? {
+            if shared.locked {
+                return Err(BridgeError::Invalid(
+                    "This rule is locked by your organization and cannot be changed.".into(),
+                ));
+            }
+            if !crate::cloud_sync::store::can_write_owner(db, &user.id, &shared.owner_id)? {
+                return Err(BridgeError::Invalid(
+                    "This rule is managed by your team or organization and is read-only.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn session_exists(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let found: Option<i64> = db
@@ -412,6 +479,11 @@ pub fn save(
         evidence_count: 0,
         pinned: false,
         paused_reason: None,
+        visibility: "private".to_string(),
+        cloud_owner_id: None,
+        cloud_owner_name: None,
+        locked: false,
+        read_only: false,
     };
     db.execute(
         "INSERT INTO memory_records(
@@ -701,6 +773,7 @@ pub fn forget(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeEr
             "Unpin needs a memory record id.".into(),
         ));
     }
+    require_writable_record(db, record_id)?;
     let updated_at = Utc::now().to_rfc3339();
     // A tombstone is the claim ceasing to hold, so it closes the interval at
     // the same instant. History still answers what the user believed before.
@@ -1295,6 +1368,7 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
     if record_id.is_empty() {
         return Err(BridgeError::Invalid("Memory approve needs a record id.".into()));
     }
+    require_writable_record(db, record_id)?;
     // Proposals live outside the active budget, so approval is what grows it,
     // unless the proposal replaces an active memory: that swaps one for one.
     let replaces = active_target_of(db, record_id)?;
@@ -1349,6 +1423,7 @@ fn transition(
             "Memory {verb} needs a record id."
         )));
     }
+    require_writable_record(db, record_id)?;
     let updated_at = Utc::now().to_rfc3339();
     let changed = db.execute(
         "UPDATE memory_records SET status=?1, updated_at=?2 WHERE id=?3 AND status=?4",
@@ -1373,6 +1448,7 @@ pub fn supersede(
     body: &str,
     kind: Option<&str>,
 ) -> Result<MemoryRecord, BridgeError> {
+    require_writable_record(db, record_id.trim())?;
     let old = load(db, record_id.trim())?.ok_or_else(|| {
         BridgeError::Invalid(format!("Memory record '{record_id}' does not exist."))
     })?;
@@ -1778,7 +1854,8 @@ fn search_matching(db: &Connection, scope_key: &str, match_query: &str, limit: i
                 m.source_session_id, m.confidence_bps, m.rationale,
                 m.supersedes, m.valid_from, m.valid_to, m.expires_at, m.conflict_group,
                 m.created_at, m.updated_at, m.layer, m.path_globs, m.outcome_score,
-                (SELECT COUNT(*) FROM memory_evidence e WHERE e.record_id = m.id), m.pinned, m.paused_reason
+                (SELECT COUNT(*) FROM memory_evidence e WHERE e.record_id = m.id), m.pinned, m.paused_reason,
+                m.visibility, m.cloud_owner_id
          FROM memory_record_fts f
          JOIN memory_records m ON m.id = f.record_id
          WHERE f.scope_key = ?1 AND memory_record_fts MATCH ?2 AND m.status = ?3
