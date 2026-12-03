@@ -1639,4 +1639,16 @@ mod tests {
         assert!(out.conflicts.is_empty() && out.written.is_empty(), "{out:?}");
         assert!(report(&h.shared, &h.account).only_here.is_empty());
     }
+
+    #[test]
+    fn codex_refreshes_a_server_it_wrote_when_the_shared_copy_changes() {
+        let h = homes(SharedAgent::Codex);
+        write(&h.shared.config, "[mcp_servers.railway]\ncommand = \"old\"\n");
+        assert_eq!(names(&materialize(&h.shared, &h.account).written), ["railway"]);
+        write(&h.shared.config, "[mcp_servers.railway]\ncommand = \"new\"\n");
+        let out = materialize(&h.shared, &h.account);
+        assert_eq!(names(&out.written), ["railway"]);
+        assert!(out.conflicts.is_empty());
+        assert!(fs::read_to_string(h.account.join("config.toml")).unwrap().contains("command = \"new\""));
+    }
 }
