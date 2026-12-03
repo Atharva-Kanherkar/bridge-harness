@@ -93,6 +93,10 @@ pub enum AccountLogin {
 pub enum FolderLayout {
     /// The account's folder is the whole home.
     Direct,
+    /// Claude: the account's folder is the whole home, and the own login's
+    /// skills, plugins, MCP servers and instructions are shared into it
+    /// before each launch ([`crate::shared_capabilities`]).
+    ClaudeShared,
     /// Codex: a separate home, or a shadow home that links a shared one and
     /// keeps its own login.
     CodexShadow,
@@ -120,7 +124,7 @@ pub const DRIVERS: [AccountDriver; 4] = [
     AccountDriver {
         harness: "claude",
         label: "Claude Code",
-        login: AccountLogin::Folder { variable: "CLAUDE_CONFIG_DIR", default: ".claude", layout: FolderLayout::Direct },
+        login: AccountLogin::Folder { variable: "CLAUDE_CONFIG_DIR", default: ".claude", layout: FolderLayout::ClaudeShared },
         overrides: &CLAUDE_ACCOUNT_OVERRIDES,
     },
     AccountDriver {
@@ -448,7 +452,8 @@ impl std::fmt::Debug for AccountLaunch {
 }
 
 /// Make an account ready to launch: link a Codex shadow home or an OpenCode
-/// data overlay, or fetch a saved API key.
+/// data overlay, share the own login's capabilities into a Claude or Codex
+/// account, or fetch a saved API key.
 pub fn prepare_launch(
     harness: &str,
     account: &ProviderAccount,
@@ -459,6 +464,7 @@ pub fn prepare_launch(
         AccountLogin::Folder { layout: FolderLayout::CodexShadow, variable, .. } => {
             let layout = codex_home_layout(Some(account), host);
             materialize_codex_shadow_home(&layout)?;
+            share_capabilities(harness, account, host);
             let home = layout
                 .effective_home_path
                 .ok_or_else(|| invalid(format!("account {} has no {variable} folder", account.id)))?;
@@ -469,6 +475,10 @@ pub fn prepare_launch(
             let base = folder_home(variable, default, None, host);
             materialize_data_overlay(&base, &overlay, private)?;
             (variable, Zeroizing::new(overlay.to_string_lossy().into_owned()))
+        }
+        AccountLogin::Folder { layout: FolderLayout::ClaudeShared, variable, default } => {
+            share_capabilities(harness, account, host);
+            (variable, Zeroizing::new(folder_home(variable, default, Some(account), host).to_string_lossy().into_owned()))
         }
         AccountLogin::Folder { variable, default, .. } => {
             (variable, Zeroizing::new(folder_home(variable, default, Some(account), host).to_string_lossy().into_owned()))
@@ -484,6 +494,18 @@ pub fn prepare_launch(
         }
     };
     Ok(AccountLaunch { harness: driver.harness, set: vec![value], removed: driver.overrides })
+}
+
+/// Share the own login's capability set into an account's folder. A step
+/// that fails is logged and the launch goes on: a missing skill must not stop
+/// a chat.
+fn share_capabilities(harness: &str, account: &ProviderAccount, host: &HostHomes) {
+    let Some(agent) = crate::shared_capabilities::SharedAgent::for_harness(harness) else { return };
+    let shared = crate::shared_capabilities::shared_home(agent, host);
+    let folder = crate::shared_capabilities::account_capability_home(agent, account, host);
+    for problem in crate::shared_capabilities::materialize(&shared, &folder).problems {
+        eprintln!("bridge: sharing capabilities with {harness} account {}: {problem}", account.id);
+    }
 }
 
 /// Inherited variables that would take a Claude account chat off the login
@@ -1459,5 +1481,31 @@ mod tests {
         assert_eq!(path, home.path().join(".codex_personal"));
         assert_eq!(fs::read_link(path.join("sessions")).unwrap(), home.path().join(".codex/sessions"));
         assert!(prepare_launch("grok", &shadow, &host).is_err());
+    }
+
+    #[test]
+    fn prepare_launch_materializes_claude_shared_capabilities() {
+        let home = tempfile::tempdir().unwrap();
+        let host = host(home.path());
+        let own = home.path().join(".claude");
+        fs::create_dir_all(own.join("skills/adhd")).unwrap();
+        fs::write(own.join("skills/adhd/SKILL.md"), "adhd").unwrap();
+        fs::write(own.join("CLAUDE.md"), "Be concise.").unwrap();
+        fs::write(home.path().join(".claude.json"), r#"{"mcpServers": {"railway": {"type": "http", "url": "https://r"}}}"#).unwrap();
+        let personal = account("personal", "~/.claude_personal", "");
+        let launch = prepare_launch("claude", &personal, &host).unwrap();
+        let folder = home.path().join(".claude_personal");
+        assert_eq!(launch.value("CLAUDE_CONFIG_DIR"), Some(folder.to_str().unwrap()));
+        assert_eq!(fs::read_link(folder.join("skills/adhd")).unwrap(), own.join("skills/adhd"));
+        assert_eq!(fs::read_to_string(folder.join("CLAUDE.md")).unwrap(), "Be concise.");
+        let config: Value = serde_json::from_slice(&fs::read(folder.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(config["mcpServers"]["railway"]["url"], "https://r");
+        // A Codex account on a separate home gets the own home's skills too.
+        fs::create_dir_all(home.path().join(".codex/skills/review")).unwrap();
+        let separate = account("work", "~/.codex_work", "");
+        prepare_launch("codex", &separate, &host).unwrap();
+        assert_eq!(fs::read_link(home.path().join(".codex_work/skills/review")).unwrap(), home.path().join(".codex/skills/review"));
+        // The own login is never an account, so it is never materialized.
+        assert!(!own.join(crate::shared_capabilities::MANIFEST).exists());
     }
 }
