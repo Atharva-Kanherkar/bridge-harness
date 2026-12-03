@@ -243,6 +243,90 @@ describe("BridgeSidebar hidden", () => {
   });
 });
 
+// Below sm the rail is a drawer, and its own panel button is the one visible
+// way to put it away. It used to flip the desktop collapse instead, which did
+// nothing on screen and left the rail hidden once the window was widened.
+describe("BridgeSidebar drawer", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let widthListeners: Array<() => void>;
+  let wide: boolean;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    widthListeners = [];
+    wide = false;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() { return query === "(width >= 40rem)" && wide; },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => { widthListeners.push(listener); },
+      removeEventListener: (_: string, listener: () => void) => { widthListeners = widthListeners.filter(item => item !== listener); },
+    }));
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  const mount = (overrides: Partial<BridgeSidebarProps> = {}) =>
+    act(() => root.render(<BridgeSidebar {...props(overrides)} />));
+  const panelButton = () =>
+    container.querySelector<HTMLButtonElement>('button[aria-label="Hide sidebar"], button[aria-label="Show sidebar"]')!;
+
+  it("closes the drawer from its panel button and leaves the desktop rail alone", () => {
+    const onCloseMobile = vi.fn();
+    const onCollapsedChange = vi.fn();
+    mount({ mobileOpen: true, onCloseMobile, collapsed: false, onCollapsedChange });
+    act(() => panelButton().click());
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    expect(onCollapsedChange).not.toHaveBeenCalled();
+  });
+
+  it("offers to hide, not show, an open drawer even while the desktop rail is put away", () => {
+    mount({ mobileOpen: true, onCloseMobile: noop, collapsed: true, onCollapsedChange: noop });
+    expect(panelButton().getAttribute("aria-label")).toBe("Hide sidebar");
+  });
+
+  it("still collapses the desktop rail when no drawer is open", () => {
+    const onCloseMobile = vi.fn();
+    const onCollapsedChange = vi.fn();
+    mount({ mobileOpen: false, onCloseMobile, collapsed: false, onCollapsedChange });
+    act(() => panelButton().click());
+    expect(onCollapsedChange).toHaveBeenCalledWith(true);
+    expect(onCloseMobile).not.toHaveBeenCalled();
+  });
+
+  it("closes the drawer once the window widens past sm", () => {
+    const onCloseMobile = vi.fn();
+    mount({ mobileOpen: true, onCloseMobile });
+    expect(onCloseMobile).not.toHaveBeenCalled();
+    wide = true;
+    act(() => widthListeners.forEach(listener => listener()));
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a drawer left open in a window that is already wide", () => {
+    const onCloseMobile = vi.fn();
+    wide = true;
+    mount({ mobileOpen: true, onCloseMobile });
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops listening for width changes while the drawer is shut", () => {
+    mount({ mobileOpen: false, onCloseMobile: noop });
+    expect(widthListeners).toHaveLength(0);
+    mount({ mobileOpen: true, onCloseMobile: noop });
+    expect(widthListeners).toHaveLength(1);
+    mount({ mobileOpen: false, onCloseMobile: noop });
+    expect(widthListeners).toHaveLength(0);
+  });
+});
+
 describe("BridgeSidebar theming", () => {
   it("spaces folders and chat rows while letting the scrollbar reach the rail edge", () => {
     const html = render();
