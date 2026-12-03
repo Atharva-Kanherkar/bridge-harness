@@ -167,6 +167,7 @@ fn the_fingerprint_tells_a_tombstone_from_any_payload_and_one_scope_from_another
 mod collections;
 mod fake;
 mod memory;
+mod workflows;
 mod org;
 
 use crate::runtime::BridgeCore;
@@ -235,6 +236,7 @@ impl Collection for TestItems {
                     payload: payload.and_then(|text| serde_json::from_str(&text).ok()),
                 })
                 .collect(),
+            refused: Vec::new(),
             watermark,
         })
     }

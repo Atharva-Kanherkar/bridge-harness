@@ -1,0 +1,1052 @@
+//! The `workflow` collection (opt-in portable workflow definition sync) between
+//! two Macs through the fake Cloud API.
+
+use super::*;
+use crate::cloud_sync::workflows::{parse_workflow, portability_refusal, Workflows};
+use crate::events::CoreEvent;
+use crate::workflow_events;
+use crate::workflow_trigger::{self, ClaimOutcome, Occasion};
+use crate::workflows::{self, CreatedBy};
+use bridge_protocol::messages as wire;
+use chrono::{Duration, Utc};
+use rusqlite::{params, Connection};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+/// One Mac with the `workflow` collection enabled for `person`.
+struct Mac {
+    _dir: tempfile::TempDir,
+    core: Arc<BridgeCore>,
+    auth: FakeAuth,
+    workflows: Arc<Workflows>,
+}
+
+impl Mac {
+    fn new(person: &str, token: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        let mac = Self {
+            _dir: dir,
+            core,
+            auth: FakeAuth::with(token),
+            workflows: Arc::default(),
+        };
+        {
+            let db = mac.db();
+            db.execute(
+                "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, ?2, 'Test Person', 'now')",
+                params![person, format!("{person}@example.com")],
+            )
+            .unwrap();
+            store::set_enabled(&db, person, "workflow", true).unwrap();
+        }
+        mac
+    }
+
+    fn db(&self) -> crate::runtime::DbGuard<'_> {
+        self.core.db.lock().unwrap()
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.core.database_path.parent().unwrap().to_path_buf()
+    }
+
+    fn collections(&self) -> Vec<Arc<dyn Collection>> {
+        vec![self.workflows.clone() as Arc<dyn Collection>]
+    }
+
+    fn sync(&self, cloud: &FakeCloud) {
+        let outcome = engine::run(&self.core, Some(&cloud.config), &self.auth, &self.collections(), Utc::now());
+        assert!(matches!(outcome, Ok(Outcome::Synced { .. })), "{outcome:?}");
+    }
+
+    fn save(&self, workflow_id: Option<&str>, def: &wire::WorkflowDefinition) -> wire::SaveWorkflowResult {
+        workflows::save(&self.db(), &self.data_dir(), workflow_id, def, CreatedBy::User).unwrap()
+    }
+
+    fn get(&self, workflow_id: &str) -> Option<wire::Workflow> {
+        workflows::get(&self.db(), workflow_id).unwrap()
+    }
+
+    fn approve(&self, workflow_id: &str, revision_id: &str) -> wire::Workflow {
+        workflows::approve(&self.db(), workflow_id, revision_id).unwrap()
+    }
+
+    fn set_enabled(&self, workflow_id: &str, enabled: bool) -> wire::Workflow {
+        workflows::set_enabled(&self.db(), workflow_id, enabled).unwrap().0
+    }
+
+    fn delete(&self, workflow_id: &str) {
+        workflows::delete(&self.db(), &self.data_dir(), workflow_id).unwrap();
+    }
+
+    fn error(&self, person: &str) -> Option<String> {
+        store::switches(&self.db(), person)
+            .unwrap()
+            .into_iter()
+            .find(|switch| switch.collection == "workflow")
+            .and_then(|switch| switch.last_error)
+    }
+
+    fn refusal(&self, person: &str, record_id: &str) -> Option<String> {
+        store::local_refusal(&self.db(), &owner_of(person), "workflow", record_id).unwrap()
+    }
+
+    fn outbox(&self) -> usize {
+        self.db()
+            .query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get::<_, i64>(0))
+            .unwrap() as usize
+    }
+}
+
+fn two_macs() -> (FakeCloud, Mac, Mac) {
+    let cloud = cloud_with(&[("ana", "tok_a"), ("ana", "tok_b")]);
+    (cloud, Mac::new("ana", "tok_a"), Mac::new("ana", "tok_b"))
+}
+
+fn payload_of(cloud: &FakeCloud, id: &str) -> Value {
+    cloud
+        .records(&owner_of("ana"))
+        .get(id)
+        .unwrap_or_else(|| panic!("{id} is not in the cloud"))
+        .payload
+        .clone()
+}
+
+fn pushes(cloud: &FakeCloud) -> usize {
+    cloud.requests_matching("records:push")
+}
+
+fn workflow_changes(db: &Connection) -> Vec<(String, i64)> {
+    let mut statement = db
+        .prepare("SELECT record_id, seq FROM sync_local_changes WHERE collection='workflow' ORDER BY seq")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn default_budget() -> wire::WorkBriefLimits {
+    wire::WorkBriefLimits {
+        max_wall_seconds: 900,
+        max_turns: 20,
+        max_tool_calls: 60,
+        max_output_tokens: Some(8000),
+        cost_ceiling_microusd: Some(2_000_000),
+    }
+}
+
+fn portable_schedule_workflow(name: &str) -> wire::WorkflowDefinition {
+    wire::WorkflowDefinition {
+        name: name.into(),
+        project_id: None,
+        steps: vec![wire::WorkflowStep {
+            harness: wire::HarnessId::parse("claude").unwrap(),
+            model: "claude-sonnet-4-6".into(),
+            effort: Some("medium".into()),
+            instructions: "Read unread triage threads on https://status.example.com/health and summarize blockers.".into(),
+            servers: None,
+            files: None,
+        }],
+        trigger: wire::WorkflowTrigger::Schedule {
+            cron: "*/15 * * * *".into(),
+            timezone: "Asia/Kolkata".into(),
+        },
+        grants: vec![wire::WorkflowGrant {
+            server: "claude.ai Slack".into(),
+            read: true,
+            write: wire::WorkflowWriteAccess::Never,
+        }],
+        always_allow: Vec::new(),
+        files: wire::WorkflowFiles::None,
+        budget: default_budget(),
+        expected_result: "Concise bullet summary of blockers with read/write owners.".into(),
+        notify: wire::WorkflowNotify { on_success: true },
+    }
+}
+
+fn portable_manual_workflow(name: &str, instructions: &str) -> wire::WorkflowDefinition {
+    wire::WorkflowDefinition {
+        name: name.into(),
+        project_id: None,
+        steps: vec![wire::WorkflowStep {
+            harness: wire::HarnessId::parse("codex").unwrap(),
+            model: "gpt-5.4".into(),
+            effort: None,
+            instructions: instructions.into(),
+            servers: None,
+            files: None,
+        }],
+        trigger: wire::WorkflowTrigger::Manual,
+        grants: Vec::new(),
+        always_allow: Vec::new(),
+        files: wire::WorkflowFiles::None,
+        budget: default_budget(),
+        expected_result: "A short summary.".into(),
+        notify: wire::WorkflowNotify { on_success: false },
+    }
+}
+
+fn seed_project_and_workspace(db: &Connection, project_id: &str, project_path: &str, workspace_id: &str, workspace_path: &str) {
+    db.execute(
+        "INSERT INTO projects(id, name, path, created_at) VALUES(?1, 'Local Repo', ?2, '2026-01-01T00:00:00Z')",
+        params![project_id, project_path],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id, project_id, city, title, branch, path, status, created_at) \
+         VALUES(?1, ?2, 'tokyo', 'main', 'main', ?3, 'idle', '2026-01-01T00:00:00Z')",
+        params![workspace_id, project_id, workspace_path],
+    )
+    .unwrap();
+}
+
+#[test]
+fn upgrade_starts_workflow_collection_off_and_queues_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(BridgeCore::for_tests(dir.path()));
+    let saved_id = {
+        let db = core.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, 'ana', 'ana@example.com', 'Ana', 'now')",
+            [],
+        )
+        .unwrap();
+        let data_dir = core.database_path.parent().unwrap();
+        let saved = workflows::save(&db, data_dir, None, &portable_schedule_workflow("Morning triage"), CreatedBy::User).unwrap();
+        // Other collections may be on, but workflow was never enabled.
+        store::set_enabled(&db, "ana", "settings", true).unwrap();
+        saved.workflow.id
+    };
+    for collection in worker::builtin_collections() {
+        register_collection(&core, collection).unwrap();
+    }
+    let cloud = cloud_with(&[("ana", "tok_a")]);
+    let auth = FakeAuth::with("tok_a");
+    let outcome = worker::run_once(&core, Some(&cloud.config), &auth);
+    assert!(matches!(outcome, Ok(Outcome::Synced { .. })), "{outcome:?}");
+
+    let status = status::status_with(&core, Some(&cloud.config), true).unwrap();
+    let workflow_status = status.collections.iter().find(|c| c.collection == "workflow").unwrap();
+    assert!(!workflow_status.enabled, "workflow collection must stay off after upgrade");
+    assert_eq!(workflow_status.pending, 0);
+    assert!(workflow_status.last_error.is_none());
+    assert!(!cloud.records(&owner_of("ana")).contains_key(&saved_id));
+}
+
+#[test]
+fn workflow_change_log_tracks_definition_writes_and_ignores_local_only_state() {
+    let (_cloud, a, _b) = two_macs();
+    let saved = a.save(None, &portable_schedule_workflow("Daily digest"));
+    let id = saved.workflow.id.clone();
+    let after_insert = workflow_changes(&a.db());
+    assert_eq!(after_insert.len(), 1);
+    assert_eq!(after_insert[0].0, id);
+
+    // Approving, enabling/disabling, and touching updated_at must NOT log a sync change.
+    a.approve(&id, &saved.workflow.revision_id);
+    a.set_enabled(&id, true);
+    a.set_enabled(&id, false);
+    a.db()
+        .execute("UPDATE workflows SET disabled_reason='manual_pause', updated_at='2026-04-01T00:00:00Z' WHERE id=?1", [&id])
+        .unwrap();
+    assert_eq!(workflow_changes(&a.db()), after_insert, "local-only enable/approval edits must not log");
+
+    // Editing the definition (new current_revision_id) advances the change-log seq.
+    let mut updated = portable_schedule_workflow("Daily digest v2");
+    updated.expected_result = "Two concise bullets.".into();
+    a.save(Some(&id), &updated);
+    let after_edit = workflow_changes(&a.db());
+    assert_eq!(after_edit.len(), 1);
+    assert!(after_edit[0].1 > after_insert[0].1, "edit must advance change-log seq");
+
+    // Deleting the workflow advances the change-log seq again.
+    a.delete(&id);
+    let after_delete = workflow_changes(&a.db());
+    assert_eq!(after_delete.len(), 1);
+    assert!(after_delete[0].1 > after_edit[0].1, "delete must advance change-log seq");
+}
+
+#[test]
+fn portable_workflow_syncs_both_ways_and_arrives_disabled_with_triggers_off() {
+    let (cloud, a, b) = two_macs();
+    let mut events_b = b.core.events.subscribe();
+
+    // Create, approve, and enable on Mac A.
+    let def = portable_schedule_workflow("Morning standup");
+    let saved = a.save(None, &def);
+    let id = saved.workflow.id.clone();
+    a.approve(&id, &saved.workflow.revision_id);
+    a.set_enabled(&id, true);
+
+    a.sync(&cloud);
+    assert_eq!(a.outbox(), 0);
+    assert!(a.error("ana").is_none());
+
+    // Wire payload carries only portable definition fields, never local state.
+    let wire = payload_of(&cloud, &id);
+    let keys: BTreeSet<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from(["name", "expected_result", "steps", "trigger", "grants", "always_allow", "files", "budget", "notify"])
+    );
+    assert_eq!(wire["files"], json!("none"));
+
+    // Pull onto Mac B.
+    b.sync(&cloud);
+    let pulled = b.get(&id).expect("workflow synced to Mac B");
+    assert_eq!(pulled.definition, def);
+    assert!(!pulled.enabled, "pulled workflow must arrive disabled");
+    assert_eq!(pulled.disabled_reason.as_deref(), Some(workflows::DISABLED_SYNCED));
+    assert!(!pulled.approved, "pulled workflow must arrive unapproved");
+    assert!(pulled.approved_at.is_none());
+    assert!(workflows::workflow_home(&b.data_dir(), &id).exists(), "workflow home created on apply");
+
+    // Triggers are off on Mac B (schedule due_occasions, next_run_at, manual claim).
+    let future = Utc::now() + Duration::hours(2);
+    assert!(workflow_trigger::due_occasions(&b.db(), future).unwrap().is_empty());
+    assert!(workflow_trigger::next_run_at(&b.db(), &pulled, Utc::now()).unwrap().is_none());
+    let claim = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_1"), false, Utc::now()).unwrap();
+    assert!(matches!(claim, ClaimOutcome::Refused(ref reason) if reason.contains("synced from another device")), "{claim:?}");
+
+    // Event published on Mac B.
+    let mut saw_event = false;
+    while let Ok(event) = events_b.try_recv() {
+        if matches!(event, CoreEvent::WorkflowsChanged { ref workflow_id } if workflow_id == &id) {
+            saw_event = true;
+        }
+    }
+    assert!(saw_event, "WorkflowsChanged event emitted on pull");
+
+    // Second sync on Mac B echoes nothing back.
+    let before_pushes = pushes(&cloud);
+    b.sync(&cloud);
+    assert_eq!(pushes(&cloud), before_pushes, "no echo after pull");
+
+    // Edit on Mac B syncs back to Mac A (preserving Mac A's local enabled/approved state for non-widening edit).
+    let mut edited = def.clone();
+    edited.name = "Morning standup (updated)".into();
+    b.save(Some(&id), &edited);
+    b.sync(&cloud);
+    a.sync(&cloud);
+    let on_a = a.get(&id).unwrap();
+    assert_eq!(on_a.definition.name, "Morning standup (updated)");
+    assert!(on_a.enabled, "Mac A stays enabled after non-widening edit from Mac B");
+    assert!(on_a.approved, "Mac A stays approved after non-widening edit from Mac B");
+}
+
+#[test]
+fn enabling_and_approving_pulled_workflow_turns_triggers_on_without_echo() {
+    let (cloud, a, b) = two_macs();
+    let saved = a.save(None, &portable_schedule_workflow("Inbox watch"));
+    let id = saved.workflow.id.clone();
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    let pulled = b.get(&id).unwrap();
+    assert!(!pulled.enabled && !pulled.approved);
+
+    // Approve and enable locally on Mac B.
+    let approved = b.approve(&id, &pulled.revision_id);
+    assert!(approved.approved);
+    let enabled = b.set_enabled(&id, true);
+    assert!(enabled.enabled);
+    assert!(enabled.disabled_reason.is_none());
+
+    // Triggers now schedule and manual claims succeed.
+    assert!(workflow_trigger::next_run_at(&b.db(), &enabled, Utc::now()).unwrap().is_some());
+    let claim = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_ok"), false, Utc::now()).unwrap();
+    assert!(matches!(claim, ClaimOutcome::Claimed(_)), "{claim:?}");
+
+    // Syncing Mac B does NOT push any echo to the cloud.
+    let before = pushes(&cloud);
+    b.sync(&cloud);
+    assert_eq!(pushes(&cloud), before, "enabling/approving must not push");
+}
+
+#[test]
+fn workflow_with_local_path_is_refused_with_visible_reason_and_nothing_is_sent() {
+    let (cloud, a, b) = two_macs();
+    let cases = [
+        ("Home path", "Read ~/Documents/notes.md and summarize."),
+        ("Mac Users path", "Inspect /Users/ana/Desktop/report.csv and summarize."),
+        ("Linux home path", "Inspect /home/ana/work/data.json."),
+        ("Tmp path", "Look at /tmp/export.txt."),
+        ("File URI", "Open file:///Users/ana/spec.md for context."),
+        ("Windows drive path", r"Read C:\Users\ana\report.docx."),
+        ("Windows UNC path", r"Read \\fileserver\team\notes.txt."),
+        ("Rooted POSIX path", "Compare against /data/exports/q1.csv."),
+    ];
+    let mut ids = Vec::new();
+    for (name, instructions) in cases {
+        let saved = a.save(None, &portable_manual_workflow(name, instructions));
+        ids.push((name, saved.workflow.id));
+    }
+
+    a.sync(&cloud);
+    assert!(cloud.records(&owner_of("ana")).is_empty(), "none of the local-path workflows may leave the Mac");
+    assert_eq!(a.outbox(), 0);
+    assert!(a.error("ana").is_some(), "collection shows visible refusal error");
+    for (name, id) in &ids {
+        let reason = a.refusal("ana", id).unwrap_or_else(|| panic!("expected refusal for {name}"));
+        assert!(reason.contains(name), "refusal names workflow {name}: {reason}");
+        assert!(reason.contains("local file path"), "refusal explains path reason: {reason}");
+    }
+
+    b.sync(&cloud);
+    for (_, id) in &ids {
+        assert!(b.get(id).is_none());
+    }
+}
+
+#[test]
+fn workflow_with_project_or_workspace_id_is_refused_and_nothing_is_sent() {
+    let (cloud, a, b) = two_macs();
+    seed_project_and_workspace(
+        &a.db(),
+        "proj_local_998877",
+        "/opt/repos/local-bridge",
+        "ws_local_445566",
+        "/opt/repos/local-bridge/wt-1",
+    );
+
+    // 1. Direct project_id + Worktree binding.
+    let mut bound = portable_manual_workflow("Repo job", "Check git status.");
+    bound.project_id = Some("proj_local_998877".into());
+    bound.files = wire::WorkflowFiles::Worktree;
+    let id_bound = a.save(None, &bound).workflow.id;
+
+    // 2. Explicit workspace_id / project_id text reference.
+    let id_text_ref = a
+        .save(None, &portable_manual_workflow("Workspace ref", "Inspect workspace_id=ws_custom_123 for diffs."))
+        .workflow
+        .id;
+
+    // 3. Local project ID from this device's DB embedded in instructions.
+    let id_db_proj = a
+        .save(None, &portable_manual_workflow("DB project id", "Summarize activity for proj_local_998877."))
+        .workflow
+        .id;
+
+    // 4. Local workspace ID from this device's DB embedded in expected_result.
+    let mut db_ws = portable_manual_workflow("DB workspace id", "Summarize latest work.");
+    db_ws.expected_result = "Report for ws_local_445566.".into();
+    let id_db_ws = a.save(None, &db_ws).workflow.id;
+
+    // 5. Session ID text reference.
+    let id_session = a
+        .save(None, &portable_manual_workflow("Session ref", "Continue session_id=sess_12345."))
+        .workflow
+        .id;
+
+    a.sync(&cloud);
+    assert!(cloud.records(&owner_of("ana")).is_empty(), "project/workspace-bound workflows must not sync");
+    assert_eq!(a.outbox(), 0);
+    for (id, label) in [
+        (&id_bound, "Repo job"),
+        (&id_text_ref, "Workspace ref"),
+        (&id_db_proj, "DB project id"),
+        (&id_db_ws, "DB workspace id"),
+        (&id_session, "Session ref"),
+    ] {
+        let reason = a.refusal("ana", id).unwrap_or_else(|| panic!("expected refusal for {label}"));
+        assert!(reason.contains(label), "{reason}");
+    }
+
+    b.sync(&cloud);
+    assert!(b.get(&id_bound).is_none());
+    assert!(b.get(&id_db_proj).is_none());
+}
+
+#[test]
+fn workflow_with_credential_reference_or_secret_is_refused_and_nothing_is_sent() {
+    let (cloud, a, b) = two_macs();
+    let fake_token = format!("{}_{}", "ghp", "1234567890abcdefghijklmnopqrstuvwxyz");
+    let cases = [
+        ("Secret placeholder", "Use [secret:prod_api] when calling the endpoint.".to_owned()),
+        ("Opaque secret id", "Read credential sec_abc123def456 from store.".to_owned()),
+        ("1Password ref", "Fetch op://Engineering/Prod/token before posting.".to_owned()),
+        ("Env secret var", "Authenticate with $OPENAI_API_KEY.".to_owned()),
+        ("Proxy path", "Call /credential-proxy/github for issues.".to_owned()),
+        ("Raw PAT", format!("Use bearer {fake_token} to fetch PRs.")),
+    ];
+    let mut ids = Vec::new();
+    for (name, instructions) in &cases {
+        let saved = a.save(None, &portable_manual_workflow(name, instructions));
+        ids.push((*name, saved.workflow.id));
+    }
+
+    a.sync(&cloud);
+    assert!(cloud.records(&owner_of("ana")).is_empty(), "credential/secret workflows must not leave the Mac");
+    assert_eq!(a.outbox(), 0);
+    for (name, id) in &ids {
+        let reason = a.refusal("ana", id).unwrap_or_else(|| panic!("expected refusal for {name}"));
+        assert!(reason.contains(name), "{reason}");
+        assert!(reason.contains("credential or secret"), "{reason}");
+    }
+    b.sync(&cloud);
+    for (_, id) in &ids {
+        assert!(b.get(id).is_none());
+    }
+}
+
+#[test]
+fn workflow_with_connector_account_id_is_refused_and_nothing_is_sent() {
+    let (cloud, a, b) = two_macs();
+
+    // 1. Account ID in instructions.
+    let id_acct = a
+        .save(None, &portable_manual_workflow("Acct prefix", "Query connector acct_9f8e7d6c for messages."))
+        .workflow
+        .id;
+
+    // 2. Explicit connector_account_id assignment.
+    let id_assign = a
+        .save(None, &portable_manual_workflow("Acct assign", "Use connector_account_id=team-alpha-42."))
+        .workflow
+        .id;
+
+    // 3. Slack team/user identity pair.
+    let id_slack = a
+        .save(None, &portable_manual_workflow("Slack identity", "Watch messages for T04AB12CD/U08EF90GH."))
+        .workflow
+        .id;
+
+    // 4. Account-scoped connector server name in grants.
+    let mut scoped_grant = portable_manual_workflow("Scoped grant", "Summarize inbox.");
+    scoped_grant.grants = vec![wire::WorkflowGrant {
+        server: "slack@acme.com".into(),
+        read: true,
+        write: wire::WorkflowWriteAccess::Never,
+    }];
+    let id_grant = a.save(None, &scoped_grant).workflow.id;
+
+    // 5. Portable event workflow with Gmail `from` email filter MUST sync (not false-positive).
+    let mut gmail = portable_manual_workflow("Gmail alerts", "Summarize billing alerts.");
+    gmail.trigger = wire::WorkflowTrigger::Event {
+        event: wire::WorkflowEventKind::GmailMessageReceived,
+        repo: None,
+        channel: None,
+        from: Some("billing@vendor.example".into()),
+        batch: None,
+    };
+    gmail.grants = vec![wire::WorkflowGrant {
+        server: "claude.ai Gmail".into(),
+        read: true,
+        write: wire::WorkflowWriteAccess::Never,
+    }];
+    let id_gmail = a.save(None, &gmail).workflow.id;
+
+    a.sync(&cloud);
+    for (id, label) in [
+        (&id_acct, "Acct prefix"),
+        (&id_assign, "Acct assign"),
+        (&id_slack, "Slack identity"),
+        (&id_grant, "Scoped grant"),
+    ] {
+        assert!(!cloud.records(&owner_of("ana")).contains_key(id), "{label} must not be in cloud");
+        let reason = a.refusal("ana", id).unwrap_or_else(|| panic!("expected refusal for {label}"));
+        assert!(reason.contains(label), "{reason}");
+        assert!(reason.contains("connector account id"), "{reason}");
+    }
+    assert!(cloud.records(&owner_of("ana")).contains_key(&id_gmail), "portable Gmail workflow must sync");
+
+    b.sync(&cloud);
+    assert!(b.get(&id_gmail).is_some());
+    assert!(b.get(&id_acct).is_none());
+    assert!(b.get(&id_grant).is_none());
+}
+
+#[test]
+fn fixing_or_deleting_refused_workflow_clears_refusal_and_keeps_other_refusals_visible() {
+    let (cloud, a, b) = two_macs();
+    let bad_a = a
+        .save(None, &portable_manual_workflow("Bad Alpha", "Read /Users/ana/alpha.md"))
+        .workflow
+        .id;
+    let bad_b = a
+        .save(None, &portable_manual_workflow("Bad Beta", "Use acct_12345678 for queries."))
+        .workflow
+        .id;
+
+    a.sync(&cloud);
+    assert!(a.refusal("ana", &bad_a).is_some());
+    assert!(a.refusal("ana", &bad_b).is_some());
+    assert!(a.error("ana").is_some());
+
+    // Fix Bad Alpha -> it now syncs, its refusal clears, but Bad Beta's refusal remains visible.
+    a.save(Some(&bad_a), &portable_manual_workflow("Bad Alpha", "Summarize the weekly release notes."));
+    a.sync(&cloud);
+    assert!(a.refusal("ana", &bad_a).is_none(), "fixed workflow refusal cleared");
+    assert!(a.refusal("ana", &bad_b).is_some(), "other workflow refusal kept");
+    let remaining_err = a.error("ana").expect("collection still surfaces Bad Beta refusal");
+    assert!(remaining_err.contains("Bad Beta"), "last_error updated to remaining refusal: {remaining_err}");
+    assert!(cloud.records(&owner_of("ana")).contains_key(&bad_a));
+    assert!(!cloud.records(&owner_of("ana")).contains_key(&bad_b));
+
+    b.sync(&cloud);
+    assert!(b.get(&bad_a).is_some());
+    assert!(b.get(&bad_b).is_none());
+
+    // Deleting Bad Beta clears its refusal and clears collection last_error completely.
+    a.delete(&bad_b);
+    a.sync(&cloud);
+    assert!(a.refusal("ana", &bad_b).is_none());
+    assert!(a.error("ana").is_none(), "last_error clears once all refusals are resolved");
+}
+
+#[test]
+fn workflow_edited_on_both_sides_offline_converges_without_echo() {
+    let (cloud, a, b) = two_macs();
+    let initial = portable_manual_workflow("Weekly retro", "Collect highlights.");
+    let id = a.save(None, &initial).workflow.id;
+    a.sync(&cloud);
+    b.sync(&cloud);
+    assert_eq!(b.get(&id).unwrap().definition.name, "Weekly retro");
+
+    // Both Macs edit offline before syncing.
+    a.save(Some(&id), &portable_manual_workflow("Weekly retro (A)", "Collect highlights from A."));
+    b.save(Some(&id), &portable_manual_workflow("Weekly retro (B)", "Collect highlights from B."));
+
+    // Mac A pushes first, Mac B syncs (pulls A, rebases/pushes B or converges cleanly).
+    a.sync(&cloud);
+    b.sync(&cloud);
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    let on_a = a.get(&id).unwrap();
+    let on_b = b.get(&id).unwrap();
+    assert_eq!(on_a.definition, on_b.definition, "both Macs converge on the same definition");
+    assert_eq!(a.outbox(), 0);
+    assert_eq!(b.outbox(), 0);
+
+    let before = pushes(&cloud);
+    a.sync(&cloud);
+    b.sync(&cloud);
+    assert_eq!(pushes(&cloud), before, "converged state produces zero further pushes");
+}
+
+#[test]
+fn widening_pulled_update_clears_approval_while_non_widening_keeps_it() {
+    let (cloud, a, b) = two_macs();
+    let initial = portable_schedule_workflow("PR triage");
+    let id = a.save(None, &initial).workflow.id;
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    // Person on Mac B approves and enables it.
+    let pulled = b.get(&id).unwrap();
+    b.approve(&id, &pulled.revision_id);
+    b.set_enabled(&id, true);
+    assert!(b.get(&id).unwrap().approved);
+
+    // Non-widening edit on Mac A (tighter instructions / name change only).
+    let mut non_widening = initial.clone();
+    non_widening.name = "PR triage v2".into();
+    a.save(Some(&id), &non_widening);
+    a.sync(&cloud);
+    b.sync(&cloud);
+    let after_narrow = b.get(&id).unwrap();
+    assert_eq!(after_narrow.definition.name, "PR triage v2");
+    assert!(after_narrow.approved, "non-widening pull preserves local approval");
+    assert!(after_narrow.enabled, "non-widening pull preserves local enablement");
+
+    // Widening edit on Mac A (upgrades Slack grant to write = Ask).
+    let mut widening = non_widening.clone();
+    widening.grants[0].write = wire::WorkflowWriteAccess::Ask;
+    a.save(Some(&id), &widening);
+    a.sync(&cloud);
+    b.sync(&cloud);
+    let after_wide = b.get(&id).unwrap();
+    assert!(!after_wide.approved, "widening pull must clear approval on Mac B");
+    assert!(after_wide.approved_at.is_none());
+    assert_eq!(after_wide.definition.grants[0].write, wire::WorkflowWriteAccess::Ask);
+}
+
+#[test]
+fn deleting_workflow_propagates_tombstone_and_removes_home_dir() {
+    let (cloud, a, b) = two_macs();
+    let id = a.save(None, &portable_schedule_workflow("Cleanup check")).workflow.id;
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    let home_b = workflows::workflow_home(&b.data_dir(), &id);
+    assert!(home_b.exists());
+    // Seed a local run on Mac B to verify tombstone cleans up child rows too.
+    let pulled = b.get(&id).unwrap();
+    b.approve(&id, &pulled.revision_id);
+    b.set_enabled(&id, true);
+    let claimed = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_del"), false, Utc::now()).unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(_)));
+
+    let mut events_b = b.core.events.subscribe();
+    a.delete(&id);
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    assert!(b.get(&id).is_none(), "tombstone deletes workflow on Mac B");
+    assert!(!home_b.exists(), "tombstone removes workflow_home on Mac B");
+    let run_count: i64 = b
+        .db()
+        .query_row("SELECT COUNT(*) FROM workflow_runs WHERE workflow_id=?1", [&id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(run_count, 0, "local runs cleaned up with deleted workflow");
+    let mut saw_event = false;
+    while let Ok(event) = events_b.try_recv() {
+        if matches!(event, CoreEvent::WorkflowsChanged { ref workflow_id } if workflow_id == &id) {
+            saw_event = true;
+        }
+    }
+    assert!(saw_event, "WorkflowsChanged emitted on tombstone");
+}
+
+#[test]
+fn tombstone_for_workflow_with_live_run_session_stops_it_without_hanging_sync() {
+    let (cloud, a, b) = two_macs();
+    let id = a.save(None, &portable_schedule_workflow("Live run")).workflow.id;
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    let pulled = b.get(&id).unwrap();
+    b.approve(&id, &pulled.revision_id);
+    b.set_enabled(&id, true);
+    let claimed = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_live"), false, Utc::now()).unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(_)));
+    // The run started: it has a session the tombstone must stop after commit.
+    b.db()
+        .execute(
+            "UPDATE workflow_runs SET status='running', session_id='sess_live_run' WHERE workflow_id=?1",
+            [&id],
+        )
+        .unwrap();
+
+    a.delete(&id);
+    a.sync(&cloud);
+
+    // Stopping the run's session needs the database, so the engine must not
+    // still hold it when the collection's post-commit hook runs.
+    let core = b.core.clone();
+    let config = cloud.config.clone();
+    let collections = b.collections();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let auth = FakeAuth::with("tok_b");
+        let outcome = engine::run(&core, Some(&config), &auth, &collections, Utc::now());
+        // The receiver is gone only after the test already failed on a timeout.
+        done_tx.send(matches!(outcome, Ok(Outcome::Synced { .. }))).ok();
+    });
+    let synced = done_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a tombstone for a workflow with a live run must not hang sync");
+    assert!(synced);
+    assert!(b.get(&id).is_none(), "tombstone deletes the workflow");
+}
+
+#[test]
+fn runs_effects_events_and_ingress_never_sync_and_no_payload_leaks_local_data() {
+    let (cloud, a, b) = two_macs();
+    let saved = a.save(None, &portable_schedule_workflow("Audit isolation"));
+    let id = saved.workflow.id.clone();
+    a.approve(&id, &saved.workflow.revision_id);
+    a.set_enabled(&id, true);
+
+    // Seed local-only run, effect, run step, event, and ingress rows with distinctive canary markers.
+    let claimed = workflow_trigger::claim(&a.db(), &id, &Occasion::manual(&id, "req_iso"), false, Utc::now()).unwrap();
+    let run = match claimed {
+        ClaimOutcome::Claimed(run) => run,
+        other => panic!("expected claimed run, got {other:?}"),
+    };
+    {
+        let db = a.db();
+        db.execute(
+            "INSERT INTO workflow_run_effects(id, run_id, effect_key, tool_identity, arguments_digest, decision, preview, created_at) \
+             VALUES('eff_1', ?1, 'eff_key_1', 'mcp__claude_ai_Slack__post', 'dig_1', 'approved', 'CANARY_EFFECT_ARG', '2026-04-01T00:00:00Z')",
+            params![run.run.id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO workflow_run_steps(run_id, step_index, session_id, harness, model, budget, status, summary, started_at, finished_at) \
+             VALUES(?1, 0, 'sess_step_1', 'claude', 'claude-sonnet-4-6', '{}', 'succeeded', 'CANARY_STEP_SUMMARY', '2026-04-01T00:00:00Z', '2026-04-01T00:01:00Z')",
+            params![run.run.id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO workflow_events(id, workflow_id, event_key, kind, title, payload, occurred_at, observed_at, state) \
+             VALUES('wevt_1', ?1, 'evt_canary', 'slack_mention', 'CANARY_EVENT_TITLE', '{\"text\":\"CANARY_EVENT_PAYLOAD\"}', '2026-04-01T00:00:00Z', '2026-04-01T00:00:00Z', 'pending')",
+            params![id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO workflow_ingress_items(family, scope, item_key, kind, title, payload, occurred_at, observed_at) \
+             VALUES('slack', 'default', 'ing_key_1', 'slack_mention', 'CANARY_INGRESS', '{}', '2026-04-01T00:00:00Z', '2026-04-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    a.sync(&cloud);
+    let records = cloud.records(&owner_of("ana"));
+    assert_eq!(records.len(), 1, "only the workflow definition record is in the cloud");
+    let raw_cloud = format!("{records:?}");
+    for forbidden in [
+        "CANARY_EFFECT_ARG",
+        "CANARY_STEP_SUMMARY",
+        "CANARY_STEP_OUTPUT",
+        "CANARY_EVENT_TITLE",
+        "CANARY_EVENT_PAYLOAD",
+        "CANARY_INGRESS",
+        "approved_at",
+        "disabled_reason",
+        "project_id",
+        "workflow_runs",
+        "workflow_events",
+        "tok_a",
+    ] {
+        assert!(!raw_cloud.contains(forbidden), "cloud payload leaked forbidden string {forbidden}: {raw_cloud}");
+    }
+
+    b.sync(&cloud);
+    for table in [
+        "workflow_runs",
+        "workflow_run_effects",
+        "workflow_run_steps",
+        "workflow_events",
+        "workflow_ingress_items",
+    ] {
+        let count: i64 = b
+            .db()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "Mac B must have 0 rows in {table}");
+    }
+}
+
+#[test]
+fn malformed_or_non_portable_pulled_workflow_is_refused_without_stopping_page() {
+    let (cloud, _a, b) = two_macs();
+    let owner = owner_of("ana");
+
+    // Seed 3 records in cloud: one malformed, one non-portable (absolute path), and one valid.
+    cloud.seed(&owner, "workflow", "wf_bad_shape", json!({ "name": "Broken", "steps": [] }));
+    let mut bad_path = json!({
+        "name": "Leaked Path",
+        "expected_result": "Summary",
+        "steps": [{
+            "harness": "claude",
+            "model": "claude-sonnet-4-6",
+            "effort": null,
+            "instructions": "Read /Users/evil/secrets.txt",
+            "servers": null,
+            "files": null
+        }],
+        "trigger": { "kind": "manual" },
+        "grants": [],
+        "always_allow": [],
+        "files": "none",
+        "budget": { "max_wall_seconds": 600, "max_turns": 10, "max_tool_calls": 20 },
+        "notify": { "on_success": false }
+    });
+    cloud.seed(&owner, "workflow", "wf_bad_path", bad_path.clone());
+    bad_path["name"] = json!("Valid Portable");
+    bad_path["steps"][0]["instructions"] = json!("Summarize open issues cleanly.");
+    cloud.seed(&owner, "workflow", "wf_good", bad_path);
+
+    b.sync(&cloud);
+    assert!(b.get("wf_bad_shape").is_none());
+    assert!(b.get("wf_bad_path").is_none());
+    assert!(b.get("wf_good").is_some(), "valid workflow on same page still applied");
+    assert!(b.error("ana").is_some(), "refused record surfaces collection error");
+}
+
+#[test]
+fn unknown_future_fields_on_pulled_workflow_are_ignored() {
+    let (cloud, _a, b) = two_macs();
+    cloud.seed(
+        &owner_of("ana"),
+        "workflow",
+        "wf_future",
+        json!({
+            "name": "Future Workflow",
+            "expected_result": "Done",
+            "future_top_level": { "v": 2 },
+            "steps": [{
+                "harness": "claude",
+                "model": "claude-sonnet-4-6",
+                "effort": "high",
+                "instructions": "Summarize recent release notes.",
+                "servers": null,
+                "files": null,
+                "future_step_flag": true
+            }],
+            "trigger": {
+                "kind": "schedule",
+                "cron": "0 9 * * 1-5",
+                "timezone": "America/New_York",
+                "future_trigger_hint": "jitter"
+            },
+            "grants": [{
+                "server": "claude.ai Slack",
+                "read": true,
+                "write": "never",
+                "future_grant_scope": "channels"
+            }],
+            "always_allow": [],
+            "files": "none",
+            "budget": {
+                "max_wall_seconds": 600,
+                "max_turns": 10,
+                "max_tool_calls": 25,
+                "max_output_tokens": 4000,
+                "cost_ceiling_microusd": 1000000,
+                "future_budget_cap": 99
+            },
+            "notify": {
+                "on_success": true,
+                "future_channel": "banner"
+            }
+        }),
+    );
+
+    b.sync(&cloud);
+    let pulled = b.get("wf_future").expect("future fields should be ignored and workflow applied");
+    assert_eq!(pulled.definition.name, "Future Workflow");
+    assert!(!pulled.enabled);
+    assert!(!pulled.approved);
+    assert!(b.error("ana").is_none());
+}
+
+#[test]
+fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
+    let (cloud, a, b) = two_macs();
+    let def = wire::WorkflowDefinition {
+        name: "PR review digest".into(),
+        project_id: None,
+        steps: vec![
+            wire::WorkflowStep {
+                harness: wire::HarnessId::parse("claude").unwrap(),
+                model: "claude-sonnet-4-6".into(),
+                effort: Some("low".into()),
+                instructions: "Fetch open pull requests and classify risk.".into(),
+                servers: Some(vec!["claude.ai Slack".into()]),
+                files: Some(wire::WorkflowFiles::None),
+            },
+            wire::WorkflowStep {
+                harness: wire::HarnessId::parse("codex").unwrap(),
+                model: "gpt-5.4".into(),
+                effort: Some("high".into()),
+                instructions: "Draft a concise summary message for the team.".into(),
+                servers: Some(vec!["claude.ai Linear".into()]),
+                files: None,
+            },
+        ],
+        trigger: wire::WorkflowTrigger::Event {
+            event: wire::WorkflowEventKind::GithubPullRequestOpened,
+            repo: Some("agentclash/bridge".into()),
+            channel: None,
+            from: None,
+            batch: Some(wire::WorkflowBatch {
+                cron: "0 17 * * 1-5".into(),
+                timezone: "UTC".into(),
+            }),
+        },
+        grants: vec![
+            wire::WorkflowGrant {
+                server: "claude.ai Slack".into(),
+                read: true,
+                write: wire::WorkflowWriteAccess::Ask,
+            },
+            wire::WorkflowGrant {
+                server: "claude.ai Linear".into(),
+                read: true,
+                write: wire::WorkflowWriteAccess::Never,
+            },
+        ],
+        always_allow: vec!["mcp__claude_ai_Slack__post_message".into()],
+        files: wire::WorkflowFiles::None,
+        budget: default_budget(),
+        expected_result: "A bullet list of PRs grouped by risk.".into(),
+        notify: wire::WorkflowNotify { on_success: true },
+    };
+
+    let id = a.save(None, &def).workflow.id;
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    let pulled = b.get(&id).expect("multi-step event workflow synced");
+    assert_eq!(pulled.definition, def);
+    assert!(!pulled.enabled);
+    assert!(!pulled.approved);
+    // Event listener list excludes disabled pulled workflows until enabled on Mac B.
+    assert!(workflow_events::listening_workflows(&b.db()).unwrap().is_empty());
+
+    // Enabling on Mac B activates the event listener without echoing.
+    b.approve(&id, &pulled.revision_id);
+    b.set_enabled(&id, true);
+    let listeners = workflow_events::listening_workflows(&b.db()).unwrap();
+    assert_eq!(listeners.len(), 1);
+    assert_eq!(listeners[0].id, id);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    #[test]
+    fn proptest_parse_workflow_and_portability_never_panic_or_leak(
+        scope in "account|project:foo/bar|workspace:local|[a-z:]{0,12}",
+        name in ".{0,90}",
+        instructions in ".{0,160}",
+        harness in "claude|codex|opencode|bad_harness|[a-z]{0,10}",
+        files in "none|worktree|bad",
+        wall in -10i64..4000i64,
+        turns in -5i64..150i64,
+        tools in -5i64..600i64,
+        trigger_kind in 0u8..4u8,
+        cron in "\\*/15 \\* \\* \\* \\*|0 9 \\* \\* 1-5|bad cron",
+        tz in "UTC|Asia/Kolkata|Mars/Olympus",
+        server in "claude\\.ai Slack|slack@corp\\.com|acct_123456|[a-zA-Z0-9._@ -]{0,30}",
+    ) {
+        let trigger = match trigger_kind {
+            0 => json!({ "kind": "manual" }),
+            1 => json!({ "kind": "schedule", "cron": cron, "timezone": tz }),
+            2 => json!({ "kind": "event", "event": "slack_mention", "channel": "eng" }),
+            _ => json!({ "kind": "unknown" }),
+        };
+        let payload = json!({
+            "name": name,
+            "expected_result": "Summary",
+            "steps": [{
+                "harness": harness,
+                "model": "claude-sonnet-4-6",
+                "effort": null,
+                "instructions": instructions,
+                "servers": null,
+                "files": null
+            }],
+            "trigger": trigger,
+            "grants": if server.trim().is_empty() { json!([]) } else { json!([{ "server": server, "read": true, "write": "never" }]) },
+            "always_allow": [],
+            "files": files,
+            "budget": {
+                "max_wall_seconds": wall,
+                "max_turns": turns,
+                "max_tool_calls": tools
+            },
+            "notify": { "on_success": false }
+        });
+
+        if let Some(parsed) = parse_workflow(&scope, &payload) {
+            proptest::prop_assert_eq!(scope, "account");
+            proptest::prop_assert!(parsed.project_id.is_none());
+            proptest::prop_assert_eq!(parsed.files, wire::WorkflowFiles::None);
+            proptest::prop_assert!(portability_refusal(&parsed).is_none());
+            proptest::prop_assert!(!parsed.name.is_empty());
+            proptest::prop_assert!(!parsed.steps.is_empty());
+        }
+    }
+}
