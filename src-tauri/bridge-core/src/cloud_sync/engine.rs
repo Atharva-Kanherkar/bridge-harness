@@ -581,6 +581,10 @@ impl Pass<'_> {
                     self.changed = true;
                 }
                 tx.commit()?;
+                // Post-commit hooks may need the database themselves (a
+                // workflow tombstone stops its live run), so they run after
+                // the lock is released.
+                drop(db);
                 self.changed |= !applied.wrote.is_empty();
                 for collection in active.iter().filter(|collection| applied.wrote.contains(&collection.name())) {
                     collection.applied(self.core);

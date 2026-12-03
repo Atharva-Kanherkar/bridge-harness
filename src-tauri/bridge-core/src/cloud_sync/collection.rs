@@ -77,7 +77,7 @@ pub trait Collection: Send + Sync {
     fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, BridgeError>;
     fn apply_tombstone(&self, tx: &Transaction<'_>, record_id: &str) -> Result<Applied, BridgeError>;
     /// After a page that wrote this collection's records committed: tell
-    /// clients what to read again.
+    /// clients what to read again. Runs without the database lock held.
     fn applied(&self, _core: &BridgeCore) {}
 }
 

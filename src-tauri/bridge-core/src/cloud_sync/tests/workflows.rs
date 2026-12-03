@@ -703,6 +703,48 @@ fn deleting_workflow_propagates_tombstone_and_removes_home_dir() {
 }
 
 #[test]
+fn tombstone_for_workflow_with_live_run_session_stops_it_without_hanging_sync() {
+    let (cloud, a, b) = two_macs();
+    let id = a.save(None, &portable_schedule_workflow("Live run")).workflow.id;
+    a.sync(&cloud);
+    b.sync(&cloud);
+
+    let pulled = b.get(&id).unwrap();
+    b.approve(&id, &pulled.revision_id);
+    b.set_enabled(&id, true);
+    let claimed = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_live"), false, Utc::now()).unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(_)));
+    // The run started: it has a session the tombstone must stop after commit.
+    b.db()
+        .execute(
+            "UPDATE workflow_runs SET status='running', session_id='sess_live_run' WHERE workflow_id=?1",
+            [&id],
+        )
+        .unwrap();
+
+    a.delete(&id);
+    a.sync(&cloud);
+
+    // Stopping the run's session needs the database, so the engine must not
+    // still hold it when the collection's post-commit hook runs.
+    let core = b.core.clone();
+    let config = cloud.config.clone();
+    let collections = b.collections();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let auth = FakeAuth::with("tok_b");
+        let outcome = engine::run(&core, Some(&config), &auth, &collections, Utc::now());
+        // The receiver is gone only after the test already failed on a timeout.
+        done_tx.send(matches!(outcome, Ok(Outcome::Synced { .. }))).ok();
+    });
+    let synced = done_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a tombstone for a workflow with a live run must not hang sync");
+    assert!(synced);
+    assert!(b.get(&id).is_none(), "tombstone deletes the workflow");
+}
+
+#[test]
 fn runs_effects_events_and_ingress_never_sync_and_no_payload_leaks_local_data() {
     let (cloud, a, b) = two_macs();
     let saved = a.save(None, &portable_schedule_workflow("Audit isolation"));
