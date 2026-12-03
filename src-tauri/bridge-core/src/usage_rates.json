@@ -520,6 +520,21 @@
    "output": 10000000,
    "cacheRead": 100000
   },
+  "gemini/gemini-4-carbon": {
+   "input": 4000000,
+   "output": 20000000,
+   "cacheRead": 200000
+  },
+  "gemini/gemini-4-hydrogen": {
+   "input": 1500000,
+   "output": 7500000,
+   "cacheRead": 75000
+  },
+  "gemini/gemini-4-neon": {
+   "input": 3000000,
+   "output": 15000000,
+   "cacheRead": 150000
+  },
   "gemini/gemini-flash-latest": {
    "input": 750000,
    "output": 3750000,

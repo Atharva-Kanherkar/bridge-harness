@@ -781,6 +781,23 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_snapshot_prices_gemini_4() {
+        let pricing = Pricing::bundled_only();
+        // Google AI Studio's published rates, per million tokens; Gemini 4
+        // caches implicitly, so there is no cache write rate and the input
+        // rate stands in.
+        for (model, input, cache_read, output) in [
+            ("gemini-4-neon", 3_000_000, 150_000, 15_000_000),
+            ("gemini-4-carbon", 4_000_000, 200_000, 20_000_000),
+            ("gemini-4-hydrogen", 1_500_000, 75_000, 7_500_000),
+        ] {
+            let rate = pricing.lookup_rate(model).unwrap_or_else(|| panic!("{model} is priced"));
+            assert_eq!((rate.input, rate.cache_read, rate.cache_write, rate.output), (input, cache_read, input, output), "{model}");
+        }
+        assert!(pricing.lookup_rate("gemini-4-neon-high").is_none(), "serving ids are mapped by the importer, not guessed here");
+    }
+
+    #[test]
     fn cache_savings_are_read_tokens_times_the_discount() {
         let pricing = Pricing::bundled_only();
         let rate = pricing.lookup_rate("claude-opus-4-6").unwrap();
