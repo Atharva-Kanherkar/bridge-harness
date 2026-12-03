@@ -1651,4 +1651,14 @@ mod tests {
         assert!(out.conflicts.is_empty());
         assert!(fs::read_to_string(h.account.join("config.toml")).unwrap().contains("command = \"new\""));
     }
+
+    #[test]
+    fn a_second_run_has_nothing_to_say_about_its_own_links() {
+        let h = homes(SharedAgent::Claude);
+        skill(&h.shared.home, "adhd");
+        write(&h.shared.home.join("CLAUDE.md"), "# mine\n");
+        assert_eq!(names(&materialize(&h.shared, &h.account).linked), ["adhd", "CLAUDE.md"]);
+        let again = materialize(&h.shared, &h.account);
+        assert_eq!(again, Materialized::default());
+    }
 }
