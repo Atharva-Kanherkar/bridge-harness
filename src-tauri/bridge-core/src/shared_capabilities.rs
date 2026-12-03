@@ -1685,4 +1685,17 @@ mod tests {
         assert_eq!(servers.keys().collect::<Vec<_>>(), ["docs", "own"]);
         assert_eq!(shared["model"].as_str(), Some("m"));
     }
+
+    #[test]
+    fn an_unreadable_codex_config_is_left_alone() {
+        let h = homes(SharedAgent::Codex);
+        write(&h.shared.config, "[mcp_servers.railway]\ncommand = \"r\"\n");
+        let config = h.account.join("config.toml");
+        write(&config, "model = \"mine\"\n");
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+        let out = materialize(&h.shared, &h.account);
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(out.written.is_empty() && !out.problems.is_empty(), "{out:?}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "model = \"mine\"\n");
+    }
 }
