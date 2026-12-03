@@ -1557,4 +1557,39 @@ mod tests {
             assert_eq!(json_at(&homes.account.join(".claude.json")), json!({"mcpServers": {"railway": {"url": "https://r"}}}));
         }
     }
+
+    #[test]
+    fn an_account_link_to_somewhere_else_is_a_conflict() {
+        let h = homes(SharedAgent::Claude);
+        skill(&h.shared.home, "adhd");
+        let elsewhere = h.host.home.join("elsewhere/adhd");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(h.account.join("skills")).unwrap();
+        symlink(&elsewhere, h.account.join("skills/adhd")).unwrap();
+        let out = materialize(&h.shared, &h.account);
+        assert_eq!(names(&out.conflicts), ["adhd"]);
+        assert_eq!(link_of(&h.account.join("skills/adhd")), Some(elsewhere));
+    }
+
+    #[test]
+    fn codex_report_tells_a_conflict_from_a_copy() {
+        let h = homes(SharedAgent::Codex);
+        write(&h.shared.config, "[mcp_servers.same]\ncommand = \"s\"\n\n[mcp_servers.differs]\ncommand = \"shared\"\n");
+        write(
+            &h.account.join("config.toml"),
+            "[mcp_servers.same]\ncommand = \"s\"\n\n[mcp_servers.differs]\ncommand = \"mine\"\n\n[mcp_servers.own]\ncommand = \"o\"\n",
+        );
+        let mut listed: Vec<_> = report(&h.shared, &h.account).only_here.into_iter().map(|item| (item.kind, item.name, item.status)).collect();
+        listed.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(listed, [
+            (CapabilityKind::McpServer, "differs".to_owned(), OnlyHereStatus::Conflict),
+            (CapabilityKind::McpServer, "own".to_owned(), OnlyHereStatus::Adoptable),
+        ]);
+    }
+
+    #[test]
+    fn kinds_have_plain_labels() {
+        let labels = [CapabilityKind::Skill, CapabilityKind::McpServer, CapabilityKind::OutputStyle, CapabilityKind::Prompt].map(CapabilityKind::label);
+        assert_eq!(labels, ["skill", "MCP server", "output style", "prompt"]);
+    }
 }

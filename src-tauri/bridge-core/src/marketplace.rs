@@ -2537,6 +2537,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn an_account_plugin_probe_that_fails_says_so() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempfile::tempdir()?;
+        let cli = fixture.path().join("claude");
+        fs::write(&cli, "#!/bin/sh\nexit 1\n")?;
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+        let account = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", fixture.path().to_string_lossy().into_owned())], removed: vec![] };
+        let found = claude_sdk_configuration_at(&cli, ClaudeDiscovery::PLUGINS, CLAUDE_MCP_STATUS_TIMEOUT, None, &account);
+        assert!(found.plugins.is_empty());
+        assert_eq!(found.diagnostics.len(), 1, "{:?}", found.diagnostics);
+        Ok(())
+    }
+
+    #[test]
     fn discovery_cache_keys_by_account() {
         let a = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", "/acct/a".into())], removed: vec![] };
         let b = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", "/acct/b".into())], removed: vec![] };
@@ -2572,5 +2587,8 @@ mod tests {
         let probe = ProbeAccount::of(Some(&claude));
         assert!(!probe.is_own());
         assert!(probe.key().ends_with("/.claude_p"), "{}", probe.key());
+        // A chat on that account reads its own cache entry.
+        account_discovery_cache(&probe.key()).get(ClaudeDiscovery::PLUGINS, plugins("/acct/p/primed"));
+        assert_eq!(cached_claude_sdk_configuration_on(ClaudeDiscovery::PLUGINS, Some(&claude)).plugins, ["/acct/p/primed"]);
     }
 }
