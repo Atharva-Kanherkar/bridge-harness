@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
-import type { MemoryRecord } from "../protocol/generated/protocol";
+import type { CloudOwner, MemoryRecord } from "../protocol/generated/protocol";
 import { TasteRules } from "./TasteRules";
 
 let root: Root | undefined;
@@ -15,17 +15,20 @@ const rule = (id: string, over: Partial<MemoryRecord>): MemoryRecord => ({
   validFrom: "2026-11-01T00:00:00Z", createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", layer: "taste", ...over,
 });
 
-function mockRules() {
+function mockRules(options?: { owners?: CloudOwner[]; extraActive?: MemoryRecord[] }) {
   let proposed = [rule("learned", { status: "proposed", body: "Don't ask for a doc comment on `helper`.", evidenceCount: 5, rationale: "Dropped on every PR." })];
   let active = [
     rule("mine", { scopeKey: "account:local", kind: "code_prefer", body: "No `unwrap()` outside tests", provenance: "user_explicit" }),
     rule("repo", { scopeKey: "project:octo/repo", kind: "review_prefer", body: "Flag bounds checks that use `<=`", evidenceCount: 3, pathGlobs: ["src/**"] }),
+    ...(options?.extraActive ?? []),
   ];
   let paused: MemoryRecord[] = [];
   vi.spyOn(bridgeApi, "listTasteRules").mockImplementation(async status => ({
     rules: status === "proposed" ? proposed : status === "paused" ? paused : active,
     neverUsed: status === "active" ? ["repo"] : [],
   }));
+  const listOwners = vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: options?.owners ?? [] });
+  const share = vi.spyOn(bridgeApi, "shareTasteRule").mockResolvedValue({ recordId: "shared-1", teamOwnerId: "team:eng", teamName: "Engineering" });
   const state = vi.spyOn(bridgeApi, "setTasteRuleState").mockImplementation(async (id, change) => {
     if (change.state === "paused") {
       const moved = active.find(item => item.id === id)!;
@@ -62,7 +65,7 @@ function mockRules() {
     active = active.filter(item => item.id !== id);
     return rule(id, { status: "deleted" });
   });
-  return { review, add, remove, state, supersede };
+  return { review, add, remove, state, supersede, listOwners, share };
 }
 
 async function mount(onError = vi.fn(), onCount = vi.fn()) {
@@ -229,5 +232,88 @@ describe("TasteRules", () => {
     expect(dismiss).toHaveBeenCalledWith("declined|account:local|Bash|git push");
     await act(async () => { button(host!.querySelector<HTMLElement>('[data-suggestion^="allowed"]')!, "Dismiss").click(); await flush(); });
     expect(host!.querySelector('[aria-label="Suggestions from your approvals"]')).toBeNull();
+  });
+
+  it("shows org, team, and locked badges and hides mutating controls on read-only shared rules", async () => {
+    mockRules({
+      owners: [
+        { id: "org:acme", kind: "org", name: "Acme", role: "member" },
+        { id: "team:eng", kind: "team", name: "Engineering", role: "member", parentOwnerId: "org:acme" },
+      ],
+      extraActive: [
+        rule("org-locked", {
+          scopeKey: "account:local",
+          kind: "code_prefer",
+          body: "Never log secrets",
+          visibility: "org",
+          cloudOwnerId: "org:acme",
+          cloudOwnerName: "Acme",
+          locked: true,
+          readOnly: true,
+        }),
+        rule("team-ro", {
+          scopeKey: "account:local",
+          kind: "review_prefer",
+          body: "Require migration rollback notes",
+          visibility: "team",
+          cloudOwnerId: "team:eng",
+          cloudOwnerName: "Engineering",
+          readOnly: true,
+        }),
+      ],
+    });
+    await mount();
+
+    const orgRow = row("org-locked");
+    expect(orgRow.textContent).toContain("Org · Acme");
+    expect(orgRow.textContent).toContain("Locked");
+    expect(orgRow.textContent).toContain("Organization policy · read-only");
+    expect(button(orgRow, "Edit rule")).toBeUndefined();
+    expect(button(orgRow, "Pause rule")).toBeUndefined();
+    expect(button(orgRow, "Delete rule")).toBeUndefined();
+    expect(button(orgRow, "Share with team")).toBeUndefined();
+
+    const teamRow = row("team-ro");
+    expect(teamRow.textContent).toContain("Team · Engineering");
+    expect(teamRow.textContent).toContain("Team rule · read-only");
+    expect(button(teamRow, "Edit rule")).toBeUndefined();
+    expect(button(teamRow, "Delete rule")).toBeUndefined();
+    expect(button(teamRow, "Share with team")).toBeUndefined();
+  });
+
+  it("shares a personal rule with a selected team and surfaces share errors", async () => {
+    mockRules();
+    await mount();
+    expect(button(row("mine"), "Share with team")).toBeUndefined();
+    act(() => root?.unmount());
+    host?.remove();
+    vi.restoreAllMocks();
+
+    const { share } = mockRules({
+      owners: [
+        { id: "org:acme", kind: "org", name: "Acme", role: "member" },
+        { id: "team:eng", kind: "team", name: "Engineering", role: "member", parentOwnerId: "org:acme" },
+        { id: "team:core", kind: "team", name: "Core", role: "member", parentOwnerId: "team:eng" },
+      ],
+    });
+    await mount();
+
+    await act(async () => { button(row("mine"), "Share with team").click(); await flush(); });
+    expect(document.body.textContent).toContain("Share rule with team");
+    expect(document.body.textContent).toContain("Copies this rule to the team in Bridge Cloud.");
+
+    const coreOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.includes("Core"))!;
+    await act(async () => { coreOption.click(); await flush(); });
+    expect(coreOption.getAttribute("aria-checked")).toBe("true");
+
+    share.mockRejectedValueOnce("Sharing requires team admin approval.");
+    const submit = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(item => item.textContent?.trim() === "Share with team")!;
+    await act(async () => { submit().click(); await flush(); });
+    expect(document.body.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("team admin approval");
+
+    await act(async () => { submit().click(); await flush(); });
+    expect(share).toHaveBeenLastCalledWith("mine", "team:core");
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(host!.querySelector('[role="status"]')?.textContent).toContain("Shared rule with Core.");
   });
 });

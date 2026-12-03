@@ -101,6 +101,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
  *  the page test that mounts every page signed out does not expect them. */
 export const SYNC_ROWS: RegistryRow[] = [
   { page: "account", id: "account-sync", label: "Sync", description: "Choose what Bridge Cloud keeps in sync across your Macs" },
+  { page: "account", id: "account-organizations", label: "Organizations & teams", description: "Organizations and teams you belong to, your role, and leaving one" },
   { page: "account", id: "account-devices", label: "Devices", description: "The Macs signed in to your Bridge account, and removing one" },
   { page: "account", id: "account-delete-cloud-data", label: "Delete my cloud data", description: "Delete cloud data that Bridge Cloud holds about you. This Mac is not changed" },
 ];

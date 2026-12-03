@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AccountStatus, SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
+import type { AccountStatus, CloudOwners, SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
 import { AccountPage } from "./AccountPage";
 import { filterSettingsRows, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS } from "./settingsSearch";
 
@@ -39,12 +39,20 @@ const DEVICES: SyncDevices = {
     { id: "d2", name: "Mac Studio", platform: "macos", lastSeenAt: new Date(Date.now() - 3 * 3_600_000).toISOString(), current: false },
   ],
 };
+const OWNERS: CloudOwners = {
+  owners: [
+    { id: "org:acme", kind: "org", name: "Acme", role: "org_owner" },
+    { id: "team:eng", kind: "team", name: "Engineering", role: "team_admin", parentOwnerId: "org:acme" },
+    { id: "team:core", kind: "team", name: "Core", role: "member", parentOwnerId: "team:eng" },
+  ],
+};
 
 /** A host whose status the test moves, the way `account/changed` would. */
-function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: SyncDevices = DEVICES) {
+function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: SyncDevices = DEVICES, owners: CloudOwners = OWNERS) {
   let status = initial;
   let syncState = sync;
   let deviceState = devices;
+  let ownerState = owners;
   const account = new Set<() => void>();
   const syncHints = new Set<() => void>();
   const api = {
@@ -57,6 +65,8 @@ function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: Sync
     setSyncCollection: vi.fn(async (collection: string, enabled: boolean) => (syncState = { ...syncState, collections: syncState.collections.map(item => item.collection === collection ? { ...item, enabled } : item) })),
     listSyncDevices: vi.fn(async () => deviceState),
     revokeSyncDevice: vi.fn(async (id: string) => (deviceState = { devices: deviceState.devices.filter(device => device.id !== id) })),
+    listCloudOwners: vi.fn(async () => ownerState),
+    leaveCloudOwner: vi.fn(async (ownerId: string) => (ownerState = { owners: ownerState.owners.filter(owner => owner.id !== ownerId && owner.parentOwnerId !== ownerId) })),
     deleteCloudData: vi.fn(async () => (syncState = { ...syncState, collections: syncState.collections.map(item => ({ ...item, enabled: false })) })),
     onSyncChanged: vi.fn(async (handler: () => void) => { syncHints.add(handler); return () => { syncHints.delete(handler); }; }),
   };
@@ -71,8 +81,8 @@ function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: Sync
 
 const button = (label: string) => [...document.body.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
 
-async function mount(initial: AccountStatus, openUrl = vi.fn(async () => {}), sync?: SyncStatus, devices?: SyncDevices) {
-  const fake = host(initial, sync, devices);
+async function mount(initial: AccountStatus, openUrl = vi.fn(async () => {}), sync?: SyncStatus, devices?: SyncDevices, owners?: CloudOwners) {
+  const fake = host(initial, sync, devices, owners);
   await act(async () => root.render(<AccountPage api={fake.api} openUrl={openUrl} />));
   return { ...fake, openUrl };
 }
@@ -157,7 +167,7 @@ it("is found by settings search", () => {
 const SIGNED_IN: AccountStatus = { state: "signed_in", user: ADA, available: true };
 const switchFor = (name: string) => container.querySelector<HTMLElement>(`[role=switch][aria-label="${name}"]`);
 const checked = (name: string) => switchFor(name)?.getAttribute("aria-checked");
-const GROUPS = ["Sync", "Devices", "Delete my cloud data"];
+const GROUPS = ["Sync", "Organizations & teams", "Devices", "Delete my cloud data"];
 const hasGroup = (name: string) => [...container.querySelectorAll("h3")].some(node => node.textContent === name);
 const allOn = (): SyncStatus => ({ ...SYNC_OFF, collections: SYNC_OFF.collections.map(item => ({ ...item, enabled: true })) });
 
@@ -434,11 +444,54 @@ it("closes the delete dialog and refetches when another person signs in", async 
   expect(api.deleteCloudData).not.toHaveBeenCalled();
 });
 
-it("is found by settings search for sync, devices and delete cloud data", () => {
+it("does not read organizations while every collection is off until asked, then shows roles and parent teams", async () => {
+  const { api, hintSync, hintAccount } = await mount(SIGNED_IN, undefined, SYNC_OFF);
+  expect(api.listCloudOwners).not.toHaveBeenCalled();
+  expect(button("Show organizations")).toBeTruthy();
+  await hintSync();
+  await hintAccount();
+  expect(api.listCloudOwners).not.toHaveBeenCalled();
+
+  await act(async () => button("Show organizations")?.click());
+  expect(api.listCloudOwners).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Acme");
+  expect(container.textContent).toContain("Organization · Owner");
+  expect(container.textContent).toContain("Engineering");
+  expect(container.textContent).toContain("Team in Acme · Team admin");
+  expect(container.textContent).toContain("Core");
+  expect(container.textContent).toContain("Team in Engineering · Member");
+});
+
+it("leaves a team after confirmation and removes it from the list", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn());
+  expect(container.textContent).toContain("Core");
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Leave Core']")?.click());
+  expect(document.body.textContent).toContain("Leave Core?");
+  expect(document.body.textContent).toContain("Shared rules from this team will be removed from this Mac.");
+
+  await act(async () => button("Leave team")?.click());
+  expect(api.leaveCloudOwner).toHaveBeenCalledTimes(1);
+  expect(api.leaveCloudOwner).toHaveBeenCalledWith("team:core");
+  expect(container.textContent).not.toContain("Team in Engineering · Member");
+  expect(container.textContent).toContain("Left Core. Shared rules from Core were removed from this Mac.");
+  expect(button("Leave team")).toBeUndefined();
+});
+
+it("keeps the leave dialog open and shows an alert when leaving is refused", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn());
+  api.leaveCloudOwner.mockRejectedValueOnce("You are the last owner of Acme.");
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Leave Acme']")?.click());
+  await act(async () => button("Leave organization")?.click());
+  expect(document.body.querySelector("[role=alert]")?.textContent).toContain("last owner of Acme");
+  expect(button("Leave organization")).toBeTruthy();
+  expect(container.textContent).toContain("Acme");
+});
+
+it("is found by settings search for sync, organizations, devices and delete cloud data", () => {
   const rows = [...PAGE_ROWS, ...SETTINGS_ROWS, ...SYNC_ROWS];
-  for (const query of ["sync", "devices", "delete cloud data"]) {
+  for (const query of ["sync", "organizations", "teams", "devices", "delete cloud data"]) {
     expect(filterSettingsRows(query, rows).map(group => group.page), query).toContain("account");
   }
   const ids = SYNC_ROWS.map(row => row.id);
-  expect(ids).toEqual(expect.arrayContaining(["account-sync", "account-devices", "account-delete-cloud-data"]));
+  expect(ids).toEqual(expect.arrayContaining(["account-sync", "account-organizations", "account-devices", "account-delete-cloud-data"]));
 });
