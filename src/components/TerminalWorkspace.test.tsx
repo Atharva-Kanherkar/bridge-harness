@@ -374,6 +374,17 @@ it("S5 maximizes a pane without chrome and restores from the tab", async () => {
   expect(api.createTerminal).toHaveBeenCalledTimes(1);
 });
 
+it("S5 offers Restore panes only on the tab that holds the maximized pane", async () => {
+  let layout = layoutOf("a", "b");
+  layout = insertSplit(layout, "a", "a2", "horizontal");
+  layout = { ...layout, expandedLeafId: "a2" };
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("a2"), record("b")], layout });
+  await mount();
+  expect(terminals()).toEqual(["a2"]);
+  expect(tabShell("a").querySelector('[aria-label="Restore panes"]')).not.toBeNull();
+  expect(tabShell("b").querySelector('[aria-label="Restore panes"]')).toBeNull();
+});
+
 it("S6 moves the focused pane to a new tab without spawning, blurring its input first", async () => {
   await mount(); await split();
   await act(async () => { host.querySelector<HTMLElement>('[data-leaf-id="a"]')!.dispatchEvent(new Event("pointerdown", { bubbles: true })); });

@@ -121,6 +121,14 @@ describe("tab strip helpers", () => {
     expect(closed.activeTabId).toBe(tabOf(layout, "e"));
   });
 
+  it("skips closed tabs on the left when it finds the right neighbour", () => {
+    let layout = strip("a", "b", "c", "d", "e", "f");
+    layout = { ...layout, activeTabId: tabOf(layout, "c"), activeLeafId: "c" };
+    const closed = closeLeaves(layout, ["a", "c"]);
+    expect(order(closed)).toEqual(["b", "d", "e", "f"]);
+    expect(closed.activeTabId).toBe(tabOf(layout, "d"));
+  });
+
   it("keeps the active tab when only other tabs close and clears a closed maximize", () => {
     let layout = strip("a", "b");
     layout = insertSplit(layout, "b", "b2", "horizontal");
@@ -146,5 +154,65 @@ describe("tab strip helpers", () => {
     expect(closed.activeTabId).toBe(tabOf(layout, "a"));
     expect(closed.activeLeafId).toBe("a");
     expect(closed.expandedLeafId).toBeNull();
+  });
+});
+
+describe("tab strip helpers under random input", () => {
+  // A seeded generator keeps every run identical, so a failure replays.
+  const random = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const invariants = (layout: TerminalLayout, expected: string[]) => {
+    const leaves = layout.tabs.flatMap(tab => leafIds(tab.root));
+    expect([...leaves].sort()).toEqual([...expected].sort());
+    expect(new Set(layout.tabs.map(tab => tab.id)).size).toBe(layout.tabs.length);
+    if (!layout.tabs.length) { expect(layout.activeTabId).toBeNull(); expect(layout.activeLeafId).toBeNull(); return; }
+    const active = layout.tabs.find(tab => tab.id === layout.activeTabId);
+    expect(active).toBeDefined();
+    expect(leafIds(active!.root)).toContain(layout.activeLeafId);
+    if (layout.expandedLeafId) expect(leafIds(active!.root)).toContain(layout.expandedLeafId);
+  };
+
+  it("never loses, duplicates or strands a pane across 2,000 random strips", () => {
+    const next = random(1729);
+    for (let round = 0; round < 2000; round++) {
+      let layout = emptyLayout();
+      let live: string[] = [];
+      const count = 1 + Math.floor(next() * 9);
+      for (let i = 0; i < count; i++) {
+        const id = `t${round}-${i}`;
+        const target = live.length && next() < 0.25 ? live[Math.floor(next() * live.length)] : undefined;
+        layout = target ? insertSplit(layout, target, id, next() < 0.5 ? "horizontal" : "vertical") : addTab(layout, id, id);
+        live.push(id);
+      }
+      const pick = layout.tabs[Math.floor(next() * layout.tabs.length)];
+      layout = { ...layout, activeTabId: pick.id, activeLeafId: leafIds(pick.root)[0], expandedLeafId: next() < 0.3 ? leafIds(pick.root).at(-1)! : null };
+      invariants(layout, live);
+      for (let step = 0; step < 4 && layout.tabs.length; step++) {
+        if (next() < 0.5) {
+          const from = layout.tabs[Math.floor(next() * layout.tabs.length)].id;
+          const to = next() < 0.1 ? "missing" : layout.tabs[Math.floor(next() * layout.tabs.length)].id;
+          const before = layout.tabs.map(tab => tab.id);
+          const after = next() < 0.5;
+          layout = reorderTab(layout, from, to, after);
+          // The oracle: a self drop or an unknown tab keeps the order; otherwise lift and insert.
+          const rest = before.filter(id => id !== from);
+          const at = rest.indexOf(to) + (after ? 1 : 0);
+          expect(layout.tabs.map(tab => tab.id)).toEqual(from === to || !before.includes(to) ? before : [...rest.slice(0, at), from, ...rest.slice(at)]);
+        } else {
+          const doomed = live.filter(() => next() < 0.35).concat(next() < 0.1 ? ["missing"] : []);
+          const activeIndex = layout.tabs.findIndex(tab => tab.id === layout.activeTabId);
+          const before = layout;
+          layout = closeLeaves(layout, doomed);
+          live = live.filter(id => !doomed.includes(id));
+          const kept = before.tabs.filter(tab => layout.tabs.some(survivor => survivor.id === tab.id));
+          if (layout.tabs.length && !kept.some(tab => tab.id === before.activeTabId)) {
+            // The new active tab is the first survivor right of the old one, else the last.
+            const right = before.tabs.slice(activeIndex + 1).find(tab => kept.includes(tab));
+            expect(layout.activeTabId).toBe((right ?? kept.at(-1))!.id);
+            expect(layout.expandedLeafId).toBeNull();
+          }
+        }
+        invariants(layout, live);
+      }
+    }
   });
 });
