@@ -12,7 +12,9 @@
   "preview_urls": false,
   // Request logs would carry headers; the Worker writes its own redacted line.
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
-  "vars": { "WORKOS_CLIENT_IDS": "" },
+  // APNs: APNS_TEAM_ID, APNS_KEY_ID and APNS_TOPIC are vars, APNS_PRIVATE_KEY
+  // a secret. Unset, pairing an iPhone answers 503 push_unavailable.
+  "vars": { "WORKOS_CLIENT_IDS": "", "APNS_TEAM_ID": "", "APNS_KEY_ID": "", "APNS_TOPIC": "" },
   "d1_databases": [
     {
       "binding": "DB",
@@ -22,9 +24,15 @@
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "OWNER_STORE", "class_name": "OwnerStore" }]
+    "bindings": [
+          { "name": "OWNER_STORE", "class_name": "OwnerStore" },
+          { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
+        ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OwnerStore"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["OwnerStore"] },
+    { "tag": "v2", "new_sqlite_classes": ["CompanionHub"] }
+  ],
   "env": {
     "staging": {
       "name": "bridge-cloud-staging",
@@ -42,7 +50,10 @@
         }
       ],
       "durable_objects": {
-        "bindings": [{ "name": "OWNER_STORE", "class_name": "OwnerStore" }]
+        "bindings": [
+          { "name": "OWNER_STORE", "class_name": "OwnerStore" },
+          { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
+        ]
       }
     },
     "production": {
@@ -60,7 +71,10 @@
         }
       ],
       "durable_objects": {
-        "bindings": [{ "name": "OWNER_STORE", "class_name": "OwnerStore" }]
+        "bindings": [
+          { "name": "OWNER_STORE", "class_name": "OwnerStore" },
+          { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
+        ]
       }
     }
   }

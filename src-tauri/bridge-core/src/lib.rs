@@ -255,6 +255,7 @@ pub mod reviewer_settings;
 pub mod reviews;
 pub mod bridge_account;
 pub mod cloud_sync;
+pub mod companion;
 pub mod taste;
 pub mod limit_recovery;
 pub mod dependency_seed;

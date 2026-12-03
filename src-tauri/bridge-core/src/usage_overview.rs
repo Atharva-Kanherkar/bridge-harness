@@ -933,6 +933,34 @@ pub(crate) fn load_provider(db: &Connection, provider: &str) -> Result<CachedPro
         .unwrap_or_default())
 }
 
+/// Each menu-bar provider's quota windows as its collector last read them,
+/// with the staleness rules [`provider_snapshots`] applies, and without the
+/// usage history that makes a snapshot expensive. Never refreshes a provider.
+/// Disabled providers are left out, as the menu bar leaves them out.
+pub fn cached_quota_windows(
+    db: &Connection,
+    now: i64,
+) -> Result<Vec<(bridge_protocol::messages::MenuBarProvider, Vec<UsageQuotaWindow>)>, BridgeError> {
+    use bridge_protocol::messages::MenuBarProvider;
+    let settings = crate::menu_bar::load(db)?;
+    let mut out = Vec::new();
+    for provider in MenuBarProvider::ALL {
+        if !settings.provider_enabled(provider) {
+            continue;
+        }
+        if provider == MenuBarProvider::Codex {
+            let cache = load_cache(db)?;
+            out.push((provider, windows(cache.quota.as_ref(), cache.error.is_some(), now)));
+        } else {
+            let cache = load_provider(db, provider.id())?;
+            let mut quota = cache.usage.unwrap_or_default();
+            expire_provider(&mut quota, cache.error.is_some(), now);
+            out.push((provider, quota.windows));
+        }
+    }
+    Ok(out)
+}
+
 pub fn provider_snapshots(
     core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {

@@ -6,10 +6,12 @@ declare global {
       TEST_MIGRATIONS: D1Migration[];
       /** JSON: every file in `migrations/`, sorted, with the SHA-256 of its bytes. */
       MIGRATION_DIGESTS: string;
+      /** SPKI PEM of the per-run APNs key, to verify provider tokens. */
+      TEST_APNS_PUBLIC_KEY: string;
     }
     interface GlobalProps {
       mainModule: typeof import("../src/index");
-      durableNamespaces: "OwnerStore";
+      durableNamespaces: "OwnerStore" | "CompanionHub";
     }
   }
 }

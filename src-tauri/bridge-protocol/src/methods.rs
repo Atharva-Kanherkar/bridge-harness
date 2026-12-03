@@ -388,6 +388,12 @@ methods![
     (ListSyncDevices, "sync", "list_sync_devices"),
     (RevokeSyncDevice, "sync", "revoke_sync_device"),
     (DeleteCloudData, "sync", "delete_cloud_data"),
+    // companion — a paired iPhone; no method carries a token or a push token
+    (ListCompanions, "companion", "list_companions"),
+    (BeginCompanionPairing, "companion", "begin_companion_pairing"),
+    (RemoveCompanion, "companion", "remove_companion"),
+    (SaveCompanionSettings, "companion", "save_companion_settings"),
+    (SendCompanionTest, "companion", "send_companion_test"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),
