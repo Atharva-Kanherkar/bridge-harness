@@ -3801,6 +3801,23 @@ mod tests {
     }
 
     #[test]
+    fn reverification_reports_an_already_claimed_attempt_before_budget_exhaustion() {
+        let (_fixture, repo) = repository();
+        let db = fixture();
+        wire_workspace_to(&db, &repo);
+        let contract = contract();
+        let plan = plan(PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec![], repository_commands: vec![], repository_root: None });
+        let stamp = repository_stamp(Path::new(&repo)).unwrap();
+        create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
+        begin_attempt(&db, &plan, "s", &repo, &stamp, None).unwrap();
+        let latest = begin_attempt(&db, &plan, "s", &repo, &stamp, None).unwrap();
+        db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=2 WHERE id=?1", params![latest]).unwrap();
+        let error = reverify_superseded(&db, &latest, Path::new(&repo), &stamp).unwrap_err();
+        assert!(error.to_string().contains("already been replaced"), "{error}");
+        assert_eq!(latest_summary(&db, "s").unwrap().unwrap().attempt_id, latest);
+    }
+
+    #[test]
     fn reverification_missing_contract_reason_waits_for_worker_to_report() {
         let db = fixture();
         let contract = contract();

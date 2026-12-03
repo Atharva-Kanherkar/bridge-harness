@@ -1426,6 +1426,13 @@ fn assert_maintenance_reverifies(start_loop: bool, fail_launch: bool) {
     }
     assert_eq!(first.checks.iter().filter(|check| check.status == completion::CheckStatus::Running).count(), 1);
     assert_eq!(script.lock().unwrap().asked.len(), 1);
+    let running = first.checks.iter().find(|check| check.status == completion::CheckStatus::Running).unwrap();
+    let request: String = core.db.lock().unwrap().query_row(
+        "SELECT request FROM worker_completion_inputs WHERE verification_attempt_id=?1",
+        params![first.attempt_id], |row| row.get(0),
+    ).unwrap();
+    let request: delegation::DelegationRequest = serde_json::from_str(&request).unwrap();
+    assert!(request.objective.starts_with(&format!("Review check {}: ", running.check_id)));
     run_due_completion_checks(&core);
     assert_eq!(script.lock().unwrap().asked.len(), 1, "an outstanding verifier must not be launched twice");
     let second = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
