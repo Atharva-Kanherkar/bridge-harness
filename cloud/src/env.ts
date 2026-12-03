@@ -18,4 +18,11 @@ export interface Env {
   APNS_PRIVATE_KEY?: string;
   /** The iPhone app's bundle id. */
   APNS_TOPIC?: string;
+  /**
+   * Server-only WorkOS API key (`wrangler secret put WORKOS_API_KEY`), used
+   * for organization creation, invitations and membership checks. Never sent
+   * to a client or logged. Unset, WorkOS-backed org routes answer 503
+   * `workos_unavailable` and the rest of the API is unaffected.
+   */
+  WORKOS_API_KEY?: string;
 }

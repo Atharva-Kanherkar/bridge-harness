@@ -26,6 +26,20 @@ import {
   putPhoneTokens,
   type PublicContext,
 } from "./companion";
+import {
+  changeRoleHandler,
+  createOrgHandler,
+  createTeamHandler,
+  deleteTeamHandler,
+  inviteMemberHandler,
+  leaveOwnerHandler,
+  listMembersHandler,
+  listTeamsHandler,
+  reconcileInvitesOnMe,
+  removeMemberHandler,
+  shareRecordHandler,
+  updateTeamHandler,
+} from "./orgs";
 import type { Env } from "./env";
 import type { Page } from "./owner-store";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -55,7 +69,7 @@ export interface Context {
 }
 
 export interface Route {
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   pattern: RegExp;
   /** The template logged in place of the path, which carries ids. */
   name: string;
@@ -101,6 +115,7 @@ async function getMe(ctx: Context): Promise<Response> {
   const { DB } = ctx.env;
   const personId = ctx.caller.personId;
   await ensurePersonAndOwner(DB, personId, hints, iso(ctx.now));
+  await reconcileInvitesOnMe(ctx);
   const [person, owners, devices] = await Promise.all([
     getPerson(DB, personId),
     listOwners(DB, personId),
@@ -239,6 +254,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: pushRecords,
   },
   {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/records:share$/,
+    name: "/v1/owners/:owner_id/records:share",
+    device: "registered",
+    handle: shareRecordHandler,
+  },
+  {
     method: "GET",
     pattern: /^\/v1\/owners\/([^/]+)\/records$/,
     name: "/v1/owners/:owner_id/records",
@@ -246,11 +268,81 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: pullRecords,
   },
   {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/members$/,
+    name: "/v1/owners/:owner_id/members",
+    device: "any",
+    handle: listMembersHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/owners\/([^/]+)\/members\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/members/:person_id",
+    device: "registered",
+    handle: changeRoleHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/owners\/([^/]+)\/members\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/members/:person_id",
+    device: "registered",
+    handle: removeMemberHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/leave$/,
+    name: "/v1/owners/:owner_id/leave",
+    device: "registered",
+    handle: leaveOwnerHandler,
+  },
+  {
     method: "DELETE",
     pattern: /^\/v1\/owners\/([^/]+)$/,
     name: "/v1/owners/:owner_id",
     device: "registered",
     handle: deleteOwner,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations$/,
+    name: "/v1/organizations",
+    device: "registered",
+    handle: createOrgHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/teams$/,
+    name: "/v1/organizations/:org_id/teams",
+    device: "any",
+    handle: listTeamsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/teams$/,
+    name: "/v1/organizations/:org_id/teams",
+    device: "registered",
+    handle: createTeamHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/teams\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/teams/:team_owner_id",
+    device: "registered",
+    handle: updateTeamHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/teams\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/teams/:team_owner_id",
+    device: "registered",
+    handle: deleteTeamHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/invitations$/,
+    name: "/v1/organizations/:org_id/invitations",
+    device: "registered",
+    handle: inviteMemberHandler,
   },
   {
     method: "POST",

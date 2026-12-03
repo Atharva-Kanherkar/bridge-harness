@@ -334,6 +334,73 @@ export class OwnerStore extends DurableObject<Env> {
   }
 
   /**
+   * Read one live (non-deleted) record by collection and id, for sharing a
+   * copy to a team. Returns null when absent or already tombstoned.
+   */
+  get(collection: string, id: string): StoredRecord | null | Gone {
+    if (this.wiped()) return { gone: true };
+    const row = this.ctx.storage.sql
+      .exec<RecordRow>(
+        `SELECT collection, id, scope_key, schema_version, payload, rev, seq, locked,
+                updated_at, updated_by_person, updated_by_device, deleted_at
+         FROM records WHERE collection = ? AND id = ? AND deleted_at IS NULL`,
+        collection,
+        id,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      collection: row.collection,
+      id: row.id,
+      scope_key: row.scope_key,
+      schema_version: row.schema_version,
+      payload_json: row.payload,
+      rev: row.rev,
+      seq: row.seq,
+      locked: row.locked !== 0,
+      deleted: false,
+      deleted_at: null,
+      updated_at: row.updated_at,
+      updated_by_person: row.updated_by_person,
+      updated_by_device: row.updated_by_device,
+    };
+  }
+
+  /**
+   * Tombstone every live record in this store (used by cascading team delete),
+   * dropping payloads while preserving tombstones and advancing rev/seq.
+   */
+  tombstoneAll(writer: Writer, now = new Date().toISOString()): number | Gone {
+    if (this.wiped()) return { gone: true };
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const live = sql
+        .exec<{ collection: string; id: string; rev: number }>(
+          "SELECT collection, id, rev FROM records WHERE deleted_at IS NULL ORDER BY seq",
+        )
+        .toArray();
+      for (const row of live) {
+        const seq = this.nextSeq();
+        sql.exec(
+          `UPDATE records
+           SET payload = NULL, rev = ?, seq = ?, updated_at = ?,
+               updated_by_person = ?, updated_by_device = ?, deleted_at = ?
+           WHERE collection = ? AND id = ?`,
+          row.rev + 1,
+          seq,
+          now,
+          writer.personId,
+          writer.deviceId,
+          now,
+          row.collection,
+          row.id,
+        );
+      }
+      return live.length;
+    });
+  }
+
+  /**
    * Delete the owner as a whole: every record and blob, then the storage
    * itself. A marker stays behind so a push racing the directory update
    * cannot land in a fresh, empty store. Safe to call twice.

@@ -1,0 +1,164 @@
+import type { Env } from "./env";
+import { HttpError } from "./http";
+
+/**
+ * Server-only calls to the WorkOS API using the Worker secret `WORKOS_API_KEY`.
+ * The secret never leaves the Worker, never reaches a response, and never
+ * reaches a log. Error bodies from WorkOS are discarded so upstream details
+ * cannot leak through our API.
+ */
+
+const WORKOS_API = "https://api.workos.com";
+const FETCH_TIMEOUT_MS = 5_000;
+
+export interface WorkosOrganization {
+  id: string;
+  name: string;
+}
+
+export interface WorkosInvitation {
+  id: string;
+  email: string;
+  state: string;
+  accept_invitation_url: string | null;
+}
+
+export interface WorkosOrgMembership {
+  id: string;
+  user_id: string;
+  organization_id: string;
+  status: string;
+}
+
+export function workosConfigured(env: Env): boolean {
+  return typeof env.WORKOS_API_KEY === "string" && env.WORKOS_API_KEY.trim().length > 0;
+}
+
+function apiKey(env: Env): string {
+  const key = env.WORKOS_API_KEY?.trim();
+  if (!key) throw new HttpError(503, "workos_unavailable");
+  return key;
+}
+
+async function workosRequest(
+  env: Env,
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  body?: Record<string, unknown>,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${apiKey(env)}`,
+    accept: "application/json",
+  };
+  let payload: string | undefined;
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${WORKOS_API}${path}`, {
+      method,
+      headers,
+      ...(payload !== undefined ? { body: payload } : {}),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch {
+    throw new HttpError(502, "workos_error");
+  }
+  if (!response.ok) {
+    throw new HttpError(502, "workos_error");
+  }
+  return response;
+}
+
+export async function createWorkosOrganization(env: Env, name: string): Promise<WorkosOrganization> {
+  const response = await workosRequest(env, "POST", "/organizations", { name });
+  const data = (await response.json()) as { id?: unknown; name?: unknown };
+  if (typeof data.id !== "string" || data.id.length === 0) {
+    throw new HttpError(502, "workos_error");
+  }
+  return { id: data.id, name: typeof data.name === "string" ? data.name : name };
+}
+
+export async function createWorkosOrgMembership(
+  env: Env,
+  input: { userId: string; organizationId: string },
+): Promise<void> {
+  await workosRequest(env, "POST", "/user_management/organization_memberships", {
+    user_id: input.userId,
+    organization_id: input.organizationId,
+  });
+}
+
+export async function sendWorkosInvitation(
+  env: Env,
+  input: { email: string; organizationId: string; inviterUserId: string },
+): Promise<WorkosInvitation> {
+  const response = await workosRequest(env, "POST", "/user_management/invitations", {
+    email: input.email,
+    organization_id: input.organizationId,
+    inviter_user_id: input.inviterUserId,
+  });
+  const data = (await response.json()) as {
+    id?: unknown;
+    email?: unknown;
+    state?: unknown;
+    accept_invitation_url?: unknown;
+  };
+  if (typeof data.id !== "string" || data.id.length === 0) {
+    throw new HttpError(502, "workos_error");
+  }
+  return {
+    id: data.id,
+    email: typeof data.email === "string" ? data.email : input.email,
+    state: typeof data.state === "string" ? data.state : "pending",
+    accept_invitation_url:
+      typeof data.accept_invitation_url === "string" ? data.accept_invitation_url : null,
+  };
+}
+
+export async function listWorkosOrgMemberships(
+  env: Env,
+  userId: string,
+  organizationId: string,
+): Promise<WorkosOrgMembership[]> {
+  const query = new URLSearchParams({
+    user_id: userId,
+    organization_id: organizationId,
+  });
+  const response = await workosRequest(
+    env,
+    "GET",
+    `/user_management/organization_memberships?${query.toString()}`,
+  );
+  const body = (await response.json()) as { data?: unknown };
+  if (!Array.isArray(body.data)) return [];
+  const out: WorkosOrgMembership[] = [];
+  for (const item of body.data) {
+    if (typeof item !== "object" || item === null) continue;
+    const row = item as Record<string, unknown>;
+    if (
+      typeof row.id === "string" &&
+      typeof row.user_id === "string" &&
+      typeof row.organization_id === "string" &&
+      typeof row.status === "string"
+    ) {
+      out.push({
+        id: row.id,
+        user_id: row.user_id,
+        organization_id: row.organization_id,
+        status: row.status,
+      });
+    }
+  }
+  return out;
+}
+
+export async function deleteWorkosOrgMembership(env: Env, membershipId: string): Promise<void> {
+  await workosRequest(
+    env,
+    "DELETE",
+    `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`,
+  );
+}

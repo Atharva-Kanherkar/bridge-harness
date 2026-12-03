@@ -25,6 +25,7 @@ export default defineConfig({
         bindings: {
           // Tokens from these client ids are accepted; anything else is refused.
           WORKOS_CLIENT_IDS: "client_test_primary, client_test_secondary",
+          WORKOS_API_KEY: "sk_test_bridge_cloud_secret",
           TEST_MIGRATIONS: await readD1Migrations(migrationsDir),
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
           APNS_TEAM_ID: "TEAMID1234",
