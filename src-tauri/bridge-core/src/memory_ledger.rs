@@ -2415,6 +2415,10 @@ pub(crate) fn apply_synced_memory(
                 params![STATUS_SUPERSEDED, record_id, close_at, at, member_id, STATUS_ACTIVE],
             )?;
         }
+        // Two successors of one memory leave the same backlink on every Mac.
+        if let Some(predecessor) = effective.supersedes.as_deref().filter(|id| *id != record_id) {
+            relink_superseded_by(db, predecessor, at)?;
+        }
         Ok(())
     })?;
 
@@ -2463,6 +2467,49 @@ pub(crate) fn settle_conflict_group(db: &Connection, record_id: &str, at: &str) 
                 ],
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Point a superseded account memory's `superseded_by` at the one successor
+/// every Mac picks, whichever arrived first: of the memories that name it in
+/// `supersedes`, the one that wins by the conflict-group order. Left alone
+/// when nothing names it or it is not superseded.
+fn relink_superseded_by(db: &Connection, predecessor: &str, at: &str) -> Result<(), BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT id, valid_from, supersedes FROM memory_records
+         WHERE supersedes=?1 AND scope_key=?2 AND layer='memory'
+           AND status IN ('active','superseded','expired')
+         ORDER BY id",
+    )?;
+    let successors = statement
+        .query_map(params![predecessor, ACCOUNT_MEMORY_SCOPE], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut best: Option<&(String, String, Option<String>)> = None;
+    for candidate in &successors {
+        let wins = best.is_none_or(|(best_id, best_from, best_sup)| {
+            wins_conflict_group(
+                &candidate.0,
+                &candidate.1,
+                candidate.2.as_deref(),
+                best_id,
+                best_from,
+                best_sup.as_deref(),
+            )
+        });
+        if wins {
+            best = Some(candidate);
+        }
+    }
+    if let Some((successor, _, _)) = best {
+        db.execute(
+            "UPDATE memory_records SET superseded_by=?1, updated_at=?2
+             WHERE id=?3 AND scope_key=?4 AND layer='memory' AND status=?5
+               AND superseded_by IS NOT ?1",
+            params![successor, at, predecessor, ACCOUNT_MEMORY_SCOPE, STATUS_SUPERSEDED],
+        )?;
     }
     Ok(())
 }
