@@ -111,14 +111,15 @@ export function MenuPanel<T extends HTMLElement>({
   className?: string;
   children: ReactNode;
 }) {
+  const { open, panelRef, isOrigin } = controller;
   useEffect(() => {
-    if (!controller.open) return;
-    const panel = controller.panelRef.current;
+    if (!open) return;
+    const panel = panelRef.current;
     if (!panel) return;
     let frame: number | undefined;
     const focusFirstItem = () => {
       if (panel.contains(document.activeElement)) return;
-      if (!controller.isOrigin(document.activeElement) && document.activeElement !== document.body) return;
+      if (!isOrigin(document.activeElement) && document.activeElement !== document.body) return;
       panel.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])')?.focus();
     };
     const scheduleFocus = () => {
@@ -132,7 +133,7 @@ export function MenuPanel<T extends HTMLElement>({
       observer.disconnect();
       if (frame !== undefined) window.cancelAnimationFrame(frame);
     };
-  }, [controller.open, controller.panelRef, controller.isOrigin]);
+  }, [open, panelRef, isOrigin]);
 
   if (!controller.open) return null;
   return createPortal(

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MenuItem, MenuPanel, useMenuPanel, type MenuPanelController } from "./menu-panel";
@@ -8,12 +8,13 @@ let host: HTMLDivElement, root: Root;
 let controller: MenuPanelController<HTMLButtonElement>;
 const picked = vi.fn();
 
-function Harness() {
-  controller = useMenuPanel<HTMLButtonElement>({ width: 200, height: 120 });
+function Harness({ expose }: { expose: (value: MenuPanelController<HTMLButtonElement>) => void }) {
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 200, height: 120 });
+  useEffect(() => expose(menu));
   return <>
     {/* oxlint-disable-next-line bridge/no-raw-controls -- a bare focus target for the test */}
     <button type="button" data-origin>origin</button>
-    <MenuPanel controller={controller} label="Context">
+    <MenuPanel controller={menu} label="Context">
       <MenuItem label="First" onClick={picked} />
       <MenuItem label="Second" onClick={picked} />
     </MenuPanel>
@@ -33,7 +34,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const panel = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Context"]');
 
 it("opens at the pointer and keeps the panel on screen", async () => {
-  await act(async () => root.render(<Harness />));
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
   await act(async () => controller.openAt({ x: 120, y: 90 }));
   expect(panel()?.style.left).toBe("120px");
   expect(panel()?.style.top).toBe("90px");
@@ -48,7 +49,7 @@ it("opens at the pointer and keeps the panel on screen", async () => {
 });
 
 it("returns focus to the element that had it when the context menu opened", async () => {
-  await act(async () => root.render(<Harness />));
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
   const origin = host.querySelector<HTMLButtonElement>("[data-origin]")!;
   origin.focus();
   await act(async () => controller.openAt({ x: 10, y: 10 }));
@@ -59,7 +60,7 @@ it("returns focus to the element that had it when the context menu opened", asyn
 });
 
 it("returns focus to an explicit element after an item is picked", async () => {
-  await act(async () => root.render(<Harness />));
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
   const origin = host.querySelector<HTMLButtonElement>("[data-origin]")!;
   await act(async () => controller.openAt({ x: 10, y: 10 }, origin));
   await act(async () => { [...panel()!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')][1].click(); });
