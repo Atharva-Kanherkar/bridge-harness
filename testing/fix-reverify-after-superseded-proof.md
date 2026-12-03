@@ -19,6 +19,12 @@ for the tree it holds. Locked before implementation.
 - One additive person method runs verification again on a superseded attempt,
   keeping its criteria. Additive protocol minor; artifacts regenerated.
 - Chats already ready before the upgrade stay ready.
+- A proof that goes stale while it is still being verified (the checkout
+  changed under a running check) takes the same path as an adoption: one
+  automatic rerun, the reason on the card, and the scoped waiver. It never
+  leaves the chat waiting with nothing left to run it.
+- Automatic reverification waits while the chat has a turn in flight, so a
+  tree that is still moving does not spend the attempt budget.
 - Unchanged: what a contract checks, the deadline release, adoption itself.
 
 ## Tests
@@ -32,3 +38,7 @@ for the tree it holds. Locked before implementation.
 7. A chat that was ready before the upgrade stays ready.
 8. The manual method on a superseded attempt opens a new attempt with the same criteria; on any other attempt it refuses.
 9. Protocol drift test.
+10. A check result that finds the checkout changed under a verifying attempt
+    leaves a proof that can be rerun automatically and waived.
+11. No automatic rerun starts while the chat has a turn in flight; it starts
+    once the turn ends.
