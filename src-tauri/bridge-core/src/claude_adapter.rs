@@ -403,7 +403,8 @@ fn launch(
             briefing.is_some_and(skips_connector_discovery),
             read_only_sandbox.is_some_and(|sandbox| sandbox.network_allowed()),
         ),
-        |discovery| crate::marketplace::cached_claude_sdk_configuration(discovery),
+        // An account chat lists its own folder's plugins and connector health.
+        |discovery| crate::marketplace::cached_claude_sdk_configuration_on(discovery, account),
     );
     let lifecycle_phase = if resume_session_id.is_some() {
         ContextLifecyclePhase::Resume

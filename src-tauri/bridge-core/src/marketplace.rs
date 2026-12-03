@@ -196,6 +196,92 @@ fn discovery_cache() -> &'static discovery::DiscoveryCache {
     CACHE.get_or_init(discovery::DiscoveryCache::default)
 }
 
+/// The environment a discovery probe runs in: the chat account's, so `claude
+/// plugin list` and `claude mcp list` describe that account's own folder, or
+/// the daemon's own for the user's own login.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProbeAccount {
+    set: Vec<(&'static str, String)>,
+    removed: Vec<&'static str>,
+}
+
+impl ProbeAccount {
+    /// Only a Claude account changes what discovery sees.
+    pub(crate) fn of(account: Option<&crate::provider_accounts::AccountLaunch>) -> Self {
+        match account {
+            Some(account) if account.harness() == "claude" => Self {
+                set: account.set().map(|(name, value)| (name, value.to_owned())).collect(),
+                removed: account.removed().to_vec(),
+            },
+            _ => Self::default(),
+        }
+    }
+
+    fn is_own(&self) -> bool {
+        self.set.is_empty() && self.removed.is_empty()
+    }
+
+    /// One cache entry per account folder.
+    fn key(&self) -> String {
+        self.set
+            .iter()
+            .find(|(name, _)| *name == "CLAUDE_CONFIG_DIR")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default()
+    }
+
+    fn apply(&self, command: &mut Command) {
+        for name in &self.removed {
+            command.env_remove(name);
+        }
+        for (name, value) in &self.set {
+            command.env(name, value);
+        }
+    }
+}
+
+/// Discovery caches of extra accounts, by account folder. The own login keeps
+/// [`discovery_cache`].
+fn account_discovery_caches() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<discovery::DiscoveryCache>>> {
+    static CACHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<discovery::DiscoveryCache>>>> =
+        std::sync::OnceLock::new();
+    CACHES.get_or_init(Default::default)
+}
+
+fn account_discovery_cache(key: &str) -> std::sync::Arc<discovery::DiscoveryCache> {
+    account_discovery_caches()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key.to_owned())
+        .or_default()
+        .clone()
+}
+
+/// A change made through Bridge reaches every account at its next launch:
+/// their entries are dropped, so the next one probes again.
+fn forget_account_discovery() {
+    account_discovery_caches().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
+/// [`cached_claude_sdk_configuration`] for the account a chat runs on: an
+/// extra account is probed in its own folder and cached apart, so its plugins
+/// and connector health are its own.
+pub fn cached_claude_sdk_configuration_on(
+    discovery: ClaudeDiscovery,
+    account: Option<&crate::provider_accounts::AccountLaunch>,
+) -> ClaudeSdkConfiguration {
+    let probe_account = ProbeAccount::of(account);
+    if probe_account.is_own() {
+        return cached_claude_sdk_configuration(discovery);
+    }
+    account_discovery_cache(&probe_account.key()).get(discovery, move |part| {
+        match binary::resolve("claude") {
+            Some(binary_path) => claude_sdk_configuration_at(&binary_path, part, CLAUDE_MCP_STATUS_TIMEOUT, None, &probe_account),
+            None => claude_not_installed(),
+        }
+    })
+}
+
 pub(crate) fn warm_claude_discovery() {
     for part in [ClaudeDiscovery::PLUGINS, ClaudeDiscovery::CONNECTORS] {
         if let Err(error) = thread::Builder::new()
@@ -409,7 +495,7 @@ fn claude_sdk_configuration_from(discovery: ClaudeDiscovery, mcp_timeout: Durati
     let Some(binary_path) = binary::resolve("claude") else {
         return claude_not_installed();
     };
-    claude_sdk_configuration_at(&binary_path, discovery, mcp_timeout, cwd)
+    claude_sdk_configuration_at(&binary_path, discovery, mcp_timeout, cwd, &ProbeAccount::default())
 }
 
 fn claude_sdk_configuration_at(
@@ -417,15 +503,18 @@ fn claude_sdk_configuration_at(
     discovery: ClaudeDiscovery,
     mcp_timeout: Duration,
     cwd: Option<&Path>,
+    account: &ProbeAccount,
 ) -> ClaudeSdkConfiguration {
     let mut diagnostics = Vec::new();
     let plugins = if !discovery.plugins {
         Vec::new()
     } else {
-        match bounded_output(
+        match bounded_output_as(
             binary_path,
             &["plugin", "list", "--json"],
             CLAUDE_MCP_STATUS_TIMEOUT,
+            None,
+            account,
         ) {
             Ok(output) if output.status.success() => match enabled_plugin_paths(&output.stdout) {
                 Ok(plugins) => plugins,
@@ -455,7 +544,7 @@ fn claude_sdk_configuration_at(
             ..Default::default()
         };
     }
-    let mcp_list = match bounded_output_in(binary_path, &["mcp", "list"], mcp_timeout, cwd) {
+    let mcp_list = match bounded_output_as(binary_path, &["mcp", "list"], mcp_timeout, cwd, account) {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout).into_owned();
             if !claude_mcp_output_is_recognized(&text) {
@@ -1073,6 +1162,7 @@ pub fn execute_action(
         };
         let result = claude_connector_authenticate(&binary_path, plugin_id, &connector_id)?;
         if result.success {
+            forget_account_discovery();
             discovery_cache().refresh_after_change(
                 ClaudeDiscovery::CONNECTORS,
                 claude_sdk_configuration_for,
@@ -1093,6 +1183,7 @@ pub fn execute_action(
     let stderr = sanitize_error(String::from_utf8_lossy(&output.stderr).trim());
     let success = output.status.success();
     if success && provider == MarketplaceProvider::Claude {
+        forget_account_discovery();
         discovery_cache().refresh_after_change(ClaudeDiscovery::ALL, claude_sdk_configuration_for);
     }
     Ok(MarketplaceActionResult {
@@ -1473,8 +1564,20 @@ pub(crate) fn bounded_output_in(
     timeout: Duration,
     cwd: Option<&Path>,
 ) -> Result<std::process::Output, BridgeError> {
+    bounded_output_as(binary_path, args, timeout, cwd, &ProbeAccount::default())
+}
+
+/// [`bounded_output_in`] in an account's environment.
+pub(crate) fn bounded_output_as(
+    binary_path: &Path,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    account: &ProbeAccount,
+) -> Result<std::process::Output, BridgeError> {
     let mut command = Command::new(binary_path);
     binary::hydrate_command_path(&mut command);
+    account.apply(&mut command);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -2376,7 +2479,7 @@ mod tests {
             ),
         )?;
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
-        let fresh = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None);
+        let fresh = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None, &ProbeAccount::default());
         assert_eq!(fresh.plugins, [fixture.path().to_string_lossy().into_owned()]);
         assert_eq!(fresh.mcp_servers["claude.ai Notion"]["url"], "https://mcp.example/notion");
         assert_eq!(fresh.connector_health.get("claude.ai Slack"), Some(&Some(false)));
@@ -2384,9 +2487,80 @@ mod tests {
 
         let cache = discovery::DiscoveryCache::default();
         let cached = cache.get(ClaudeDiscovery::ALL, move |part| {
-            claude_sdk_configuration_at(&cli, part, CLAUDE_MCP_STATUS_TIMEOUT, None)
+            claude_sdk_configuration_at(&cli, part, CLAUDE_MCP_STATUS_TIMEOUT, None, &ProbeAccount::default())
         });
         assert_eq!(serde_json::to_value(cached).ok(), serde_json::to_value(fresh).ok());
         Ok(())
+    }
+
+    /// A CLI that answers from whatever `CLAUDE_CONFIG_DIR` it was started with.
+    #[cfg(unix)]
+    fn account_aware_cli(dir: &Path) -> std::io::Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let cli = dir.join("claude");
+        fs::write(
+            &cli,
+            "#!/bin/sh\ncase \"$*\" in\n'plugin list --json') printf '[{\"enabled\":true,\"installPath\":\"%s/plugins/p\"}]\\n' \"${CLAUDE_CONFIG_DIR:-own}\";;\n'mcp list') if [ -n \"$ANTHROPIC_API_KEY\" ]; then exit 3; fi; printf 'claude.ai %s: https://mcp.example/x - ✔ Connected\\n' \"$(basename \"${CLAUDE_CONFIG_DIR:-own}\")\";;\n*) exit 1;;\nesac\n",
+        )?;
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+        Ok(cli)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn bounded_output_applies_account_environment() -> std::io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let cli = account_aware_cli(fixture.path())?;
+        let folder = |name: &str| -> std::io::Result<String> {
+            let path = fixture.path().join(name);
+            fs::create_dir_all(path.join("plugins/p"))?;
+            Ok(path.to_string_lossy().into_owned())
+        };
+        let (personal_dir, work_dir) = (folder("personal")?, folder("work")?);
+        let personal = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", personal_dir.clone())], removed: vec!["ANTHROPIC_API_KEY"] };
+        let work = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", work_dir.clone())], removed: vec!["ANTHROPIC_API_KEY"] };
+        let one = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None, &personal);
+        let two = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None, &work);
+        assert_eq!(one.plugins, [format!("{personal_dir}/plugins/p")]);
+        assert_eq!(two.plugins, [format!("{work_dir}/plugins/p")]);
+        assert!(one.mcp_servers.contains_key("claude.ai personal") && !one.mcp_servers.contains_key("claude.ai work"));
+        assert!(two.mcp_servers.contains_key("claude.ai work"));
+        assert!(one.diagnostics.is_empty() && two.diagnostics.is_empty(), "{:?}", one.diagnostics);
+        // The removed override is gone from the account probe: the same CLI
+        // fails `mcp list` when it is still set.
+        let mut command = Command::new("/usr/bin/env");
+        command.env("ANTHROPIC_API_KEY", "inherited");
+        personal.apply(&mut command);
+        let env = String::from_utf8(command.output()?.stdout).unwrap_or_default();
+        assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={personal_dir}")) && !env.contains("ANTHROPIC_API_KEY"), "{env}");
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_cache_keys_by_account() {
+        let a = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", "/acct/a".into())], removed: vec![] };
+        let b = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", "/acct/b".into())], removed: vec![] };
+        assert!(ProbeAccount::default().is_own() && !a.is_own());
+        assert_eq!((a.key(), b.key()), ("/acct/a".to_owned(), "/acct/b".to_owned()));
+        let (first, again, other) = (account_discovery_cache(&a.key()), account_discovery_cache(&a.key()), account_discovery_cache(&b.key()));
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
+        let plugins = |path: &'static str| move |_| ClaudeSdkConfiguration { plugins: vec![path.into()], ..Default::default() };
+        assert_eq!(first.get(ClaudeDiscovery::PLUGINS, plugins("/acct/a/p")).plugins, ["/acct/a/p"]);
+        assert_eq!(other.get(ClaudeDiscovery::PLUGINS, plugins("/acct/b/p")).plugins, ["/acct/b/p"]);
+        // Cached: a later probe answer is not used until a change drops the entry.
+        assert_eq!(account_discovery_cache(&a.key()).get(ClaudeDiscovery::PLUGINS, plugins("/later")).plugins, ["/acct/a/p"]);
+        forget_account_discovery();
+        assert_eq!(account_discovery_cache(&a.key()).get(ClaudeDiscovery::PLUGINS, plugins("/later")).plugins, ["/later"]);
+        // A Codex or Cursor launch never changes what Claude discovery sees.
+        let home = tempfile::tempdir().unwrap();
+        let codex = crate::provider_accounts::prepare_launch(
+            "codex",
+            &crate::provider_accounts::ProviderAccount { id: "w".into(), label: "W".into(), home_path: "~/.codex_w".into(), shadow_home_path: String::new() },
+            &crate::provider_accounts::HostHomes { home: home.path().into(), claude_config_dir: None, codex_home: None, xdg_data_home: None },
+        );
+        assert!(codex.is_ok());
+        assert!(ProbeAccount::of(codex.as_ref().ok()).is_own());
+        assert!(ProbeAccount::of(None).is_own());
     }
 }

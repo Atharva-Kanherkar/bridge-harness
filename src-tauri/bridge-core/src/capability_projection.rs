@@ -201,12 +201,23 @@ pub fn configured_capability_summary(
     home: &Path,
     project: Option<&Path>,
 ) -> String {
-    let loaded_skills = skill_discovery_roots(harness, home, project)
+    configured_capability_summary_with_environment(harness, home, project, &CapabilityEnvironment::from_process())
+}
+
+/// [`configured_capability_summary`] for an agent started with `environment`,
+/// such as an account's own config folder.
+pub fn configured_capability_summary_with_environment(
+    harness: CapabilityHarness,
+    home: &Path,
+    project: Option<&Path>,
+    environment: &CapabilityEnvironment,
+) -> String {
+    let loaded_skills = skill_discovery_roots_with_environment(harness, home, project, environment)
         .into_iter()
         .filter(|path| path.is_dir())
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    let loaded_commands = command_discovery_roots(harness, home, project)
+    let loaded_commands = command_discovery_roots_with_environment(harness, home, project, environment)
         .into_iter()
         .filter(|path| path.is_dir())
         .map(|path| path.to_string_lossy().into_owned())

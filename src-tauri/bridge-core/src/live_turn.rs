@@ -226,13 +226,29 @@ fn with_routing_inventory(state: &Arc<BridgeCore>, summary: Option<String>) -> O
     })
 }
 
-fn configured_capability_summary(harness: &str, cwd: &str) -> Option<String> {
+/// The inventory line names the skill and command roots the chat's agent
+/// really reads: an account chat reads its own folder, not the daemon's.
+fn configured_capability_summary(
+    harness: &str,
+    cwd: &str,
+    account: Option<&crate::provider_accounts::AccountLaunch>,
+) -> Option<String> {
     let harness = crate::capability_projection::CapabilityHarness::from_id(harness)?;
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    Some(crate::capability_projection::configured_capability_summary(
+    let mut environment = crate::capability_projection::CapabilityEnvironment::from_process();
+    if let Some(account) = account {
+        if let Some(folder) = account.value("CLAUDE_CONFIG_DIR") {
+            environment.claude_config_dir = Some(PathBuf::from(folder));
+        }
+        if let Some(folder) = account.value("CODEX_HOME") {
+            environment.codex_home = Some(PathBuf::from(folder));
+        }
+    }
+    Some(crate::capability_projection::configured_capability_summary_with_environment(
         harness,
         &home,
         Some(Path::new(cwd)),
+        &environment,
     ))
 }
 
@@ -1222,6 +1238,23 @@ mod account_launch_tests {
         let error = launch_account(&core, "claude-chat", "claude").unwrap_err().to_string();
         assert!(error.contains("Claude Code account \"personal\" is no longer in Settings"), "{error}");
     }
+
+    #[test]
+    fn capability_summary_uses_the_account_folder() {
+        let scratch = tempfile::tempdir().unwrap();
+        let homes = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(scratch.path());
+        let claude_home = homes.path().join("claude-personal");
+        std::fs::create_dir_all(claude_home.join("skills")).unwrap();
+        set_accounts(&core, "claude", json!([{"id": "personal", "label": "Personal", "homePath": claude_home}]));
+        chat(&core, "claude-chat", "claude", Some("personal"));
+        let launch = launch_account(&core, "claude-chat", "claude").unwrap();
+        let summary = super::configured_capability_summary("claude", "/nonexistent-project", launch.as_ref()).unwrap();
+        let expected = format!("skill roots={}", claude_home.join("skills").display());
+        assert!(summary.contains(&expected), "{summary}");
+        let own = super::configured_capability_summary("claude", "/nonexistent-project", None).unwrap();
+        assert!(!own.contains(claude_home.to_str().unwrap()), "{own}");
+    }
 }
 
 /// The newest session of the workspace and harness that start_session may
@@ -1426,8 +1459,13 @@ pub fn start_session(
     // Past the hot return: this call is really going to start a process, so the
     // volatile pair is built now rather than for a hot process that is never
     // sent one.
-    let capability_summary =
-        with_routing_inventory(state, configured_capability_summary(adapter_id, &path));
+    // Before the inventory: an account launch shares the capability set into
+    // the account's folder, and the inventory names that folder.
+    let account_launch = launch_account(state, &session_id, adapter_id)?;
+    let capability_summary = with_routing_inventory(
+        state,
+        configured_capability_summary(adapter_id, &path, account_launch.as_ref()),
+    );
     let launch_context = launch_session_context(state, &session_id, capability_summary.as_deref());
     let orchestrator_prompt = hot_check_prompt;
     let orchestrator_instructions = orchestrator_prompt.instructions().to_owned();
@@ -1442,7 +1480,6 @@ pub fn start_session(
         checkpoint_context.is_some(),
         false,
     );
-    let account_launch = launch_account(state, &session_id, adapter_id)?;
     let start_fresh = |instructions: &str| {
         state.adapter_registry.start(
             dispatch_id,
@@ -2171,7 +2208,8 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // Past the hot return, like start_session: a hot process is never sent a
     // frame, so it must not have a packet built — and an audit written — for
     // one.
-    let mut capability_summary = configured_capability_summary(&dispatch_id, &cwd);
+    let account_launch = launch_account(state, &session_id, adapter_id)?;
+    let mut capability_summary = configured_capability_summary(&dispatch_id, &cwd, account_launch.as_ref());
     if is_orchestrator {
         capability_summary = with_routing_inventory(state, capability_summary);
     }
@@ -2218,7 +2256,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             phase,
         });
     };
-    let account_launch = launch_account(state, &session_id, adapter_id)?;
     // The tool choice of the chat travels beside each request. Workers,
     // briefings and workflows launch with none.
     let inherited_opencode_config = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
@@ -6546,7 +6583,7 @@ pub fn launch_worker_outcome(
     }
 
     let mut read_only_sandbox = None;
-    let mut capability_summary = configured_capability_summary(&harness, &reservation.path);
+    let mut capability_summary = configured_capability_summary(&harness, &reservation.path, None);
     if directive.write_mode == delegation::WriteMode::ReadOnly {
         match worker_guard::ReadOnlyBaseline::capture(&reservation.path) {
             Ok(baseline) => {
