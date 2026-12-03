@@ -1590,6 +1590,21 @@ async fn delete_cloud_data(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_p
     blocking("Delete cloud data", move || api::delete_cloud_data(&core)).await
 }
 #[tauri::command]
+async fn list_cloud_owners(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CloudOwners, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List cloud owners", move || api::list_cloud_owners(&core)).await
+}
+#[tauri::command]
+async fn leave_cloud_owner(owner_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CloudOwners, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Leave cloud owner", move || api::leave_cloud_owner(&core, &bridge_protocol::messages::LeaveCloudOwnerParams { owner_id })).await
+}
+#[tauri::command]
+async fn share_taste_rule(record_id: String, team_owner_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ShareTasteRuleResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Share taste rule", move || api::share_taste_rule(&core, &bridge_protocol::messages::ShareTasteRuleParams { record_id, team_owner_id })).await
+}
+#[tauri::command]
 async fn list_companions(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
     let core = state.inner().clone();
     blocking("List paired iPhones", move || api::list_companions(&core)).await
@@ -4661,6 +4676,9 @@ pub fn run() -> i32 {
             list_sync_devices,
             revoke_sync_device,
             delete_cloud_data,
+            list_cloud_owners,
+            leave_cloud_owner,
+            share_taste_rule,
             list_companions,
             begin_companion_pairing,
             remove_companion,

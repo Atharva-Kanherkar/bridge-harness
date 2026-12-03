@@ -321,11 +321,7 @@ impl Client {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct SharedRecordAnswer {
     pub owner_id: String,
-    pub collection: String,
     pub id: String,
-    pub scope_key: String,
-    pub rev: u64,
-    pub seq: u64,
 }
 
 /// An owner or device id goes into a path only if it is plainly an id.

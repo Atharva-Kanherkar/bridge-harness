@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 pub(crate) const NAME: &str = "taste_rule";
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 /// The suffix of a rule's trust record id.
 pub(crate) const TRUST: &str = ":trust";
 /// The cloud's name for the account-wide scope.
@@ -96,6 +96,30 @@ fn rule_payload(rule: &SyncedTasteRule) -> Value {
         "valid_to": rule.valid_to,
         "created_at": rule.created_at,
     })
+}
+
+/// Read one personal taste rule as its `(cloud_scope, payload)` ready to push
+/// to the person's own owner before sharing it with a team. Returns `None` if
+/// the record is missing, non-private, workspace-scoped, or not active/paused.
+pub(crate) fn shareable_record(db: &Connection, record_id: &str) -> Result<Option<(String, Value)>, BridgeError> {
+    let visibility: Option<String> = rusqlite::OptionalExtension::optional(db.query_row(
+        "SELECT visibility FROM memory_records WHERE id = ?1 AND layer = 'taste'",
+        rusqlite::params![record_id],
+        |row| row.get(0),
+    ))?;
+    if visibility.as_deref() != Some("private") {
+        return Ok(None);
+    }
+    let Some((layer, rule)) = memory_ledger::synced_taste_rule(db, record_id)? else {
+        return Ok(None);
+    };
+    if layer != TASTE_LAYER || !matches!(rule.status.as_str(), "active" | "paused") {
+        return Ok(None);
+    }
+    let Some(scope) = cloud_scope(&rule.scope_key) else {
+        return Ok(None);
+    };
+    Ok(Some((scope, rule_payload(&rule))))
 }
 
 fn trust_payload(rule: &SyncedTasteRule) -> Value {

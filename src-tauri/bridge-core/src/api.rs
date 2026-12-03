@@ -11475,6 +11475,15 @@ pub fn revoke_sync_device(core: &Arc<BridgeCore>, params: &wire::RevokeSyncDevic
 pub fn delete_cloud_data(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::delete_cloud_data(core)
 }
+pub fn list_cloud_owners(core: &Arc<BridgeCore>) -> Result<wire::CloudOwners, BridgeError> {
+    crate::cloud_sync::list_cloud_owners(core)
+}
+pub fn leave_cloud_owner(core: &Arc<BridgeCore>, params: &wire::LeaveCloudOwnerParams) -> Result<wire::CloudOwners, BridgeError> {
+    crate::cloud_sync::leave_cloud_owner(core, &params.owner_id)
+}
+pub fn share_taste_rule(core: &Arc<BridgeCore>, params: &wire::ShareTasteRuleParams) -> Result<wire::ShareTasteRuleResult, BridgeError> {
+    crate::cloud_sync::share_taste_rule(core, &params.record_id, &params.team_owner_id)
+}
 /// The person's paired iPhones and this Mac's forwarding switches. Talks to
 /// Bridge Cloud while the caller waits; signed out it answers at once.
 pub fn list_companions(core: &Arc<BridgeCore>) -> Result<wire::CompanionList, BridgeError> {

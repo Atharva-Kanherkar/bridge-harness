@@ -363,9 +363,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `config/adopt_shared_capability { harness, account, kind, name }` adds an
 /// item only one account has to the shared set. Additive: a 1.77 client still
 /// pairs and never calls them; a 1.77 daemon refuses a 1.78 client.
+///
+/// **1.79 adds organizations, teams, and record sharing**:
+/// `sync/list_cloud_owners`, `sync/leave_cloud_owner`, and
+/// `sync/share_taste_rule`, plus optional `visibility`, `cloudOwnerId`,
+/// `cloudOwnerName`, `locked`, and `readOnly` markers on `MemoryRecord`.
+/// Additive: a 1.78 client still pairs and ignores the optional fields; a 1.78
+/// daemon refuses a 1.79 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 78,
+    minor: 79,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -850,7 +857,7 @@ mod tests {
     fn shared_capability_methods_are_additive_over_1_77() {
         let before = ProtocolVersion { major: 1, minor: 77 };
         let shared = ProtocolVersion { major: 1, minor: 78 };
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.minor >= shared.minor);
         assert!(shared.accepts(before), "a 1.77 client never calls the shared capability methods");
         assert!(!before.accepts(shared), "a 1.78 client needs config/get_shared_capabilities");
         for method in ["config/get_shared_capabilities", "config/adopt_shared_capability"] {
@@ -1276,5 +1283,22 @@ mod tests {
         assert!(!serde_json::to_string(&response)
             .unwrap()
             .contains("secret-token"));
+    }
+
+    #[test]
+    fn orgs_teams_and_sharing_are_additive_over_1_78() {
+        let before = ProtocolVersion { major: 1, minor: 78 };
+        let orgs = ProtocolVersion { major: 1, minor: 79 };
+        assert_eq!(PROTOCOL_VERSION, orgs);
+        assert!(orgs.accepts(before), "a 1.78 client ignores optional shared markers and never calls org/share methods");
+        assert!(!before.accepts(orgs), "a 1.79 client needs sync/list_cloud_owners, sync/leave_cloud_owner, and sync/share_taste_rule");
+        assert!(orgs.accepts(orgs));
+        for method in [
+            "sync/list_cloud_owners",
+            "sync/leave_cloud_owner",
+            "sync/share_taste_rule",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

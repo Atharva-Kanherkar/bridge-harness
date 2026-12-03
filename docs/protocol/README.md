@@ -165,6 +165,9 @@ cloud address, or with every collection off it makes no request at all.
 | `sync/list_sync_devices` | `{ devices: [{ id, name, platform, lastSeenAt?, current }] }`: the person's devices, this one first, revoked ones left out |
 | `sync/revoke_sync_device` | `{ deviceId }` removes another device from sync and answers the fresh list; the current device is refused |
 | `sync/delete_cloud_data` | deletes what Bridge Cloud holds under the person's personal owner, turns every collection off here, empties the outbox and resets the cursors, and answers the status; local settings and taste rules are not changed |
+| `sync/list_cloud_owners` | `{ owners: [{ id, kind, name, orgId?, parentOwnerId?, role }] }`: organizations and teams the signed-in person belongs to (personal owners excluded) |
+| `sync/leave_cloud_owner` | `{ ownerId }` leaves an organization or team owner, drops its local shared records, and answers the fresh owner list; personal owners and sole `org_owner` memberships are refused |
+| `sync/share_taste_rule` | `{ recordId, teamOwnerId }` shares a personal taste rule with a team (creating a team-owned copy, leaving the personal rule unchanged) and answers `{ recordId, teamOwnerId, teamName }` |
 
 `sync/changed` is a refetch hint with an empty payload.
 

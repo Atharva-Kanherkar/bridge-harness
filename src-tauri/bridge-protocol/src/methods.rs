@@ -388,6 +388,9 @@ methods![
     (ListSyncDevices, "sync", "list_sync_devices"),
     (RevokeSyncDevice, "sync", "revoke_sync_device"),
     (DeleteCloudData, "sync", "delete_cloud_data"),
+    (ListCloudOwners, "sync", "list_cloud_owners"),
+    (LeaveCloudOwner, "sync", "leave_cloud_owner"),
+    (ShareTasteRule, "sync", "share_taste_rule"),
     // companion — a paired iPhone; no method carries a token or a push token
     (ListCompanions, "companion", "list_companions"),
     (BeginCompanionPairing, "companion", "begin_companion_pairing"),

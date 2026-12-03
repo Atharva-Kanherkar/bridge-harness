@@ -514,3 +514,110 @@ fn local_read_only_enforcement_respects_roles_and_locks() {
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+#[test]
+fn list_share_and_leave_cloud_owners_end_to_end() {
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| {
+        state.org_owners.push("own_org_acme".into());
+        state.team_owners.push("own_team_eng".into());
+        state.team_owners.push("own_team_sec".into());
+        state.approval_required_teams.insert("own_team_sec".into());
+        state.sole_org_owners.insert("own_org_acme".into());
+    });
+    cloud.seed("own_org_acme", "taste_rule", "tr_org", json!({ "kind": "code_avoid", "body": "Never log tokens", "status": "active" }));
+    cloud.seed("own_team_eng", "taste_rule", "tr_team", json!({ "kind": "code_prefer", "body": "Prefer small PRs", "status": "active" }));
+
+    let install = Install::new(Some("ana"), "tok_ana");
+    // 1. Listing owners returns org + teams (never personal) and populates sync_owners.
+    let listed = super::super::orgs::list_cloud_owners_with(&install.core, Some(&cloud.config), true, &install.auth).unwrap();
+    let ids: Vec<&str> = listed.owners.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, vec!["own_org_acme", "own_team_eng", "own_team_sec"]);
+    assert!(listed.owners.iter().all(|o| o.kind != "person"));
+
+    // 2. Create a local personal taste rule and share it with Engineering (uploads personal copy first).
+    let personal_rule = {
+        let db = install.core.db.lock().unwrap();
+        crate::memory_ledger::save_taste_rule(
+            &db,
+            bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE,
+            "code_prefer",
+            "Always run clippy before pushing",
+            None,
+        )
+        .unwrap()
+    };
+    let shared = super::super::orgs::share_taste_rule_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        &personal_rule.id,
+        "own_team_eng",
+    )
+    .unwrap();
+    assert_eq!(shared.team_owner_id, "own_team_eng");
+    assert_eq!(shared.record_id, format!("shared_{}", personal_rule.id));
+    // Original personal rule stays intact locally and in personal owner; team owner holds the copy with shared_from.
+    let team_records = cloud.records("own_team_eng");
+    let copied = team_records.get(&shared.record_id).expect("shared copy exists on team owner");
+    assert_eq!(copied.payload["body"], "Always run clippy before pushing");
+    assert_eq!(copied.payload["shared_from"]["record_id"], personal_rule.id);
+
+    // 3. Team requiring approval refuses plain member cleanly.
+    let denied = super::super::orgs::share_taste_rule_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        &personal_rule.id,
+        "own_team_sec",
+    )
+    .unwrap_err();
+    assert!(denied.to_string().contains("team admin"), "got: {denied}");
+
+    // 4. Leaving personal owner is refused before touching the cloud; sole org owner gets a clear error.
+    let personal_err = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        &owner_of("ana"),
+    )
+    .unwrap_err();
+    assert!(personal_err.to_string().contains("organization or team"), "got: {personal_err}");
+    let sole_err = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        "own_org_acme",
+    )
+    .unwrap_err();
+    assert!(sole_err.to_string().contains("only owner"), "got: {sole_err}");
+
+    // 5. Pull shared records, then leave Engineering and verify its records are dropped locally.
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
+    let taste_collection: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    engine::run(&install.core, Some(&cloud.config), &install.auth, &[taste_collection], chrono::Utc::now()).unwrap();
+    {
+        let db = install.core.db.lock().unwrap();
+        let before = store::shared_records(&db, "ana", "taste_rule").unwrap();
+        assert!(before.iter().any(|r| r.owner_id == "own_team_eng"));
+    }
+    let after_leave = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        "own_team_eng",
+    )
+    .unwrap();
+    assert!(!after_leave.owners.iter().any(|o| o.id == "own_team_eng"));
+    let db = install.core.db.lock().unwrap();
+    let after = store::shared_records(&db, "ana", "taste_rule").unwrap();
+    assert!(!after.iter().any(|r| r.owner_id == "own_team_eng"));
+    assert!(after.iter().any(|r| r.owner_id == "own_org_acme"));
+}
+

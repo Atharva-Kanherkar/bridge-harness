@@ -219,6 +219,10 @@ impl<'a> Session<'a> {
     pub fn same_person(&self) -> Result<(), PassError> {
         self.pass.same_person()
     }
+
+    pub fn sync_owners(&mut self, me: &Me) -> Result<(), PassError> {
+        self.pass.drop_departed(me)
+    }
 }
 
 impl<'a> Pass<'a> {
