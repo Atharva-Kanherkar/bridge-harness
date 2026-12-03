@@ -606,6 +606,26 @@ fn pulled_memory_over_scope_budget_refuses_without_evicting() {
     assert_eq!(b.record(&existing_b.id).unwrap().status, "superseded");
     assert_eq!(b.record("retired_hist").unwrap().status, "expired", "retired record allowed at budget");
     assert_eq!(memory_consolidation::held_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap(), 1);
+
+    // Another pass while still full keeps the budget error visible instead of clearing it.
+    b.sync(&cloud);
+    assert!(b.record(&overflow.id).is_none());
+    assert!(b.error("ana").is_some(), "budget refusal stays visible while deferred memories wait");
+
+    // Forgetting the active memory opens one slot: `overflow` arrives on the next pass,
+    // while `overflow_2` stays deferred until more space opens.
+    memory_ledger::forget(&b.db(), "replace_city").unwrap();
+    b.sync(&cloud);
+    assert_eq!(b.record(&overflow.id).unwrap().status, "active", "deferred overflow memory arrives once space opens");
+    assert!(b.record("overflow_2").is_none(), "second overflow still waits at budget 1");
+    assert!(b.error("ana").is_some());
+
+    // Raising max_records lets `overflow_2` arrive and clears the collection error.
+    memory_consolidation::update_settings(&b.db(), ACCOUNT_MEMORY_SCOPE, "off", Some(2), None, None).unwrap();
+    b.sync(&cloud);
+    assert_eq!(b.record("overflow_2").unwrap().status, "active", "second overflow arrives after budget raised");
+    assert_eq!(memory_consolidation::held_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap(), 2);
+    assert_eq!(b.error("ana"), None, "collection error clears once all deferred records land");
 }
 
 #[test]
@@ -786,4 +806,302 @@ fn worker_wakes_when_a_memory_is_saved() {
 
     let saved = crate::api::save_memory_record(&a.core, "Always run bun run test", Some("constraint"), None).unwrap();
     wait_until("the memory reaches the cloud", || cloud.records(&owner_of("ana")).contains_key(&saved.id));
+}
+
+#[test]
+fn sweep_unused_ignores_pulled_memories_and_only_origin_retires_them() {
+    let (cloud, a, b) = two_macs();
+    let old = (Utc::now() - Duration::days(100)).to_rfc3339();
+    let payload = json!({
+        "kind": "fact",
+        "body": "Uses Neovim with tmux",
+        "status": "active",
+        "provenance": "model_proposal",
+        "valid_from": old,
+        "created_at": old,
+    });
+    cloud.seed_in(&owner_of("ana"), "memory", "old_model_mem", "account", payload);
+    b.sync(&cloud);
+    assert_eq!(b.record("old_model_mem").unwrap().status, "active");
+
+    let changes_before = store::latest_change(&b.db(), "memory").unwrap();
+    let swept_b = memory_retention::sweep_unused(&b.db(), Utc::now()).unwrap();
+    assert!(swept_b.is_empty(), "pulled memory must not be retired by receiving Mac: {swept_b:?}");
+    assert_eq!(b.record("old_model_mem").unwrap().status, "active");
+    assert_eq!(b.outbox(), 0);
+    assert_eq!(store::latest_change(&b.db(), "memory").unwrap(), changes_before);
+
+    // An origin Mac's own 100-day-old model_proposal memory STILL retires locally and syncs.
+    let prop = memory_ledger::insert_proposal(
+        &a.db(),
+        ACCOUNT_MEMORY_SCOPE,
+        "Prefers light background in daytime",
+        "preference",
+        Some(9000),
+        None,
+        "s1",
+    )
+    .unwrap();
+    let approved = memory_ledger::approve(&a.db(), &prop.id).unwrap();
+    a.db()
+        .execute(
+            "UPDATE memory_records SET created_at=?1, valid_from=?1, last_used_at=NULL WHERE id=?2",
+            params![old, approved.id],
+        )
+        .unwrap();
+    a.sync(&cloud);
+    b.sync(&cloud);
+    assert!(memory_retention::sweep_unused(&b.db(), Utc::now()).unwrap().is_empty());
+
+    let swept_a = memory_retention::sweep_unused(&a.db(), Utc::now()).unwrap();
+    assert_eq!(swept_a, [approved.id.clone()]);
+    a.sync(&cloud);
+    b.sync(&cloud);
+    assert_eq!(b.record(&approved.id).unwrap().status, "expired");
+}
+
+#[test]
+fn origin_mac_memory_stays_dreamable_after_repeat_syncs_and_remote_updates() {
+    let (cloud, a, b) = two_macs();
+    let saved = a.save("Prefer explicit error handling", Some("preference"));
+    a.sync(&cloud);
+    a.sync(&cloud);
+
+    let dream_ids = |mac: &Mac| -> Vec<String> {
+        memory_dream::dream_records(&mac.db(), ACCOUNT_MEMORY_SCOPE)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.record.id)
+            .collect()
+    };
+    assert!(
+        dream_ids(&a).contains(&saved.id),
+        "origin Mac's own memory must stay in dream_records after repeat syncs"
+    );
+    let flag: i64 = a
+        .db()
+        .query_row("SELECT synced_from_remote FROM memory_records WHERE id=?1", params![saved.id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(flag, 0);
+
+    // Even when Mac B updates metadata (conflict_group) on Mac A's memory and A pulls it back,
+    // A still owns the row (`synced_from_remote=0`) so it stays eligible for dreaming on A.
+    b.sync(&cloud);
+    let on_b = b.record(&saved.id).unwrap();
+    memory_ledger::assign_conflict_group(
+        &b.db(),
+        ACCOUNT_MEMORY_SCOPE,
+        "error_style",
+        &[on_b],
+        &Utc::now().to_rfc3339(),
+    )
+    .unwrap();
+    b.sync(&cloud);
+    a.sync(&cloud);
+
+    assert_eq!(a.record(&saved.id).unwrap().conflict_group.as_deref(), Some("error_style"));
+    assert!(dream_ids(&a).contains(&saved.id));
+    let flag_after: i64 = a
+        .db()
+        .query_row("SELECT synced_from_remote FROM memory_records WHERE id=?1", params![saved.id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(flag_after, 0);
+}
+
+#[test]
+fn concurrent_conflict_group_edits_on_two_macs_converge_to_one_active_member() {
+    for newer_on_b in [true, false] {
+        let (cloud, a, b) = two_macs();
+        let seed = a.save("Primary language is TypeScript", Some("preference"));
+        memory_ledger::assign_conflict_group(
+            &a.db(),
+            ACCOUNT_MEMORY_SCOPE,
+            "primary_lang",
+            &[seed.clone()],
+            &Utc::now().to_rfc3339(),
+        )
+        .unwrap();
+        a.sync(&cloud);
+        b.sync(&cloud);
+
+        let (edit_a, edit_b, expected_winner) = if newer_on_b {
+            let ea = memory_ledger::supersede(&a.db(), &seed.id, "Primary language is Rust", None).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let eb = memory_ledger::supersede(&b.db(), &seed.id, "Primary language is Go", None).unwrap();
+            (ea.clone(), eb.clone(), eb.id)
+        } else {
+            let eb = memory_ledger::supersede(&b.db(), &seed.id, "Primary language is Go", None).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let ea = memory_ledger::supersede(&a.db(), &seed.id, "Primary language is Rust", None).unwrap();
+            (ea.clone(), eb.clone(), ea.id)
+        };
+
+        a.sync(&cloud);
+        b.sync(&cloud);
+        a.sync(&cloud);
+        b.sync(&cloud);
+
+        let active_in_group = |mac: &Mac| -> Vec<String> {
+            mac.active_memories()
+                .into_iter()
+                .filter(|record| record.conflict_group.as_deref() == Some("primary_lang"))
+                .map(|record| record.id)
+                .collect()
+        };
+        assert_eq!(
+            active_in_group(&a),
+            [expected_winner.clone()],
+            "newer_on_b={newer_on_b}: Mac A must converge to the single deterministic winner"
+        );
+        assert_eq!(
+            active_in_group(&b),
+            [expected_winner.clone()],
+            "newer_on_b={newer_on_b}: Mac B must converge to the single deterministic winner"
+        );
+        let loser = if expected_winner == edit_a.id { &edit_b.id } else { &edit_a.id };
+        assert_eq!(a.record(loser).unwrap().status, "superseded");
+        assert_eq!(b.record(loser).unwrap().status, "superseded");
+        assert_eq!(a.record(&seed.id).unwrap().status, "superseded");
+        assert_eq!(b.record(&seed.id).unwrap().status, "superseded");
+    }
+}
+
+thread_local! {
+    static FUZZ_DB: std::cell::RefCell<Connection> =
+        std::cell::RefCell::new(crate::store::open(std::path::Path::new(":memory:")).unwrap());
+}
+
+fn with_fuzz_db<R>(f: impl FnOnce(&mut Connection) -> R) -> R {
+    FUZZ_DB.with(|cell| {
+        let mut db = cell.borrow_mut();
+        db.execute_batch("DELETE FROM memory_records; DELETE FROM sync_local_changes;")
+            .unwrap();
+        f(&mut db)
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn fuzz_pulled_memory_validation_never_panics_and_enforces_invariants(
+        scope in "account|workspace:local|[a-z:]{0,16}",
+        kind in "preference|fact|decision|constraint|review_prefer|[a-z_]{0,16}",
+        body in ".{0,120}",
+        status in "active|superseded|expired|proposed|rejected|deleted|[a-z]{0,12}",
+        provenance in "[a-zA-Z0-9_:\\-! ]{0,72}",
+        valid_from_secs in 1_700_000_000i64..1_800_000_000i64,
+        valid_to_delta in proptest::option::of(-1000i64..1000i64),
+        conflict_group in proptest::option::of(".{0,140}"),
+        supersedes in proptest::option::of("[a-zA-Z0-9._:\\-! ]{0,40}"),
+    ) {
+        let valid_from = DateTime::<Utc>::from_timestamp(valid_from_secs, 0).unwrap().to_rfc3339();
+        let valid_to = valid_to_delta
+            .map(|delta| DateTime::<Utc>::from_timestamp(valid_from_secs + delta, 0).unwrap().to_rfc3339());
+        let payload = json!({
+            "kind": kind,
+            "body": body,
+            "status": status,
+            "provenance": provenance,
+            "valid_from": valid_from,
+            "valid_to": valid_to,
+            "conflict_group": conflict_group,
+            "supersedes": supersedes,
+        });
+        let (outcome, stored) = with_fuzz_db(|db| {
+            let collection = Memory::default();
+            let tx = db.transaction().unwrap();
+            let outcome = collection
+                .apply_record(
+                    &tx,
+                    &PulledRecord {
+                        record_id: "fuzz_mem_1",
+                        scope_key: &scope,
+                        schema_version: 1,
+                        rev: 1,
+                        payload: &payload,
+                    },
+                )
+                .unwrap();
+            tx.commit().unwrap();
+            let stored = memory_ledger::load_record(db, "fuzz_mem_1").unwrap();
+            (outcome, stored)
+        });
+        if outcome == Applied::Done {
+            let stored = stored.expect("applied row exists");
+            proptest::prop_assert_eq!(stored.scope_key.as_str(), ACCOUNT_MEMORY_SCOPE);
+            proptest::prop_assert_eq!(stored.layer.as_str(), "memory");
+            proptest::prop_assert!(["preference", "fact", "decision", "constraint"].contains(&stored.kind.as_str()));
+            proptest::prop_assert!(["active", "superseded", "expired"].contains(&stored.status.as_str()));
+            if stored.status == "active" {
+                proptest::prop_assert!(stored.valid_to.is_none());
+            } else {
+                let to = stored.valid_to.as_deref().expect("closed record has valid_to");
+                let from_dt = DateTime::parse_from_rfc3339(&stored.valid_from).unwrap();
+                let to_dt = DateTime::parse_from_rfc3339(to).unwrap();
+                proptest::prop_assert!(to_dt > from_dt);
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_conflict_group_resolution_is_order_independent_and_leaves_one_active(
+        id_a in "[a-z][a-z0-9_]{3,12}",
+        id_b in "[a-z][a-z0-9_]{3,12}",
+        ts_a in 1_750_000_000i64..1_750_000_020i64,
+        ts_b in 1_750_000_000i64..1_750_000_020i64,
+    ) {
+        proptest::prop_assume!(id_a != id_b);
+        let at = DateTime::<Utc>::from_timestamp(1_760_000_000, 0).unwrap().to_rfc3339();
+        let make = |body: &str, ts: i64| {
+            let stamp = DateTime::<Utc>::from_timestamp(ts, 0).unwrap().to_rfc3339();
+            memory_ledger::SyncedMemory {
+                scope_key: ACCOUNT_MEMORY_SCOPE.to_owned(),
+                kind: "preference".to_owned(),
+                body: body.to_owned(),
+                status: "active".to_owned(),
+                provenance: "user_explicit".to_owned(),
+                supersedes: None,
+                superseded_by: None,
+                valid_from: stamp.clone(),
+                valid_to: None,
+                conflict_group: Some("fuzz_group".to_owned()),
+                created_at: stamp,
+            }
+        };
+        let mem_a = make("Variant alpha", ts_a);
+        let mem_b = make("Variant beta", ts_b);
+
+        let run_order = |first: (&str, &memory_ledger::SyncedMemory), second: (&str, &memory_ledger::SyncedMemory)| {
+            with_fuzz_db(|db| {
+                memory_ledger::apply_synced_memory(db, first.0, first.1, &at, &[]).unwrap();
+                memory_ledger::apply_synced_memory(db, second.0, second.1, &at, &[]).unwrap();
+                let active: Vec<String> = memory_ledger::list(db, ACCOUNT_MEMORY_SCOPE, Some("active"))
+                    .unwrap()
+                    .records
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect();
+                let mut closed: Vec<(String, Option<String>, String)> = [first.0, second.0]
+                    .into_iter()
+                    .filter_map(|id| memory_ledger::load_record(db, id).unwrap())
+                    .filter(|r| r.status == "superseded")
+                    .map(|r| (r.id, r.valid_to, r.valid_from))
+                    .collect();
+                closed.sort();
+                (active, closed)
+            })
+        };
+
+        let (active_ab, closed_ab) = run_order((&id_a, &mem_a), (&id_b, &mem_b));
+        let (active_ba, closed_ba) = run_order((&id_b, &mem_b), (&id_a, &mem_a));
+        proptest::prop_assert_eq!(active_ab.len(), 1);
+        proptest::prop_assert_eq!(&active_ab, &active_ba);
+        proptest::prop_assert_eq!(closed_ab.len(), 1);
+        proptest::prop_assert_eq!(&closed_ab, &closed_ba);
+        let (_, valid_to, valid_from) = &closed_ab[0];
+        let to_dt = DateTime::parse_from_rfc3339(valid_to.as_deref().unwrap()).unwrap();
+        let from_dt = DateTime::parse_from_rfc3339(valid_from).unwrap();
+        proptest::prop_assert!(to_dt > from_dt);
+    }
 }

@@ -228,8 +228,9 @@ impl Collection for Memory {
                 self.touch();
                 Ok(Applied::Done)
             }
+            ApplyMemoryOutcome::Unchanged => Ok(Applied::Done),
             ApplyMemoryOutcome::WrongLayer => Ok(Applied::Refused(REFUSED.into())),
-            ApplyMemoryOutcome::OverBudget(reason) => Ok(Applied::Refused(reason)),
+            ApplyMemoryOutcome::OverBudget(reason) => Ok(Applied::Deferred(reason)),
         }
     }
 

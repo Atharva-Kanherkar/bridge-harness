@@ -12,7 +12,7 @@ use crate::BridgeError;
 use bridge_protocol::messages::AccountUser;
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -481,15 +481,17 @@ impl Pass<'_> {
     /// Pull until caught up. Answers the collections that caught up while
     /// still on, or `None` when the cloud no longer serves this owner.
     fn pull(&mut self, owner_id: &str, active: &[Arc<dyn Collection>]) -> Result<Option<Vec<&'static str>>, PassError> {
+        let mut paging = active.to_vec();
+        let mut stopped_early: BTreeSet<&'static str> = BTreeSet::new();
         for _ in 0..MAX_PAGES_PER_PASS {
-            let active = self.still_on(active)?;
-            if active.is_empty() {
+            paging = self.still_on(&paging)?;
+            if paging.is_empty() {
                 return Ok(Some(Vec::new()));
             }
             let after = {
                 let db = self.core.try_db()?;
                 let mut lowest = u64::MAX;
-                for collection in &active {
+                for collection in &paging {
                     lowest = lowest.min(store::cursor(&db, owner_id, collection.name())?.map_or(0, |cursor| cursor.last_seq));
                 }
                 lowest
@@ -500,13 +502,29 @@ impl Pass<'_> {
                 Err(error) => return Err(error.into()),
             };
             self.same_person()?;
-            let active = self.still_on(&active)?;
-            if active.is_empty() {
+            paging = self.still_on(&paging)?;
+            if paging.is_empty() {
                 return Ok(Some(Vec::new()));
             }
-            self.apply_page(owner_id, &active, &page)?;
+            let deferred = self.apply_page(owner_id, &paging, &page)?;
             if !page.has_more || page.records.is_empty() {
-                return Ok(Some(active.iter().map(|collection| collection.name()).collect()));
+                let caught_up = paging
+                    .iter()
+                    .map(|collection| collection.name())
+                    .filter(|name| !stopped_early.contains(name))
+                    .collect();
+                return Ok(Some(caught_up));
+            }
+            if !deferred.is_empty() {
+                // Collections that deferred a record stopped their cursor on
+                // this page; drop them from further pages in this pass so the
+                // loop does not re-fetch the same page while other collections
+                // finish catching up.
+                stopped_early.extend(deferred.iter().copied());
+                paging.retain(|collection| !deferred.contains(&collection.name()));
+                if paging.is_empty() {
+                    return Ok(Some(Vec::new()));
+                }
             }
         }
         // Stopped at the page limit: nothing counts as caught up.
@@ -518,13 +536,19 @@ impl Pass<'_> {
     /// the request was in flight is queued now, under the same lock, so it
     /// shadows the pulled record instead of being overwritten by it. A
     /// collection's first sync is left out on purpose: there the cloud wins.
-    fn apply_page(&mut self, owner_id: &str, active: &[Arc<dyn Collection>], page: &super::client::Page) -> Result<(), PassError> {
+    /// Returns the collections that deferred at least one record on this page.
+    fn apply_page(
+        &mut self,
+        owner_id: &str,
+        active: &[Arc<dyn Collection>],
+        page: &super::client::Page,
+    ) -> Result<BTreeSet<&'static str>, PassError> {
         let mut db = self.core.try_db()?;
         let tx = db.transaction()?;
         if let Some(kind) = self.shared.clone() {
             self.changed |= apply_shared(&tx, owner_id, &kind, active, page)?;
             tx.commit()?;
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
         if self.personal {
             for collection in active {
@@ -536,8 +560,9 @@ impl Pass<'_> {
         let applied = apply_records(&tx, owner_id, active, page);
         match applied {
             Ok(applied) => {
-                // A record this build cannot use: the rest still applies, and
-                // the collection shows why until a later pass is clean.
+                // A record this build cannot use (or cannot fit yet): the rest
+                // still applies, and the collection shows why until a later
+                // pass is clean.
                 for (name, reason) in &applied.refused {
                     store::mark_error(&tx, &self.person.id, name, reason)?;
                     self.errored.insert(name);
@@ -548,7 +573,7 @@ impl Pass<'_> {
                 for collection in active.iter().filter(|collection| applied.wrote.contains(&collection.name())) {
                     collection.applied(self.core);
                 }
-                Ok(())
+                Ok(applied.deferred)
             }
             Err((name, error)) => {
                 drop(tx);
@@ -829,12 +854,13 @@ fn apply_shared(tx: &Transaction<'_>, owner_id: &str, kind: &str, active: &[Arc<
     Ok(wrote)
 }
 
-/// What a page did: the collections it wrote records for, and the records
-/// it could not use, by collection.
+/// What a page did: the collections it wrote records for, the records
+/// it could not use, and the collections that deferred a record for retry.
 #[derive(Default)]
 struct PageApplied {
     wrote: Vec<&'static str>,
     refused: Vec<(&'static str, String)>,
+    deferred: BTreeSet<&'static str>,
 }
 
 /// Apply a page's records. On failure, which collection and why.
@@ -845,6 +871,7 @@ fn apply_records(
     page: &super::client::Page,
 ) -> Result<PageApplied, (&'static str, String)> {
     let mut applied = PageApplied::default();
+    let mut deferred_at: BTreeMap<&'static str, u64> = BTreeMap::new();
     for record in &page.records {
         let Some(collection) = active.iter().find(|collection| collection.name() == record.collection) else { continue };
         let name = collection.name();
@@ -857,28 +884,44 @@ fn apply_records(
         match apply_record(tx, owner_id, collection.as_ref(), record).map_err(|error| (name, error.to_string()))? {
             RecordApplied::Wrote if !applied.wrote.contains(&name) => applied.wrote.push(name),
             RecordApplied::Refused(reason) => applied.refused.push((name, reason)),
+            RecordApplied::Deferred(reason) => {
+                applied.refused.push((name, reason));
+                deferred_at.entry(name).or_insert(record.seq);
+                applied.deferred.insert(name);
+            }
             RecordApplied::Wrote | RecordApplied::Shadowed => {}
         }
     }
     for collection in active {
-        store::advance(tx, owner_id, collection.name(), page.next_after).map_err(|error| (collection.name(), error.to_string()))?;
+        let name = collection.name();
+        let next_seq = match deferred_at.get(name) {
+            Some(&seq) => seq.saturating_sub(1),
+            None => page.next_after,
+        };
+        store::advance(tx, owner_id, name, next_seq).map_err(|error| (name, error.to_string()))?;
     }
     Ok(applied)
 }
 
 enum RecordApplied {
     Wrote,
-    /// A local change is still queued for it, so it was not written.
+    /// A local change is still queued for it, or this rev already landed here.
     Shadowed,
     Refused(String),
+    /// Held back by a temporary local condition: do not advance this
+    /// collection's cursor past this record's `seq`.
+    Deferred(String),
 }
 
 /// Apply one pulled record, unless a local change to it is still queued: then
 /// the local change wins and goes out next, on top of this rev. A queued
-/// change equal to what the cloud now has already landed and is dropped. A
-/// record the collection refuses is passed by (the cursor moves on, so only
-/// its next version is fetched) without recording its rev: this Mac never
-/// saw it, so an unset value here is not sent as a delete over it.
+/// change equal to what the cloud now has already landed and is dropped, and a
+/// record this device already synced at the same rev and fingerprint is skipped
+/// without rewriting local state. A record the collection refuses is passed by
+/// (the cursor moves on, so only its next version is fetched) without recording
+/// its rev: this Mac never saw it, so an unset value here is not sent as a
+/// delete over it. A deferred record stops its collection's cursor before its
+/// `seq` so later passes retry it.
 fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collection, record: &super::client::WireRecord) -> Result<RecordApplied, BridgeError> {
     let name = collection.name();
     let payload = (!record.deleted).then_some(&record.payload);
@@ -892,6 +935,11 @@ fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collectio
         }
         if !queued.parked || landed {
             store::set_record_rev(tx, owner_id, name, &record.id, record.rev, &hash)?;
+            return Ok(RecordApplied::Shadowed);
+        }
+    }
+    if let Some(known) = store::record_rev(tx, owner_id, name, &record.id)? {
+        if known.rev > record.rev || (known.rev == record.rev && known.synced_hash.as_deref() == Some(hash.as_str())) {
             return Ok(RecordApplied::Shadowed);
         }
     }
@@ -916,5 +964,6 @@ fn apply_record(tx: &Transaction<'_>, owner_id: &str, collection: &dyn Collectio
             Ok(RecordApplied::Wrote)
         }
         Applied::Refused(reason) => Ok(RecordApplied::Refused(reason)),
+        Applied::Deferred(reason) => Ok(RecordApplied::Deferred(reason)),
     }
 }

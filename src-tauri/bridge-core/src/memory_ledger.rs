@@ -2073,6 +2073,7 @@ pub(crate) struct SyncedMemory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApplyMemoryOutcome {
     Applied,
+    Unchanged,
     WrongLayer,
     OverBudget(String),
 }
@@ -2139,36 +2140,78 @@ pub(crate) fn same_active_memories(db: &Connection, body: &str, except: &str) ->
         .collect())
 }
 
-/// Contiguous close timestamp for a local active memory closed by a pulled
-/// active successor: uses the successor's `valid_from` when strictly later than
-/// the local record's `valid_from` (zero gap, zero overlap), otherwise `at` or
-/// 1ms after `member_valid_from` so a previously active record never gets an
-/// empty or backwards interval.
-fn contiguous_close(pulled_valid_from: &str, member_valid_from: &str, at: &str) -> String {
-    let pulled = DateTime::parse_from_rfc3339(pulled_valid_from).ok();
-    let member = DateTime::parse_from_rfc3339(member_valid_from).ok();
+/// Contiguous close timestamp for a losing active memory closed by a winning
+/// active memory: uses the winner's `valid_from` when strictly later (zero gap,
+/// zero overlap), `loser + 1ms` when equal (identical on every Mac), or `at` /
+/// `loser + 1ms` when an explicit `supersedes` link crosses skewed clocks.
+fn contiguous_close(winner_valid_from: &str, loser_valid_from: &str, at: &str) -> String {
+    let winner = DateTime::parse_from_rfc3339(winner_valid_from).ok();
+    let loser = DateTime::parse_from_rfc3339(loser_valid_from).ok();
     let now = DateTime::parse_from_rfc3339(at).ok();
-    match (pulled, member) {
-        (Some(p), Some(m)) if p > m => pulled_valid_from.to_owned(),
-        (_, Some(m)) => match now {
-            Some(n) if n > m => at.to_owned(),
-            _ => (m.with_timezone(&Utc) + chrono::Duration::milliseconds(1)).to_rfc3339(),
+    match (winner, loser) {
+        (Some(w), Some(l)) if w > l => winner_valid_from.to_owned(),
+        (Some(w), Some(l)) if w == l => {
+            (l.with_timezone(&Utc) + chrono::Duration::milliseconds(1)).to_rfc3339()
+        }
+        (_, Some(l)) => match now {
+            Some(n) if n > l => at.to_owned(),
+            _ => (l.with_timezone(&Utc) + chrono::Duration::milliseconds(1)).to_rfc3339(),
         },
         _ => at.to_owned(),
     }
 }
 
-/// Local active memories that applying a pulled active `memory` would close
-/// (its `supersedes` target, active peers in its `conflict_group`, and any
-/// unsynced duplicate twins).
-fn active_memories_closed_by_pull(
+/// Deterministic total order between two competing active memories in the same
+/// `conflict_group`, computed solely from fields both Macs hold: an explicit
+/// `supersedes` link wins first, otherwise later `valid_from` instant wins,
+/// breaking ties by larger `id`.
+fn wins_conflict_group(
+    candidate_id: &str,
+    candidate_valid_from: &str,
+    candidate_supersedes: Option<&str>,
+    peer_id: &str,
+    peer_valid_from: &str,
+    peer_supersedes: Option<&str>,
+) -> bool {
+    if candidate_supersedes == Some(peer_id) && peer_supersedes != Some(candidate_id) {
+        return true;
+    }
+    if peer_supersedes == Some(candidate_id) && candidate_supersedes != Some(peer_id) {
+        return false;
+    }
+    let cand_dt = DateTime::parse_from_rfc3339(candidate_valid_from)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc));
+    let peer_dt = DateTime::parse_from_rfc3339(peer_valid_from)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc));
+    match (cand_dt, peer_dt) {
+        (Some(c), Some(p)) if c != p => c > p,
+        _ => match candidate_valid_from.cmp(peer_valid_from) {
+            std::cmp::Ordering::Equal => candidate_id > peer_id,
+            ord => ord.is_gt(),
+        },
+    }
+}
+
+enum PullResolution {
+    /// Pulled record stays as-is; close these local active `(id, valid_from)` rows.
+    Keep(Vec<(String, String)>),
+    /// A stronger local active peer already holds this `conflict_group`; write
+    /// the pulled record as already superseded by that survivor.
+    SupersededBy { id: String, valid_from: String },
+}
+
+/// Resolve active conflict-group peers, `supersedes` target, and unsynced
+/// duplicate twins for a pulled memory.
+fn resolve_pull_conflicts(
     db: &Connection,
     record_id: &str,
     memory: &SyncedMemory,
     fold_duplicates: &[String],
-) -> Result<Vec<(String, String)>, BridgeError> {
+) -> Result<PullResolution, BridgeError> {
     if memory.status != STATUS_ACTIVE {
-        return Ok(Vec::new());
+        return Ok(PullResolution::Keep(Vec::new()));
     }
     let mut to_close: Vec<(String, String)> = Vec::new();
     let mut push_active = |id: String, valid_from: String| {
@@ -2176,6 +2219,53 @@ fn active_memories_closed_by_pull(
             to_close.push((id, valid_from));
         }
     };
+    if let Some(group) = memory.conflict_group.as_deref() {
+        let mut statement = db.prepare(
+            "SELECT id, valid_from, supersedes FROM memory_records
+             WHERE scope_key=?1 AND layer='memory' AND conflict_group=?2 AND status='active' AND id<>?3
+             ORDER BY id",
+        )?;
+        let peers = statement
+            .query_map(params![memory.scope_key, group, record_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut winner: Option<(String, String, Option<String>)> = None;
+        for (peer_id, peer_valid_from, peer_supersedes) in &peers {
+            if !wins_conflict_group(
+                record_id,
+                &memory.valid_from,
+                memory.supersedes.as_deref(),
+                peer_id,
+                peer_valid_from,
+                peer_supersedes.as_deref(),
+            ) {
+                let replace = winner.as_ref().is_none_or(|(win_id, win_from, win_sup)| {
+                    wins_conflict_group(
+                        peer_id,
+                        peer_valid_from,
+                        peer_supersedes.as_deref(),
+                        win_id,
+                        win_from,
+                        win_sup.as_deref(),
+                    )
+                });
+                if replace {
+                    winner = Some((peer_id.clone(), peer_valid_from.clone(), peer_supersedes.clone()));
+                }
+            }
+        }
+        if let Some((id, valid_from, _)) = winner {
+            return Ok(PullResolution::SupersededBy { id, valid_from });
+        }
+        for (peer_id, valid_from, _) in peers {
+            push_active(peer_id, valid_from);
+        }
+    }
     let lookup_active = |id: &str| -> Result<Option<String>, BridgeError> {
         db.query_row(
             "SELECT valid_from FROM memory_records
@@ -2191,21 +2281,6 @@ fn active_memories_closed_by_pull(
             push_active(predecessor.to_owned(), valid_from);
         }
     }
-    if let Some(group) = memory.conflict_group.as_deref() {
-        let mut statement = db.prepare(
-            "SELECT id, valid_from FROM memory_records
-             WHERE scope_key=?1 AND layer='memory' AND conflict_group=?2 AND status='active' AND id<>?3
-             ORDER BY id",
-        )?;
-        let peers = statement
-            .query_map(params![memory.scope_key, group, record_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (peer_id, valid_from) in peers {
-            push_active(peer_id, valid_from);
-        }
-    }
     for duplicate in fold_duplicates {
         if duplicate != record_id {
             if let Some(valid_from) = lookup_active(duplicate)? {
@@ -2213,7 +2288,7 @@ fn active_memories_closed_by_pull(
             }
         }
     }
-    Ok(to_close)
+    Ok(PullResolution::Keep(to_close))
 }
 
 fn write_synced_memory_row(
@@ -2230,7 +2305,7 @@ fn write_synced_memory_row(
             "UPDATE memory_records
              SET scope_key=?2, kind=?3, body=?4, provenance=?5, supersedes=?6,
                  superseded_by=?7, valid_from=?8, valid_to=?9, conflict_group=?10,
-                 created_at=?11, updated_at=?12, synced_from_remote=1
+                 created_at=?11, updated_at=?12
              WHERE id=?1 AND layer='memory'",
             params![
                 record_id,
@@ -2249,6 +2324,9 @@ fn write_synced_memory_row(
         )?;
         return Ok(());
     }
+    // `synced_from_remote=1` is set only when inserting a row from another Mac;
+    // updating an existing row preserves its origin flag so a Mac's own
+    // memories stay eligible for local dreaming and retention.
     db.execute(
         "INSERT INTO memory_records(
             id, scope_key, kind, body, provenance, status, supersedes, superseded_by,
@@ -2261,7 +2339,7 @@ fn write_synced_memory_row(
             supersedes=excluded.supersedes, superseded_by=excluded.superseded_by,
             valid_from=excluded.valid_from, valid_to=excluded.valid_to,
             conflict_group=excluded.conflict_group, created_at=excluded.created_at,
-            updated_at=excluded.updated_at, synced_from_remote=1",
+            updated_at=excluded.updated_at",
         params![
             record_id,
             memory.scope_key,
@@ -2282,8 +2360,9 @@ fn write_synced_memory_row(
 }
 
 /// Write a memory synced from another Mac under its own id, enforcing layer
-/// isolation, the scope active budget (without evicting), conflict-group
-/// exclusivity, supersession closure, and folding of unsynced local duplicates.
+/// isolation, the scope active budget (without evicting), deterministic
+/// conflict-group exclusivity, supersession closure, and folding of unsynced
+/// local duplicates.
 pub(crate) fn apply_synced_memory(
     db: &Connection,
     record_id: &str,
@@ -2291,31 +2370,37 @@ pub(crate) fn apply_synced_memory(
     at: &str,
     fold_duplicates: &[String],
 ) -> Result<ApplyMemoryOutcome, BridgeError> {
-    let existing: Option<(String, String)> = db
-        .query_row(
-            "SELECT layer, status FROM memory_records WHERE id=?1",
-            params![record_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+    let existing = synced_memory(db, record_id)?;
     if existing.as_ref().is_some_and(|(layer, _)| layer != MEMORY_LAYER) {
         return Ok(ApplyMemoryOutcome::WrongLayer);
     }
-    let already_active = existing.as_ref().is_some_and(|(_, status)| status == STATUS_ACTIVE);
-    let to_close = active_memories_closed_by_pull(db, record_id, memory, fold_duplicates)?;
-
-    if memory.status == STATUS_ACTIVE && !already_active && to_close.is_empty() {
+    let existing_memory = existing.map(|(_, row)| row);
+    let already_active = existing_memory.as_ref().is_some_and(|row| row.status == STATUS_ACTIVE);
+    let (effective, to_close) = match resolve_pull_conflicts(db, record_id, memory, fold_duplicates)? {
+        PullResolution::Keep(to_close) => (memory.clone(), to_close),
+        PullResolution::SupersededBy { id, valid_from } => {
+            let mut closed = memory.clone();
+            closed.status = STATUS_SUPERSEDED.to_owned();
+            closed.superseded_by = Some(id);
+            closed.valid_to = Some(contiguous_close(&valid_from, &memory.valid_from, at));
+            (closed, Vec::new())
+        }
+    };
+    if existing_memory.as_ref() == Some(&effective) && to_close.is_empty() {
+        return Ok(ApplyMemoryOutcome::Unchanged);
+    }
+    if effective.status == STATUS_ACTIVE && !already_active && to_close.is_empty() {
         if let Err(BridgeError::Invalid(reason)) =
-            crate::memory_consolidation::enforce_scope_budget(db, &memory.scope_key)
+            crate::memory_consolidation::enforce_scope_budget(db, &effective.scope_key)
         {
             return Ok(ApplyMemoryOutcome::OverBudget(reason));
         }
     }
 
     with_savepoint(db, || {
-        write_synced_memory_row(db, record_id, memory, at, already_active)?;
+        write_synced_memory_row(db, record_id, &effective, at, already_active)?;
         for (member_id, member_valid_from) in &to_close {
-            let close_at = contiguous_close(&memory.valid_from, member_valid_from, at);
+            let close_at = contiguous_close(&effective.valid_from, member_valid_from, at);
             db.execute(
                 "UPDATE memory_records
                  SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?4, synced_from_remote=1

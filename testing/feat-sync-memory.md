@@ -72,19 +72,28 @@ collection dynamically.
   - Invalid payloads return `Applied::Refused` with a plain-English reason; the
     rest of the page still applies.
 - Applying through `memory_ledger.rs` (never raw SQL in `cloud_sync/memory.rs`):
-  - A pulled record keeps its id and writes with `synced_from_remote = 1`.
+  - A newly inserted pulled record keeps its id and writes with
+    `synced_from_remote = 1`; updating an existing row preserves its origin flag
+    so a Mac's own memories stay eligible for local dreaming and retention. An
+    unchanged echo skips writing and emits no `MemoryChanged` event.
   - Never touches a row with the same id on the `taste` layer (`Applied::Refused`).
   - Scope budget (`maxRecords`) holds: if applying a pulled `active` memory
-    would grow `held_records("account:local")` past `max_records`, refuse it
-    with `Applied::Refused` naming the budget and evict nothing. Updates to an
+    would grow `held_records("account:local")` past `max_records`, defer it with
+    `Applied::Deferred` naming the budget, evict nothing, and hold the
+    collection's cursor before that record so later passes retry it once space
+    opens (after forgetting or raising `max_records`). Updates to an
     already-active record, history (`superseded`/`expired`), or an active pull
     that closes a local active record (same conflict group, `supersedes` an
     active local record, or folds an unsynced duplicate) do not grow the scope
     and are allowed at budget.
-  - Conflict groups keep their rule of at most one active member: applying a
-    pulled `active` member closes any other local active member in the same
+  - Conflict groups keep their rule of at most one active member using a
+    deterministic order computable identically on every Mac (explicit
+    `supersedes` first, then later `valid_from` instant, then larger `id`): a
+    winning pulled `active` member closes weaker local active peers in the same
     `conflict_group` as `superseded` (`superseded_by = pulled_id`, contiguous
-    `valid_to`, FTS updated, `synced_from_remote = 1`).
+    `valid_to`, FTS updated, `synced_from_remote = 1`), while a weaker pulled
+    member is applied as already `superseded` by the local survivor so
+    concurrent edits converge to one active member everywhere.
   - A pulled `active` memory whose `supersedes` names a local active memory
     closes that predecessor as `superseded`.
   - An unsynced local active memory with the same normalized text as a pulled
@@ -99,7 +108,7 @@ collection dynamically.
     `CoreEvent::MemoryChanged { scope_key: "account:local" }` when a page wrote
     any memory record.
 
-### Local-only extraction, consolidation, and dreaming
+### Local-only extraction, consolidation, dreaming, and unused-memory sweeps
 
 - `memory_consolidation::changed_since_last_dream` considers only local records
   (`synced_from_remote = 0`) and local retention sweeps: pulling new memories or
@@ -108,6 +117,10 @@ collection dynamically.
 - `memory_dream::dream_records` reads only local records
   (`synced_from_remote = 0`), so dreaming/consolidation never operates on pulled
   records.
+- `memory_retention::sweep_unused` selects only local records
+  (`synced_from_remote = 0`), so a quiet receiving Mac never retires a memory
+  still used on its origin Mac; only the origin Mac retires unused memories and
+  syncs that retirement.
 - Extraction (`memory_extraction::enqueue_after_turn`) triggers only after local
   chat turns, never on a pulled memory.
 
@@ -148,13 +161,18 @@ collection dynamically.
 - `applied_memory_is_not_pushed_back` — zero echoes and stable rev on repeat
   syncs.
 - `pulled_memory_joins_local_conflict_group_and_closes_local_active` — Mac B has
-  active memory in `conflict_group`; pulling Mac A's active member closes Mac
-  B's local active member as `superseded` by the pulled id with contiguous
+  active memory in `conflict_group`; pulling Mac A's newer active member closes
+  Mac B's local active member as `superseded` by the pulled id with contiguous
   interval, removes it from FTS/packet, and propagates convergence back to A.
+- `concurrent_conflict_group_edits_on_two_macs_converge_to_one_active_member` —
+  both Macs supersede the same grouped memory before syncing (both orderings);
+  after syncing A, B, A, B, both Macs converge to the single deterministic
+  active winner.
 - `pulled_memory_over_scope_budget_refuses_without_evicting` — full scope on Mac
-  B refuses a new active pull with visible budget error on `memory` collection,
-  evicts nothing, leaves cloud record intact, and still applies a conflict-group
-  replacement or retire on the same page.
+  B defers a new active pull with visible budget error on `memory` collection,
+  evicts nothing, leaves cloud record intact, applies conflict-group replacement
+  or retire on the same page, keeps the error visible while full, and fetches
+  deferred memories once space opens via `forget` or raising `max_records`.
 - `same_memory_pinned_on_two_macs_folds_into_one` — unsynced local duplicate
   folds into pulled active memory.
 - `pulled_memory_never_touches_taste_rule_with_same_id` — layer isolation.
@@ -166,6 +184,13 @@ collection dynamically.
   more memories) has `changed_since_last_dream == false`,
   `enqueue_nightly == false`, `enqueue_when_full == false`, and
   `dream_records` excludes pulled records while including local ones.
+- `origin_mac_memory_stays_dreamable_after_repeat_syncs_and_remote_updates` —
+  origin Mac's saved memory keeps `synced_from_remote = 0` and stays in
+  `dream_records` across repeat syncs and remote metadata updates.
+- `sweep_unused_ignores_pulled_memories_and_only_origin_retires_them` —
+  100-day-old pulled `model_proposal` memory is ignored by `sweep_unused` on Mac
+  B with zero queued changes, while the origin Mac still retires its own unused
+  memory and syncs that retirement to B.
 - `applied_memory_publishes_memory_changed_event` — `CoreEvent::MemoryChanged`
   for `account:local`.
 - `deleting_cloud_data_leaves_local_memories_untouched` — cloud erase turns

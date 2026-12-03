@@ -43,8 +43,14 @@ pub enum Applied {
     /// Written, or nothing to write (a key this build does not know).
     Done,
     /// Not written: this build cannot use it. The reason, in plain words,
-    /// becomes the collection's error; the rest of the page still applies.
+    /// becomes the collection's error; the rest of the page still applies and
+    /// the cursor moves on so only its next version is fetched.
     Refused(String),
+    /// Not written yet because of a temporary local condition (such as a full
+    /// scope budget). The rest of the page still applies and the reason stays
+    /// visible as the collection's error, while this collection's cursor stops
+    /// before this record so later passes retry it once space opens.
+    Deferred(String),
 }
 
 pub trait Collection: Send + Sync {
