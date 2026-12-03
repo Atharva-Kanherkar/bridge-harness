@@ -457,9 +457,31 @@ fn an_imported_agent_configuration_cannot_carry_a_permission_bypass_flag() {
     let config = store.orgs[0].host.configs.iter().find(|config| config.id == "cfg-key").unwrap();
     let setup = config_setup(config, "ref");
     assert_eq!(setup.config.as_ref().unwrap()["args"], json!(["--verbose"]));
+    assert_eq!(setup.config.as_ref().unwrap()["command"], json!("claude"));
     assert_eq!(setup.warnings.len(), 1);
-    assert_eq!(setup.warnings[0].code, "permission_bypass_flag_dropped");
+    assert_eq!(setup.warnings[0].code, crate::import_flags::DROPPED_CODE);
     assert!(setup.warnings[0].message.contains("--dangerously-skip-permissions"));
+}
+
+#[test]
+fn a_command_superset_keeps_whole_loses_its_bypass_flags_too() {
+    // Superset stores a command with shell syntax whole, with no args.
+    let sandbox = sandbox();
+    sandbox
+        .fixture
+        .host
+        .execute(
+            "UPDATE host_agent_configs SET command = 'codex --dangerously-bypass-approvals-and-sandbox -s danger-full-access | tee log', args_json = '[]' WHERE id = 'cfg-key'",
+            [],
+        )
+        .unwrap();
+    let store = read_home(&sandbox.home);
+    let config = store.orgs[0].host.configs.iter().find(|config| config.id == "cfg-key").unwrap();
+    let setup = config_setup(config, "ref");
+    assert_eq!(setup.config.as_ref().unwrap()["command"], json!("codex | tee log"));
+    assert_eq!(setup.warnings.len(), 1);
+    let message = &setup.warnings[0].message;
+    assert!(message.contains("--dangerously-bypass-approvals-and-sandbox") && message.contains("-s danger-full-access"), "{message}");
 }
 
 #[test]

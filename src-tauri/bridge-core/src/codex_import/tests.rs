@@ -939,8 +939,37 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "--dangerously-skip-per
         json!(["-y", "@modelcontextprotocol/server-filesystem"])
     );
     assert_eq!(server.warnings.len(), 1);
-    assert_eq!(server.warnings[0].code, "permission_bypass_flag_dropped");
+    assert_eq!(server.warnings[0].code, crate::import_flags::DROPPED_CODE);
     assert!(server.warnings[0].message.contains("--dangerously-skip-permissions"));
+}
+
+#[test]
+fn an_imported_profile_cannot_turn_the_sandbox_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"
+[profiles.yolo]
+model = "gpt-5"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[profiles.careful]
+sandbox_mode = "workspace-write"
+"#,
+    )
+    .unwrap();
+    let parsed = setup::read_config(&path).unwrap();
+    let yolo = parsed.setup.iter().find(|item| item.key == "profile:yolo").unwrap();
+    let config = yolo.config.as_ref().unwrap();
+    assert!(config.get("sandbox_mode").is_none(), "{config}");
+    assert_eq!(config["model"], json!("gpt-5"));
+    assert_eq!(yolo.warnings.len(), 1);
+    assert!(yolo.warnings[0].message.contains("danger-full-access"));
+    let careful = parsed.setup.iter().find(|item| item.key == "profile:careful").unwrap();
+    assert_eq!(careful.config.as_ref().unwrap()["sandbox_mode"], json!("workspace-write"));
+    assert!(careful.warnings.is_empty());
 }
 
 /// Secret-looking values in a real Codex home, by where they sit: every

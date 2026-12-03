@@ -500,15 +500,12 @@ fn a_setup_warning_reaches_the_import_result() {
         config: Some(json!({ "args": ["--verbose"] })),
         source_ref: "/superset/host.db#agent-config:cfg".into(),
         source_label: "Superset/agent/Claude (work key)".into(),
-        warnings: vec![BundleWarning {
-            code: "permission_bypass_flag_dropped".into(),
-            message: "Bridge dropped 1 permission-bypass flag from the imported arguments: --dangerously-skip-permissions".into(),
-        }],
+        warnings: crate::import_flags::warning(&["--dangerously-skip-permissions".to_owned()]).into_iter().collect(),
     });
     let lowered = lower(&resolve(vec![bundle]).unwrap());
     let candidate = &lowered.candidates[0];
     assert_eq!(candidate.diagnostics.len(), 1);
-    assert_eq!(candidate.diagnostics[0].code, "permission_bypass_flag_dropped");
+    assert_eq!(candidate.diagnostics[0].code, crate::import_flags::DROPPED_CODE);
     assert_eq!(candidate.diagnostics[0].severity, "warning");
     assert_eq!(candidate.diagnostics[0].source_label.as_deref(), Some("Superset/agent/Claude (work key)"));
 }

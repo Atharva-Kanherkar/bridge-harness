@@ -439,10 +439,18 @@ pub fn copy_chat(org: &Organization, chat: &Chat, items: &[Item], reference: &st
     }
 }
 
-/// An agent configuration as an inert setup item: never its values.
+/// An agent configuration as an inert setup item: never its values, and
+/// never a flag that switches its permission checks off. Superset keeps a
+/// command with shell syntax whole in `command`, so that is read too.
 pub fn config_setup(config: &AgentConfig, reference: &str) -> BundleSetup {
-    let args = crate::import_flags::strip_args(&config.args);
-    let warnings = args.warning().into_iter().collect();
+    use crate::import_flags::{program, strip_args, strip_command, warning};
+    let mut agents: Vec<&str> = config.preset.iter().map(String::as_str).collect();
+    agents.extend(config.command.as_deref().and_then(program));
+    let command = config.command.as_deref().map(|command| strip_command(&agents, command));
+    let args = strip_args(&agents, &config.args);
+    let mut dropped = command.as_ref().map(|(_, dropped)| dropped.clone()).unwrap_or_default();
+    dropped.extend(args.dropped);
+    let warnings = warning(&dropped).into_iter().collect();
     BundleSetup {
         key: config.id.clone(),
         kind: CandidateKind::ProviderInstance,
@@ -452,7 +460,7 @@ pub fn config_setup(config: &AgentConfig, reference: &str) -> BundleSetup {
         body: None,
         config: Some(json!({
             "agent": config.preset,
-            "command": config.command,
+            "command": command.map(|(command, _)| command),
             "args": args.kept,
             "envNames": config.env_names,
         })),
