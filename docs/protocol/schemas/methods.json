@@ -1409,6 +1409,13 @@
       "resultSchema": "base-branch-divergence.json"
     },
     {
+      "command": "session_checkout_divergence",
+      "domain": "worktrees",
+      "method": "worktrees/session_checkout_divergence",
+      "paramsSchema": "session-checkout-divergence-params.json",
+      "resultSchema": "base-branch-divergence.json"
+    },
+    {
       "command": "refresh_workspace_base",
       "domain": "worktrees",
       "method": "worktrees/refresh_workspace_base",
@@ -2979,7 +2986,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 78
+    "minor": 79
   },
   "reserved": {
     "cancel": "$/cancel",

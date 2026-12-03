@@ -6753,6 +6753,17 @@ pub fn workspace_base_divergence(
     Ok(divergence)
 }
 
+/// Read local tracking evidence from the checkout used by chat Git actions.
+/// This never fetches or updates workspace board observations.
+pub fn session_checkout_divergence(core: &Arc<BridgeCore>, session_id: &str) -> Result<git::BaseBranchDivergence, BridgeError> {
+    let (path, _) = session_checkout(core, session_id)
+        .ok_or_else(|| BridgeError::Invalid("this session has no connected repository".into()))?;
+    let mut divergence = git::base_branch_divergence(&path, false);
+    divergence.branch = git::current_branch(&path);
+    divergence.dirty_files = Some(git::dirty_file_count(&path)?);
+    Ok(divergence)
+}
+
 /// The "refresh" choice offered by a stale-base warning: fast-forward the
 /// workspace onto its base ref. Refuses on a dirty tree, an active session, or
 /// any history that is not a pure fast-forward.

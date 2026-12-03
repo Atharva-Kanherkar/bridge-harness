@@ -400,6 +400,7 @@ typed_methods![
     (VerifierCandidates, VerifierCandidatesParams, VerifierCandidatesResult),
     // base-branch divergence
     (WorkspaceBaseDivergence, WorkspaceBaseDivergenceParams, BaseBranchDivergence),
+    (SessionCheckoutDivergence, SessionCheckoutDivergenceParams, BaseBranchDivergence),
     (RefreshWorkspaceBase, RefreshWorkspaceBaseParams, BaseBranchDivergence),
     // worker worktree adoption
     (PendingWorkerAdoptions, PendingWorkerAdoptionsParams, PendingWorkerAdoptionsResult),

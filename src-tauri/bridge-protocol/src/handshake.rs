@@ -363,9 +363,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `config/adopt_shared_capability { harness, account, kind, name }` adds an
 /// item only one account has to the shared set. Additive: a 1.77 client still
 /// pairs and never calls them; a 1.77 daemon refuses a 1.78 client.
+///
+/// **1.79 reads Git action state from the chat's own checkout**:
+/// `worktrees/session_checkout_divergence` reports the branch, tracking ref,
+/// and checkout-wide dirty file count without fetching or updating the
+/// workspace cache. Additive: a 1.78 client still pairs and never calls it; a
+/// 1.78 daemon refuses a 1.79 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 78,
+    minor: SESSION_CHECKOUT_DIVERGENCE_MINOR,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -378,6 +384,9 @@ pub const SESSION_PUSH_MINOR: u32 = 69;
 /// The first minor with the open-pull-request methods. Not a minimum-client
 /// boundary: the methods are additive, so older clients pair.
 pub const OPEN_PULL_REQUEST_MINOR: u32 = 72;
+
+/// The first minor with the session checkout divergence read.
+pub const SESSION_CHECKOUT_DIVERGENCE_MINOR: u32 = 79;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -850,7 +859,7 @@ mod tests {
     fn shared_capability_methods_are_additive_over_1_77() {
         let before = ProtocolVersion { major: 1, minor: 77 };
         let shared = ProtocolVersion { major: 1, minor: 78 };
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.minor >= shared.minor);
         assert!(shared.accepts(before), "a 1.77 client never calls the shared capability methods");
         assert!(!before.accepts(shared), "a 1.78 client needs config/get_shared_capabilities");
         for method in ["config/get_shared_capabilities", "config/adopt_shared_capability"] {
@@ -967,6 +976,7 @@ mod tests {
     #[test]
     fn open_pull_request_methods_are_additive_for_older_clients() {
         let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(open));
         for minor in [70, 71] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
@@ -976,6 +986,13 @@ mod tests {
             open.accepts(ProtocolVersion { major: 1, minor: 67 }),
             "a 1.67 client still pairs; its GitHub writes are refused at decode"
         );
+    }
+
+    #[test]
+    fn session_checkout_divergence_is_additive() {
+        let before = ProtocolVersion { major: 1, minor: SESSION_CHECKOUT_DIVERGENCE_MINOR - 1 };
+        assert!(PROTOCOL_VERSION.accepts(before));
+        assert!(!before.accepts(PROTOCOL_VERSION));
     }
 
     #[test]

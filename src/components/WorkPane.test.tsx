@@ -50,6 +50,11 @@ const prRows = () => [...host.querySelectorAll<HTMLElement>("[data-work-pr]")];
 const rowButton = (number: number) => host.querySelector<HTMLButtonElement>(`[data-work-pr="${number}"] > button`)!;
 
 describe("WorkPane", () => {
+  it("places the supplied pull request action alongside attach", () => {
+    render({ openPullRequest: <span>Open pull request</span> });
+    expect(host.querySelector('[aria-label="Pull requests"]')?.textContent).toContain("Open pull request");
+    expect(host.querySelector('[aria-label="Pull requests"]')?.textContent).toContain("Attach a pull request");
+  });
   it("says nothing is running and still offers attach", () => {
     render();
     expect(host.textContent).toContain("Nothing running");
