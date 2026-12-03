@@ -161,6 +161,17 @@ function isKnownKind(kind: string): boolean {
   return KNOWN_EXACT.has(kind) || KNOWN_PREFIXES.some(prefix => kind.startsWith(prefix));
 }
 
+/**
+ * ACP bookkeeping `acp_events.rs` and `acp_session.rs` publish: the agent took
+ * an answer, its slash commands changed, its mode or config options changed.
+ * None of it is work the reader asked about, and no other harness draws its
+ * equivalent, so it has no row. The kinds stay known: an unfamiliar one is
+ * still reported, and these still reach every consumer of the raw window.
+ */
+const RUNTIME_STATE_KINDS: ReadonlySet<string> = new Set([
+  "approval.settled", "commands.updated", "mode.updated", "config.updated",
+]);
+
 const TOOL_PREFIXES = ["tool.", "command.", "file_change.", "diff.", "item."] as const;
 
 function isToolKind(kind: string): boolean {
@@ -371,6 +382,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   if (kind === "turn.started") return { type: "turn.started", envelope };
   if (kind.startsWith("turn.")) return { type: "turn.completed", envelope, status };
   if (kind === "usage.updated") return { type: "usage", envelope };
+  if (RUNTIME_STATE_KINDS.has(kind)) return { type: "runtime.state", envelope };
   if (kind === "session.model_changed" || kind === "model.rerouted") {
     // The switch milestone is its own row, live and replayed alike: the
     // backend publishes this event on the bus at commit time, so the divider
@@ -397,7 +409,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   }
   if (isKnownKind(kind)) {
     // A family Bridge owns with no card of its own: a stale-base warning, a
-    // settled ACP approval, a mode switch.
+    // handoff brief.
     return { type: "notice", envelope, title, text, status, role: raw.role ? messageRole(raw.role) : undefined };
   }
   reportUnknown(kind, "live");
@@ -753,6 +765,8 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
   if (kind === "turn.started") return { type: "turn.started", envelope };
   if (kind.startsWith("turn.")) return { type: "turn.completed", envelope, status };
   if (kind === "usage.updated") return { type: "usage", envelope };
+  // Replayed, it is not conversation at all: see `RUNTIME_STATE_KINDS`.
+  if (RUNTIME_STATE_KINDS.has(kind)) return null;
   if (kind === "session.model_changed" || kind === "model.rerouted") {
     // The switch milestone is its own row: grouping and rendering key off the
     // normalized type, never off a payload field.

@@ -88,6 +88,11 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","id":"%s","result":{"configOptions":%s}}\n' "$id" "$(cat "$reply")"
             ;;
         *'"method":"session/prompt"'*)
+            # BRIDGE_ACP_FAKE_PROMPT_LOG keeps every prompt request, one per
+            # line, so a test can read exactly what the agent was sent.
+            if [ -n "${BRIDGE_ACP_FAKE_PROMPT_LOG:-}" ]; then
+                printf '%s\n' "$line" >> "$BRIDGE_ACP_FAKE_PROMPT_LOG"
+            fi
             if [ "${BRIDGE_ACP_FAKE_DIE_ON_PROMPT:-}" = "1" ]; then
                 printf 'the fake agent fell over %s\n' "${BRIDGE_ACP_FAKE_MARKER:-marker}" >&2
                 exit "${BRIDGE_ACP_FAKE_EXIT_CODE:-9}"
