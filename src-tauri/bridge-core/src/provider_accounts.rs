@@ -635,7 +635,7 @@ pub fn materialize_codex_shadow_home(layout: &CodexHomeLayout) -> Result<(), Bri
     Ok(())
 }
 
-enum LinkState {
+pub(crate) enum LinkState {
     Missing,
     NotSymlink,
     Symlink(PathBuf),
@@ -646,7 +646,7 @@ enum LinkError {
     Conflict(String),
 }
 
-fn link_state(path: &Path) -> io::Result<LinkState> {
+pub(crate) fn link_state(path: &Path) -> io::Result<LinkState> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(LinkState::Missing),
         Err(error) => Err(error),
@@ -710,7 +710,7 @@ fn ensure_symlink(shared: &Path, shadow: &Path, name: &str) -> Result<(), LinkEr
 /// Where `path` really is: its deepest existing ancestor resolved through
 /// symlinks, with the missing rest appended, so nothing has to exist (or be
 /// created) to ask.
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut existing = path;
     let mut missing = Vec::new();
     loop {
@@ -773,7 +773,7 @@ pub fn materialize_data_overlay(base: &Path, overlay: &Path, private: &str) -> R
 }
 
 /// The setup lock for one shadow home, shared by every launch in this process.
-fn shadow_home_lock(shadow: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn shadow_home_lock(shadow: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     LOCKS
         .get_or_init(Default::default)
@@ -786,7 +786,7 @@ fn shadow_home_lock(shadow: &Path) -> Arc<Mutex<()>> {
 
 /// Link `link` to `target`, accepting a link someone else made a moment ago
 /// if it points where this one would.
-fn create_link(target: &Path, link: &Path) -> io::Result<()> {
+pub(crate) fn create_link(target: &Path, link: &Path) -> io::Result<()> {
     match std::os::unix::fs::symlink(target, link) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             let made = fs::read_link(link).map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, error.to_string()))?;
@@ -801,7 +801,7 @@ fn create_link(target: &Path, link: &Path) -> io::Result<()> {
 }
 
 /// A removal another launch already made is not a failure.
-fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
+pub(crate) fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
@@ -809,7 +809,7 @@ fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
 }
 
 /// Lexical `path.resolve`: drops `.` and folds `..` without touching the disk.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
