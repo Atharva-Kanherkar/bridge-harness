@@ -34,7 +34,7 @@ save. Two-way repo-to-Bridge sync moves to Phase 3.
 | ID | Expectation |
 |----|-------------|
 | R10 | Migration 121 adds `repo_file_path` and `repo_file_error` to `workflows` idempotently; existing rows survive with `NULL`. |
-| R11 | `Workflow` and `WorkflowSummary` carry optional `repoFilePath` and `repoFileError` (`#[serde(default, skip_serializing_if = "Option::is_none")]`). Protocol 1.76 is additive: a 1.75 client pairs with a 1.76 daemon, and a 1.75 daemon refuses a 1.76 client. |
+| R11 | `Workflow` and `WorkflowSummary` carry optional `repoFilePath` and `repoFileError` (`#[serde(default, skip_serializing_if = "Option::is_none")]`). Protocol 1.77 is additive: a 1.76 client pairs with a 1.77 daemon, and a 1.76 daemon refuses a 1.77 client. |
 
 ## UI
 
@@ -47,7 +47,7 @@ save. Two-way repo-to-Bridge sync moves to Phase 3.
 
 - `bridge-core`: `workflow_repo_file.rs` units + `proptest` round-trip/slug/parse tests covering R1–R9.
 - `bridge-core`: `store.rs` migration 121 test (R10).
-- `bridge-protocol`: round-trip and handshake 1.76 tests (R11).
+- `bridge-protocol`: round-trip and handshake 1.77 tests (R11).
 - `bridged/tests/workflows.rs`: journey E10 proving save, edit, move, delete, and no-project export behavior through the daemon against a real temp project directory.
 - Vitest: `WorkflowDetail` and `WorkflowsScreen` coverage for R12–R13.
 - Mutation testing (`cargo mutants` on `workflow_repo_file` and changed code in `workflows.rs`) and property tests until non-equivalent mutants are killed.
