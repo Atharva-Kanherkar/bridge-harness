@@ -357,9 +357,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// optional `repoFilePath` and `repoFileError` on `Workflow` and
 /// `WorkflowSummary`. Additive: a 1.76 client still pairs and ignores them; a
 /// 1.76 daemon refuses a 1.77 client.
+/// **1.78 shares one capability set with every account**:
+/// `config/get_shared_capabilities { harness }` reads what every account of an
+/// agent shares and what each has on its own, and
+/// `config/adopt_shared_capability { harness, account, kind, name }` adds an
+/// item only one account has to the shared set. Additive: a 1.77 client still
+/// pairs and never calls them; a 1.77 daemon refuses a 1.78 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 77,
+    minor: 78,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -841,6 +847,18 @@ mod tests {
     }
 
     #[test]
+    fn shared_capability_methods_are_additive_over_1_77() {
+        let before = ProtocolVersion { major: 1, minor: 77 };
+        let shared = ProtocolVersion { major: 1, minor: 78 };
+        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(shared.accepts(before), "a 1.77 client never calls the shared capability methods");
+        assert!(!before.accepts(shared), "a 1.78 client needs config/get_shared_capabilities");
+        for method in ["config/get_shared_capabilities", "config/adopt_shared_capability"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn earlier_entries_are_additive_over_1_74() {
         let before = ProtocolVersion { major: 1, minor: 74 };
         let earlier = ProtocolVersion { major: 1, minor: 75 };
@@ -854,7 +872,7 @@ mod tests {
     fn workflow_repo_file_fields_are_additive_over_1_76() {
         let before = ProtocolVersion { major: 1, minor: 76 };
         let repo_file = ProtocolVersion { major: 1, minor: 77 };
-        assert_eq!(PROTOCOL_VERSION, repo_file);
+        assert!(PROTOCOL_VERSION.minor >= repo_file.minor);
         assert!(repo_file.accepts(before), "a 1.76 client ignores optional repo file fields");
         assert!(!before.accepts(repo_file), "a 1.77 client expects repo file fields from the daemon");
     }

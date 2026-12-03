@@ -2242,6 +2242,20 @@
       "resultSchema": "config-state.json"
     },
     {
+      "command": "get_shared_capabilities",
+      "domain": "config",
+      "method": "config/get_shared_capabilities",
+      "paramsSchema": "get-shared-capabilities-params.json",
+      "resultSchema": "shared-capabilities.json"
+    },
+    {
+      "command": "adopt_shared_capability",
+      "domain": "config",
+      "method": "config/adopt_shared_capability",
+      "paramsSchema": "adopt-shared-capability-params.json",
+      "resultSchema": "shared-capabilities.json"
+    },
+    {
       "command": "save_agent_config",
       "domain": "config",
       "method": "config/save_agent_config",
@@ -2965,7 +2979,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 77
+    "minor": 78
   },
   "reserved": {
     "cancel": "$/cancel",

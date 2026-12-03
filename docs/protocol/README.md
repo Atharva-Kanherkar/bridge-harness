@@ -196,6 +196,18 @@ carries a WorkOS token, a phone credential or a push token.**
 `available` is false, with a `reason` in plain words, when the host has no
 cloud address (`BRIDGE_CLOUD_URL`, staging by default in debug builds), has no
 Bridge sign-in, or nobody is signed in.
+## Shared capabilities (1.78)
+
+Every account of an agent sees the own login's skills, plugins, MCP servers
+and instructions (`bridge_core::shared_capabilities`). Bridge links and merges
+them into an account's folder before each launch; logins, sessions and
+claude.ai synced items stay with the account.
+
+| Method | Answers |
+| --- | --- |
+| `config/get_shared_capabilities` | `{ harness }` → `{ harness, sharedHome, shared: [{ kind, name }], accounts: [{ id, label, home, layout, onlyHere: [{ kind, name, status }], kept }] }`. Reads only. `claude` and `codex`; other harnesses answer invalid params |
+| `config/adopt_shared_capability` | `{ harness, account, kind, name }` adds an item only that account has (`status: adoptable`) to the shared set, shares it into every account, and answers the fresh view. A conflict is refused |
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

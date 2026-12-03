@@ -302,6 +302,103 @@ pub struct SetAccountApiKeyParams {
     pub api_key: String,
 }
 
+/// Read the capability set every account of an agent shares, and what each
+/// account has on its own. Reads the disk only; writes nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetSharedCapabilitiesParams {
+    /// `claude` or `codex`: the agents whose accounts are folders.
+    pub harness: String,
+}
+
+/// Add an item only one account has to the shared set, so every account of
+/// the agent gets it. A folder moves into the own login and is linked back; a
+/// definition is copied. Nothing is deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdoptSharedCapabilityParams {
+    pub harness: String,
+    /// The account's id in the harness's `advanced.accounts`.
+    pub account: String,
+    pub kind: SharedCapabilityKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedCapabilityKind {
+    Skill,
+    Command,
+    Agent,
+    OutputStyle,
+    /// `CLAUDE.md` or `AGENTS.md`.
+    Instructions,
+    McpServer,
+    Plugin,
+    /// A Codex custom prompt.
+    Prompt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedCapabilityItem {
+    pub kind: SharedCapabilityKind,
+    pub name: String,
+}
+
+/// How an account sees the shared set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedCapabilityLayout {
+    /// Bridge links and merges the shared set into the account's folder
+    /// before each launch.
+    Linked,
+    /// A Codex shadow home: it links the whole shared home already.
+    ShadowHome,
+    /// The account's folder is the own login's folder.
+    OwnFolder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountCapabilityStatus {
+    /// Only this account has it; it can be added to the shared set.
+    Adoptable,
+    /// The account has its own item under a shared name. Bridge leaves both.
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountOnlyCapability {
+    pub kind: SharedCapabilityKind,
+    pub name: String,
+    pub status: AccountCapabilityStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountCapabilities {
+    pub id: String,
+    pub label: String,
+    /// The folder the account reads its capabilities from.
+    pub home: String,
+    pub layout: SharedCapabilityLayout,
+    pub only_here: Vec<AccountOnlyCapability>,
+    /// What the account keeps for itself, in plain words.
+    pub kept: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedCapabilities {
+    pub harness: String,
+    /// The own login's folder, which holds the shared set.
+    pub shared_home: String,
+    pub shared: Vec<SharedCapabilityItem>,
+    pub accounts: Vec<AccountCapabilities>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoveOpencodeProviderAuthParams {

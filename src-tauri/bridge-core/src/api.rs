@@ -8048,6 +8048,145 @@ pub fn set_account_api_key(
     agent_config::state(&db)
 }
 
+fn harness_accounts(core: &BridgeCore, harness: &str) -> Result<Vec<crate::provider_accounts::ProviderAccount>, BridgeError> {
+    let advanced = agent_config::state(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?
+        .harnesses
+        .into_iter()
+        .find(|item| item.id == harness)
+        .map(|item| item.advanced)
+        .unwrap_or(Value::Null);
+    crate::provider_accounts::accounts(harness, &advanced)
+}
+
+fn shared_agent(harness: &str) -> Result<crate::shared_capabilities::SharedAgent, BridgeError> {
+    crate::shared_capabilities::SharedAgent::for_harness(harness).ok_or_else(|| {
+        BridgeError::Invalid(format!("{harness} accounts do not keep skills, plugins or MCP servers in a folder of their own"))
+    })
+}
+
+fn wire_capability_kind(kind: crate::shared_capabilities::CapabilityKind) -> wire::SharedCapabilityKind {
+    use crate::shared_capabilities::CapabilityKind as Core;
+    use wire::SharedCapabilityKind as Wire;
+    match kind {
+        Core::Skill => Wire::Skill,
+        Core::Command => Wire::Command,
+        Core::Agent => Wire::Agent,
+        Core::OutputStyle => Wire::OutputStyle,
+        Core::Instructions => Wire::Instructions,
+        Core::McpServer => Wire::McpServer,
+        Core::Plugin => Wire::Plugin,
+        Core::Prompt => Wire::Prompt,
+    }
+}
+
+fn core_capability_kind(kind: wire::SharedCapabilityKind) -> crate::shared_capabilities::CapabilityKind {
+    use crate::shared_capabilities::CapabilityKind as Core;
+    use wire::SharedCapabilityKind as Wire;
+    match kind {
+        Wire::Skill => Core::Skill,
+        Wire::Command => Core::Command,
+        Wire::Agent => Core::Agent,
+        Wire::OutputStyle => Core::OutputStyle,
+        Wire::Instructions => Core::Instructions,
+        Wire::McpServer => Core::McpServer,
+        Wire::Plugin => Core::Plugin,
+        Wire::Prompt => Core::Prompt,
+    }
+}
+
+/// What every account of `harness` shares, and what each account has on its
+/// own. Reads the disk; writes nothing.
+pub fn get_shared_capabilities(core: &Arc<BridgeCore>, harness: &str) -> Result<wire::SharedCapabilities, BridgeError> {
+    shared_capabilities_with(core, harness, &crate::provider_accounts::HostHomes::from_env())
+}
+
+fn shared_capabilities_with(
+    core: &BridgeCore,
+    harness: &str,
+    host: &crate::provider_accounts::HostHomes,
+) -> Result<wire::SharedCapabilities, BridgeError> {
+    use crate::shared_capabilities as shared;
+    let agent = shared_agent(harness)?;
+    let home = shared::shared_home(agent, host);
+    let mut accounts = Vec::new();
+    for account in harness_accounts(core, harness)? {
+        let folder = shared::account_capability_home(agent, &account, host);
+        let same = crate::provider_accounts::resolve(&folder).ok() == crate::provider_accounts::resolve(&home.home).ok();
+        let layout = match (same, account.shadow_home_path.is_empty()) {
+            (false, _) => wire::SharedCapabilityLayout::Linked,
+            (true, false) => wire::SharedCapabilityLayout::ShadowHome,
+            (true, true) => wire::SharedCapabilityLayout::OwnFolder,
+        };
+        let report = shared::report(&home, &folder);
+        accounts.push(wire::AccountCapabilities {
+            id: account.id,
+            label: account.label,
+            home: folder.to_string_lossy().into_owned(),
+            layout,
+            only_here: report
+                .only_here
+                .into_iter()
+                .map(|item| wire::AccountOnlyCapability {
+                    kind: wire_capability_kind(item.kind),
+                    name: item.name,
+                    status: match item.status {
+                        shared::OnlyHereStatus::Adoptable => wire::AccountCapabilityStatus::Adoptable,
+                        shared::OnlyHereStatus::Conflict => wire::AccountCapabilityStatus::Conflict,
+                    },
+                })
+                .collect(),
+            kept: report.kept,
+        });
+    }
+    Ok(wire::SharedCapabilities {
+        harness: harness.to_owned(),
+        shared_home: home.home.to_string_lossy().into_owned(),
+        shared: shared::shared_items(&home)
+            .into_iter()
+            .map(|(kind, name)| wire::SharedCapabilityItem { kind: wire_capability_kind(kind), name })
+            .collect(),
+        accounts,
+    })
+}
+
+/// Add an item only one account has to the shared set, then share the set
+/// into every account of the agent at once rather than at its next launch.
+pub fn adopt_shared_capability(
+    core: &Arc<BridgeCore>,
+    harness: &str,
+    account: &str,
+    kind: wire::SharedCapabilityKind,
+    name: &str,
+) -> Result<wire::SharedCapabilities, BridgeError> {
+    adopt_shared_capability_with(core, harness, account, kind, name, &crate::provider_accounts::HostHomes::from_env())
+}
+
+fn adopt_shared_capability_with(
+    core: &BridgeCore,
+    harness: &str,
+    account: &str,
+    kind: wire::SharedCapabilityKind,
+    name: &str,
+    host: &crate::provider_accounts::HostHomes,
+) -> Result<wire::SharedCapabilities, BridgeError> {
+    use crate::shared_capabilities as shared;
+    let agent = shared_agent(harness)?;
+    let home = shared::shared_home(agent, host);
+    let accounts = harness_accounts(core, harness)?;
+    let record = accounts.iter().find(|item| item.id == account).ok_or_else(|| {
+        BridgeError::Invalid(format!("The account \"{account}\" is no longer in Settings."))
+    })?;
+    let folder = shared::account_capability_home(agent, record, host);
+    shared::adopt(&home, &folder, core_capability_kind(kind), name)?;
+    for other in &accounts {
+        let folder = shared::account_capability_home(agent, other, host);
+        for problem in shared::materialize(&home, &folder).problems {
+            eprintln!("bridge: sharing capabilities with {harness} account {}: {problem}", other.id);
+        }
+    }
+    shared_capabilities_with(core, harness, host)
+}
+
 pub fn set_opencode_provider_api_key(
     core: &Arc<BridgeCore>,
     provider_id: &str,
@@ -9803,6 +9942,55 @@ mod tests {
         // Resetting the harness deletes them all.
         super::reset_harness_config(&core, "cursor").unwrap();
         assert_eq!(crate::account_secrets::read("cursor", "api-team").unwrap(), None);
+    }
+
+    #[test]
+    fn shared_capabilities_read_and_adopt_across_two_claude_accounts() {
+        let scratch = tempfile::tempdir().unwrap();
+        let homes = tempfile::tempdir().unwrap();
+        let home = homes.path().to_path_buf();
+        let host = crate::provider_accounts::HostHomes { home: home.clone(), claude_config_dir: None, codex_home: None, xdg_data_home: None };
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let mut claude = crate::agent_config::state(&core.db.lock().unwrap()).unwrap().harnesses.into_iter().find(|item| item.id == "claude").unwrap();
+        claude.advanced = serde_json::json!({"accounts": [
+            {"id": "personal", "label": "Personal", "homePath": "~/.claude_personal"},
+            {"id": "work", "label": "Work", "homePath": "~/.claude_work"},
+        ]});
+        super::save_harness_config(&core, claude).unwrap();
+        std::fs::create_dir_all(home.join(".claude/skills/adhd")).unwrap();
+        std::fs::create_dir_all(home.join(".claude_personal/skills/mine")).unwrap();
+        std::fs::create_dir_all(home.join(".claude_personal/skills/synced/x")).unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"mcpServers": {"railway": {"url": "https://r"}}}"#).unwrap();
+
+        let view = super::shared_capabilities_with(&core, "claude", &host).unwrap();
+        assert_eq!(view.shared_home, home.join(".claude").to_string_lossy());
+        let shared: Vec<_> = view.shared.iter().map(|item| (item.kind, item.name.as_str())).collect();
+        assert_eq!(shared, [(super::wire::SharedCapabilityKind::Skill, "adhd"), (super::wire::SharedCapabilityKind::McpServer, "railway")]);
+        let personal = &view.accounts[0];
+        assert_eq!((personal.id.as_str(), personal.layout), ("personal", super::wire::SharedCapabilityLayout::Linked));
+        assert_eq!(personal.only_here, [super::wire::AccountOnlyCapability {
+            kind: super::wire::SharedCapabilityKind::Skill,
+            name: "mine".into(),
+            status: super::wire::AccountCapabilityStatus::Adoptable,
+        }]);
+        assert!(personal.kept.contains(&"claude.ai synced skills".to_owned()));
+        assert!(!home.join(".claude_work").exists(), "the read writes nothing");
+
+        let view = super::adopt_shared_capability_with(&core, "claude", "personal", super::wire::SharedCapabilityKind::Skill, "mine", &host).unwrap();
+        assert!(view.accounts.iter().all(|account| account.only_here.is_empty()), "{view:?}");
+        assert!(home.join(".claude/skills/mine").is_dir());
+        // Every account has the adopted skill and the shared server at once.
+        for account in [".claude_personal", ".claude_work"] {
+            assert!(home.join(account).join("skills/mine").is_dir(), "{account}");
+            assert!(home.join(account).join("skills/adhd").is_dir(), "{account}");
+            assert!(std::fs::read_to_string(home.join(account).join(".claude.json")).unwrap().contains("https://r"));
+        }
+        let refused = super::adopt_shared_capability_with(&core, "claude", "personal", super::wire::SharedCapabilityKind::Skill, "synced", &host);
+        assert!(refused.unwrap_err().to_string().contains("not only on this account"));
+        let gone = super::adopt_shared_capability_with(&core, "claude", "gone", super::wire::SharedCapabilityKind::Skill, "x", &host);
+        assert!(gone.unwrap_err().to_string().contains("no longer in Settings"));
+        assert!(super::shared_capabilities_with(&core, "cursor", &host).unwrap_err().to_string().contains("do not keep"));
+        assert!(super::shared_capabilities_with(&core, "opencode", &host).is_err());
     }
 
     /// Putting a conversation away should not require first resolving its

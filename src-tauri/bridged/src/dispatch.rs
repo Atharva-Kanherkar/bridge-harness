@@ -1206,6 +1206,14 @@ pub fn dispatch(
             let p: wire::SetAccountApiKeyParams = decode(method, params)?;
             reply(api::set_account_api_key(core, &p.harness, &p.account, &p.api_key))
         }
+        MethodName::GetSharedCapabilities => {
+            let p: wire::GetSharedCapabilitiesParams = decode(method, params)?;
+            reply(api::get_shared_capabilities(core, &p.harness))
+        }
+        MethodName::AdoptSharedCapability => {
+            let p: wire::AdoptSharedCapabilityParams = decode(method, params)?;
+            reply(api::adopt_shared_capability(core, &p.harness, &p.account, p.kind, &p.name))
+        }
         MethodName::RemoveOpencodeProviderAuth => {
             let p: wire::RemoveOpencodeProviderAuthParams = decode(method, params)?;
             reply(api::remove_opencode_provider_auth(core, &p.provider_id, p.directory))
