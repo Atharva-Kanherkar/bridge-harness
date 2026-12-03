@@ -1673,4 +1673,16 @@ mod tests {
         assert_eq!(names(&materialize(&h.shared, &h.account).conflicts), ["CLAUDE.md"]);
         assert_eq!(fs::read_to_string(h.account.join("CLAUDE.md")).unwrap(), "# mine\n");
     }
+
+    #[test]
+    fn codex_adopt_adds_to_the_shared_servers() {
+        let h = homes(SharedAgent::Codex);
+        write(&h.shared.config, "model = \"m\"\n\n[mcp_servers.docs]\nurl = \"https://d\"\n");
+        write(&h.account.join("config.toml"), "[mcp_servers.own]\ncommand = \"o\"\n");
+        adopt(&h.shared, &h.account, CapabilityKind::McpServer, "own").unwrap();
+        let shared: toml::Table = toml::from_str(&fs::read_to_string(&h.shared.config).unwrap()).unwrap();
+        let servers = shared["mcp_servers"].as_table().unwrap();
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["docs", "own"]);
+        assert_eq!(shared["model"].as_str(), Some("m"));
+    }
 }
