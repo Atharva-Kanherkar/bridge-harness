@@ -65,14 +65,48 @@ unchanged.
 
 ## Failover
 
-Automatic failover across harnesses shipped in #1276. Its candidate list in
-`limit_recovery` checks each candidate against the adapter descriptors
-directly (`observe_with_descriptors`), not through this contract. It does sit
+Automatic failover across harnesses (`LimitRecoveryMode::Failover`) sits
 behind the resolve stage: the limit it acts on is the `LimitReached` the
-harness resolved.
+harness resolved. It chooses its candidate through this contract.
 
-Moving that candidate check onto `host_capabilities` and `prepare`, as below,
-is the follow-up. Until then the diagram is the target, not what runs.
+`live_turn` hands a root chat's limit to
+`limit_recovery::observe_with_registry`, which works in three steps:
+
+1. Under a short store lock it ranks the candidates exactly as before. The
+   ranking reads descriptors and settings for what `HostCapabilities` has no
+   field for: routing pins and exclusions, whether the harness is enabled,
+   whether it can enforce the chat's access level
+   (`chat_defaults::validate_access`, the same check a model switch runs),
+   quota cooldowns and the model catalog the target model is picked from.
+2. With the lock dropped it asks the ranked candidates in order, and stops at
+   the first that passes `limit_recovery::check_candidate`:
+   - `host_capabilities(candidate)` must cover the chat's sandbox mode, which
+     comes from its access level (`Ask` is `WorkspaceWrite`, `Full` is
+     `DangerFullAccess`);
+   - `prepare(candidate, LaunchPlan::chat(request, None))` must pass, where
+     `request` is the start the switch would make: the chat's session, working
+     directory, write mode and speed, the picked model and effort, an
+     interactive launch, and no briefing, read-only sandbox or account (a
+     harness change leaves the account behind).
+3. Under the lock again it decides and writes the row, reusing those answers.
+   A candidate that was not asked in step 2 because the chat changed in
+   between is refused, so the gap can only remove candidates.
+
+A refusal drops that candidate as `IneligibleReason::LaunchRefused(reason)`
+and the next one is asked. If none is left the row pauses with each refusal
+in its outcome. A refusal never fails the turn. Nothing is started at
+selection time: the chosen harness is launched later, by the next turn after
+`api::update_chat_model`.
+
+The chat needs nothing else from `HostCapabilities` that the host can tell
+today. The failover start is a fresh chat restored from Bridge's own
+checkpoint, so native resume and fork are not needed. The continue turn
+carries no images, and `images: None` only a live session can answer. A
+failover chat never carries a briefing.
+
+Capabilities and prepare only remove candidates. The ranking, the preferred
+backup and the policy gates stay as they were. `Backup` mode, which names
+its target, does not ask the candidates.
 
 ```mermaid
 sequenceDiagram
@@ -84,13 +118,16 @@ sequenceDiagram
     Host->>Old: resolve_outcome(signal)
     Old-->>Host: LimitReached { kind: Usage, reset_at }
     Note over Host: failover_eligible() is true
-    Host->>Reg: host_capabilities(candidate) for each candidate
-    Note over Host: keep candidates that can enforce the chat's sandbox, briefing, images
-    Host->>Reg: prepare(candidate, plan) for each kept candidate
-    Reg-->>Host: PreparedLaunch, or a refusal (nothing started)
-    Host->>Old: cleanup(runtime, Replaced)
-    Host->>Host: handoff::carry_brief(new session, old session)
-    Host->>Reg: launch(prepared)
+    Note over Host: rank candidates (routing, enabled, access, cooldown, model)
+    loop ranked candidates, until one passes
+        Host->>Reg: host_capabilities(candidate)
+        Note over Host: the chat's sandbox mode must be listed
+        Host->>Reg: prepare(candidate, LaunchPlan::chat)
+        Reg-->>Host: PreparedLaunch, or a refusal (nothing started)
+    end
+    Note over Host: write the row: Pending with the target, or Paused
+    Host->>Old: stop (Replaced), on the tick's model switch
+    Host->>Reg: the next turn prepares and launches the target
     Reg->>New: start
     Host->>New: send(continue)
 ```
@@ -153,7 +190,7 @@ and checkpoint send sites in `live_turn.rs`, and is left for later.
 the registry to resolve it. It takes no lock to do so, because the registry is
 shared without a mutex. A `LimitReached` outcome feeds the harness cooldown
 (`record_provider_limit`), and on a root chat it is also handed to
-`limit_recovery::observe_with_descriptors` once the database lock is dropped.
+`limit_recovery::observe_with_registry` once the database lock is dropped.
 A `SafetyBlock` or any other outcome feeds neither. For every harness the
 limit read is the one `provider_limit::detect_event` gives for the stamped
 event.
