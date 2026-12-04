@@ -32,7 +32,7 @@ import {
   type Role,
 } from "./directory";
 import type { Env } from "./env";
-import { publicPolicy, samePolicy, teamShareNeedsAdmin } from "./policy";
+import { policyRefusal, policyRestricts, publicPolicy, samePolicy, teamShareNeedsAdmin } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { Context } from "./routes";
 import {
@@ -260,6 +260,51 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     if (updated?.meta.changes === 1) return json(200, { policy: after });
   }
   throw new HttpError(409, "policy_changed", "The policy changed while saving. Try again.");
+}
+
+/** Owners whose stores `remove_records` asks at once. */
+const REMOVE_CONCURRENCY = 8;
+
+/**
+ * POST /v1/organizations/:org_id/policy/remove_records: org owner or org
+ * admin. Setting a policy deletes nothing; this tombstones the live records
+ * the current policy forbids in every owner it governs (the org owner, its
+ * teams, and its managed people's own owners), then writes one
+ * `policy.remove_records` row with the counts.
+ */
+export async function removeForbiddenRecordsHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const policy = publicPolicy(access.org.policy);
+  const { results: owners } = await ctx.env.DB.prepare(
+    "SELECT id, kind FROM owners WHERE org_id = ?1 AND deleted_at IS NULL ORDER BY created_at, id",
+  )
+    .bind(access.org.id)
+    .all<{ id: string; kind: "person" | "team" | "org" }>();
+  const now = iso(ctx.now);
+  const writer = { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: null };
+  const targets = owners.filter((owner) => policyRestricts(policy, owner.kind));
+  const removed: Record<string, number> = {};
+  for (let start = 0; start < targets.length; start += REMOVE_CONCURRENCY) {
+    const counts = await Promise.all(
+      targets
+        .slice(start, start + REMOVE_CONCURRENCY)
+        .map((owner) => storeFor(ctx.env, owner.id).removeForbidden(writer, policy, owner.kind, now)),
+    );
+    for (const count of counts) {
+      if ("gone" in count) continue;
+      for (const [collection, n] of Object.entries(count)) removed[collection] = (removed[collection] ?? 0) + n;
+    }
+  }
+  await auditStatement(
+    ctx.env.DB,
+    { action: "policy.remove_records", targetId: access.orgOwnerId, detail: { removed, policy } },
+    actorOf(ctx),
+    now,
+    "1 = 1",
+  ).run();
+  return json(200, { removed });
 }
 
 /** POST /v1/organizations/:org_id/teams */
@@ -585,6 +630,13 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
+  if (policyRefusal(target.policy, target.owner.kind, input.collection)) {
+    throw new HttpError(
+      403,
+      "policy_collections_allowed",
+      "Your organization does not allow sharing this kind of record.",
+    );
+  }
   const sourceOwnerId =
     input.source_owner_id ?? (await getPersonalOwnerId(ctx.env.DB, ctx.caller.personId));
   if (!sourceOwnerId) throw notFound();

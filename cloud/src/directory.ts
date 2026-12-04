@@ -193,6 +193,8 @@ export interface OwnerAccess {
   orgRole: Role | null;
   /** May push to it. Reading is implied: no access at all is null. */
   canWrite: boolean;
+  /** The policy of the organization the owner sits in; null outside one. */
+  policy: PublicPolicy | null;
 }
 
 /**
@@ -218,7 +220,8 @@ export async function ownerAccess(
          (SELECT m.role FROM memberships m WHERE m.owner_id = o.id AND m.person_id = ?1) AS role,
          (SELECT om.role FROM memberships om JOIN owners oo ON oo.id = om.owner_id
           WHERE om.person_id = ?1 AND oo.kind = 'org' AND oo.org_id = o.org_id
-            AND oo.deleted_at IS NULL) AS org_role
+            AND oo.deleted_at IS NULL) AS org_role,
+         (SELECT org.policy FROM organizations org WHERE org.id = o.org_id) AS org_policy
        FROM owners o
        WHERE o.id = ?2 AND ${VISIBLE_OWNER}`,
     )
@@ -231,9 +234,10 @@ export async function ownerAccess(
       parent_owner_id: string | null;
       role: Role | null;
       org_role: Role | null;
+      org_policy: string | null;
     }>();
   if (!row) return null;
-  const { role, org_role: orgRole, ...owner } = row;
+  const { role, org_role: orgRole, org_policy: orgPolicy, ...owner } = row;
   const orgAdmin = orgRole !== null && ORG_ADMIN_ROLES.includes(orgRole) && owner.kind !== "person";
   if (role === null && !orgAdmin) return null;
   const canWrite =
@@ -242,7 +246,8 @@ export async function ownerAccess(
       : owner.kind === "org"
         ? orgAdmin
         : role === "team_admin" || orgAdmin;
-  return { owner, role, orgRole, canWrite };
+  const policy = owner.org_id === null ? null : publicPolicy(parsePolicy(orgPolicy));
+  return { owner, role, orgRole, canWrite, policy };
 }
 
 // ---------------------------------------------------------------- org mode

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
 import type { Env } from "./env";
+import { policyRefusal, type PublicPolicy } from "./policy";
 import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
 
 /**
@@ -379,32 +380,64 @@ export class OwnerStore extends DurableObject<Env> {
    */
   tombstoneAll(writer: Writer, now = new Date().toISOString()): number | Gone {
     if (this.wiped()) return { gone: true };
+    return this.ctx.storage.transactionSync(() => this.tombstone(this.liveRows(), writer, now).length);
+  }
+
+  /**
+   * Tombstone every live record `policy` keeps out of this owner, which is
+   * of `kind` inside the policy's organization. Each tombstone gets a new
+   * rev and seq, so devices drop the record on their next pull. Answers the
+   * count per collection.
+   */
+  removeForbidden(
+    writer: Writer,
+    policy: PublicPolicy,
+    kind: "person" | "team" | "org",
+    now = new Date().toISOString(),
+  ): Record<string, number> | Gone {
+    if (this.wiped()) return { gone: true };
     return this.ctx.storage.transactionSync(() => {
-      const sql = this.ctx.storage.sql;
-      const live = sql
-        .exec<{ collection: string; id: string; rev: number }>(
-          "SELECT collection, id, rev FROM records WHERE deleted_at IS NULL ORDER BY seq",
-        )
-        .toArray();
-      for (const row of live) {
-        const seq = this.nextSeq();
-        sql.exec(
-          `UPDATE records
-           SET payload = NULL, rev = ?, seq = ?, updated_at = ?,
-               updated_by_person = ?, updated_by_device = ?, deleted_at = ?
-           WHERE collection = ? AND id = ?`,
-          row.rev + 1,
-          seq,
-          now,
-          writer.personId,
-          writer.deviceId,
-          now,
-          row.collection,
-          row.id,
-        );
+      const forbidden = this.liveRows().filter((row) => policyRefusal(policy, kind, row.collection) !== null);
+      const counts: Record<string, number> = {};
+      for (const row of this.tombstone(forbidden, writer, now)) {
+        counts[row.collection] = (counts[row.collection] ?? 0) + 1;
       }
-      return live.length;
+      return counts;
     });
+  }
+
+  private liveRows(): { collection: string; id: string; rev: number }[] {
+    return this.ctx.storage.sql
+      .exec<{ collection: string; id: string; rev: number }>(
+        "SELECT collection, id, rev FROM records WHERE deleted_at IS NULL ORDER BY seq",
+      )
+      .toArray();
+  }
+
+  /** Tombstone `rows`, in the caller's transaction. */
+  private tombstone<Row extends { collection: string; id: string; rev: number }>(
+    rows: Row[],
+    writer: Writer,
+    now: string,
+  ): Row[] {
+    const sql = this.ctx.storage.sql;
+    for (const row of rows) {
+      sql.exec(
+        `UPDATE records
+         SET payload = NULL, rev = ?, seq = ?, updated_at = ?,
+             updated_by_person = ?, updated_by_device = ?, deleted_at = ?
+         WHERE collection = ? AND id = ?`,
+        row.rev + 1,
+        this.nextSeq(),
+        now,
+        writer.personId,
+        writer.deviceId,
+        now,
+        row.collection,
+        row.id,
+      );
+    }
+    return rows;
   }
 
   /**

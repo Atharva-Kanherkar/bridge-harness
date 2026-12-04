@@ -7,7 +7,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_ACTIONS, csvCell } from "../src/audit";
 import { addMembership, createTeam } from "../src/directory";
-import { call, callJson, change, FakeWorkOS, makeKey, push, signIn, type SignedIn, type SigningKey } from "./helpers";
+import { call, callJson, change, FakeWorkOS, makeKey, pull, push, signIn, type SignedIn, type SigningKey } from "./helpers";
 import README from "../README.md?raw";
 import { WorkosDirectoryFake } from "./workos-fake";
 
@@ -432,5 +432,147 @@ describe("policy", () => {
     expect(patched.status).toBe(200);
     expect((await teams()).body.teams.find((team) => team.id === org.teamId)?.share_requires_approval).toBe(false);
     expect((await share(org.teamId)).status).toBe(201);
+  });
+});
+
+/** Make `who` managed by `org`, as an SSO sign-in or the directory would: their own owner moves inside it. */
+async function manage(org: Org, who: Person) {
+  await env.DB.batch([
+    env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(who.sub, org.id),
+    env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1 AND kind = 'person'").bind(who.ownerId, org.id),
+  ]);
+}
+
+const rule = (id: string) =>
+  change({ collection: "taste_rule", id, scope_key: "account", payload: { kind: "prefer", body: `Rule ${id}` } });
+const memory = (id: string) => change({ collection: "memory", id, scope_key: "account", payload: { text: `Note ${id}` } });
+const outcome = (result: Record<string, unknown> | undefined) => result?.reason ?? result?.status;
+
+describe("policy enforcement", () => {
+  it("collections_allowed_refuses_pushes_and_shares", async () => {
+    const org = await organization();
+    await manage(org, org.member);
+    const guest = org.teamAdmin;
+    expect((await writePolicy(org, org.owner, { collections_allowed: ["taste_rule", "settings"] })).status).toBe(200);
+
+    const team = await push(guest, [memory("m1"), rule("t1"), memory("m2"), change({ collection: "BAD", id: "x" })], org.teamId);
+    expect(team.status).toBe(200);
+    expect(team.body.results.map(outcome)).toEqual([
+      "policy_collections_allowed",
+      "applied",
+      "policy_collections_allowed",
+      "invalid_collection",
+    ]);
+    expect(team.body.results.map((result) => result.id)).toEqual(["m1", "t1", "m2", "x"]);
+    const own = await push(org.member, [rule("t2"), memory("m3")]);
+    expect(own.body.results.map(outcome)).toEqual(["applied", "policy_collections_allowed"]);
+    expect((await push(org.admin, [memory("m4")], org.ownerId)).body.results.map(outcome)).toEqual([
+      "policy_collections_allowed",
+    ]);
+    // Only refusals: the store is never asked, the answer still comes back.
+    expect((await push(org.member, [memory("m5")])).body.results.map(outcome)).toEqual(["policy_collections_allowed"]);
+    // A guest's own owner sits outside the organization.
+    expect((await push(guest, [memory("m6")])).body.results.map(outcome)).toEqual(["applied"]);
+
+    const teamRecords = (await pull(guest, "", org.teamId)).body.records.map((record) => record.id);
+    expect(teamRecords).toEqual(["t1"]);
+    const pushed = (await readLog(org, org.owner, "?action=records.push")).body.events;
+    expect(pushed.map((event) => event.detail)).toEqual(
+      expect.arrayContaining([{ changes: [{ collection: "taste_rule", id: "t1", rev: 1, deleted: false }] }]),
+    );
+
+    const share = (collection: string, recordId: string) =>
+      callJson<{ error?: string }>(`/v1/owners/${org.teamId}/records:share`, {
+        method: "POST",
+        token: guest.token,
+        device: guest.device,
+        body: { collection, record_id: recordId },
+      });
+    const refused = await share("memory", "m6");
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("policy_collections_allowed");
+    await push(guest, [rule("t3")]);
+    expect((await share("taste_rule", "t3")).status).toBe(201);
+  });
+
+  it("personal_sync_off_refuses_managed_owner_only", async () => {
+    const org = await organization();
+    await manage(org, org.member);
+    await addMembership(
+      env.DB,
+      { ownerId: org.teamId, personId: org.member.sub, role: "member", source: "manual" },
+      { personId: org.owner.sub, deviceId: org.owner.device },
+      now(),
+    );
+    expect((await push(org.member, [rule("before")])).body.results.map(outcome)).toEqual(["applied"]);
+    await writePolicy(org, org.admin, { personal_sync: "off" });
+
+    expect((await push(org.member, [rule("t1"), change()])).body.results.map(outcome)).toEqual([
+      "policy_personal_sync",
+      "policy_personal_sync",
+    ]);
+    expect((await pull(org.member)).body).toEqual({ records: [], next_after: 0, has_more: false });
+    expect((await pull(org.member, "?after=7")).body).toEqual({ records: [], next_after: 7, has_more: false });
+    expect((await pull(org.member, "?limit=0")).status).toBe(400);
+
+    // The guest's own owner, and the team the managed person reads, carry on.
+    const guest = org.teamAdmin;
+    expect((await push(guest, [rule("g1")])).body.results.map(outcome)).toEqual(["applied"]);
+    expect((await pull(guest)).body.records.map((record) => record.id)).toContain("g1");
+    await push(guest, [rule("team1")], org.teamId);
+    expect((await pull(org.member, "", org.teamId)).body.records.map((record) => record.id)).toEqual(["team1"]);
+  });
+
+  it("about_me_memory_off_refuses_memory_only", async () => {
+    const org = await organization();
+    await manage(org, org.member);
+    await writePolicy(org, org.owner, { about_me_memory: "off" });
+    expect((await push(org.member, [memory("m1"), rule("t1"), change()])).body.results.map(outcome)).toEqual([
+      "policy_about_me_memory",
+      "applied",
+      "applied",
+    ]);
+    expect((await push(org.teamAdmin, [memory("m2")])).body.results.map(outcome)).toEqual(["applied"]);
+    expect((await push(org.teamAdmin, [memory("m3")], org.teamId)).body.results.map(outcome)).toEqual(["applied"]);
+  });
+
+  it("remove_records_tombstones_forbidden_and_audits", async () => {
+    const org = await organization();
+    await manage(org, org.member);
+    const guest = org.teamAdmin;
+    await push(guest, [memory("team_m"), rule("team_t")], org.teamId);
+    await push(org.admin, [memory("org_m"), rule("org_t")], org.ownerId);
+    await push(org.member, [memory("own_m"), rule("own_t")]);
+    await push(guest, [memory("guest_m")]);
+    await writePolicy(org, org.owner, { collections_allowed: ["taste_rule"] });
+    // Setting the policy deleted nothing.
+    expect((await pull(guest, "", org.teamId)).body.records.filter((record) => record.deleted)).toEqual([]);
+
+    const remove = (who: Person) =>
+      callJson<{ removed: Record<string, number>; error?: string }>(`/v1/organizations/${org.id}/policy/remove_records`, {
+        method: "POST",
+        token: who.token,
+        device: who.device,
+      });
+    expect((await remove(org.member)).status).toBe(403);
+    expect((await remove(await person("outsider"))).status).toBe(404);
+
+    const first = await remove(org.admin);
+    expect(first.status).toBe(200);
+    expect(first.body.removed).toEqual({ memory: 3 });
+    const team = (await pull(guest, "", org.teamId)).body.records;
+    expect(team.find((record) => record.id === "team_m")).toMatchObject({ deleted: true, rev: 2, payload: null });
+    expect(team.find((record) => record.id === "team_t")).toMatchObject({ deleted: false, rev: 1 });
+    const memorySeq = team.find((record) => record.id === "team_m")?.seq ?? 0;
+    expect(memorySeq).toBeGreaterThan(team.find((record) => record.id === "team_t")?.seq ?? Infinity);
+    expect((await pull(org.member)).body.records.find((record) => record.id === "own_m")?.deleted).toBe(true);
+    expect((await pull(guest)).body.records.find((record) => record.id === "guest_m")?.deleted).toBe(false);
+
+    await writePolicy(org, org.owner, { personal_sync: "off" });
+    expect((await remove(org.owner)).body.removed).toEqual({ taste_rule: 1 });
+
+    const rows = (await readLog(org, org.owner, "?action=policy.remove_records")).body.events;
+    expect(rows.map((event) => (event.detail as { removed: unknown }).removed)).toEqual([{ taste_rule: 1 }, { memory: 3 }]);
+    expect(rows.map((event) => event.actor_person_id)).toEqual([org.owner.sub, org.admin.sub]);
   });
 });

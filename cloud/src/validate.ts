@@ -1,5 +1,5 @@
 import { badRequest, HttpError } from "./http";
-import { POLICY_KEYS, type PolicyPatch } from "./policy";
+import { POLICY_KEYS, type PolicyPatch, type PolicyRefusal } from "./policy";
 
 /**
  * Input rules. A request whose JSON has the wrong shape (a missing or unknown
@@ -288,7 +288,8 @@ export type Refusal =
   | "invalid_base_rev"
   | "payload_required"
   | "payload_too_large"
-  | "locked";
+  | "locked"
+  | PolicyRefusal;
 
 export function validScopeKey(value: string): boolean {
   if (value === "account") return true;
