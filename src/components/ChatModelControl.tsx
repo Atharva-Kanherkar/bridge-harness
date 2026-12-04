@@ -7,7 +7,7 @@ import { friendlyError } from "../errors";
 import { accountLabel, normalizeAccount, type AccountChoice } from "../providerAccounts";
 import { HarnessMark } from "./harnessMarks";
 import { isModelFavorite, useModelFavorites, type ModelFavorite } from "../modelFavorites";
-import { effortIndex, effortLevelsFrom, effortMeaning } from "./effort/effortLevels";
+import { effortIndex, effortLabel, effortLevelsFrom, effortMeaning } from "./effort/effortLevels";
 import { EffortControl } from "./effort/EffortControl";
 import { SpeedControl } from "./effort/SpeedControl";
 import { cn } from "@/lib/utils";
@@ -350,6 +350,11 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   const switchInFlight = !!disabled && inFlight;
   const effortDisabled = !!disabled && !inFlight;
   const effortProps = { levels: effortLevels, value: effortValue, onChange: onEffortChange ? changeEffort : undefined, disabled: effortDisabled };
+  // The pill names the level the thinking control has lit, so the two never
+  // disagree. No level (the provider's own default) or one off the model's
+  // ladder names nothing rather than a guess.
+  const pillEffort = showEffort && effortIndex(effortLevels, effortValue) >= 0 ? effortLabel(effortValue!) : null;
+  const pillTitle = pillEffort ? `${compactLabel} · ${pillEffort}` : compactLabel;
   // Faster service tiers the selected model lists. Only a surface that can
   // change the speed shows them; a model without any shows nothing.
   const speedTiers = onSpeedChange ? currentModel?.speedTiers ?? [] : [];
@@ -626,10 +631,12 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   };
 
   return <div ref={wrapper} className={cn("relative min-w-0", maxWidthClassName)}>
-    <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : compactLabel} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}`}>
+    <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : pillTitle} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}${pillEffort ? `, ${pillEffort} thinking` : ""}`}>
       {showAwaiting
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span></>}
+        // The effort sits outside the truncating label, so a narrow pill
+        // shortens the model name and still says how hard it thinks.
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre">{` · ${pillEffort}`}</span>}</span></>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
     {open && <>

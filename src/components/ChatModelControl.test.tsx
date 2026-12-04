@@ -177,7 +177,7 @@ describe("ChatModelControl", () => {
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact maxWidthClassName="max-w-[190px]" onChange={vi.fn()} />,
     ));
     expect(trigger().parentElement!.className).toContain("max-w-[190px]");
-    const label = trigger().querySelector("span")!;
+    const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
     expect(label.className).toContain("overflow-hidden");
     expect(label.className).toContain("text-ellipsis");
   });
@@ -188,7 +188,7 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={vi.fn()} />,
     ));
-    const label = trigger().querySelector("span")!;
+    const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
     expect(label.textContent).toBe("Codex · GPT Balanced");
     const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
     expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
@@ -419,6 +419,86 @@ describe("ChatModelControl", () => {
     const low = [...panel().querySelectorAll('[data-testid="effort-control"] button')].find(button => button.textContent === "Low")!;
     await act(async () => (low as HTMLButtonElement).click());
     expect(onEffortChange).toHaveBeenCalledWith("low");
+  });
+});
+
+describe("ChatModelControl pill effort", () => {
+  const pillEffort = () => trigger().querySelector<HTMLElement>("[data-pill-effort]");
+
+  it("names the chat's effort beside the model", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
+    ));
+    expect(trigger().textContent).toBe("Claude Sonnet · High");
+    expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
+    // The tooltip carries the whole label, effort included, while the pill is ellipsized.
+    expect(trigger().dataset.tip).toBe("Claude Sonnet · High");
+  });
+
+  it("names a read-only effort too, on a surface with no setter", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="xhigh" />,
+    ));
+    expect(trigger().textContent).toBe("Claude Opus · XHigh");
+  });
+
+  it("keeps the effort outside the truncating label, so a narrow pill cuts the model first", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={[...effortAwareAdapters, adapters[0]]} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
+    ));
+    const effort = pillEffort()!;
+    expect(effort.textContent).toBe(" · High");
+    expect(effort.className.split(/\s+/)).toContain("shrink-0");
+    expect(effort.closest(".text-ellipsis")).toBeNull();
+  });
+
+  it("names nothing when the chat runs on the provider's own default", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort={null} onEffortChange={vi.fn()} />,
+    ));
+    expect(pillEffort()).toBeNull();
+    expect(trigger().textContent).toBe("Claude Sonnet");
+    expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet");
+  });
+
+  it("names nothing for a level the model's ladder does not offer", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="medium" onEffortChange={vi.fn()} />,
+    ));
+    expect(pillEffort()).toBeNull();
+  });
+
+  it("names nothing for a model with no effort support or no catalog data", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="haiku" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
+    ));
+    expect(pillEffort()).toBeNull();
+    await act(async () => root.render(
+      <ChatModelControl adapters={claudeAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
+    ));
+    expect(pillEffort()).toBeNull();
+  });
+
+  it("follows a level picked in the open picker before the host confirms it", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
+    ));
+    await act(async () => trigger().click());
+    const low = [...panel().querySelectorAll<HTMLButtonElement>('[data-testid="effort-control"] button')].find(button => button.textContent === "Low")!;
+    await act(async () => low.click());
+    expect(pillEffort()!.textContent).toBe(" · Low");
+  });
+
+  it("drops a level the newly picked model cannot take", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="medium" onEffortChange={vi.fn()} />,
+    ));
+    expect(pillEffort()!.textContent).toBe(" · Med");
+    await act(async () => trigger().click());
+    const sonnet = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Sonnet"))!;
+    await act(async () => sonnet.click());
+    // Sonnet's ladder has no medium, so the switch will not carry it over.
+    expect(trigger().textContent).toBe("Claude Sonnet");
   });
 });
 
