@@ -233,7 +233,24 @@ fn scrub_forms(value: &mut Value, forms: &[String]) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_forms(item, forms)),
-        Value::Object(fields) => fields.values_mut().for_each(|item| scrub_forms(item, forms)),
+        Value::Object(fields) => {
+            // Keys are page data too: `evaluate` can return an object keyed by
+            // a field's value. A redacted key that collides with another keeps
+            // the later entry.
+            if fields.keys().any(|key| forms.iter().any(|form| key.contains(form.as_str()))) {
+                let entries = std::mem::take(fields);
+                for (key, mut item) in entries {
+                    let mut key = Value::String(key);
+                    scrub_forms(&mut key, forms);
+                    scrub_forms(&mut item, forms);
+                    if let Value::String(key) = key {
+                        fields.insert(key, item);
+                    }
+                }
+            } else {
+                fields.values_mut().for_each(|item| scrub_forms(item, forms));
+            }
+        }
         _ => {}
     }
 }
@@ -770,6 +787,48 @@ mod tests {
         let mut reply = json!({"value": "Card 4111111111111111", "pin": "1234", "state": "disabled"});
         state.scrub_response(&mut reply);
         assert_eq!(reply, json!({"value": "Card [redacted]", "pin": "1234", "state": "disabled"}));
+    }
+
+    #[test]
+    fn a_typed_secret_in_an_object_key_is_redacted() {
+        // Found by the clone_guard_scrub fuzz target: keys were never scrubbed.
+        let mut state = GuardState::new();
+        state.add_typed_secret("shop.example", "4111111111111111");
+        let hex_form = hex(b"4111111111111111", false);
+        let mut reply = json!({
+            "card ending 4111111111111111": "x",
+            "nested": [{ (format!("k{hex_form}")): {"4111111111111111": 1} }],
+            "plain": "kept",
+        });
+        state.scrub_response(&mut reply);
+        assert_eq!(
+            reply,
+            json!({
+                "card ending [redacted]": "x",
+                "nested": [{ "k[redacted]": {"[redacted]": 1} }],
+                "plain": "kept",
+            })
+        );
+    }
+
+    #[test]
+    fn a_secret_overlapping_the_placeholder_is_replaced_once_per_occurrence() {
+        // Known limit, excluded from the clone_guard_scrub fuzz property: a
+        // secret that overlaps "[redacted]" can be rebuilt from the placeholder
+        // and the page text beside it. Each input occurrence is still replaced,
+        // and a second scrub changes the text again.
+        for (secret, page, once, twice) in [
+            ("]abcdefg", "]abcdefgabcdefg", "[redacted]abcdefg", "[redacted[redacted]"),
+            ("redacted", "redacted", "[redacted]", "[[redacted]]"),
+        ] {
+            let mut state = GuardState::new();
+            state.add_typed_secret("shop.example", secret);
+            let mut reply = json!(page);
+            state.scrub_response(&mut reply);
+            assert_eq!(reply, json!(once));
+            state.scrub_response(&mut reply);
+            assert_eq!(reply, json!(twice));
+        }
     }
 
     #[test]
