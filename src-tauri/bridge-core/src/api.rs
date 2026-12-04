@@ -3847,6 +3847,11 @@ pub fn set_taste_rule_state(
     core: &Arc<BridgeCore>,
     params: &bridge_protocol::messages::SetTasteRuleStateParams,
 ) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    if let Some(record) = crate::cloud_sync::orgs::edit_shared_taste(
+        core, &params.record_id, crate::cloud_sync::orgs::SharedTasteEdit::State { status: params.state.as_deref(), pinned: params.pinned },
+    )? {
+        return Ok(record);
+    }
     let record = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::taste::score::set_state(&db, params.record_id.trim(), params.state.as_deref(), params.pinned)?;
@@ -3883,6 +3888,11 @@ pub fn delete_memory_record(
     core: &Arc<BridgeCore>,
     record_id: &str,
 ) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    if let Some(record) = crate::cloud_sync::orgs::edit_shared_taste(
+        core, record_id, crate::cloud_sync::orgs::SharedTasteEdit::Delete,
+    )? {
+        return Ok(record);
+    }
     let record = {
         let db = core.db.lock().unwrap();
         memory_ledger::forget(&db, record_id)?
@@ -3900,6 +3910,11 @@ pub fn supersede_memory_record(
     body: &str,
     kind: Option<&str>,
 ) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    if let Some(record) = crate::cloud_sync::orgs::edit_shared_taste(
+        core, record_id, crate::cloud_sync::orgs::SharedTasteEdit::Body { body, kind },
+    )? {
+        return Ok(record);
+    }
     let record = {
         let db = core.db.lock().unwrap();
         memory_ledger::supersede(&db, record_id, body, kind)?

@@ -992,7 +992,13 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Bridge Cloud organizations and teams: expand memory_records visibility
             // to ('private', 'team', 'org'), add cloud_owner_id, filter sync triggers
             // to private rows, and add sync_owners cache.
-            123 => crate::cloud_sync::store::install_org_teams(&transaction)?,
+            123 => {
+                // Org previews used slot 122 before the proof flag landed.
+                add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?;
+                if !column_exists(&transaction, "memory_records", "cloud_owner_id")? {
+                    crate::cloud_sync::store::install_org_teams(&transaction)?;
+                }
+            }
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

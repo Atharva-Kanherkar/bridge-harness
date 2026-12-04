@@ -269,19 +269,40 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   const teams = owners.filter(owner => owner.kind === "team");
 
   const load = async () => {
-    const [proposed, current, resting, hints, cloudOwners] = await Promise.all([
+    const [proposed, current, resting, hints] = await Promise.all([
       bridgeApi.listTasteRules("proposed"), bridgeApi.listTasteRules("active"), bridgeApi.listTasteRules("paused"),
       bridgeApi.listPermissionSuggestions(),
-      bridgeApi.listCloudOwners().then(found => found.owners).catch(() => [] as CloudOwner[]),
     ]);
     setSuggested(hints.suggestions);
     setWaiting(proposed.rules);
     setActive(current.rules);
     setPaused(resting.rules);
     setNeverUsed(new Set(current.neverUsed ?? []));
-    setOwners(cloudOwners);
     onCount?.(proposed.rules.length);
   };
+  useEffect(() => {
+    let ticket = 0;
+    const loadOwners = async () => {
+      const request = ++ticket;
+      try {
+        const status = await bridgeApi.syncStatus();
+        if (request !== ticket) return;
+        const next = status.available && status.collections.some(entry => entry.collection === "taste_rule" && entry.enabled)
+          ? (await bridgeApi.listCloudOwners()).owners
+          : [];
+        if (request === ticket) setOwners(next);
+      } catch {
+        if (request === ticket) setOwners([]);
+      }
+    };
+    void loadOwners();
+    const stop = bridgeApi.onAccountChanged(() => {
+      setOwners([]);
+      void loadOwners();
+    });
+    return () => { ticket += 1; void stop.then(unlisten => unlisten()).catch(() => undefined); };
+  }, []);
+
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- load sets state only from its answers, after an await
     void load().catch(cause => onError(friendlyError(cause, "Couldn't load your taste rules.")));

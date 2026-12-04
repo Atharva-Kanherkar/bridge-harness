@@ -587,6 +587,14 @@ pub(crate) fn switches(db: &Connection, person_id: &str) -> Result<Vec<Collectio
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub(crate) fn collection_enabled(db: &Connection, person_id: &str, collection: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT enabled FROM sync_collections WHERE person_id = ?1 AND collection = ?2",
+        params![person_id, collection],
+        |row| row.get(0),
+    ).optional()?.unwrap_or(false))
+}
+
 pub(crate) fn set_enabled(db: &Connection, person_id: &str, collection: &str, enabled: bool) -> Result<(), BridgeError> {
     db.execute(
         "INSERT INTO sync_collections(person_id, collection, enabled, updated_at) VALUES(?1, ?2, ?3, ?4)

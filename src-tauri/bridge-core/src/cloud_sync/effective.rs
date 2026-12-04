@@ -5,7 +5,7 @@
 //! Resolved on the device (rule 6 of the Bridge Cloud epic), in the order
 //! organization, then parent team (`team_depth = 0`), then child team
 //! (`team_depth = 1`), then personal. On the same collection and record id the
-//! more specific level wins, except that a locked record holds against every
+//! more specific level wins within the same scope, except that a locked record holds against every
 //! level below it: a child team or a person can neither override nor hide a
 //! rule a higher level locked. Between two sibling teams, which are equally
 //! specific, the later `updated_at` wins, then the owner id, so the answer
@@ -59,7 +59,7 @@ impl LayeredRecord {
             owner_id: record.owner_id,
             collection: record.collection,
             record_id: record.record_id,
-            scope_key: record.scope_key,
+            scope_key: cloud_scope_from_local(&record.scope_key),
             locked: record.locked,
             payload: record.payload,
             updated_at: record.updated_at,
@@ -84,15 +84,15 @@ fn owner_team_depth(owner_id: &str, owners: &HashMap<String, CloudOwnerRow>) -> 
 
 /// The records that apply, organization first, then parent team, then child
 /// team, then personal, each level in collection and record id order. One
-/// record per collection and id.
+/// record per collection, scope and id.
 pub fn resolve(records: Vec<LayeredRecord>) -> Vec<LayeredRecord> {
     let mut by_specificity = records;
     by_specificity.sort_by(|a, b| {
         (a.level, a.team_depth, &a.updated_at, &a.owner_id).cmp(&(b.level, b.team_depth, &b.updated_at, &b.owner_id))
     });
-    let mut winners: BTreeMap<(String, String), LayeredRecord> = BTreeMap::new();
+    let mut winners: BTreeMap<(String, String, String), LayeredRecord> = BTreeMap::new();
     for record in by_specificity {
-        let key = (record.collection.clone(), record.record_id.clone());
+        let key = (record.collection.clone(), record.scope_key.clone(), record.record_id.clone());
         if winners
             .get(&key)
             .is_some_and(|held| held.locked && (held.level, held.team_depth) < (record.level, record.team_depth))
@@ -140,6 +140,19 @@ fn cloud_scope_from_local(local_scope: &str) -> String {
     }
 }
 
+fn shared_taste_fields(record: &LayeredRecord) -> Option<(&str, &str, &str)> {
+    if record.record_id.ends_with(super::taste_rules::TRUST) {
+        return None;
+    }
+    let body = record.payload.get("body")?.as_str()?.trim();
+    let kind = record.payload.get("kind")?.as_str()?;
+    let status = record.payload.get("status")?.as_str()?;
+    if body.is_empty() || !TASTE_RULE_KINDS.contains(&kind) {
+        return None;
+    }
+    Some((body, kind, status))
+}
+
 /// Parse a shared `taste_rule` record from `sync_shared_records` into a `MemoryRecord`
 /// with visibility, owner metadata, lock state, and read-only status populated.
 fn shared_taste_to_memory_record(
@@ -149,27 +162,11 @@ fn shared_taste_to_memory_record(
     owners: &HashMap<String, CloudOwnerRow>,
     status_filter: Option<&str>,
 ) -> Result<Option<MemoryRecord>, BridgeError> {
-    // Trust metadata side records are not rules themselves.
-    if record.record_id.ends_with(super::taste_rules::TRUST) {
+    let Some((body, kind, status)) = shared_taste_fields(record) else { return Ok(None) };
+    if status != status_filter.unwrap_or("active") {
         return Ok(None);
     }
-    let Some(obj) = record.payload.as_object() else {
-        return Ok(None);
-    };
-    let Some(body) = obj.get("body").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let kind = obj
-        .get("kind")
-        .and_then(Value::as_str)
-        .filter(|k| TASTE_RULE_KINDS.contains(k))
-        .unwrap_or("code_prefer")
-        .to_string();
-    let status = obj.get("status").and_then(Value::as_str).unwrap_or("active").to_string();
-    let wanted = status_filter.unwrap_or("active");
-    if status != wanted {
-        return Ok(None);
-    }
+    let obj = &record.payload;
     let Some(scope_key) = local_scope_from_cloud(&record.scope_key) else {
         return Ok(None);
     };
@@ -209,10 +206,10 @@ fn shared_taste_to_memory_record(
     Ok(Some(MemoryRecord {
         id: record.record_id.clone(),
         scope_key,
-        kind,
+        kind: kind.into(),
         body: body.to_string(),
         provenance,
-        status,
+        status: status.into(),
         source_session_id: None,
         confidence_bps: None,
         rationale: None,
@@ -237,6 +234,20 @@ fn shared_taste_to_memory_record(
     }))
 }
 
+/// Convert one shared rule for the result of a desktop mutation.
+pub(crate) fn shared_taste_result(
+    db: &Connection,
+    person_id: &str,
+    record: &SharedRecord,
+    status: &str,
+) -> Result<Option<MemoryRecord>, BridgeError> {
+    let owners = store::list_owners(db, person_id)?.into_iter()
+        .map(|owner| (owner.owner_id.clone(), owner))
+        .collect();
+    let Some(layered) = LayeredRecord::from_shared(record.clone(), &owners) else { return Ok(None) };
+    shared_taste_to_memory_record(db, person_id, &layered, &owners, Some(status))
+}
+
 /// Effective taste rules for the currently signed-in person, combining their
 /// local `personal` rules with organization and team rules in `sync_shared_records`.
 /// When signed out, returns `personal` unchanged.
@@ -252,18 +263,32 @@ pub fn effective_taste_rules(
         .into_iter()
         .map(|owner| (owner.owner_id.clone(), owner))
         .collect();
+    if !store::collection_enabled(db, &user.id, super::taste_rules::NAME)? {
+        return Ok(personal);
+    }
     let shared_rows = store::shared_records(db, &user.id, super::taste_rules::NAME)?;
     if shared_rows.is_empty() {
         return Ok(personal);
     }
 
+    let wanted = status_filter.map(str::trim).filter(|status| !status.is_empty()).unwrap_or("active");
+    let other = match wanted {
+        "active" => Some("paused"),
+        "paused" => Some("active"),
+        _ => None,
+    };
+    let overrides = match other {
+        Some(status) => crate::memory_ledger::list_taste(db, Some(status))?,
+        None => Vec::new(),
+    };
     let mut personal_by_id: HashMap<String, MemoryRecord> = HashMap::with_capacity(personal.len());
     let mut layered: Vec<LayeredRecord> = shared_rows
         .into_iter()
         .filter_map(|record| LayeredRecord::from_shared(record, &owners))
+        .filter(|record| shared_taste_fields(record).is_some())
         .collect();
 
-    for rule in personal {
+    for rule in personal.into_iter().chain(overrides) {
         layered.push(LayeredRecord {
             level: Level::Person,
             team_depth: 0,
@@ -275,7 +300,9 @@ pub fn effective_taste_rules(
             payload: Value::Null,
             updated_at: rule.updated_at.clone(),
         });
-        personal_by_id.insert(rule.id.clone(), rule);
+        if rule.status == wanted {
+            personal_by_id.insert(rule.id.clone(), rule);
+        }
     }
 
     let resolved = resolve(layered);
@@ -285,7 +312,7 @@ pub fn effective_taste_rules(
             if let Some(local) = personal_by_id.remove(&record.record_id) {
                 out.push(local);
             }
-        } else if let Some(shared) = shared_taste_to_memory_record(db, &user.id, &record, &owners, status_filter)? {
+        } else if let Some(shared) = shared_taste_to_memory_record(db, &user.id, &record, &owners, Some(wanted))? {
             out.push(shared);
         }
     }
@@ -314,6 +341,9 @@ pub fn effective_account_memories(
     let Some(user) = crate::bridge_account::stored_user(db)? else {
         return Ok(personal);
     };
+    if !store::collection_enabled(db, &user.id, super::memory::NAME)? {
+        return Ok(personal);
+    }
     let shared_rows = store::shared_records(db, &user.id, super::memory::NAME)?;
     if shared_rows.is_empty() {
         return Ok(personal);

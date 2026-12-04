@@ -296,18 +296,17 @@ impl Client {
         token: &str,
         device_id: &str,
         team_owner_id: &str,
-        collection: &str,
         record_id: &str,
-        source_owner_id: Option<&str>,
+        source_owner_id: &str,
+        source_rev: u64,
     ) -> Result<Result<SharedRecordAnswer, Refusal>, CallError> {
         let path = format!("/v1/owners/{}/records:share", path_segment(team_owner_id)?);
-        let mut body = serde_json::json!({
-            "collection": collection,
+        let body = serde_json::json!({
+            "collection": super::taste_rules::NAME,
             "record_id": record_id,
+            "source_owner_id": source_owner_id,
+            "source_rev": source_rev,
         });
-        if let Some(src) = source_owner_id {
-            body["source_owner_id"] = serde_json::Value::String(src.to_owned());
-        }
         match self.json_call(reqwest::Method::POST, &path, token, device_id, Some(&body))? {
             Ok(value) => {
                 let record = value.get("record").cloned().ok_or(CallError::Malformed)?;

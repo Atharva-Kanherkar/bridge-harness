@@ -319,6 +319,8 @@ fn seed_org_hierarchy_and_records(db: &rusqlite::Connection) {
     .unwrap();
     tx.commit().unwrap();
 
+    store::set_enabled(db, "ana", "taste_rule", true).unwrap();
+    store::set_enabled(db, "ana", "memory", true).unwrap();
     for owner_id in ["own_org", "own_parent", "own_child"] {
         let kind = if owner_id == "own_org" { "org" } else { "team" };
         store::track(db, owner_id, kind, "taste_rule", "ana").unwrap();
@@ -468,7 +470,7 @@ fn list_share_and_leave_cloud_owners_end_to_end() {
         state.approval_required_teams.insert("own_team_sec".into());
         state.sole_org_owners.insert("own_org_acme".into());
     });
-    cloud.seed("own_org_acme", "taste_rule", "tr_org", json!({ "kind": "code_avoid", "body": "Never log tokens", "status": "active" }));
+    cloud.seed("own_org_acme", "taste_rule", "tr_org", json!({ "kind": "code_prefer", "body": "Never log tokens", "status": "active" }));
     cloud.seed("own_team_eng", "taste_rule", "tr_team", json!({ "kind": "code_prefer", "body": "Prefer small PRs", "status": "active" }));
 
     let install = Install::new(Some("ana"), "tok_ana");
@@ -490,6 +492,7 @@ fn list_share_and_leave_cloud_owners_end_to_end() {
         )
         .unwrap()
     };
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
     let shared = super::super::orgs::share_taste_rule_with(
         &install.core,
         Some(&cloud.config),
@@ -548,6 +551,22 @@ fn list_share_and_leave_cloud_owners_end_to_end() {
         let before = store::shared_records(&db, "ana", "taste_rule").unwrap();
         assert!(before.iter().any(|r| r.owner_id == "own_team_eng"));
     }
+    use super::super::orgs::{edit_shared_taste_with, SharedTasteEdit};
+    let team_rule = {
+        let db = install.core.db.lock().unwrap();
+        store::shared_record_by_id(&db, "ana", "tr_team").unwrap().unwrap()
+    };
+    let pause = || SharedTasteEdit::State { status: Some("paused"), pinned: None };
+    let denied = edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule.clone(), pause()).unwrap_err();
+    assert!(denied.to_string().contains("read-only"));
+
+    cloud.with(|state| { state.team_admin_owners.insert("own_team_eng".into()); });
+    let paused = edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule.clone(), pause()).unwrap();
+    assert_eq!(paused.status, "paused");
+    assert_eq!(cloud.records("own_team_eng")["tr_team"].payload["status"], "paused");
+    assert!(edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule, SharedTasteEdit::Delete).is_err(),
+        "a stale desktop revision must not delete the updated rule");
+
     let after_leave = super::super::orgs::leave_cloud_owner_with(
         &install.core,
         Some(&cloud.config),

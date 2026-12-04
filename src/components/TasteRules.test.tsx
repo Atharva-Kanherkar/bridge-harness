@@ -27,6 +27,11 @@ function mockRules(options?: { owners?: CloudOwner[]; extraActive?: MemoryRecord
     rules: status === "proposed" ? proposed : status === "paused" ? paused : active,
     neverUsed: status === "active" ? ["repo"] : [],
   }));
+  vi.spyOn(bridgeApi, "syncStatus").mockResolvedValue({
+    available: true,
+    syncing: false,
+    collections: [{ collection: "taste_rule", enabled: Boolean(options?.owners), pending: 0 }],
+  });
   const listOwners = vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: options?.owners ?? [] });
   const share = vi.spyOn(bridgeApi, "shareTasteRule").mockResolvedValue({ recordId: "shared-1", teamOwnerId: "team:eng", teamName: "Engineering" });
   const state = vi.spyOn(bridgeApi, "setTasteRuleState").mockImplementation(async (id, change) => {

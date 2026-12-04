@@ -57,6 +57,7 @@ pub struct State {
     pub refuse_marker: Option<String>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
+    pub team_admin_owners: HashSet<String>,
     /// Organization owners every person belongs to, listed first.
     pub org_owners: Vec<String>,
     /// Records an organization locked, by owner and record id.
@@ -317,7 +318,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                     "owners": state.org_owners.iter()
                         .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member" }))
                         .chain(state.team_owners.iter()
-                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" })))
+                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
+                                "role": if state.team_admin_owners.contains(team) { "team_admin" } else { "member" } })))
                         .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
                         .collect::<Vec<_>>(),
                     "devices": devices,
