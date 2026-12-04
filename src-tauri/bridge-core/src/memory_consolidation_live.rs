@@ -74,21 +74,24 @@ pub fn start_consolidation_maintenance(core: Arc<BridgeCore>) {
 
 /// Queue tonight's dream or a full scope's, then lease at most one due run,
 /// all on the memory model as it resolves now.
+///
+/// The model is resolved on a read connection (it builds adapter
+/// descriptors, which can run a harness's `--version` or read the
+/// Keychain); scheduling and the claim share one hold of the writer.
 pub(crate) fn schedule_and_claim(
     core: &BridgeCore,
     now: chrono::DateTime<Utc>,
 ) -> Result<Option<ClaimedConsolidation>, BridgeError> {
+    let memory = core.with_read(|db| crate::memory_model::resolve(db, &core.adapter_registry))?;
     let db = core.db.lock().unwrap();
-    crate::memory_model::resolve(&db, &core.adapter_registry).and_then(|memory| {
-        // The local clock decides the night; a failed check is logged
-        // and the tick still claims whatever is already due.
-        if let Err(error) = memory_consolidation::enqueue_nightly(&db, &chrono::Local::now(), &memory)
-            .and_then(|_| memory_consolidation::enqueue_when_full(&db, now, &memory))
-        {
-            eprintln!("memory dream: scheduling failed: {error}");
-        }
-        memory_consolidation::claim_due(&db, now, &memory)
-    })
+    // The local clock decides the night; a failed check is logged
+    // and the tick still claims whatever is already due.
+    if let Err(error) = memory_consolidation::enqueue_nightly(&db, &chrono::Local::now(), &memory)
+        .and_then(|_| memory_consolidation::enqueue_when_full(&db, now, &memory))
+    {
+        eprintln!("memory dream: scheduling failed: {error}");
+    }
+    memory_consolidation::claim_due(&db, now, &memory)
 }
 
 /// Taste rules are rescored from what happened, at most once an hour: their
@@ -140,13 +143,15 @@ fn learn_taste_if_due(core: &Arc<BridgeCore>) {
 
 /// The repository the taste learner should look at now, with the memory
 /// model to run it on, or `None` when nothing is due or nothing can run.
+/// Only reads, so it never holds the writer.
 pub(crate) fn taste_learning_due(
     core: &BridgeCore,
 ) -> Result<Option<(String, wire::ResolvedMemoryModel)>, BridgeError> {
-    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    crate::memory_model::resolve(&db, &core.adapter_registry).and_then(|memory| {
-        let Some(model) = memory.resolved else { return Ok(None) };
-        Ok(crate::taste::learn::due_scope(&db, &chrono::Local::now())?.map(|scope| (scope, model)))
+    core.with_read(|db| {
+        crate::memory_model::resolve(db, &core.adapter_registry).and_then(|memory| {
+            let Some(model) = memory.resolved else { return Ok(None) };
+            Ok(crate::taste::learn::due_scope(db, &chrono::Local::now())?.map(|scope| (scope, model)))
+        })
     })
 }
 

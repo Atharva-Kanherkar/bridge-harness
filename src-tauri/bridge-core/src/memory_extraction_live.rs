@@ -43,10 +43,14 @@ pub fn start_extraction_maintenance(core: Arc<BridgeCore>) {
 
 /// One tick's claim: the memory model as it resolves now, and at most one due
 /// run leased on it.
+///
+/// Resolving the model builds adapter descriptors, which can run a harness's
+/// `--version` or read the Keychain, and it only reads the store: it runs on
+/// a read connection, and the writer is held for the claim alone.
 pub(crate) fn claim_next(core: &BridgeCore) -> Result<Option<ClaimedExtraction>, crate::BridgeError> {
+    let memory = core.with_read(|db| crate::memory_model::resolve(db, &core.adapter_registry))?;
     let db = core.db.lock().unwrap();
-    crate::memory_model::resolve(&db, &core.adapter_registry)
-        .and_then(|memory| memory_extraction::claim_due(&db, Utc::now(), &memory))
+    memory_extraction::claim_due(&db, Utc::now(), &memory)
 }
 
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
