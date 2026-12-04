@@ -1,0 +1,1 @@
+{ "name": "Dangling", "nodes": [ { "id": "1", "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0,0], "parameters": {} } ], "connections": { "Start": { "main": [[{ "node": "Ghost", "type": "main", "index": 0 }]] } }, "settings": {} }

@@ -1,0 +1,215 @@
+{
+  "context": {
+    "servers": [
+      { "id": "claude.ai Slack", "family": "slack", "connected": true },
+      { "id": "claude.ai GitHub", "family": "github", "connected": true },
+      { "id": "claude.ai Linear", "family": "linear", "connected": true },
+      { "id": "claude.ai Notion", "family": "notion", "connected": true },
+      { "id": "claude.ai Gmail", "family": "gmail", "connected": false },
+      { "id": "claude.ai Google Calendar", "family": "unknown", "connected": null }
+    ],
+    "timezone": "Asia/Kolkata",
+    "harness": "claude",
+    "model": "haiku"
+  },
+  "cases": [
+    {
+      "file": "n8n-standup.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Daily standup digest",
+          "trigger": { "kind": "schedule", "cron": "30 9 * * 1-5", "timezone": "Europe/London" },
+          "grants": [
+            { "server": "claude.ai GitHub", "read": true, "write": "never" },
+            { "server": "claude.ai Slack", "read": false, "write": "ask" }
+          ],
+          "steps": 2,
+          "notes": ["\"Format digest\" (Code) has no Bridge equivalent", "\"Notify status page\" (HTTP Request) has no Bridge equivalent"],
+          "instructions": ["Get pull requests repository in GitHub acme/api.", "Post message in Slack #standup."]
+        }
+      ]
+    },
+    {
+      "file": "zapier-mentions.json",
+      "format": "zapier",
+      "drafts": [
+        {
+          "sourceName": "Slack mentions to Notion",
+          "trigger": { "kind": "event", "event": "slack_mention" },
+          "grants": [
+            { "server": "claude.ai GitHub", "read": true, "write": "never" },
+            { "server": "claude.ai Notion", "read": false, "write": "ask" },
+            { "server": "claude.ai Slack", "read": false, "write": "ask" }
+          ],
+          "steps": 3,
+          "notes": ["\"Tidy the title\" (Formatter by Zapier) has no Bridge equivalent"],
+          "instructions": ["Find issue in GitHub acme/api.", "Create database item in Notion Inbox.", "Send channel message in Slack #eng."]
+        }
+      ]
+    },
+    {
+      "file": "n8n-branching.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Route new requests",
+          "trigger": { "kind": "manual" },
+          "grants": [
+            { "server": "claude.ai Slack", "read": false, "write": "ask" },
+            { "server": "claude.ai Linear", "read": false, "write": "ask" }
+          ],
+          "steps": 4,
+          "notes": ["couldn't read the condition of \"Route\"", "Connect claude.ai Gmail in Claude first"],
+          "instructions": [
+            "Only if priority is \"high\": Post message in Slack #urgent.",
+            "Only if not (priority is \"high\"): Create issue in Linear.",
+            "Only if not (priority is \"high\") and case 1 of \"Route\" applies: Send message in Gmail.",
+            "Only if not (priority is \"high\") and team is \"support\": Post message in Slack #triage."
+          ]
+        }
+      ]
+    },
+    {
+      "file": "n8n-many-actions.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Monday ops review",
+          "trigger": { "kind": "schedule", "cron": "0 8 * * *", "timezone": "Asia/Kolkata" },
+          "grants": [
+            { "server": "claude.ai GitHub", "read": true, "write": "never" },
+            { "server": "claude.ai Linear", "read": true, "write": "never" },
+            { "server": "claude.ai Notion", "read": true, "write": "never" },
+            { "server": "claude.ai Slack", "read": false, "write": "ask" },
+            { "server": "claude.ai Google Calendar", "read": true, "write": "never" }
+          ],
+          "steps": 5,
+          "notes": ["has 7 actions and a Bridge workflow has at most 5 steps", "Connect Google Sheets in Claude first"],
+          "instructions": ["1. Get all issue in GitHub acme/web.", "2. Get all issue in Linear.", "Get all database page in Notion Roadmap.", "Append sheet in Google Sheets.", "Post message in Slack #leads."]
+        }
+      ]
+    },
+    {
+      "file": "n8n-webhook.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Alert relay",
+          "trigger": { "kind": "manual" },
+          "grants": [{ "server": "claude.ai Slack", "read": false, "write": "ask" }],
+          "steps": 1,
+          "notes": ["Bridge can't start from the n8n trigger \"Incoming alert\" (Webhook); webhooks arrive in a later version of Bridge", "\"Say OK\" (Respond to Webhook) has no Bridge equivalent"],
+          "instructions": ["Post message in Slack #alerts."]
+        }
+      ]
+    },
+    {
+      "file": "n8n-unknown-nodes.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Sync leads",
+          "trigger": { "kind": "manual" },
+          "grants": [{ "server": "claude.ai Slack", "read": true, "write": "never" }],
+          "steps": 1,
+          "notes": [
+            "\"Shape lead\" (Edit Fields (Set)) has no Bridge equivalent",
+            "\"Save to Airtable\" (airtable) has no Bridge equivalent",
+            "\"Wait a bit\" (Wait) has no Bridge equivalent",
+            "\"Old Notion copy\" is turned off in n8n",
+            "\"Merge\" (Merge) has no Bridge equivalent",
+            "\"Enrich lead\" (enrich) has no Bridge equivalent",
+            "\"Old Jira ticket\" isn't connected to the trigger",
+            "1 sticky note was left out"
+          ],
+          "instructions": ["Search message in Slack."]
+        }
+      ]
+    },
+    {
+      "file": "n8n-multi.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Vendor invoices to #finance",
+          "trigger": { "kind": "event", "event": "gmail_message_received", "from": "billing@vendor.com" },
+          "grants": [{ "server": "claude.ai Slack", "read": false, "write": "ask" }],
+          "steps": 1,
+          "notes": [],
+          "instructions": ["Post message in Slack #finance."]
+        },
+        {
+          "sourceName": "Roadmap ideas to Linear",
+          "trigger": { "kind": "event", "event": "notion_page_created", "channel": "Roadmap" },
+          "grants": [{ "server": "claude.ai Linear", "read": false, "write": "ask" }],
+          "steps": 1,
+          "notes": [],
+          "instructions": ["Create issue in Linear."]
+        },
+        {
+          "sourceName": "Monday channel recap",
+          "trigger": { "kind": "schedule", "cron": "0 10 * * 1", "timezone": "America/New_York" },
+          "grants": [{ "server": "claude.ai Slack", "read": true, "write": "never" }],
+          "steps": 1,
+          "notes": [],
+          "instructions": ["History channel in Slack #general."]
+        }
+      ]
+    },
+    {
+      "file": "zapier-paths.json",
+      "format": "zapier",
+      "drafts": [
+        {
+          "sourceName": "Weekly report",
+          "trigger": { "kind": "schedule", "cron": "0 9 * * 1", "timezone": "Asia/Kolkata" },
+          "grants": [
+            { "server": "claude.ai Slack", "read": false, "write": "ask" },
+            { "server": "claude.ai Linear", "read": false, "write": "ask" }
+          ],
+          "steps": 2,
+          "notes": ["couldn't read the condition of \"Path B\"", "Zapier exports don't say which timezone"],
+          "instructions": ["Only if day is \"Monday\": Send channel message in Slack #reports.", "Only if the \"Path B\" condition holds: Create issue in Linear."]
+        },
+        {
+          "sourceName": "Bug issues to Linear",
+          "trigger": { "kind": "event", "event": "github_issue_opened" },
+          "grants": [{ "server": "claude.ai Linear", "read": false, "write": "ask" }],
+          "steps": 1,
+          "notes": ["Fill in the repository to watch", "\"Clean the title\" (Code by Zapier) has no Bridge equivalent"],
+          "instructions": ["Only if labels contains \"bug\": Create issue in Linear."],
+          "fills": { "repo": "acme/api" }
+        }
+      ]
+    },
+    {
+      "file": "n8n-github-trigger.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Review new pull requests",
+          "trigger": { "kind": "event", "event": "github_pull_request_opened" },
+          "grants": [
+            { "server": "claude.ai GitHub", "read": false, "write": "ask" },
+            { "server": "claude.ai Slack", "read": false, "write": "ask" }
+          ],
+          "steps": 2,
+          "notes": ["fired on every pull request change", "Fill in the repository to watch", "couldn't tell whether \"Leave a first review\" only reads"],
+          "instructions": ["Use review in GitHub.", "Post message in Slack #reviews."],
+          "fills": { "repo": "acme/api" }
+        }
+      ]
+    }
+  ],
+  "malformed": [
+    { "file": "malformed/invalid.json", "reason": "This isn't valid JSON (line" },
+    { "file": "malformed/not-an-export.json", "reason": "This isn't an n8n or Zapier export" },
+    { "file": "malformed/zero-nodes.json", "reason": "The n8n workflow \"Empty\" has no nodes" },
+    { "file": "malformed/cycle.json", "reason": "The n8n workflow \"Loop\" loops back to \"A\"" },
+    { "file": "malformed/unknown-node.json", "reason": "connects to a node \"Ghost\" that isn't in it" },
+    { "file": "malformed/unknown-parent.json", "reason": "whose parent step isn't in it" },
+    { "file": "malformed/zapier-cycle.json", "reason": "The Zap \"Zapier loop\" loops back" },
+    { "file": "malformed/too-many.json", "reason": "This file holds 51 workflows; Bridge imports at most 50" }
+  ]
+}

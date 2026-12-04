@@ -1,0 +1,1 @@
+{ "zaps": [ { "id": 1, "title": "Orphan step", "nodes": { "1": { "id": 1, "parent_id": null, "type_of": "read", "selected_api": "SlackCLIAPI@1.17.0", "action": "new_mention", "params": {} }, "2": { "id": 2, "parent_id": 99, "type_of": "write", "selected_api": "SlackCLIAPI@1.17.0", "action": "send_channel_message", "params": {} } } } ] }

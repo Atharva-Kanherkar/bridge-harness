@@ -1,0 +1,4 @@
+{
+  "name": "Broken",
+  "nodes": [
+    { "name": "A", "type": "n8n-nodes-base.manualTrigger", "parameters": { "token": "xoxb-CANARY0000000013-abcdefgh" }

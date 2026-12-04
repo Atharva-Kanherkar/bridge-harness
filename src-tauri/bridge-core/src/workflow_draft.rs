@@ -117,7 +117,7 @@ struct ModelGrant {
 /// ("google calendar") instead of the exact id. Each step still resolves only
 /// to a server Claude holds, and a family only when exactly one server has it,
 /// so a looser spelling can never reach a server nobody configured.
-fn resolve_server<'a>(name: &str, servers: &'a [wire::WorkflowServerOption]) -> Option<&'a wire::WorkflowServerOption> {
+pub(crate) fn resolve_server<'a>(name: &str, servers: &'a [wire::WorkflowServerOption]) -> Option<&'a wire::WorkflowServerOption> {
     let wanted = name.trim().to_lowercase();
     if wanted.is_empty() {
         return None;
@@ -155,11 +155,11 @@ pub fn asks_to_write(text: &str) -> bool {
         .any(|word| WRITE_INTENT_WORDS.contains(&word))
 }
 
-fn default_budget() -> wire::WorkBriefLimits {
+pub(crate) fn default_budget() -> wire::WorkBriefLimits {
     wire::WorkBriefLimits { max_wall_seconds: 600, max_turns: 24, max_tool_calls: 64, max_output_tokens: None, cost_ceiling_microusd: None }
 }
 
-fn trimmed_name(name: &str) -> String {
+pub(crate) fn trimmed_name(name: &str) -> String {
     let name: String = name.trim().chars().take(workflows::MAX_NAME_CHARS).collect();
     name.trim().to_owned()
 }
@@ -242,7 +242,7 @@ fn build_text_draft(text: &str, project_id: Option<String>, reply: Option<ModelD
 }
 
 #[allow(clippy::too_many_arguments)]
-fn definition(
+pub(crate) fn definition(
     name: &str,
     instructions: &str,
     harness_model: Option<(String, String)>,
