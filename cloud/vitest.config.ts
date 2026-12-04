@@ -40,5 +40,9 @@ export default defineConfig({
   ],
   test: {
     setupFiles: ["./test/setup.ts"],
+    // Each test runs whole flows through workerd, D1 and Durable Objects. On a
+    // busy CI runner a few of them passed 5 s while finishing in milliseconds
+    // locally, so the default timeout turned load into failures.
+    testTimeout: 20_000,
   },
 });
