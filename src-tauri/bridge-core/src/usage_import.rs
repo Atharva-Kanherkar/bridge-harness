@@ -154,6 +154,34 @@ pub(crate) fn scan_listed(
     scan::run_listed(db, request, env, listing)
 }
 
+/// The slow half of a Claude or Codex scan, done before the caller takes the
+/// writer: read the stored cursors on `read` (a read connection) and parse
+/// every changed transcript in `listing`. `None` for other sources, or when
+/// the plan could not be made; [`scan_planned`] then parses for itself.
+pub(crate) fn plan_listed(
+    read: &Connection,
+    request: &AnalyticsScanRequest,
+    listing: Option<&[scan::ListedFile]>,
+) -> Option<scan::JsonlPlan> {
+    request.validate().ok()?;
+    scan::plan_jsonl(read, request, listing?).ok().flatten()
+}
+
+/// [`scan_listed`] with a plan from [`plan_listed`] over the same listing.
+/// The batch is saved as planned when the stored cursors are still what the
+/// plan read, inside this scan's transaction; otherwise it is parsed again
+/// here, exactly as [`scan_listed`] would.
+pub(crate) fn scan_planned(
+    db: &Connection,
+    request: &AnalyticsScanRequest,
+    env: &SourceEnv,
+    listing: Option<Vec<scan::ListedFile>>,
+    plan: Option<scan::JsonlPlan>,
+) -> Result<AnalyticsScanResult, BridgeError> {
+    request.validate()?;
+    scan::run_planned(db, request, env, listing, plan)
+}
+
 /// Walks a JSONL source's transcript tree. Needs no database, so a caller
 /// holding a shared connection can do it before taking the lock; other
 /// sources have nothing to list.
@@ -496,6 +524,174 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Everything a scan leaves in the store, without the clock columns.
+    fn imported(db: &Connection) -> Vec<String> {
+        let mut rows = Vec::new();
+        for sql in [
+            "SELECT id,source_id,session_id,native_record_id,occurred_at,model,input_semantics,output_semantics,total_input_tokens,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,provider_reported_total_tokens,exact_total_formula,reported_cost_microusd,cost_source,numeric_usage_json,source_file_fingerprint,importer_version FROM agent_usage_observations ORDER BY id",
+            "SELECT id,source_id,native_session_id,parent_native_session_id,agent,provider,model,project_label,project_path_fingerprint,session_type,started_at,ended_at FROM agent_usage_sessions ORDER BY id",
+            "SELECT source_id,relative_path,size,mtime_ms,complete,byte_offset,cursor FROM agent_usage_file_cursors ORDER BY source_id,relative_path",
+            "SELECT id,agent,provider,coverage_state,coverage_reason,coverage_start_at,coverage_end_at,records_imported,records_skipped,scan_cursor,last_error,importer_version FROM agent_usage_sources ORDER BY id",
+        ] {
+            let mut statement = db.prepare(sql).unwrap();
+            let columns = statement.column_count();
+            let mut query = statement.query([]).unwrap();
+            while let Some(row) = query.next().unwrap() {
+                let values: Vec<String> = (0..columns)
+                    .map(|index| format!("{:?}", row.get_ref(index).unwrap()))
+                    .collect();
+                rows.push(values.join("|"));
+            }
+        }
+        rows
+    }
+
+    /// The same Claude and Codex homes scanned into two stores: `locked`
+    /// parses under its connection as before, `planned` plans on a second
+    /// (read-only) connection and then saves.
+    struct Twin {
+        locked: Harness,
+        planned: Harness,
+        reader: Connection,
+    }
+
+    fn twin() -> Twin {
+        let locked = harness();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = crate::store::open(&path).unwrap();
+        let reader = crate::read_pool::open_reader(&path).unwrap();
+        // Both stores read one home, so source ids and fingerprints match.
+        let planned = Harness { _dir: dir, db, env: locked.env.clone() };
+        Twin { locked, planned, reader }
+    }
+
+    fn request_for(env: &SourceEnv, agent: &str, max_records: usize) -> AnalyticsScanRequest {
+        AnalyticsScanRequest { source: source_for(env, agent), cursor: None, max_records }
+    }
+
+    /// One pass on each store; the results and the stores must agree.
+    fn scan_both(t: &Twin, agent: &str, max_records: usize) -> AnalyticsScanResult {
+        let request = request_for(&t.locked.env, agent, max_records);
+        let listing = list_source_files(&request.source);
+        let locked = scan_listed(&t.locked.db, &request, &t.locked.env, listing.clone()).unwrap();
+        let plan = plan_listed(&t.reader, &request, listing.as_deref());
+        assert!(plan.is_some(), "{agent}: a JSONL source plans");
+        let planned = scan_planned(&t.planned.db, &request, &t.planned.env, listing, plan).unwrap();
+        assert_eq!(planned, locked, "{agent}: the scan results");
+        assert_eq!(imported(&t.planned.db), imported(&t.locked.db), "{agent}: the stores");
+        planned
+    }
+
+    fn codex_rollout(env: &SourceEnv, name: &str, session: &str, totals: &[(i64, i64)]) -> PathBuf {
+        let path = env.codex_sessions_dir().join("2026/05/27").join(name);
+        let mut lines = vec![
+            session_meta("2026-05-27T12:00:00.000Z", session, ""),
+            turn_context("2026-05-27T12:00:00.001Z", "gpt-5.5"),
+        ];
+        for (index, (input, output)) in totals.iter().enumerate() {
+            lines.push(token_count(&format!("2026-05-27T12:{:02}:00.000Z", index + 1), *input, 0, *output, 0));
+        }
+        write_lines(&path, &lines);
+        path
+    }
+
+    #[test]
+    fn a_prepared_scan_saves_what_a_locked_scan_saves() {
+        let t = twin();
+        let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");
+        let b = t.locked.env.claude_projects_dir().join("-Users-x-proj/b.jsonl");
+        write_lines(&a, &claude_lines("a", 6, 0));
+        write_lines(&b, &claude_lines("b", 4, 100));
+        let rollout = codex_rollout(&t.locked.env, "rollout-2026-05-27T12-39-05-sess.jsonl", "sess", &[(100, 10), (250, 30)]);
+
+        // A budget that stops mid-file, then the rest.
+        assert_eq!(scan_both(&t, "claude", 4).coverage, CoverageState::Partial);
+        assert_eq!(scan_both(&t, "claude", 100).coverage, CoverageState::Complete);
+        assert_eq!(scan_both(&t, "codex", 100).records_imported, 2);
+        // Nothing changed: nothing parsed, nothing saved.
+        assert_eq!(scan_both(&t, "claude", 100).records_imported, 0);
+        // Appends resume from the stored cursor.
+        append_lines(&a, &claude_lines("a", 3, 6));
+        bump_mtime(&a);
+        let token = |input: i64, output: i64| token_count("2026-05-27T12:09:00.000Z", input, 0, output, 0);
+        append_lines(&rollout, &[token(400, 60)]);
+        bump_mtime(&rollout);
+        assert_eq!(scan_both(&t, "claude", 100).records_imported, 3);
+        assert_eq!(scan_both(&t, "codex", 100).records_imported, 1);
+        // A rewritten file fails its guard and is read again; a removed one
+        // loses its cursor.
+        write_lines(&a, &claude_lines("a", 2, 50));
+        bump_mtime(&a);
+        fs::remove_file(&b).unwrap();
+        scan_both(&t, "claude", 100);
+        assert_eq!(count(&t.planned.db, "SELECT COUNT(*) FROM agent_usage_file_cursors WHERE relative_path LIKE '%b.jsonl'"), 0);
+    }
+
+    #[test]
+    fn a_plan_made_stale_by_another_scan_is_redone_under_the_lock() {
+        let t = twin();
+        let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");
+        write_lines(&a, &claude_lines("a", 5, 0));
+        scan_both(&t, "claude", 100);
+        append_lines(&a, &claude_lines("a", 2, 5));
+        bump_mtime(&a);
+
+        // Plan, then let another scan save the same lines before this one
+        // takes the writer.
+        let request = request_for(&t.planned.env, "claude", 100);
+        let listing = list_source_files(&request.source);
+        let stale = plan_listed(&t.reader, &request, listing.as_deref());
+        let first = scan_listed(&t.planned.db, &request, &t.planned.env, listing.clone()).unwrap();
+        assert_eq!(first.records_imported, 2);
+        let second = scan_planned(&t.planned.db, &request, &t.planned.env, listing, stale).unwrap();
+        // The stale batch is not saved again: the scan parses what is
+        // stored now, exactly as a locked second scan would.
+        let control_first = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
+        let control_second = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
+        assert_eq!((first, second), (control_first, control_second));
+        assert_eq!(imported(&t.planned.db), imported(&t.locked.db));
+        assert_eq!(count(&t.planned.db, "SELECT COUNT(*) FROM agent_usage_observations"), 7);
+    }
+
+    #[test]
+    fn an_importer_reset_after_the_plan_is_redone_under_the_lock() {
+        let t = twin();
+        let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");
+        write_lines(&a, &claude_lines("a", 5, 0));
+        scan_both(&t, "claude", 100);
+        append_lines(&a, &claude_lines("a", 2, 5));
+        bump_mtime(&a);
+
+        let request = request_for(&t.planned.env, "claude", 100);
+        let listing = list_source_files(&request.source);
+        let stale = plan_listed(&t.reader, &request, listing.as_deref());
+        // An older importer wrote this source: the scan wipes it and reads
+        // every file from the start, whatever the plan read.
+        for h in [&t.planned, &t.locked] {
+            h.db.execute("UPDATE agent_usage_sources SET importer_version='0'", []).unwrap();
+        }
+        let planned = scan_planned(&t.planned.db, &request, &t.planned.env, listing, stale).unwrap();
+        let locked = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
+        assert_eq!(planned, locked);
+        assert_eq!(planned.records_imported, 7);
+        assert_eq!(imported(&t.planned.db), imported(&t.locked.db));
+    }
+
+    #[test]
+    fn only_supported_jsonl_sources_plan() {
+        let t = twin();
+        for agent in ["opencode", "antigravity-acp", "cursor"] {
+            let request = request_for(&t.planned.env, agent, 100);
+            let listing = list_source_files(&request.source);
+            assert!(plan_listed(&t.reader, &request, listing.as_deref()).is_none(), "{agent}");
+        }
+        let request = request_for(&t.planned.env, "claude", 100);
+        assert!(plan_listed(&t.reader, &request, None).is_none(), "no listing, no plan");
+        let invalid = AnalyticsScanRequest { max_records: 0, ..request };
+        assert!(plan_listed(&t.reader, &invalid, Some(&[])).is_none(), "an invalid request");
     }
 
     #[test]

@@ -93,14 +93,15 @@ pub(crate) fn install_file_cursors(tx: &Transaction<'_>) -> Result<(), BridgeErr
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct StoredFile {
     size: u64,
     mtime_ms: i64,
     complete: bool,
 }
 
-fn stored_files(tx: &Transaction<'_>, source_id: &str) -> Result<HashMap<String, StoredFile>, BridgeError> {
-    let mut statement = tx.prepare(
+fn stored_files(db: &Connection, source_id: &str) -> Result<HashMap<String, StoredFile>, BridgeError> {
+    let mut statement = db.prepare(
         "SELECT relative_path, size, mtime_ms, complete FROM agent_usage_file_cursors WHERE source_id=?1",
     )?;
     let rows = statement.query_map(params![source_id], |row| {
@@ -116,15 +117,15 @@ fn stored_files(tx: &Transaction<'_>, source_id: &str) -> Result<HashMap<String,
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn stored_cursor(tx: &Transaction<'_>, source_id: &str, relative: &str) -> Result<Option<FileCursor>, BridgeError> {
-    let text: Option<String> = tx
+/// A file's stored cursor as saved, before it is parsed.
+fn stored_cursor_text(db: &Connection, source_id: &str, relative: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
         .query_row(
             "SELECT cursor FROM agent_usage_file_cursors WHERE source_id=?1 AND relative_path=?2",
             params![source_id, relative],
             |row| row.get(0),
         )
-        .optional()?;
-    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+        .optional()?)
 }
 
 fn save_cursor(tx: &Transaction<'_>, source_id: &str, relative: &str, cursor: &FileCursor) -> Result<(), BridgeError> {
@@ -421,6 +422,97 @@ pub(crate) fn run_listed(
     env: &SourceEnv,
     listing: Option<Vec<ListedFile>>,
 ) -> Result<AnalyticsScanResult, BridgeError> {
+    run_planned(db, request, env, listing, None)
+}
+
+/// What a JSONL pass read from the store before it parsed anything: each
+/// file's stored stat, and the stored cursor text of every changed file it
+/// resumed from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JsonlSeen {
+    stored: HashMap<String, StoredFile>,
+    cursors: HashMap<String, Option<String>>,
+}
+
+/// One JSONL pass worked out with no lock held: the stored state it read on
+/// a read connection, and what it parsed from the transcripts. The writer
+/// saves it only if the stored state is still exactly what the plan read;
+/// otherwise it parses again under its own transaction, as it always did.
+pub(crate) struct JsonlPlan {
+    kind: JsonlKind,
+    seen: JsonlSeen,
+    batch: JsonlBatch,
+}
+
+/// What a JSONL pass saves: the records in file order, every cursor that
+/// moved, every cursor to drop, and the counts.
+struct JsonlBatch {
+    records: Vec<(ParsedUsage, String)>,
+    advanced: Vec<(String, FileCursor)>,
+    dropped: Vec<String>,
+    skipped: usize,
+    truncated: bool,
+}
+
+/// Plan the JSONL pass `request` asks for over `files`, reading the stored
+/// cursors on `db` (a read connection) and parsing the changed transcripts.
+/// `None` for a source that is not JSONL or not supported.
+pub(crate) fn plan_jsonl(
+    db: &Connection,
+    request: &AnalyticsScanRequest,
+    files: &[ListedFile],
+) -> Result<Option<JsonlPlan>, BridgeError> {
+    let source = &request.source;
+    if source.capability == ImporterCapability::Unsupported {
+        return Ok(None);
+    }
+    let kind = match source.agent.as_str() {
+        "claude" => JsonlKind::Claude,
+        "codex" => JsonlKind::Codex,
+        _ => return Ok(None),
+    };
+    let source_id = source_id_for(source);
+    let stored = stored_files(db, &source_id)?;
+    let mut cursors = HashMap::new();
+    let batch = read_jsonl_batch(
+        files,
+        kind,
+        &stored,
+        |relative| {
+            let text = stored_cursor_text(db, &source_id, relative)?;
+            cursors.insert(relative.to_owned(), text.clone());
+            Ok(text)
+        },
+        request.max_records,
+    )?;
+    Ok(Some(JsonlPlan { kind, seen: JsonlSeen { stored, cursors }, batch }))
+}
+
+/// Whether the store, inside the writer's transaction, still holds exactly
+/// what `seen` read: then the plan's batch is the batch this transaction
+/// would parse.
+fn still_seen(db: &Connection, source_id: &str, seen: &JsonlSeen) -> Result<bool, BridgeError> {
+    if stored_files(db, source_id)? != seen.stored {
+        return Ok(false);
+    }
+    for (relative, text) in &seen.cursors {
+        if stored_cursor_text(db, source_id, relative)? != *text {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`run_listed`] with a JSONL plan made beforehand on a read connection
+/// ([`plan_jsonl`] over the same `listing`). A plan whose stored state moved
+/// meanwhile is thrown away and the pass is parsed here.
+pub(crate) fn run_planned(
+    db: &Connection,
+    request: &AnalyticsScanRequest,
+    env: &SourceEnv,
+    listing: Option<Vec<ListedFile>>,
+    plan: Option<JsonlPlan>,
+) -> Result<AnalyticsScanResult, BridgeError> {
     let source = &request.source;
     let source_id = source_id_for(source);
     let tx = db.unchecked_transaction()?;
@@ -457,6 +549,7 @@ pub(crate) fn run_listed(
             source,
             JsonlKind::Claude,
             listing,
+            plan,
             request.max_records,
         ),
         "codex" => scan_jsonl_source(
@@ -465,6 +558,7 @@ pub(crate) fn run_listed(
             source,
             JsonlKind::Codex,
             listing,
+            plan,
             request.max_records,
         ),
         "opencode" => opencode::scan(
@@ -502,78 +596,35 @@ pub(crate) fn run_listed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_jsonl_source(
     tx: &Transaction<'_>,
     source_id: &str,
     source: &DiscoveredAnalyticsSource,
     kind: JsonlKind,
     listing: Option<Vec<ListedFile>>,
+    plan: Option<JsonlPlan>,
     max_records: usize,
 ) -> Result<AnalyticsScanResult, BridgeError> {
     let files = listing.unwrap_or_else(|| list_jsonl_files(&source.location));
-    let stored = stored_files(tx, source_id)?;
-    let present: HashSet<&str> = files.iter().map(|f| f.0.as_str()).collect();
-    let mut dropped: Vec<String> = stored
-        .keys()
-        .filter(|relative| !present.contains(relative.as_str()))
-        .cloned()
-        .collect();
-
-    let mut records: Vec<(ParsedUsage, String)> = Vec::new();
-    let mut advanced: Vec<(String, FileCursor)> = Vec::new();
-    let mut skipped = 0_usize;
-    let mut truncated = false;
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    for (relative, path, size, mtime_ms) in &files {
-        let known = stored.get(relative);
-        if let Some(known) = known {
-            if known.complete && known.size == *size && known.mtime_ms == *mtime_ms {
-                continue;
-            }
+    let planned = match plan {
+        Some(plan) if plan.kind == kind && still_seen(tx, source_id, &plan.seen)? => Some(plan.batch),
+        _ => None,
+    };
+    let batch = match planned {
+        Some(batch) => batch,
+        None => {
+            let stored = stored_files(tx, source_id)?;
+            read_jsonl_batch(
+                &files,
+                kind,
+                &stored,
+                |relative| stored_cursor_text(tx, source_id, relative),
+                max_records,
+            )?
         }
-        let budget = max_records - records.len();
-        if budget == 0 {
-            truncated = true;
-            break;
-        }
-        let previous = match known {
-            Some(_) => stored_cursor(tx, source_id, relative)?,
-            None => None,
-        };
-        let file_fingerprint = sha256_hex(relative);
-        let scan = match scan_jsonl_file(
-            path,
-            kind,
-            previous.as_ref(),
-            *size,
-            *mtime_ms,
-            &file_fingerprint,
-            budget,
-        ) {
-            Ok(scan) => scan,
-            // A file that vanished or cannot be opened is left for the next
-            // pass; its cursor is dropped so it is read fresh then.
-            Err(_) => {
-                if known.is_some() {
-                    dropped.push(relative.clone());
-                }
-                continue;
-            }
-        };
-        skipped += scan.skipped;
-        for record in scan.records {
-            if !seen_ids.insert(record.native_record_id.clone()) {
-                skipped += 1;
-                continue;
-            }
-            records.push((record, file_fingerprint.clone()));
-        }
-        advanced.push((relative.clone(), scan.cursor));
-        if scan.truncated {
-            truncated = true;
-            break;
-        }
-    }
+    };
+    let JsonlBatch { records, advanced, dropped, mut skipped, truncated } = batch;
 
     // Records first: a cursor must never move past rows that were not saved.
     let persisted = persist_records(tx, source_id, &source.agent, records, false)?;
@@ -612,6 +663,81 @@ fn scan_jsonl_source(
         coverage,
         warning: None,
     })
+}
+
+/// Read every changed transcript in `files` from its stored cursor, until
+/// `max_records` records are collected. Needs no database beyond
+/// `cursor_text`, which returns a changed file's stored cursor as saved.
+fn read_jsonl_batch(
+    files: &[ListedFile],
+    kind: JsonlKind,
+    stored: &HashMap<String, StoredFile>,
+    mut cursor_text: impl FnMut(&str) -> Result<Option<String>, BridgeError>,
+    max_records: usize,
+) -> Result<JsonlBatch, BridgeError> {
+    let present: HashSet<&str> = files.iter().map(|f| f.0.as_str()).collect();
+    let mut dropped: Vec<String> = stored
+        .keys()
+        .filter(|relative| !present.contains(relative.as_str()))
+        .cloned()
+        .collect();
+
+    let mut records: Vec<(ParsedUsage, String)> = Vec::new();
+    let mut advanced: Vec<(String, FileCursor)> = Vec::new();
+    let mut skipped = 0_usize;
+    let mut truncated = false;
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for (relative, path, size, mtime_ms) in files {
+        let known = stored.get(relative);
+        if let Some(known) = known {
+            if known.complete && known.size == *size && known.mtime_ms == *mtime_ms {
+                continue;
+            }
+        }
+        let budget = max_records - records.len();
+        if budget == 0 {
+            truncated = true;
+            break;
+        }
+        let previous: Option<FileCursor> = match known {
+            Some(_) => cursor_text(relative)?.and_then(|text| serde_json::from_str(&text).ok()),
+            None => None,
+        };
+        let file_fingerprint = sha256_hex(relative);
+        let scan = match scan_jsonl_file(
+            path,
+            kind,
+            previous.as_ref(),
+            *size,
+            *mtime_ms,
+            &file_fingerprint,
+            budget,
+        ) {
+            Ok(scan) => scan,
+            // A file that vanished or cannot be opened is left for the next
+            // pass; its cursor is dropped so it is read fresh then.
+            Err(_) => {
+                if known.is_some() {
+                    dropped.push(relative.clone());
+                }
+                continue;
+            }
+        };
+        skipped += scan.skipped;
+        for record in scan.records {
+            if !seen_ids.insert(record.native_record_id.clone()) {
+                skipped += 1;
+                continue;
+            }
+            records.push((record, file_fingerprint.clone()));
+        }
+        advanced.push((relative.clone(), scan.cursor));
+        if scan.truncated {
+            truncated = true;
+            break;
+        }
+    }
+    Ok(JsonlBatch { records, advanced, dropped, skipped, truncated })
 }
 
 pub(crate) struct Persisted {
@@ -1123,7 +1249,8 @@ mod tests {
         let stored = stored_files(&tx, "claude-1").unwrap();
         let file = stored.get("p/a.jsonl").unwrap();
         assert_eq!((file.size, file.mtime_ms, file.complete), (10, 5, true));
-        let cursor = stored_cursor(&tx, "claude-1", "p/a.jsonl").unwrap().unwrap();
+        let cursor: FileCursor =
+            serde_json::from_str(&stored_cursor_text(&tx, "claude-1", "p/a.jsonl").unwrap().unwrap()).unwrap();
         assert_eq!((cursor.offset, cursor.line_no, cursor.guard_hash.as_str()), (10, 2, "abc"));
         assert_eq!(progress_token(&tx, "claude-1").unwrap(), "files:1;bytes:10");
         assert!(stored_files(&tx, "codex-1").unwrap().is_empty());
