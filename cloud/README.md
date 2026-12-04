@@ -39,8 +39,9 @@ in the future. No `aud` check: AuthKit tokens carry none by default. The person
 is `sub`.
 
 Each device records the WorkOS session (`sid`) that last used it. Revoking a
-device ends that session for this API: any token from it gets 401, whatever
-device id it sends. A device registers only itself (`body.id` must equal
+device ends that session for this API: any token from it gets
+`401 device_revoked`, whatever device id it sends, and so does the revoked
+device itself. Another person's device id stays a plain `401 unauthorized`. A device registers only itself (`body.id` must equal
 `X-Bridge-Device`).
 
 `GET /v1/me` accepts optional display hints in `X-Bridge-Profile`:
@@ -58,6 +59,8 @@ used for access.
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
+| `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
+| `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -131,6 +134,45 @@ one, and audit each change in the same D1 batch; organization mode's endpoints
 will call them. `test/org-readiness.test.ts` builds a whole organization on
 these tables and pins the schema: a change to `migrations/` or the Durable
 Object schema fails it on purpose.
+
+## Enterprise sign-in
+
+A company connects its identity provider and directory through the WorkOS
+Admin Portal. WorkOS then tells Bridge Cloud what changed at
+`POST /v1/webhooks/workos`. The `WorkOS-Signature` header
+(`t=<ms>, v1=<HMAC-SHA256 of "t.body">`) is checked before anything is read,
+and a delivery more than five minutes old is refused. Without
+`WORKOS_WEBHOOK_SECRET` the route answers `503 webhooks_unavailable`.
+
+| Event | Effect |
+| --- | --- |
+| `organization_domain.created`, `.updated`, `.verified`, `.verification_failed`, `.deleted` | Records the domain and whether it is verified; a domain verified by another organization is never taken |
+| `dsync.group.created`, `.updated` | Creates or renames the group's team |
+| `dsync.group.deleted` | Archives the team and drops its memberships; its records stay |
+| `dsync.group.user_added` | Adds the person to the team and marks them managed. A person with no Bridge account yet answers `503 person_unknown`, and WorkOS retries |
+| `dsync.group.user_removed` | Removes their directory team membership |
+| `dsync.user.updated` (not active), `dsync.user.deleted` | Offboards the person |
+| `organization_membership.created`, `.updated`, `.deleted` | Marks an active directory-managed member managed; an inactive or deleted membership offboards |
+| `authentication.sso_succeeded` | Marks the person managed |
+
+A person is managed when their company's directory or SSO vouches for them.
+Their personal owner moves into the company's organization, the desktop
+scopes its WorkOS session to that organization and shows a one-time notice
+before it syncs, and an org admin still cannot read their own records.
+Offboarding a managed person revokes their devices, deletes their personal
+owner and its records, and wipes their paired phones. A guest whom the company
+does not manage only loses their memberships.
+
+Each handled event writes one `audit_events` row whose id comes from the event
+id, in the same D1 batch as its effects, so a repeat delivery changes nothing.
+An older event that arrives after a newer one with the opposite effect for the
+same person and team is ignored. Teams and memberships the directory owns
+answer `409 directory_managed` to renames, deletions, invites, role changes,
+removals and leaving; change them in the identity provider.
+
+Set up per environment: `wrangler secret put WORKOS_WEBHOOK_SECRET --env <env>`,
+a WorkOS webhook endpoint pointing at `<url>/v1/webhooks/workos` with the
+events above, and Directory Provisioning turned on for the WorkOS environment.
 
 ## Environments
 
