@@ -195,3 +195,24 @@ export async function listWorkosUserIdsByEmail(env: Env, email: string): Promise
   }
   return ids;
 }
+
+/**
+ * A one-time Admin Portal link for the organization's IT team. WorkOS lets
+ * it live five minutes; it is handed to the admin who asked and never stored
+ * or logged.
+ */
+export async function generateWorkosPortalLink(
+  env: Env,
+  organizationId: string,
+  intent: "sso" | "dsync" | "domain_verification",
+): Promise<string> {
+  const response = await workosRequest(env, "POST", "/portal/generate_link", {
+    organization: organizationId,
+    intent,
+  });
+  const data = (await response.json()) as { link?: unknown };
+  if (typeof data.link !== "string" || !data.link.startsWith("https://")) {
+    throw new HttpError(502, "workos_error");
+  }
+  return data.link;
+}

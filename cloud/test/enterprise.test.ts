@@ -397,7 +397,7 @@ describe("directory users", () => {
         ?.managed_org_id,
     ).toBeNull();
     expect(await storeOf(ana.ownerId).pull(0, 10)).toEqual({ gone: true });
-    expect((await me(ana)).status).toBe(401);
+    expect(await me(ana)).toEqual({ status: 401, body: { error: "device_revoked" } });
     for (const action of ["person.offboard", "owner.delete", "device.revoke"]) {
       expect(await count("audit_events", "org_id = ?1 AND action = ?2", org.id, action), action).toBeGreaterThan(0);
     }
@@ -516,5 +516,108 @@ describe("directory users", () => {
     await userRemoved(org, ben, groupId, at(2));
     await deliver("dsync.user.updated", directoryUser(org, ben.email, "suspended"), { createdAt: at(4) });
     expect(await memberships(ben.sub, org.id)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- admin
+
+describe("Admin Portal link", () => {
+  it("gives org owners and admins a link for their IT team, and no one else", async () => {
+    const org = await organization();
+    const path = `/v1/organizations/${org.id}/admin_portal`;
+    const ask = (who: Person, body: unknown) =>
+      callJson<Record<string, unknown>>(path, { method: "POST", token: who.token, device: who.device, body });
+
+    const answer = await ask(org.admin, { intent: "sso" });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ link: expect.stringMatching(/^https:\/\/setup\.workos\.test\//), expires_in_seconds: 300 });
+    expect(fake.portalRequests.at(-1)).toEqual({ organization: org.workosId, intent: "sso" });
+    for (const intent of ["dsync", "domain_verification"]) {
+      expect((await ask(org.admin, { intent })).status, intent).toBe(200);
+    }
+
+    const audit = await env.DB.prepare(
+      "SELECT detail FROM audit_events WHERE org_id = ?1 AND action = 'admin_portal.link' ORDER BY at",
+    )
+      .bind(org.id)
+      .all<{ detail: string }>();
+    expect(audit.results.map((row) => JSON.parse(row.detail))).toEqual([
+      { intent: "sso" },
+      { intent: "dsync" },
+      { intent: "domain_verification" },
+    ]);
+
+    for (const body of [{ intent: "audit_logs" }, { intent: "sso", extra: 1 }, {}]) {
+      expect((await ask(org.admin, body)).status, JSON.stringify(body)).toBe(400);
+    }
+
+    const ana = await employee(org, "ana");
+    await userAdded(org, ana, next("directory_group"));
+    expect(await ask(ana, { intent: "sso" })).toEqual({ status: 403, body: { error: "role_required" } });
+    const outsider = await person("outsider");
+    expect(await ask(outsider, { intent: "sso" })).toEqual({ status: 404, body: { error: "not_found" } });
+
+    fake.failNext = true;
+    const failed = await ask(org.admin, { intent: "sso" });
+    expect(failed).toEqual({ status: 502, body: { error: "workos_error" } });
+    expect(JSON.stringify(failed.body)).not.toContain("secret upstream");
+  });
+});
+
+const as = (who: Person) => ({ token: who.token, device: who.device });
+
+describe("hand edits to what the directory owns", () => {
+  it("are refused with directory_managed and change nothing", async () => {
+    const org = await organization();
+    const groupId = next("directory_group");
+    const ana = await employee(org, "ana");
+    await userAdded(org, ana, groupId);
+    const teamId = await teamIdOf(org, groupId);
+    const admin = org.admin;
+    const before = await directoryRowCount();
+
+    const refusals = [
+      await callJson(`/v1/owners/${teamId}/members/${ana.sub}`, { method: "PATCH", ...as(admin), body: { role: "team_admin" } }),
+      await callJson(`/v1/owners/${teamId}/members/${ana.sub}`, { method: "DELETE", ...as(admin) }),
+      await callJson(`/v1/owners/${org.ownerId}/members/${ana.sub}`, { method: "PATCH", ...as(admin), body: { role: "org_admin" } }),
+      await callJson(`/v1/owners/${org.ownerId}/members/${ana.sub}`, { method: "DELETE", ...as(admin) }),
+      await callJson(`/v1/owners/${teamId}/leave`, { method: "POST", ...as(ana) }),
+      await callJson(`/v1/owners/${org.ownerId}/leave`, { method: "POST", ...as(ana) }),
+      await callJson(`/v1/organizations/${org.id}/teams/${teamId}`, { method: "PATCH", ...as(admin), body: { name: "Renamed" } }),
+      await callJson(`/v1/organizations/${org.id}/teams/${teamId}?cascade=true`, { method: "DELETE", ...as(admin) }),
+      await callJson(`/v1/organizations/${org.id}/teams`, {
+        method: "POST",
+        ...as(admin),
+        body: { name: "Child", parent_owner_id: teamId },
+      }),
+      await callJson(`/v1/organizations/${org.id}/invitations`, {
+        method: "POST",
+        ...as(admin),
+        body: { email: "new@acme.test", team_owner_id: teamId },
+      }),
+    ];
+    for (const [index, answer] of refusals.entries()) {
+      expect(answer.status, String(index)).toBe(409);
+      expect(answer.body, String(index)).toMatchObject({ error: "directory_managed" });
+    }
+    expect(await directoryRowCount()).toBe(before);
+  });
+
+  it("leave a manual membership in a hand-made team editable", async () => {
+    const org = await organization();
+    const team = await callJson<{ team: { id: string } }>(`/v1/organizations/${org.id}/teams`, {
+      method: "POST",
+      token: org.admin.token,
+      device: org.admin.device,
+      body: { name: "Hand made" },
+    });
+    expect(team.status).toBe(201);
+    const renamed = await callJson(`/v1/organizations/${org.id}/teams/${team.body.team.id}`, {
+      method: "PATCH",
+      token: org.admin.token,
+      device: org.admin.device,
+      body: { name: "Still hand made" },
+    });
+    expect(renamed.status).toBe(200);
   });
 });

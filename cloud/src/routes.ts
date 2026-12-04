@@ -27,6 +27,7 @@ import {
   type PublicContext,
 } from "./companion";
 import {
+  adminPortalHandler,
   changeRoleHandler,
   createOrgHandler,
   createTeamHandler,
@@ -337,6 +338,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/teams/:team_owner_id",
     device: "registered",
     handle: deleteTeamHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/admin_portal$/,
+    name: "/v1/organizations/:org_id/admin_portal",
+    device: "registered",
+    handle: adminPortalHandler,
   },
   {
     method: "POST",

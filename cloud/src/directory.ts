@@ -1149,3 +1149,43 @@ export async function touchDevice(
     .bind(device.id, new Date(nowMs).toISOString(), sessionId)
     .run();
 }
+
+// ---------------------------------------------------------------- directory-owned
+
+/** Where a membership came from, or null when there is none. */
+export async function getMembershipSource(
+  db: D1Database,
+  ownerId: string,
+  personId: string,
+): Promise<"manual" | "directory" | null> {
+  const row = await db
+    .prepare("SELECT source FROM memberships WHERE owner_id = ?1 AND person_id = ?2")
+    .bind(ownerId, personId)
+    .first<{ source: "manual" | "directory" }>();
+  return row?.source ?? null;
+}
+
+/** A live team that a directory group maps to. */
+export async function isDirectoryTeam(db: D1Database, ownerId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT directory_group_id FROM owners WHERE id = ?1 AND kind = 'team' AND deleted_at IS NULL")
+    .bind(ownerId)
+    .first<{ directory_group_id: string | null }>();
+  return typeof row?.directory_group_id === "string";
+}
+
+/**
+ * True when `personId` is managed by the organization whose org owner is
+ * `ownerId`: their membership there belongs to the company's directory or
+ * sign-in, whatever its source says.
+ */
+export async function managedHere(db: D1Database, ownerId: string, personId: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS hit FROM persons p JOIN owners o ON o.org_id = p.managed_org_id
+       WHERE p.id = ?1 AND o.id = ?2 AND o.kind = 'org'`,
+    )
+    .bind(personId, ownerId)
+    .first<{ hit: number }>();
+  return row !== null;
+}

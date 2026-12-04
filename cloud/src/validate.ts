@@ -337,6 +337,18 @@ export function parseCreateOrgInput(body: unknown): { name: string } {
   return { name: trimmedName(obj.name, "body.name") };
 }
 
+/** The Admin Portal screens an org admin may open for their IT team. */
+export const ADMIN_PORTAL_INTENTS = ["sso", "dsync", "domain_verification"] as const;
+export type AdminPortalIntent = (typeof ADMIN_PORTAL_INTENTS)[number];
+
+export function parseAdminPortalInput(body: unknown): { intent: AdminPortalIntent } {
+  const obj = strictObject(body, ["intent"], "body");
+  requireKeys(obj, ["intent"], "body");
+  const intent = ADMIN_PORTAL_INTENTS.find((value) => value === obj.intent);
+  if (!intent) throw badRequest(`body.intent: one of ${ADMIN_PORTAL_INTENTS.join(", ")}`);
+  return { intent };
+}
+
 export interface CreateTeamInput {
   name: string;
   parent_owner_id: string | null;
