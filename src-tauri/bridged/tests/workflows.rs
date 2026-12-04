@@ -1234,3 +1234,39 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
     assert_eq!(rpc.runs(&slack_wf).len(), 2, "exactly two total Slack runs (one per distinct mention)");
     running.stop();
 }
+
+#[test]
+fn e13_an_n8n_export_imports_as_a_draft_that_saves_only_when_asked() {
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    seed_data_dir(fixture.path());
+    let running = RunningDaemon::start(fixture.path());
+    let mut rpc = running.rpc();
+
+    let content = std::fs::read_to_string(fixtures().join("workflow-import/n8n-standup.json")).unwrap();
+    let imported = rpc.call("workflows/draft_workflow_from_import", json!({ "content": content }));
+    assert!(!imported.to_string().contains("CANARY"), "no planted secret crosses the wire: {imported}");
+    assert_eq!(imported["format"], json!("n8n"));
+    let drafts = imported["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 1, "{imported}");
+    assert_eq!(drafts[0]["sourceName"], json!("Daily standup digest"));
+    let draft = &drafts[0]["draft"];
+    let definition = draft["definition"].clone();
+    assert_eq!(definition["trigger"], json!({ "kind": "schedule", "cron": "30 9 * * 1-5", "timezone": "Europe/London" }));
+    // The fake `claude` holds Slack and Linear: GitHub is a note, not a grant.
+    assert_eq!(definition["grants"], json!([{ "server": "claude.ai Slack", "read": false, "write": "ask" }]), "{definition}");
+    let notes: Vec<&str> = draft["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(notes.iter().any(|note| note.contains("Connect GitHub in Claude first")), "{notes:?}");
+    assert!(notes.iter().any(|note| note.contains("\"Format digest\" (Code) has no Bridge equivalent")), "{notes:?}");
+    assert_eq!(rpc.call("workflows/list_workflows", Value::Null)["workflows"], json!([]), "an import saves nothing");
+
+    let refused = rpc.request("workflows/draft_workflow_from_import", json!({ "content": "{\"name\": \"xoxb-CANARY0000000099-abcdefgh\", " })).unwrap_err();
+    assert!(refused.to_string().contains("This isn't valid JSON"), "{refused}");
+    assert!(!refused.to_string().contains("CANARY"), "{refused}");
+    assert_eq!(rpc.call("workflows/list_workflows", Value::Null)["workflows"], json!([]));
+
+    let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
+    assert_eq!(saved["needsApproval"], true, "{saved}");
+    assert_eq!(rpc.call("workflows/list_workflows", Value::Null)["workflows"].as_array().unwrap().len(), 1, "saved once the person saves");
+    running.stop();
+}

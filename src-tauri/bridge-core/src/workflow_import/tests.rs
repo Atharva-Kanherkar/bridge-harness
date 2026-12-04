@@ -8,6 +8,12 @@ use crate::workflows::{self, AdapterFacts, ValidationContext};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testing/fixtures/workflow-import");
 
+/// The fixtures folder. `BRIDGE_IMPORT_FIXTURES` points elsewhere when the
+/// crate is built outside the repository (a mutation-testing copy).
+fn fixtures() -> String {
+    std::env::var("BRIDGE_IMPORT_FIXTURES").unwrap_or_else(|_| FIXTURES.to_owned())
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CasesFile {
@@ -61,7 +67,7 @@ struct Malformed {
 }
 
 fn cases() -> CasesFile {
-    serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}/cases.json")).unwrap()).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(format!("{}/cases.json", fixtures())).unwrap()).unwrap()
 }
 
 fn context_of(file: &CasesFile) -> DraftContext {
@@ -78,7 +84,7 @@ fn context() -> DraftContext {
 }
 
 fn read(file: &str) -> String {
-    std::fs::read_to_string(format!("{FIXTURES}/{file}")).unwrap()
+    std::fs::read_to_string(format!("{}/{file}", fixtures())).unwrap()
 }
 
 fn import(content: &str) -> Result<wire::WorkflowImportResult, String> {

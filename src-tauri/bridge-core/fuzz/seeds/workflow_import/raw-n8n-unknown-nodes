@@ -1,0 +1,134 @@
+{
+  "name": "Sync leads",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "u1",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "a1", "name": "apiKey", "value": "CANARY-set-value", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "u2",
+      "name": "Shape lead",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [200, 0]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": { "__rl": true, "value": "CANARY-airtable-base", "mode": "list" },
+        "table": { "__rl": true, "value": "tbl1", "mode": "list" }
+      },
+      "id": "u3",
+      "name": "Save to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [400, 0],
+      "credentials": { "airtableTokenApi": { "id": "CANARY-airtable-cred", "name": "Airtable" } }
+    },
+    {
+      "parameters": { "amount": 5, "unit": "minutes" },
+      "id": "u4",
+      "name": "Wait a bit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [600, 0],
+      "webhookId": "CANARY-wait-webhook"
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": { "__rl": true, "value": "abc", "mode": "list", "cachedResultName": "Leads" }
+      },
+      "id": "u5",
+      "name": "Old Notion copy",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [800, 0],
+      "disabled": true,
+      "credentials": { "notionApi": { "id": "CANARY-notion-cred", "name": "Notion" } }
+    },
+    {
+      "parameters": { "mode": "combine", "combineBy": "combineByPosition", "options": {} },
+      "id": "u6",
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1000, 0]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "search",
+        "query": "lead",
+        "options": {}
+      },
+      "id": "u7",
+      "name": "Find lead chatter",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1200, 0],
+      "credentials": { "slackApi": { "id": "CANARY-slack-cred-unknown", "name": "Slack" } }
+    },
+    {
+      "parameters": {
+        "project": { "__rl": true, "value": "10001", "mode": "list" },
+        "summary": "Lead follow-up"
+      },
+      "id": "u8",
+      "name": "Old Jira ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [400, 300],
+      "credentials": { "jiraSoftwareCloudApi": { "id": "CANARY-jira-cred", "name": "Jira" } }
+    },
+    {
+      "parameters": { "secretField": "CANARY-community-param" },
+      "id": "u9",
+      "name": "Enrich lead",
+      "type": "n8n-nodes-clearbit-pro.enrich",
+      "typeVersion": 1,
+      "position": [1400, 0]
+    },
+    {
+      "parameters": {
+        "content": "## Notes\nCANARY-sticky-content",
+        "height": 200,
+        "width": 300
+      },
+      "id": "u10",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, 300]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Start": { "main": [[{ "node": "Shape lead", "type": "main", "index": 0 }]] },
+    "Shape lead": { "main": [[{ "node": "Save to Airtable", "type": "main", "index": 0 }]] },
+    "Save to Airtable": { "main": [[{ "node": "Wait a bit", "type": "main", "index": 0 }]] },
+    "Wait a bit": { "main": [[{ "node": "Old Notion copy", "type": "main", "index": 0 }]] },
+    "Old Notion copy": { "main": [[{ "node": "Merge", "type": "main", "index": 0 }]] },
+    "Merge": { "main": [[{ "node": "Find lead chatter", "type": "main", "index": 0 }]] },
+    "Find lead chatter": { "main": [[{ "node": "Enrich lead", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "unknown-version",
+  "meta": { "instanceId": "CANARY-instance-unknown" },
+  "id": "unknown01",
+  "tags": []
+}
