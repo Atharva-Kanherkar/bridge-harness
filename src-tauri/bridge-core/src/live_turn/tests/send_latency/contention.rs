@@ -1,6 +1,12 @@
 //! The send path under background load: the maintenance work that used to
 //! hold the writer for tens to hundreds of milliseconds runs in tight loops
 //! beside timed sends, on a file-backed store whose read pool is real.
+//!
+//! The two timed tests are ignored like the latency benchmark: wall-clock
+//! bounds do not hold while the rest of the suite shares the CPU. Run them
+//! alone with `--release --ignored --nocapture --test-threads=1`. What does
+//! not depend on the clock, that the moved reads never take the writer, runs
+//! in the default suite.
 
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -92,11 +98,11 @@ impl History {
 
 /// One pass of every fixed holder, the way its loop runs it.
 fn background_pass(core: &Arc<BridgeCore>, history: &mut History, attention: &mut i64) -> TestResult {
-    let _ = crate::memory_extraction_live::claim_next(core);
-    let _ = crate::memory_consolidation_live::schedule_and_claim(core, Utc::now());
-    let _ = crate::memory_consolidation_live::taste_learning_due(core);
+    crate::memory_extraction_live::claim_next(core)?;
+    crate::memory_consolidation_live::schedule_and_claim(core, Utc::now())?;
+    crate::memory_consolidation_live::taste_learning_due(core)?;
     let params = serde_json::from_value(json!({"workspaceId": WORKSPACE, "overrides": {}, "expectedRevision": null}))?;
-    let _ = api::resolve_chat_settings(core, &params);
+    api::resolve_chat_settings(core, &params)?;
     report_terminal_queue_outcomes_pass(core);
     queued_input_maintenance_tick(core, attention);
     history.grow(LINES_PER_PASS)?;
@@ -168,6 +174,7 @@ fn measure(read_pool: bool) -> TestResult<(Duration, Duration, Duration, usize)>
 }
 
 #[test]
+#[ignore = "timed contention benchmark, run with --release --ignored --nocapture --test-threads=1"]
 fn send_path_p95_under_background_load() -> TestResult {
     let (quiet, busy, frames, passes) = measure(true)?;
     // The same load with the pool switched off: every read and every
@@ -196,6 +203,7 @@ fn send_path_p95_under_background_load() -> TestResult {
 /// The writer hold of every fixed site, on the seeded store with a real
 /// pool: reads never take it, and what still writes holds it briefly.
 #[test]
+#[ignore = "timed hold bounds, run with --release --ignored --nocapture --test-threads=1"]
 fn fixed_holders_hold_the_writer_briefly() -> TestResult {
     let fixture = Fixture::with_read_pool(SMALL, true)?;
     let core = &fixture.core;
@@ -221,7 +229,19 @@ fn fixed_holders_hold_the_writer_briefly() -> TestResult {
         let max = site_max(&holds, file);
         assert!(max <= HOLD_BOUND, "{file} held the writer {:.2} ms", ms(max));
     }
-    // Reads that moved to the pool never take the writer at all.
+    moved_reads_take_no_writer(core)
+}
+
+/// Reads that moved to the pool never take the writer at all. Untimed, so it
+/// runs in the default suite.
+#[test]
+fn moved_reads_never_take_the_writer() -> TestResult {
+    let fixture = Fixture::with_read_pool(SMALL, true)?;
+    fixture.core.db.take_site_holds();
+    moved_reads_take_no_writer(&fixture.core)
+}
+
+fn moved_reads_take_no_writer(core: &Arc<BridgeCore>) -> TestResult {
     let chat_settings = serde_json::from_value(json!({"workspaceId": WORKSPACE, "overrides": {}, "expectedRevision": null}))?;
     api::resolve_chat_settings(core, &chat_settings)?;
     crate::memory_consolidation_live::taste_learning_due(core)?;

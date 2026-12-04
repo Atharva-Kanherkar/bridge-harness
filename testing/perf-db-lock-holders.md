@@ -98,6 +98,19 @@ its own threads with no lock).
 
 ## Contention
 
+The two timed tests are `#[ignore]`d like `send_latency::measure`: their
+wall-clock bounds fail when the rest of the suite shares the CPU (a full
+module run pushed the 5,000-record import from 0.17 s to 5 s). Run them alone:
+
+```bash
+cargo test --release --manifest-path src-tauri/Cargo.toml -p bridge-core --lib \
+  send_latency::contention:: -- --ignored --nocapture --test-threads=1
+```
+
+- `live_turn::tests::send_latency::contention::moved_reads_never_take_the_writer`
+  (default suite, untimed): resolving chat settings, the taste-learning due
+  check, the terminal queue pass with nothing due and the queued-input drain
+  with nothing queued record no `DbLock` hold at all.
 - `live_turn::tests::send_latency::contention::send_path_p95_under_background_load`:
   a file-backed core with the pool on, background threads running the fixed
   holders in a loop (extraction and consolidation ticks, chat settings,
