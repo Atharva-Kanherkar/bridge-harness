@@ -53,6 +53,15 @@ const EVENT_APPROVAL_WAIT: StdDuration = StdDuration::from_secs(2 * 60 * 60);
 /// The largest preview stored for one dry-run write.
 const MAX_PREVIEW_BYTES: usize = 4096;
 
+/// How long a run started this way waits for an answer to one write.
+fn approval_wait(kind: wire::WorkflowTriggerKind) -> StdDuration {
+    use wire::WorkflowTriggerKind as Kind;
+    match kind {
+        Kind::Event => EVENT_APPROVAL_WAIT,
+        Kind::Manual | Kind::Schedule | Kind::CatchUp => APPROVAL_WAIT,
+    }
+}
+
 // --- brief, trigger turn, result ---------------------------------------------------
 
 /// The run's job brief, compiled into the session's system prompt.
@@ -733,9 +742,8 @@ fn run_step(
         return Ok(StepFlow::Done);
     }
 
-    let approval_wait = if run.trigger_kind == wire::WorkflowTriggerKind::Event { EVENT_APPROVAL_WAIT } else { APPROVAL_WAIT };
     let mut worked = StdDuration::ZERO;
-    let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait, &mut worked)?;
+    let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait(run.trigger_kind), &mut worked)?;
     let Some((status, outcome)) = turn_outcome(core, end, &session_id, baseline)? else {
         // Cancelled or reclaimed: someone else settled the run.
         stop(core, &session_id);
@@ -1639,7 +1647,16 @@ mod tests {
         assert!(turn.contains("```workflow-event"));
         assert!(!trigger_turn(&claimed.run, &[]).contains("workflow-event"));
         assert_eq!(EVENT_APPROVAL_WAIT, StdDuration::from_secs(2 * 60 * 60));
-        assert_eq!(APPROVAL_WAIT, StdDuration::from_secs(24 * 60 * 60));
+    }
+
+    #[test]
+    fn an_event_run_waits_two_hours_for_an_answer_and_every_other_run_a_day() {
+        use wire::WorkflowTriggerKind as Kind;
+        let hours = |count: u64| StdDuration::from_secs(count * 60 * 60);
+        assert_eq!(approval_wait(Kind::Event), hours(2));
+        for kind in [Kind::Manual, Kind::Schedule, Kind::CatchUp] {
+            assert_eq!(approval_wait(kind), hours(24), "{kind:?}");
+        }
     }
 
     #[test]

@@ -685,11 +685,10 @@ pub fn max_concurrent_runs(db: &Connection) -> i64 {
         .clamp(1, MAX_CONCURRENT_RUNS)
 }
 
-/// Runs working right now. A run waiting for a person's answer holds no slot:
-/// approvals can take hours and must not stall every other workflow.
+/// Runs holding a slot right now. A run waiting for a person's answer keeps
+/// its slot: the answer resumes its agent at once, with no chance to wait for
+/// a free slot first (R2).
 pub fn running_count(db: &Connection) -> Result<i64, BridgeError> {
-    // A run waiting for an approval keeps its slot: the answer resumes its
-    // agent at once, with no chance to wait for a free slot first (R2).
     Ok(db.query_row("SELECT COUNT(*) FROM workflow_runs WHERE status IN ('running','waiting_approval')", [], |row| row.get(0))?)
 }
 
