@@ -110,9 +110,9 @@ const bodyTooLarge = () => new HttpError(413, "body_too_large");
  * (chunked, or HTTP/2) is cut off as soon as it passes the limit instead of
  * being buffered whole first.
  */
-async function readBody(request: Request): Promise<Uint8Array> {
+export async function readBody(request: Request, maxBytes: number = LIMITS.maxBodyBytes): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > LIMITS.maxBodyBytes) throw bodyTooLarge();
+  if (declared > maxBytes) throw bodyTooLarge();
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -121,7 +121,7 @@ async function readBody(request: Request): Promise<Uint8Array> {
     const { done, value } = (await reader.read()) as ReadableStreamReadResult<Uint8Array>;
     if (done) break;
     total += value.byteLength;
-    if (total > LIMITS.maxBodyBytes) {
+    if (total > maxBytes) {
       await reader.cancel();
       throw bodyTooLarge();
     }
