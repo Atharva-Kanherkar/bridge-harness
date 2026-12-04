@@ -11615,8 +11615,10 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
     }
     Ok(record)
 }
+/// Only reads, and builds every adapter descriptor (a harness's `--version`
+/// or a Keychain read each), so it runs on a read connection.
 pub fn resolve_chat_settings(core: &Arc<BridgeCore>, params: &wire::ResolveChatSettingsParams) -> Result<wire::ResolvedChatSettings, BridgeError> {
-    crate::chat_defaults::resolve(&core.db.lock().unwrap(), &core.adapter_registry, params)
+    core.with_read(|db| crate::chat_defaults::resolve(db, &core.adapter_registry, params))
 }
 pub fn create_configured_chat(core: &Arc<BridgeCore>, params: &wire::CreateConfiguredChatParams) -> Result<wire::ConfiguredChatResult, BridgeError> {
     crate::chat_defaults::create_with_state(core, params, params.tool_selection.as_ref())
