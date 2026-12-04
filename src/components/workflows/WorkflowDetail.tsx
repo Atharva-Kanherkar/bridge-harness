@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ScreenHeading } from "../ui/screen";
 import { RUN_STATUS_LABEL, relativeTime, runTone, triggerSummary } from "./format";
 import { CHIP, Card, Dot, Section, StatusChip } from "./parts";
+import { stepFiles, stepServers } from "./WorkflowEditor";
 import { RowButton } from "@/components/ui/row";
 import { useNow } from "../../useNow";
 
@@ -66,14 +67,12 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
           : <Section title="Steps">
             <ol className="space-y-3">
               {definition.steps.map((candidate, index) => {
-                const stepFiles = candidate.files ?? definition.files;
-                const stepServers = candidate.servers ?? (definition.grants ?? []).map(grant => grant.server);
+                const worktree = stepFiles(definition, index) === "worktree";
                 return <li key={index} className="rounded-panel border border-border bg-background/40 p-3">
                   <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
                     <span className="font-semibold text-foreground">Step {index + 1}</span>
                     <span>{candidate.harness} · {candidate.model}</span>
-                    {stepFiles === "worktree" && <span className={CHIP}>worktree</span>}
-                    {stepFiles !== "worktree" && stepServers.map(server => <span key={server} className={CHIP}>{server}</span>)}
+                    {worktree ? <span className={CHIP}>worktree</span> : stepServers(definition, index).map(server => <span key={server} className={CHIP}>{server}</span>)}
                   </div>
                   <p className="mt-1.5 whitespace-pre-wrap text-ui leading-relaxed text-foreground">{candidate.instructions}</p>
                 </li>;

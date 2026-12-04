@@ -7,6 +7,9 @@
 //! on `PATH` reports two connected connectors. Every write the fake model
 //! actually executes is appended to `writes.log` in the run's folder.
 
+// A test harness: a failed unwrap or expect in a helper is the test failing.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use bridged::{Daemon, DaemonConfig, TOKEN_FILE_NAME};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
@@ -22,11 +25,27 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures")
 }
 
-/// Serialize tests that set process-wide `BRIDGE_E2E_*` fixture environment
-/// variables so parallel `cargo test` threads cannot overwrite each other.
-fn env_guard() -> MutexGuard<'static, ()> {
+/// The process-wide `BRIDGE_E2E_*` fixture variables the event journeys set.
+const E2E_FIXTURE_VARS: [&str; 4] = ["BRIDGE_E2E_INGRESS", "BRIDGE_E2E_GH_ANSWER", "BRIDGE_E2E_GH_VIEW", "BRIDGE_E2E_APP_EVENTS"];
+
+/// Held by a journey that sets [`E2E_FIXTURE_VARS`], so parallel `cargo test`
+/// threads cannot overwrite each other's. Dropping it clears them, so a
+/// journey that fails partway cannot leak its fixtures into the next.
+struct E2eEnv {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Drop for E2eEnv {
+    fn drop(&mut self) {
+        for key in E2E_FIXTURE_VARS {
+            std::env::remove_var(key);
+        }
+    }
+}
+
+fn env_guard() -> E2eEnv {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    E2eEnv { _lock: LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 }
 
 /// Every test in this file runs with the fake model; set once, before any
@@ -92,6 +111,41 @@ impl RunningDaemon {
             handle.join().unwrap();
         }
         self.daemon.shutdown(Duration::from_secs(5));
+    }
+}
+
+/// A real `bridged` process, so a journey can kill it for real. Dropping it
+/// sends SIGKILL, so a failing assertion cannot leave it running.
+struct DaemonProcess(std::process::Child);
+
+impl DaemonProcess {
+    fn spawn(data_dir: &Path, envs: &[(&str, &Path)]) -> (DaemonProcess, Rpc) {
+        let child = Command::new(env!("CARGO_BIN_EXE_bridged"))
+            .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
+            .envs(envs.iter().copied())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let process = DaemonProcess(child);
+        let socket_path = data_dir.join(bridged::SOCKET_FILE_NAME);
+        let token_path = data_dir.join(TOKEN_FILE_NAME);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !socket_path.exists() || !token_path.exists() {
+            assert!(Instant::now() < deadline, "the daemon process never came up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let token = std::fs::read_to_string(&token_path).unwrap().trim().to_owned();
+        let rpc = Rpc::connect(&socket_path, &token);
+        (process, rpc)
+    }
+}
+
+impl Drop for DaemonProcess {
+    fn drop(&mut self) {
+        // One that already exited needs nothing more.
+        if self.0.kill().is_ok() {
+            self.0.wait().ok();
+        }
     }
 }
 
@@ -432,20 +486,7 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     seed_data_dir(data_dir);
 
     // A real daemon process, so it can be killed for real.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bridged"))
-        .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let socket_path = data_dir.join(bridged::SOCKET_FILE_NAME);
-    let token_path = data_dir.join(TOKEN_FILE_NAME);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !socket_path.exists() || !token_path.exists() {
-        assert!(Instant::now() < deadline, "the daemon process never came up");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let token = std::fs::read_to_string(&token_path).unwrap().trim().to_owned();
-    let mut rpc = Rpc::connect(&socket_path, &token);
+    let (process, mut rpc) = DaemonProcess::spawn(data_dir, &[]);
     let model = claude_model(&mut rpc);
 
     let saved = rpc.call("workflows/save_workflow", json!({ "definition": {
@@ -470,8 +511,7 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     let home = data_dir.join("workflows").join(&workflow_id);
     assert_eq!(writes(&home), vec!["slack_send_message".to_owned()]);
 
-    child.kill().unwrap();
-    child.wait().unwrap();
+    drop(process);
     drop(rpc);
 
     // A new owner of the directory. A data directory has one owner, so every
@@ -870,55 +910,69 @@ fn e10_project_workflow_exports_updates_and_removes_its_repo_file() {
     running.stop();
 }
 
-#[test]
-fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
-    let _env = env_guard();
-    fake_model();
-    let fixture = tempfile::tempdir().unwrap();
-    let data_dir = fixture.path().join("data");
-    let repo = fixture.path().join("repo");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.email", "e2e@bridge.test"]);
-    git(&repo, &["config", "user.name", "Bridge E2E"]);
-    std::fs::write(repo.join("README.md"), "# Phase 2 Demo\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "init"]);
+/// A fresh repository with one commit on `main`.
+fn init_repo(repo: &Path, readme: &str) {
+    std::fs::create_dir_all(repo).unwrap();
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.email", "e2e@bridge.test"]);
+    git(repo, &["config", "user.name", "Bridge E2E"]);
+    std::fs::write(repo.join("README.md"), readme).unwrap();
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-q", "-m", "init"]);
+}
 
-    seed_data_dir(&data_dir);
-    let running = RunningDaemon::start(&data_dir);
-    let mut rpc = running.rpc();
-    let state = rpc.call("projects/add_project", json!({ "path": repo.to_string_lossy() }));
-    let project_id = state["projects"].as_array().unwrap()[0]["id"].as_str().unwrap().to_owned();
+/// One Slack mention in `#eng`, as the ingress fixture serves it.
+fn eng_mention(ts: &str, author: &str, text: &str, at: DateTime<Utc>) -> Value {
+    json!({
+        "channelId": "C-eng", "channelLabel": "#eng", "messageTs": ts, "author": author, "kind": "mention",
+        "text": text, "permalink": format!("https://app.slack.com/{ts}"), "receivedAt": at.to_rfc3339(),
+    })
+}
 
+/// One open pull request on `acme/app`, as the fake `gh` lists it.
+fn acme_pr(number: i64, created: DateTime<Utc>) -> Value {
+    json!({
+        "number": number, "title": format!("PR {number}"), "url": format!("https://github.com/acme/app/pull/{number}"),
+        "author": { "login": "sam" }, "createdAt": created.to_rfc3339(),
+    })
+}
+
+fn is_done(run: &Value) -> bool {
+    run["status"] == json!("succeeded") || run["status"] == json!("failed")
+}
+
+/// The `slack-mention-triage` template from the catalog, customized into a
+/// project-bound workflow of three steps: Claude reads Slack, Codex patches
+/// the worktree with connectors off, and Claude asks to file a Linear issue.
+fn triage_definition(rpc: &mut Rpc, project_id: &str) -> Value {
     let options = rpc.call("workflows/workflow_options", Value::Null);
-    let claude = options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == json!("claude")).unwrap().clone();
-    let claude_models: Vec<String> = claude["models"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect();
-    let first_claude_model = claude_model(&mut rpc);
-    let second_claude_model = claude_models.iter().find(|m| **m != first_claude_model).cloned().unwrap_or_else(|| first_claude_model.clone());
-    let codex = options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == json!("codex")).expect("codex registered");
+    let harness = |id: &str| options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == json!(id)).cloned();
+    let claude = harness("claude").unwrap();
+    let first_claude_model = claude_model(rpc);
+    let second_claude_model = claude["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|model| model["id"].as_str())
+        .find(|model| *model != first_claude_model)
+        .map_or_else(|| first_claude_model.clone(), str::to_owned);
+    let codex = harness("codex").expect("codex registered");
     assert_eq!(codex["worktreeAllowed"], json!(true), "{codex}");
     assert_eq!(codex["connectorsAllowed"], json!(false), "{codex}");
     let codex_model = codex["defaultModel"].as_str().or_else(|| codex["models"][0]["id"].as_str()).unwrap_or("gpt-5.4").to_owned();
 
-    // 1. Fresh install: pick the Slack mention template from the catalog.
     let templates = rpc.call("workflows/list_workflow_templates", Value::Null);
     let template = templates["templates"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["id"] == json!("slack-mention-triage"))
+        .find(|template| template["id"] == json!("slack-mention-triage"))
         .expect("slack-mention-triage template present");
     assert_eq!(template["ready"], json!(true), "{template}");
     let mut definition = template["definition"].clone();
     assert_eq!(definition["trigger"]["kind"], json!("event"));
     assert_eq!(definition["trigger"]["event"], json!("slack_mention"));
 
-    // 2. Customize into a project-bound 3-step multi-agent workflow:
-    //    Step 1 (Claude): reads Slack mention event (Slack read only, no files).
-    //    Step 2 (Codex): patches code in its own git worktree (connectors off).
-    //    Step 3 (Claude): asks human approval to file a Linear issue (Linear write-ask, no Slack).
     definition["name"] = json!("Slack Mention to PR & Linear");
     definition["projectId"] = json!(project_id);
     definition["files"] = json!("worktree");
@@ -929,94 +983,111 @@ fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
     ]);
     definition["alwaysAllow"] = json!([]);
     definition["steps"] = json!([
-        {
-            "harness": "claude",
-            "model": first_claude_model,
-            "instructions": "E2E:p2-triage Triage the Slack mention.",
-            "servers": ["claude.ai Slack"],
-            "files": "none",
-        },
-        {
-            "harness": "codex",
-            "model": codex_model,
-            "instructions": "Patch CODEX_FIX.md in the worktree for the triaged issue.",
-            "servers": [],
-            "files": "worktree",
-        },
-        {
-            "harness": "claude",
-            "model": second_claude_model,
-            "instructions": "E2E:step-write File one Linear issue with what steps 1 and 2 did.",
-            "servers": ["claude.ai Linear"],
-            "files": "none",
-        },
+        { "harness": "claude", "model": first_claude_model, "instructions": "E2E:p2-triage Triage the Slack mention.", "servers": ["claude.ai Slack"], "files": "none" },
+        { "harness": "codex", "model": codex_model, "instructions": "Patch CODEX_FIX.md in the worktree for the triaged issue.", "servers": [], "files": "worktree" },
+        { "harness": "claude", "model": second_claude_model, "instructions": "E2E:step-write File one Linear issue with what steps 1 and 2 did.", "servers": ["claude.ai Linear"], "files": "none" },
     ]);
+    definition
+}
 
-    // 3. Save: needs approval, and exports `.bridge/workflows/<slug>.toml` losslessly.
-    let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
-    assert_eq!(saved["needsApproval"], json!(true));
-    let workflow_id = saved["workflow"]["id"].as_str().unwrap().to_owned();
-    let rel_path = saved["workflow"]["repoFilePath"].as_str().expect("repo file exported").to_owned();
+/// Saving a project workflow exports `.bridge/workflows/<slug>.toml`, which
+/// parses back to the saved definition. Returns the file's path.
+fn assert_repo_file_round_trips(repo: &Path, saved: &Value, project_id: &str) -> PathBuf {
+    let rel_path = saved["workflow"]["repoFilePath"].as_str().expect("repo file exported");
     assert_eq!(rel_path, ".bridge/workflows/slack-mention-to-pr-linear.toml");
-    assert!(saved["workflow"].get("repoFileError").is_none());
-    let repo_file = repo.join(&rel_path);
+    assert!(saved["workflow"].get("repoFileError").is_none(), "{saved}");
+    let repo_file = repo.join(rel_path);
     let toml_text = std::fs::read_to_string(&repo_file).expect("exported TOML on disk");
-    let parsed = bridge_core::workflow_repo_file::parse(&toml_text, &project_id).expect("multi-step event TOML parses");
-    let expected: bridge_protocol::messages::WorkflowDefinition =
-        serde_json::from_value(saved["workflow"]["definition"].clone()).unwrap();
+    let parsed = bridge_core::workflow_repo_file::parse(&toml_text, project_id).expect("multi-step event TOML parses");
+    let expected: bridge_protocol::messages::WorkflowDefinition = serde_json::from_value(saved["workflow"]["definition"].clone()).unwrap();
     assert_eq!(parsed, expected);
     assert_eq!(
         bridge_core::workflows::definition_digest(&parsed).unwrap(),
         bridge_core::workflows::definition_digest(&expected).unwrap()
     );
+    repo_file
+}
+
+/// Every step succeeded on the agent chosen for it, in order, each in a
+/// session of its own.
+fn assert_steps_ran_in_order(run: &Value, harnesses: &[&str]) {
+    let steps = run["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), harnesses.len(), "{run}");
+    for (index, (step, harness)) in steps.iter().zip(harnesses).enumerate() {
+        assert_eq!((&step["index"], &step["harness"], &step["status"]), (&json!(index), &json!(harness), &json!("succeeded")), "{run}");
+    }
+    for pair in steps.windows(2) {
+        assert_ne!(pair[0]["sessionId"], pair[1]["sessionId"], "{run}");
+        assert!(pair[0]["finishedAt"].as_str().unwrap() <= pair[1]["startedAt"].as_str().unwrap(), "steps run in order: {run}");
+    }
+}
+
+/// A finished run waits unread in the inbox, its chat forks, and marking it
+/// read clears the inbox.
+fn assert_inbox_result_forks_and_clears(rpc: &mut Rpc, run_id: &str, session_id: &str) {
+    let unread = rpc.call("workflows/list_workflow_runs", json!({ "unreadOnly": true, "limit": 20 }));
+    assert!(unread["runs"].as_array().unwrap().iter().any(|run| run["id"] == json!(run_id)), "finished run is in the unread inbox: {unread}");
+    let forest = rpc.call("sessions/get_session_forest", json!({ "sessionId": session_id }));
+    let last = forest["entries"].as_array().unwrap().iter().max_by_key(|entry| entry["sequence"].as_i64().unwrap()).unwrap()["id"].clone();
+    let forked = rpc.call("sessions/fork_session", json!({ "sessionId": session_id, "entryId": last, "title": "Slack triage (continued)", "worktreePolicy": "shared" }));
+    assert!(forked["sessionId"].as_str().is_some(), "{forked}");
+    rpc.call("workflows/mark_workflow_runs_read", json!({ "runIds": [run_id] }));
+    let after_read = rpc.call("workflows/list_workflow_runs", json!({ "unreadOnly": true, "limit": 20 }));
+    assert!(after_read["runs"].as_array().unwrap().is_empty(), "marking read clears the inbox: {after_read}");
+}
+
+#[test]
+fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
+    let _env = env_guard();
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    let data_dir = fixture.path().join("data");
+    let repo = fixture.path().join("repo");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    init_repo(&repo, "# Phase 2 Demo\n");
+    seed_data_dir(&data_dir);
+    let running = RunningDaemon::start(&data_dir);
+    let mut rpc = running.rpc();
+    let state = rpc.call("projects/add_project", json!({ "path": repo.to_string_lossy() }));
+    let project_id = state["projects"].as_array().unwrap()[0]["id"].as_str().unwrap().to_owned();
+
+    // 1-3. A template customized into three steps on two agents saves for
+    // approval and exports its repo file.
+    let definition = triage_definition(&mut rpc, &project_id);
+    let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
+    assert_eq!(saved["needsApproval"], json!(true));
+    let workflow_id = saved["workflow"]["id"].as_str().unwrap().to_owned();
+    let repo_file = assert_repo_file_round_trips(&repo, &saved, &project_id);
 
     // 4. Approve, then deliver a Slack mention through production ingress.
     rpc.call("workflows/approve_workflow", json!({ "workflowId": workflow_id, "revisionId": saved["workflow"]["revisionId"] }));
     let arrived = Utc::now() + ChronoDuration::seconds(1);
     let ingress = fixture.path().join("ingress-e11.json");
-    std::fs::write(&ingress, json!({ "items": [{
-        "channelId": "C-eng", "channelLabel": "#eng", "messageTs": "200.1", "author": "Priya", "kind": "mention",
-        "text": "checkout is flaky on retry", "permalink": "https://app.slack.com/p2001", "receivedAt": arrived.to_rfc3339(),
-    }] }).to_string()).unwrap();
+    std::fs::write(&ingress, json!({ "items": [eng_mention("200.1", "Priya", "checkout is flaky on retry", arrived)] }).to_string()).unwrap();
     std::env::set_var("BRIDGE_E2E_INGRESS", &ingress);
-    refresh_until_arrived(&mut rpc, "slack", |item| {
-        item["channelId"] == json!("C-eng") && item["author"] == json!("Priya")
-    });
+    refresh_until_arrived(&mut rpc, "slack", |item| item["channelId"] == json!("C-eng") && item["author"] == json!("Priya"));
     std::env::remove_var("BRIDGE_E2E_INGRESS");
-
     let fired = tick_at(&running.daemon, arrived + ChronoDuration::seconds(1));
     assert_eq!(fired.len(), 1, "one event starts one multi-step run");
     let run_id = fired[0].clone();
 
-    // 5. Step 1 (Claude) and Step 2 (Codex in worktree) finish; Step 3 (Claude) pauses for write approval.
-    let waiting = rpc.wait_run(&workflow_id, &run_id, "step 3 write approval", |run| {
-        run["status"] == json!("waiting_approval") || run["status"] == json!("failed")
-    });
+    // 5. Steps 1 (Claude) and 2 (Codex) finish; step 3 (Claude) waits for its write.
+    let waiting = rpc.wait_run(&workflow_id, &run_id, "step 3 write approval", |run| run["status"] == json!("waiting_approval") || run["status"] == json!("failed"));
     assert_eq!(waiting["status"], json!("waiting_approval"), "{waiting}");
     let step3_session = waiting["sessionId"].as_str().unwrap().to_owned();
     let card_seq = rpc.wait_card(&step3_session, 0, "save_issue");
     rpc.call("approvals/resolve_approval", json!({ "sessionId": step3_session, "eventId": card_seq, "decision": "accept" }));
 
-    // 6. Run succeeds across Claude -> Codex -> Claude, keeping worktree & main checkout isolated.
-    let run = rpc.wait_run(&workflow_id, &run_id, "the multi-agent run to succeed", |run| {
-        run["status"] == json!("succeeded") || run["status"] == json!("failed")
-    });
+    // 6. The run succeeds across Claude, Codex and Claude.
+    let run = rpc.wait_run(&workflow_id, &run_id, "the multi-agent run to succeed", is_done);
     assert_eq!(run["status"], json!("succeeded"), "{run}");
     assert_eq!(run["triggerKind"], json!("event"));
     assert_eq!(run["eventCount"], json!(1));
     assert!(run["event"]["title"].as_str().unwrap().contains("#eng · Priya"), "{run}");
-
+    assert_steps_ran_in_order(&run, &["claude", "codex", "claude"]);
     let steps = run["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 3, "{run}");
-    assert_eq!((steps[0]["index"].clone(), steps[0]["harness"].clone(), steps[0]["status"].clone()), (json!(0), json!("claude"), json!("succeeded")));
-    assert_eq!((steps[1]["index"].clone(), steps[1]["harness"].clone(), steps[1]["status"].clone()), (json!(1), json!("codex"), json!("succeeded")));
-    assert_eq!((steps[2]["index"].clone(), steps[2]["harness"].clone(), steps[2]["status"].clone()), (json!(2), json!("claude"), json!("succeeded")));
-    assert_ne!(steps[0]["sessionId"], steps[1]["sessionId"]);
-    assert_ne!(steps[1]["sessionId"], steps[2]["sessionId"]);
-    assert!(steps[0]["finishedAt"].as_str().unwrap() <= steps[1]["startedAt"].as_str().unwrap(), "step 1 before step 2: {run}");
-    assert!(steps[1]["finishedAt"].as_str().unwrap() <= steps[2]["startedAt"].as_str().unwrap(), "step 2 before step 3: {run}");
 
-    // Step 2 (Codex) edited its worktree; the main checkout still only has README.md + the exported repo file.
+    // Codex edited its own worktree; the checkout holds only what it had.
     let worktree = session_cwd(&running.daemon, steps[1]["sessionId"].as_str().unwrap());
     assert_ne!(worktree, repo, "Codex step ran in its own worktree");
     let fix_text = std::fs::read_to_string(worktree.join("CODEX_FIX.md")).expect("Codex wrote CODEX_FIX.md in worktree");
@@ -1024,25 +1095,58 @@ fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
     assert!(!repo.join("CODEX_FIX.md").exists(), "main checkout must stay clean of worktree edits");
     assert!(repo_file.exists(), "exported repo file remains intact in main checkout");
 
-    // Step 3 (Claude) carried both earlier summaries, executed one approved Linear write, and never reached Slack.
+    // Step 3 carried both earlier summaries, made one approved Linear write,
+    // and never reached Slack.
     let summary = run["summary"].as_str().unwrap();
     assert!(summary.contains("Triaged #eng · Priya") && summary.contains("Codex patched CODEX_FIX.md"), "{run}");
     let step3_folder = session_cwd(&running.daemon, steps[2]["sessionId"].as_str().unwrap());
     assert!(!writes(&step3_folder).iter().any(|line| line.contains("step 2 read slack")), "step 3 could not reach Slack");
     assert_eq!(effects(&running.daemon, &run_id), vec![("mcp__claude_ai_Linear__save_issue".to_owned(), "approved".to_owned())]);
 
-    // 7. Result is unread in the inbox, openable/forkable as a chat, and clears when marked read.
-    let unread = rpc.call("workflows/list_workflow_runs", json!({ "unreadOnly": true, "limit": 20 }));
-    assert!(unread["runs"].as_array().unwrap().iter().any(|r| r["id"] == json!(run_id)), "finished run is in the unread inbox: {unread}");
-    let forest = rpc.call("sessions/get_session_forest", json!({ "sessionId": step3_session }));
-    let last = forest["entries"].as_array().unwrap().iter().max_by_key(|entry| entry["sequence"].as_i64().unwrap()).unwrap()["id"].clone();
-    let forked = rpc.call("sessions/fork_session", json!({ "sessionId": step3_session, "entryId": last, "title": "Slack triage (continued)", "worktreePolicy": "shared" }));
-    assert!(forked["sessionId"].as_str().is_some(), "{forked}");
-    rpc.call("workflows/mark_workflow_runs_read", json!({ "runIds": [run_id] }));
-    let after_read = rpc.call("workflows/list_workflow_runs", json!({ "unreadOnly": true, "limit": 20 }));
-    assert!(after_read["runs"].as_array().unwrap().is_empty(), "marking read clears the inbox: {after_read}");
-
+    // 7. The result is unread in the inbox, forks as a chat, and clears once read.
+    assert_inbox_result_forks_and_clears(&mut rpc, &run_id, &step3_session);
     running.stop();
+}
+
+/// Wait until `workflow_id` has exactly `count` runs and all succeeded.
+fn wait_succeeded_runs(rpc: &mut Rpc, workflow_id: &str, count: usize) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let runs = rpc.runs(workflow_id);
+        if runs.len() == count && runs.iter().all(|run| run["status"] == json!("succeeded")) {
+            return runs;
+        }
+        assert!(runs.iter().all(|run| run["status"] != json!("failed")), "unexpected failure: {runs:?}");
+        assert!(Instant::now() < deadline, "timed out waiting for {count} succeeded run(s) on {workflow_id}: {runs:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The fixture files the restart journey's event sources read.
+struct EventFiles {
+    ingress: PathBuf,
+    gh_answer: PathBuf,
+    gh_view: PathBuf,
+}
+
+impl EventFiles {
+    fn new(dir: &Path) -> EventFiles {
+        EventFiles { ingress: dir.join("ingress-e12.json"), gh_answer: dir.join("gh-answer-e12.json"), gh_view: dir.join("gh-view-e12.json") }
+    }
+
+    fn mentions(&self, items: &[Value]) {
+        std::fs::write(&self.ingress, json!({ "items": items }).to_string()).unwrap();
+    }
+
+    fn pull_requests(&self, prs: &[Value]) {
+        std::fs::write(&self.gh_answer, Value::from(prs.to_vec()).to_string()).unwrap();
+    }
+
+    fn set_env(&self) {
+        std::env::set_var("BRIDGE_E2E_INGRESS", &self.ingress);
+        std::env::set_var("BRIDGE_E2E_GH_ANSWER", &self.gh_answer);
+        std::env::set_var("BRIDGE_E2E_GH_VIEW", &self.gh_view);
+    }
 }
 
 #[test]
@@ -1053,44 +1157,19 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
     let data_dir = fixture.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     seed_data_dir(&data_dir);
-
-    let ingress = fixture.path().join("ingress-e12.json");
-    let mention = |ts: &str, author: &str, text: &str, at: DateTime<Utc>| json!({
-        "channelId": "C-eng", "channelLabel": "#eng", "messageTs": ts, "author": author, "kind": "mention",
-        "text": text, "permalink": format!("https://app.slack.com/{ts}"), "receivedAt": at.to_rfc3339(),
-    });
-    std::fs::write(&ingress, json!({ "items": [] }).to_string()).unwrap();
-
-    let gh_answer = fixture.path().join("gh-answer-e12.json");
-    let gh_view = fixture.path().join("gh-view-e12.json");
-    let pr = |number: i64, created: DateTime<Utc>| json!({
-        "number": number, "title": format!("PR {number}"), "url": format!("https://github.com/acme/app/pull/{number}"),
-        "author": { "login": "sam" }, "createdAt": created.to_rfc3339(),
-    });
+    let files = EventFiles::new(fixture.path());
     let start = Utc::now();
-    std::fs::write(&gh_answer, json!([pr(10, start - ChronoDuration::days(2))]).to_string()).unwrap();
-    std::fs::write(&gh_view, json!({ "body": "Restart dedupe PR.", "labels": [], "additions": 4, "deletions": 1, "files": [] }).to_string()).unwrap();
+    files.mentions(&[]);
+    files.pull_requests(&[acme_pr(10, start - ChronoDuration::days(2))]);
+    std::fs::write(&files.gh_view, json!({ "body": "Restart dedupe PR.", "labels": [], "additions": 4, "deletions": 1, "files": [] }).to_string()).unwrap();
 
-    // 1. Start a real `bridged` child process so it can be killed for real.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bridged"))
-        .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
-        .env("BRIDGE_E2E_INGRESS", &ingress)
-        .env("BRIDGE_E2E_GH_ANSWER", &gh_answer)
-        .env("BRIDGE_E2E_GH_VIEW", &gh_view)
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let socket_path = data_dir.join(bridged::SOCKET_FILE_NAME);
-    let token_path = data_dir.join(TOKEN_FILE_NAME);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !socket_path.exists() || !token_path.exists() {
-        assert!(Instant::now() < deadline, "the daemon process never came up");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let token = std::fs::read_to_string(&token_path).unwrap().trim().to_owned();
-    let mut rpc = Rpc::connect(&socket_path, &token);
+    // 1. A real `bridged` process handles one Slack mention on its own loop,
+    // then is killed with SIGKILL.
+    let (process, mut rpc) = DaemonProcess::spawn(
+        &data_dir,
+        &[("BRIDGE_E2E_INGRESS", &files.ingress), ("BRIDGE_E2E_GH_ANSWER", &files.gh_answer), ("BRIDGE_E2E_GH_VIEW", &files.gh_view)],
+    );
     let model = claude_model(&mut rpc);
-
     let slack_wf = save_and_approve(&mut rpc, json!({
         "name": "Restart Slack",
         "steps": [{ "harness": "claude", "model": model, "instructions": "Handle Slack mention." }],
@@ -1106,80 +1185,52 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
         "files": "none",
         "budget": budget(),
     }));
-
-    // Deliver the first Slack mention AFTER approval (so occurred_at > anchor);
-    // wait for the daemon's own loop to run & finish it.
+    // Delivered after approval, so it occurred after the workflow's anchor.
     let arrived = Utc::now() + ChronoDuration::seconds(1);
-    std::fs::write(&ingress, json!({ "items": [mention("300.1", "Priya", "first ping", arrived)] }).to_string()).unwrap();
+    let first_ping = eng_mention("300.1", "Priya", "first ping", arrived);
+    files.mentions(std::slice::from_ref(&first_ping));
     refresh_until_arrived(&mut rpc, "slack", |item| item["channelId"] == json!("C-eng") && item["author"] == json!("Priya"));
-    let wait_count = |rpc: &mut Rpc, wf: &str, count: usize| {
-        let deadline = Instant::now() + Duration::from_secs(90);
-        loop {
-            let runs = rpc.runs(wf);
-            if runs.len() == count && runs.iter().all(|r| r["status"] == json!("succeeded")) {
-                return runs;
-            }
-            assert!(runs.iter().all(|r| r["status"] != json!("failed")), "unexpected failure: {runs:?}");
-            assert!(Instant::now() < deadline, "timed out waiting for {count} succeeded run(s) on {wf}: {runs:?}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    };
-    let first_slack = wait_count(&mut rpc, &slack_wf, 1);
+    let first_slack = wait_succeeded_runs(&mut rpc, &slack_wf, 1);
     assert_eq!(first_slack[0]["triggerKind"], json!("event"));
-
-    // Kill the daemon process with SIGKILL.
-    child.kill().unwrap();
-    child.wait().unwrap();
+    drop(process);
     drop(rpc);
 
-    // 2. Restart a new daemon on the exact same data directory.
-    std::env::set_var("BRIDGE_E2E_INGRESS", &ingress);
-    std::env::set_var("BRIDGE_E2E_GH_ANSWER", &gh_answer);
-    std::env::set_var("BRIDGE_E2E_GH_VIEW", &gh_view);
+    // 2. A new daemon on the same directory: the replayed mention starts
+    // nothing, and a new pull request starts one run.
+    files.set_env();
     let running = RunningDaemon::start(&data_dir);
     let mut rpc = running.rpc();
-
-    // Baseline GitHub, deliver PR #11, let it finish, then stop & restart AGAIN to prove GitHub dedupe across restart too.
     let gh = bridge_core::workflow_events::SystemGh;
     assert_eq!(bridge_core::workflow_events::poll_github(&running.daemon.core, &gh, start).unwrap(), 0);
-    std::fs::write(&gh_answer, json!([pr(11, Utc::now() + ChronoDuration::seconds(1)), pr(10, start - ChronoDuration::days(2))]).to_string()).unwrap();
+    files.pull_requests(&[acme_pr(11, Utc::now() + ChronoDuration::seconds(1)), acme_pr(10, start - ChronoDuration::days(2))]);
     let t_gh = Utc::now() + ChronoDuration::minutes(2);
     assert_eq!(bridge_core::workflow_events::poll_github(&running.daemon.core, &gh, t_gh).unwrap(), 1);
     let gh_fired = tick_at(&running.daemon, t_gh);
     assert_eq!(gh_fired.len(), 1);
-    let gh_run = rpc.wait_run(&gh_wf, &gh_fired[0], "PR #11 run to finish", |r| r["status"] == json!("succeeded") || r["status"] == json!("failed"));
+    let gh_run = rpc.wait_run(&gh_wf, &gh_fired[0], "PR #11 run to finish", is_done);
     assert_eq!(gh_run["status"], json!("succeeded"), "{gh_run}");
-
-    // Replay the exact same Slack mention after the SIGKILL restart: zero new runs.
     let replayed = rpc.call("connectors/connector_refresh", json!({ "family": "slack" }));
     assert_eq!(replayed["announced"], json!(0), "replayed Slack mention must not announce again: {replayed}");
     assert!(tick_at(&running.daemon, arrived + ChronoDuration::seconds(10)).is_empty(), "replayed Slack mention must not fire again");
     assert_eq!(rpc.runs(&slack_wf).len(), 1, "still exactly one Slack run after restart + replay");
-
-    // Stop cleanly and start a third daemon instance on the same data_dir to replay GitHub PR #11 as well.
     drop(rpc);
     running.stop();
+
+    // 3. A third daemon: PR #11 polled again starts nothing, and a genuinely
+    // new mention starts exactly one run, so dedupe is per event, not wedged.
     let running = RunningDaemon::start(&data_dir);
     let mut rpc = running.rpc();
-    assert_eq!(bridge_core::workflow_events::poll_github(&running.daemon.core, &gh, t_gh + ChronoDuration::minutes(2)).unwrap(), 0, "PR #11 replayed after restart produces nothing");
-    assert!(tick_at(&running.daemon, t_gh + ChronoDuration::minutes(2)).is_empty());
+    let later = t_gh + ChronoDuration::minutes(2);
+    assert_eq!(bridge_core::workflow_events::poll_github(&running.daemon.core, &gh, later).unwrap(), 0, "PR #11 replayed after restart produces nothing");
+    assert!(tick_at(&running.daemon, later).is_empty());
     assert_eq!(rpc.runs(&gh_wf).len(), 1, "still exactly one GitHub run after restart + replay");
-
-    // 3. A genuinely new Slack mention after restart DOES fire once (proving dedupe is per-event, not wedged).
     let newer = Utc::now() + ChronoDuration::seconds(1);
-    std::fs::write(&ingress, json!({ "items": [
-        mention("300.1", "Priya", "first ping", arrived),
-        mention("300.2", "Maya", "second ping after restart", newer),
-    ] }).to_string()).unwrap();
+    files.mentions(&[first_ping, eng_mention("300.2", "Maya", "second ping after restart", newer)]);
     refresh_until_arrived(&mut rpc, "slack", |item| item["channelId"] == json!("C-eng") && item["author"] == json!("Maya"));
     let fired_after = tick_at(&running.daemon, newer + ChronoDuration::seconds(1));
     assert_eq!(fired_after.len(), 1, "new post-restart mention fires once");
-    let second_run = rpc.wait_run(&slack_wf, &fired_after[0], "second Slack run to finish", |r| r["status"] == json!("succeeded") || r["status"] == json!("failed"));
+    let second_run = rpc.wait_run(&slack_wf, &fired_after[0], "second Slack run to finish", is_done);
     assert_eq!(second_run["status"], json!("succeeded"), "{second_run}");
     assert_eq!(rpc.runs(&slack_wf).len(), 2, "exactly two total Slack runs (one per distinct mention)");
-
-    std::env::remove_var("BRIDGE_E2E_INGRESS");
-    std::env::remove_var("BRIDGE_E2E_GH_ANSWER");
-    std::env::remove_var("BRIDGE_E2E_GH_VIEW");
     running.stop();
 }
