@@ -155,6 +155,21 @@ describe("tab strip helpers", () => {
     expect(closed.activeLeafId).toBe("a");
     expect(closed.expandedLeafId).toBeNull();
   });
+
+  it("clears maximize when closing a sibling leaves only one pane in the tab", () => {
+    let layout = strip("a");
+    layout = insertSplit(layout, "a", "a2", "horizontal");
+    layout = { ...layout, expandedLeafId: "a" };
+    const closed = closeLeaves(layout, ["a2"]);
+    expect(leafIds(closed.tabs[0].root)).toEqual(["a"]);
+    expect(closed.expandedLeafId).toBeNull();
+  });
+
+  it("drops a persisted maximize on a single-pane tab during restore", () => {
+    const raw = { ...strip("a"), expandedLeafId: "a" };
+    const restored = restoreLayout(raw, [{ terminalId: "a", title: "a" }]);
+    expect(restored.expandedLeafId).toBeNull();
+  });
 });
 
 describe("tab strip helpers under random input", () => {
@@ -168,7 +183,10 @@ describe("tab strip helpers under random input", () => {
     const active = layout.tabs.find(tab => tab.id === layout.activeTabId);
     expect(active).toBeDefined();
     expect(leafIds(active!.root)).toContain(layout.activeLeafId);
-    if (layout.expandedLeafId) expect(leafIds(active!.root)).toContain(layout.expandedLeafId);
+    if (layout.expandedLeafId) {
+      expect(leafIds(active!.root).length).toBeGreaterThan(1);
+      expect(leafIds(active!.root)).toContain(layout.expandedLeafId);
+    }
   };
 
   it("never loses, duplicates or strands a pane across 2,000 random strips", () => {
@@ -184,7 +202,8 @@ describe("tab strip helpers under random input", () => {
         live.push(id);
       }
       const pick = layout.tabs[Math.floor(next() * layout.tabs.length)];
-      layout = { ...layout, activeTabId: pick.id, activeLeafId: leafIds(pick.root)[0], expandedLeafId: next() < 0.3 ? leafIds(pick.root).at(-1)! : null };
+      const pickLeaves = leafIds(pick.root);
+      layout = { ...layout, activeTabId: pick.id, activeLeafId: pickLeaves[0], expandedLeafId: pickLeaves.length > 1 && next() < 0.3 ? pickLeaves.at(-1)! : null };
       invariants(layout, live);
       for (let step = 0; step < 4 && layout.tabs.length; step++) {
         if (next() < 0.5) {

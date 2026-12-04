@@ -63,6 +63,28 @@ type PaneActions = {
   elements: Map<string, HTMLElement>;
 };
 
+function syncTabTitles(before: TerminalLayout, after: TerminalLayout, records: Record<string, TerminalRecord>): TerminalLayout {
+  const firstBefore = new Map(before.tabs.map(t => [t.id, leafIds(t.root)[0]]));
+  let changed = false;
+  const tabs = after.tabs.map(t => {
+    const first = leafIds(t.root)[0];
+    const prev = firstBefore.get(t.id);
+    if (!prev || prev === first) return t;
+    const record = records[first];
+    if (!record) return t;
+    const title = displayTitle(record);
+    if (title === t.title) return t;
+    changed = true;
+    return { ...t, title };
+  });
+  return changed ? { ...after, tabs } : after;
+}
+function tabDropSide(event: DragEvent, fallback?: TabDrop["side"]): "left" | "right" {
+  const rect = event.currentTarget.getBoundingClientRect();
+  if (rect.width > 0) return event.clientX < rect.left + rect.width / 2 ? "left" : "right";
+  return fallback === "left" ? "left" : "right";
+}
+
 function IconButton({ title, onClick, children, className }: { title: string; onClick: () => void; children: ReactNode; className?: string }) {
   return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} className={className} onClick={onClick}>{children}</Button>;
 }
@@ -72,11 +94,36 @@ function TerminalIcon({ record }: { record?: TerminalRecord }) {
   return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <TerminalSquare size={12} className="shrink-0" aria-hidden="true" />;
 }
 
+/** Freshly mounted inline title editor; avoids stale drafts and Enter/Escape blur races. */
+function InlineRenameInput({ initialValue, ariaLabel, onDone }: { initialValue: string; ariaLabel: string; onDone: (title: string | null, restoreFocus: boolean) => void }) {
+  const [draft, setDraft] = useState(initialValue);
+  const done = useRef(false);
+  const finish = (commit: boolean, restoreFocus: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(commit ? draft.trim() || null : null, restoreFocus);
+  };
+  return <Input size="sm" autoFocus aria-label={ariaLabel} maxLength={120} className="min-w-0 flex-1" value={draft}
+    onChange={event => setDraft(event.target.value)}
+    onBlur={() => finish(true, false)}
+    onKeyDown={event => {
+      if (event.key === "Enter") { event.preventDefault(); finish(true, true); }
+      else if (event.key === "Escape") { event.preventDefault(); finish(false, true); }
+      event.stopPropagation();
+    }} />;
+}
+
 function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrome: boolean }) {
   const record = actions.records[id];
   const [renaming, setRenaming] = useState(false);
-  const [draft, setDraft] = useState("");
   const [drop, setDrop] = useState<DropSide>();
+  const renameButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!drop) return;
+    const clear = () => setDrop(undefined);
+    window.addEventListener("dragend", clear);
+    return () => window.removeEventListener("dragend", clear);
+  }, [drop]);
   if (!record) return null;
   const focused = actions.layout.activeLeafId === id;
   function dropSide(event: DragEvent): DropSide {
@@ -100,10 +147,10 @@ function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrom
     }} className="group/pane relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-code">
     {chrome && <>
       {/* oxlint-disable-next-line bridge/no-native-title-tooltip -- drag handle: a Tip on the whole header would stack with the tooltips of the controls inside it */}
-      <div data-pane-header draggable={!renaming} title="Drag to move pane" onContextMenu={event => actions.openMenu(id, event)} onDragStart={event => { event.dataTransfer.setData(PANE_DRAG, JSON.stringify({ workspaceId: actions.workspaceId, id })); event.dataTransfer.effectAllowed = "move"; }} className={cn("flex h-7 shrink-0 cursor-grab items-center gap-1 border-b border-border px-1 active:cursor-grabbing", focused ? "bg-accent text-foreground" : "bg-background text-muted-foreground")}>
+      <div data-pane-header draggable={!renaming} title="Drag to move pane" onContextMenu={renaming ? undefined : event => actions.openMenu(id, event)} onDragStart={event => { event.dataTransfer.setData(PANE_DRAG, JSON.stringify({ workspaceId: actions.workspaceId, id })); event.dataTransfer.effectAllowed = "move"; }} className={cn("flex h-7 shrink-0 cursor-grab items-center gap-1 border-b border-border px-1 active:cursor-grabbing", focused ? "bg-accent text-foreground" : "bg-background text-muted-foreground")}>
         <GripVertical size={12} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
         <TerminalIcon record={record} />
-        {renaming ? <Input size="sm" autoFocus aria-label="Pane title" maxLength={120} className="min-w-0 flex-1" value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => { if (draft.trim()) actions.rename(id, draft.trim()); setRenaming(false); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setRenaming(false); event.stopPropagation(); }} /> : <Button variant="ghost" size="2xs" tooltip="Rename pane" aria-label={`Rename ${title}`} className="min-w-0 flex-1 justify-start" onClick={() => { setDraft(title); setRenaming(true); }}><span className="truncate">{title}</span></Button>}
+        {renaming ? <InlineRenameInput initialValue={title} ariaLabel="Pane title" onDone={(next, restoreFocus) => { setRenaming(false); if (next && next !== title) actions.rename(id, next); if (restoreFocus) window.requestAnimationFrame(() => renameButton.current?.focus()); }} /> : <Button ref={renameButton} variant="ghost" size="2xs" tooltip="Rename pane" aria-label={`Rename ${title}`} className="min-w-0 flex-1 justify-start" onClick={() => setRenaming(true)}><span className="truncate">{title}</span></Button>}
         <Tip label={record.status === "running" ? "Process running" : "Process ended"}><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", record.status === "running" ? "bg-success" : "bg-muted-foreground")} /></Tip>
         <div className={cn("flex shrink-0 items-center transition-opacity group-hover/pane:opacity-100 group-focus-within/pane:opacity-100", !focused && "opacity-0")}>
           <IconButton title={`Split ${title} right`} onClick={() => actions.split(id, "horizontal")}><Columns2 size={13} /></IconButton>
@@ -157,10 +204,11 @@ function releaseTerminalFocus() {
 }
 
 /** One tab on the strip: icon, title, pane count and close, Orca's anatomy. */
-function StripTab({ tab, label, record, panes, active, single, expanded, drop, renaming, onSelect, onKey, onRename, onRenameDone, onClose, onRestore, onMenu, onDragStart, onDragOver, onDragLeave, onDrop }: {
+function StripTab({ tab, label, record, ended, panes, active, single, expanded, drop, renaming, onSelect, onKey, onRename, onRenameDone, onClose, onRestore, onMenu, onDragStart, onDragOver, onDragLeave, onDrop }: {
   tab: TerminalTab;
   label: string;
   record?: TerminalRecord;
+  ended: boolean;
   panes: number;
   active: boolean;
   single: boolean;
@@ -170,7 +218,7 @@ function StripTab({ tab, label, record, panes, active, single, expanded, drop, r
   onSelect: () => void;
   onKey: (event: ReactKeyboardEvent) => void;
   onRename: () => void;
-  onRenameDone: (title: string | null) => void;
+  onRenameDone: (title: string | null, restoreFocus: boolean) => void;
   onClose: () => void;
   onRestore: () => void;
   onMenu: (event: ReactMouseEvent) => void;
@@ -179,10 +227,8 @@ function StripTab({ tab, label, record, panes, active, single, expanded, drop, r
   onDragLeave: (event: DragEvent) => void;
   onDrop: (event: DragEvent) => void;
 }) {
-  const [draft, setDraft] = useState(label);
-  const ended = record ? record.status !== "running" : false;
   return <div data-tab-id={tab.id} draggable={!renaming} onDragStart={onDragStart} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
-    onContextMenu={onMenu}
+    onContextMenu={renaming ? undefined : onMenu}
     // Middle-click closes, as in a browser; holding it down must not start autoscroll.
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
     onAuxClick={event => { if (event.button === 1 && !renaming) { event.preventDefault(); onClose(); } }}
@@ -193,11 +239,9 @@ function StripTab({ tab, label, record, panes, active, single, expanded, drop, r
       drop === "right" && "after:absolute after:inset-y-0 after:right-0 after:z-10 after:w-0.5 after:bg-ring")}>
     {active && !single && <span aria-hidden="true" data-tab-underline className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />}
     {renaming
-      ? <Input size="sm" autoFocus aria-label={`Rename tab ${label}`} maxLength={120} className="min-w-0 flex-1" value={draft} onChange={event => setDraft(event.target.value)}
-          onBlur={() => onRenameDone(draft.trim() || null)}
-          onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setDraft(label); onRenameDone(null); } event.stopPropagation(); }} />
+      ? <InlineRenameInput initialValue={label} ariaLabel={`Rename tab ${label}`} onDone={onRenameDone} />
       : <RowButton size="bare" tone="strip" shape="flush" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} aria-label={label} className="h-full min-w-0 flex-1"
-          onClick={onSelect} onDoubleClick={() => { setDraft(label); onRename(); }} onKeyDown={onKey}>
+          onClick={onSelect} onDoubleClick={onRename} onKeyDown={onKey}>
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-caption">
             <TerminalIcon record={record} />
             <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -229,9 +273,13 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   // Where each pane's element is, filled in by the panes' ref callbacks.
   const [elements] = useState(() => new Map<string, HTMLElement>());
   const strip = useRef<HTMLDivElement>(null);
+  const draggingTab = useRef<string | null>(null);
+  const closing = useRef(new Set<string>());
+  const pendingTabFocus = useRef<string | null>(null);
   const [backgroundDrop, setBackgroundDrop] = useState(false);
   const alive = useRef(true);
   const dirty = useRef(false);
+  const closeMenus = () => { newTabMenu.close(); tabMenu.close(); paneMenu.close(); };
   const errorHandler = useCallback((value: unknown, fallback: string) => { if (alive.current) { setError(friendlyError(value, fallback)); setRetrySave(false); } }, []);
   const load = useCallback(async () => {
     try {
@@ -245,6 +293,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   // oxlint-disable-next-line react/set-state-in-effect -- load sets state only from its answer, after an await
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, [load]);
   const savedLayout = state?.layout;
+  const activeTabId = state?.layout.activeTabId;
   useEffect(() => {
     if (!savedLayout || !dirty.current) return;
     const layout = savedLayout;
@@ -254,17 +303,42 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   useEffect(() => () => {
     if (dirty.current && current.current) void saveLayout(workspaceId, current.current.layout).catch(() => {});
   }, [workspaceId, current]);
+  useEffect(() => {
+    if (!tabDrop && !backgroundDrop) return;
+    const clear = () => { draggingTab.current = null; setTabDrop(undefined); setBackgroundDrop(false); };
+    window.addEventListener("dragend", clear);
+    return () => window.removeEventListener("dragend", clear);
+  }, [tabDrop, backgroundDrop]);
+  useEffect(() => {
+    if (!activeTabId) return;
+    [...strip.current?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []]
+      .find(element => element.dataset.tabId === activeTabId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeTabId]);
+  useEffect(() => {
+    const id = pendingTabFocus.current;
+    if (!id || renamingTab === id) return;
+    pendingTabFocus.current = null;
+    window.requestAnimationFrame(() => [...strip.current?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []]
+      .find(element => element.dataset.tabId === id)?.querySelector<HTMLElement>('[role="tab"]')?.focus());
+  }, [activeTabId, renamingTab]);
+  const focusTabButton = (id: string) => { pendingTabFocus.current = id; };
   const change = (update: (layout: TerminalLayout) => TerminalLayout, movesPanes = false) => {
     if (movesPanes) releaseTerminalFocus();
-    dirty.current = true;
-    setState(s => s ? { ...s, layout: update(s.layout) } : s);
+    setState(s => {
+      if (!s) return s;
+      const next = syncTabTitles(s.layout, update(s.layout), s.records);
+      if (next === s.layout) return s;
+      dirty.current = true;
+      return { ...s, layout: next };
+    });
   };
   /** A new terminal opens in its own tab, as in Orca; a split names the pane
    * it splits. Split shells inherit that pane's cwd; everything else, agent
    * CLIs included, starts at the checkout root. */
   async function launch(agentId?: string, split?: { target: string; direction?: SplitDirection }) {
+    newTabMenu.close();
     if (busy) return;
-    setBusy(true); newTabMenu.close();
+    setBusy(true);
     try {
       const target = split?.target;
       const source = target && !agentId ? await bridgeApi.terminalSnapshot(workspaceId, target) : undefined;
@@ -286,17 +360,29 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   /** Close every terminal named; the ones that closed leave the layout even
    * when another one fails, and the failure is reported once. */
   async function closeTerminals(ids: string[]) {
-    if (!ids.length) return;
-    const results = await Promise.allSettled(ids.map(id => bridgeApi.closeTerminal(workspaceId, id)));
-    if (!alive.current) return;
-    const closed = ids.filter((_, index) => results[index].status === "fulfilled");
-    if (closed.length) {
-      releaseTerminalFocus();
-      dirty.current = true;
-      setState(s => { if (!s) return s; const records = { ...s.records }; for (const id of closed) delete records[id]; return { records, layout: closeLeaves(s.layout, closed) }; });
+    const pending = ids.filter(id => !closing.current.has(id));
+    if (!pending.length) return;
+    closeMenus();
+    for (const id of pending) closing.current.add(id);
+    try {
+      const results = await Promise.allSettled(pending.map(id => bridgeApi.closeTerminal(workspaceId, id)));
+      if (!alive.current) return;
+      const closed = pending.filter((_, index) => results[index].status === "fulfilled");
+      if (closed.length) {
+        releaseTerminalFocus();
+        dirty.current = true;
+        setState(s => {
+          if (!s) return s;
+          const records = { ...s.records };
+          for (const id of closed) delete records[id];
+          return { records, layout: syncTabTitles(s.layout, closeLeaves(s.layout, closed), records) };
+        });
+      }
+      const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (failure) errorHandler(failure.reason, pending.length > 1 ? "Couldn't close every terminal." : "Couldn't close the terminal.");
+    } finally {
+      for (const id of pending) closing.current.delete(id);
     }
-    const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (failure) errorHandler(failure.reason, ids.length > 1 ? "Couldn't close every terminal." : "Couldn't close the terminal.");
   }
   const onRecord = useCallback((record: TerminalRecord) => {
     if (!alive.current) return;
@@ -311,11 +397,15 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   }
   async function rename(id: string, title: string) {
     try {
-      onRecord(await bridgeApi.renameTerminal(workspaceId, id, title));
+      const updated = await bridgeApi.renameTerminal(workspaceId, id, title);
+      if (!alive.current) return;
+      onRecord(updated);
       change(layout => ({ ...layout, tabs: layout.tabs.map(t => leafIds(t.root)[0] === id ? { ...t, title } : t) }));
     } catch (value) { errorHandler(value, "Couldn't rename the terminal."); }
   }
   function selectTab(id: string) {
+    closeMenus();
+    if (current.current?.layout.activeTabId === id) return;
     change(layout => { const tab = layout.tabs.find(t => t.id === id); return tab ? { ...layout, activeTabId: id, activeLeafId: leafIds(tab.root)[0], expandedLeafId: null } : layout; }, true);
   }
   function detachToTab(id: string) {
@@ -347,12 +437,24 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     focus: id => { if (current.current?.layout.activeLeafId !== id) change(l => ({ ...l, activeLeafId: id })); },
     split: (id, direction) => { void launch(undefined, { target: id, direction }); },
     close: id => { void closeTerminals([id]); }, restart: id => { void restart(id); }, rename: (id, title) => { void rename(id, title); },
-    maximize: id => change(l => ({ ...l, expandedLeafId: l.expandedLeafId === id ? null : id, activeLeafId: id }), true),
-    move: (id, target, direction, before) => change(l => insertSplit(l, target, id, direction, before), true),
+    maximize: id => change(l => {
+      const owner = l.tabs.find(t => leafIds(t.root).includes(id));
+      if (!owner || leafIds(owner.root).length < 2) return l.expandedLeafId ? { ...l, expandedLeafId: null } : l;
+      return { ...l, expandedLeafId: l.expandedLeafId === id ? null : id, activeLeafId: id };
+    }, true),
+    move: (id, target, direction, before) => { closeMenus(); change(l => insertSplit(l, target, id, direction, before), true); },
     resize: (path, ratio) => change(l => ({ ...l, tabs: l.tabs.map(t => t.id === l.activeTabId ? { ...t, root: resizeNode(t.root, path, ratio) } : t) })),
-    openMenu: (id, event) => { event.preventDefault(); setMenuPane(id); paneMenu.openAt({ x: event.clientX, y: event.clientY }, event.currentTarget as HTMLElement); },
+    openMenu: (id, event) => {
+      event.preventDefault();
+      newTabMenu.close();
+      tabMenu.close();
+      setMenuPane(id);
+      const fallback = document.activeElement && document.activeElement !== document.body ? undefined : event.currentTarget.querySelector<HTMLElement>("button");
+      paneMenu.openAt({ x: event.clientX, y: event.clientY }, fallback);
+    },
   };
   function command(id: TerminalCommand) {
+    closeMenus();
     const active = layout.activeLeafId;
     if (id === "new-tab") { void launch(); return; }
     if (!active || !tab) return;
@@ -368,20 +470,21 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   }
   /** Arrow keys walk the strip as a WAI-ARIA tablist: selection follows focus. */
   function tabKey(event: ReactKeyboardEvent, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const count = layout.tabs.length;
     const next = event.key === "ArrowRight" ? (index + 1) % count : event.key === "ArrowLeft" ? (index + count - 1) % count : event.key === "Home" ? 0 : event.key === "End" ? count - 1 : null;
     if (next === null) return;
     event.preventDefault();
     const id = layout.tabs[next].id;
     selectTab(id);
-    window.requestAnimationFrame(() => [...strip.current?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []].find(element => element.dataset.tabId === id)?.querySelector<HTMLElement>('[role="tab"]')?.focus());
+    focusTabButton(id);
   }
   function tabDragOver(event: DragEvent, t: TerminalTab) {
     const types = event.dataTransfer.types;
     if (types.includes(TAB_DRAG)) {
+      if (draggingTab.current === t.id) return;
       event.preventDefault(); event.dataTransfer.dropEffect = "move";
-      const rect = event.currentTarget.getBoundingClientRect();
-      const side = event.clientX < rect.left + rect.width / 2 ? "left" : "right";
+      const side = tabDropSide(event, tabDrop?.tabId === t.id ? tabDrop.side : undefined);
       if (tabDrop?.tabId !== t.id || tabDrop.side !== side) setTabDrop({ tabId: t.id, side });
     } else if (types.includes(PANE_DRAG)) {
       event.preventDefault(); event.dataTransfer.dropEffect = "move";
@@ -389,7 +492,8 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     }
   }
   function tabDropOn(event: DragEvent, t: TerminalTab) {
-    const side = tabDrop?.tabId === t.id ? tabDrop.side : "right";
+    const side = tabDropSide(event, tabDrop?.tabId === t.id ? tabDrop.side : undefined);
+    draggingTab.current = null;
     setTabDrop(undefined);
     const from = event.dataTransfer.getData(TAB_DRAG);
     if (from) { event.preventDefault(); if (from !== t.id) change(l => reorderTab(l, from, t.id, side === "right")); return; }
@@ -404,38 +508,46 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   const menuTabIndex = menuTabValue ? layout.tabs.indexOf(menuTabValue) : -1;
   const menuPaneRecord = menuPane ? records[menuPane] : undefined;
   const menuPaneTab = menuPane ? layout.tabs.find(t => leafIds(t.root).includes(menuPane)) : undefined;
-  const root: PaneNode | undefined = layout.expandedLeafId ? { type: "leaf", leafId: layout.expandedLeafId } : tab?.root;
-  const chrome = !layout.expandedLeafId && !!tab && leafIds(tab.root).length > 1;
+  const activeTabIds = tab ? leafIds(tab.root) : [];
+  const expanded = !!layout.expandedLeafId && activeTabIds.length > 1 && activeTabIds.includes(layout.expandedLeafId);
+  const root: PaneNode | undefined = expanded ? { type: "leaf", leafId: layout.expandedLeafId! } : tab?.root;
+  const chrome = !expanded && activeTabIds.length > 1;
   const minimum = root ? minimumSize(root) : undefined;
   const focusedRecord = layout.activeLeafId ? records[layout.activeLeafId] : undefined;
   const pick = (run: () => void) => { tabMenu.close(); paneMenu.close(); run(); };
-  return <div data-terminal-workspace className="flex min-h-0 flex-1 flex-col" onKeyDownCapture={event => { const id = terminalCommand(event.nativeEvent); if (id) { event.preventDefault(); event.stopPropagation(); command(id); } }}>
+  return <div data-terminal-workspace className="flex min-h-0 flex-1 flex-col"
+    onDragEnd={() => { draggingTab.current = null; setTabDrop(undefined); setBackgroundDrop(false); }}
+    onKeyDownCapture={event => { const id = terminalCommand(event.nativeEvent); if (id) { event.preventDefault(); event.stopPropagation(); command(id); } }}>
     <div className="flex h-9 shrink-0 items-stretch border-b border-border bg-background">
-      <div ref={strip} role="tablist" aria-label="Terminal tabs" className="flex min-w-0 items-stretch overflow-x-auto overflow-y-hidden"
+      <div ref={strip} role="tablist" aria-label="Terminal tabs" className="flex min-w-0 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTabDrop(undefined); }}>
-        {layout.tabs.map((t, index) => <StripTab key={t.id} tab={t} label={tabLabel(t)} record={records[leafIds(t.root)[0]]} panes={leafIds(t.root).length}
-          active={t.id === layout.activeTabId} single={layout.tabs.length === 1} expanded={t.id === layout.activeTabId && !!layout.expandedLeafId}
-          drop={tabDrop?.tabId === t.id ? tabDrop.side : undefined} renaming={renamingTab === t.id}
-          onSelect={() => selectTab(t.id)} onKey={event => tabKey(event, index)}
-          onRename={() => setRenamingTab(t.id)}
-          onRenameDone={title => { setRenamingTab(undefined); if (title && title !== tabLabel(t)) void rename(leafIds(t.root)[0], title); }}
-          onClose={() => { void closeTerminals(leafIds(t.root)); }}
-          onRestore={() => change(l => ({ ...l, expandedLeafId: null }), true)}
-          onMenu={event => { event.preventDefault(); setMenuTab(t.id); tabMenu.openAt({ x: event.clientX, y: event.clientY }, event.currentTarget.querySelector<HTMLElement>('[role="tab"]')); }}
-          onDragStart={event => { event.dataTransfer.setData(TAB_DRAG, t.id); event.dataTransfer.effectAllowed = "move"; }}
-          onDragOver={event => tabDragOver(event, t)}
-          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null) && tabDrop?.tabId === t.id) setTabDrop(undefined); }}
-          onDrop={event => tabDropOn(event, t)} />)}
+        {layout.tabs.map((t, index) => {
+          const ids = leafIds(t.root);
+          const ended = ids.length > 0 && ids.every(id => records[id] && records[id].status !== "running");
+          return <StripTab key={t.id} tab={t} label={tabLabel(t)} record={records[ids[0]]} ended={ended} panes={ids.length}
+            active={t.id === layout.activeTabId} single={layout.tabs.length === 1} expanded={t.id === layout.activeTabId && expanded}
+            drop={tabDrop?.tabId === t.id ? tabDrop.side : undefined} renaming={renamingTab === t.id}
+            onSelect={() => selectTab(t.id)} onKey={event => tabKey(event, index)}
+            onRename={() => setRenamingTab(t.id)}
+            onRenameDone={(title, restoreFocus) => { setRenamingTab(undefined); if (title && title !== tabLabel(t)) void rename(ids[0], title); if (restoreFocus) focusTabButton(t.id); }}
+            onClose={() => { void closeTerminals(ids); }}
+            onRestore={() => change(l => ({ ...l, expandedLeafId: null }), true)}
+            onMenu={event => { event.preventDefault(); newTabMenu.close(); paneMenu.close(); setMenuTab(t.id); tabMenu.openAt({ x: event.clientX, y: event.clientY }, event.currentTarget.querySelector<HTMLElement>('[role="tab"]')); }}
+            onDragStart={event => { draggingTab.current = t.id; event.dataTransfer.setData(TAB_DRAG, t.id); event.dataTransfer.effectAllowed = "move"; }}
+            onDragOver={event => tabDragOver(event, t)}
+            onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null) && tabDrop?.tabId === t.id) setTabDrop(undefined); }}
+            onDrop={event => tabDropOn(event, t)} />;
+        })}
       </div>
       <div className="flex shrink-0 items-center px-1.5">
-        <Button ref={newTabMenu.triggerRef} variant="quiet" size="icon-xs" disabled={busy || !state} aria-label="New tab" aria-haspopup="menu" aria-expanded={newTabMenu.open} tooltip={`New tab (${terminalChord("new-tab")})`} onClick={newTabMenu.toggle}><Plus /></Button>
+        <Button ref={newTabMenu.triggerRef} variant="quiet" size="icon-xs" disabled={busy || !state} aria-label="New tab" aria-haspopup="menu" aria-expanded={newTabMenu.open} tooltip={`New tab (${terminalChord("new-tab")})`} onClick={() => { tabMenu.close(); paneMenu.close(); newTabMenu.toggle(); }}><Plus /></Button>
         {busy && <SkeletonRegion label="Opening terminal" className="ml-1"><Skeleton className="h-2.5 w-16" /></SkeletonRegion>}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-0.5 pr-2 pl-3">
         {layout.activeLeafId && <>
           <IconButton title={`Split right (${terminalChord("split-right")})`} onClick={() => command("split-right")}><Columns2 size={14} /></IconButton>
           <IconButton title={`Split down (${terminalChord("split-down")})`} onClick={() => command("split-down")}><Rows2 size={14} /></IconButton>
-          {tab && leafIds(tab.root).length > 1 && <IconButton title="Move focused pane to a new tab" onClick={() => detachToTab(layout.activeLeafId!)}><ExternalLink size={14} /></IconButton>}
+          {tab && activeTabIds.length > 1 && <IconButton title="Move focused pane to a new tab" onClick={() => detachToTab(layout.activeLeafId!)}><ExternalLink size={14} /></IconButton>}
           <IconButton title={`Search scrollback (${terminalChord("search")})`} onClick={() => command("search")}><Search size={14} /></IconButton>
         </>}
         <IconButton title="Terminal shortcuts" onClick={() => setShortcuts(v => !v)}><Keyboard size={15} /></IconButton>
@@ -447,29 +559,25 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
       <p className="px-2 pt-1 pb-1.5 text-micro text-muted-foreground">Agent CLIs</p>
       {AGENTS.map(agent => <MenuItem key={agent.id} label={agent.label} leading={<HarnessMark harness={agent.id} size={13} />} onClick={() => { void launch(agent.id); }} />)}
     </MenuPanel>
-    <MenuPanel controller={tabMenu} label="Tab actions">
-      {menuTabValue && <>
-        <MenuItem label="Split right" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "horizontal"))} />
-        <MenuItem label="Split down" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "vertical"))} />
-        <MenuSeparator />
-        <MenuItem label="Rename tab" onClick={() => pick(() => setRenamingTab(menuTabValue.id))} />
-        <MenuSeparator />
-        <MenuItem label="Close tab" onClick={() => pick(() => { void closeTerminals(leafIds(menuTabValue.root)); })} />
-        <MenuItem label="Close other tabs" disabled={layout.tabs.length <= 1} onClick={() => pick(() => { void closeTerminals(layout.tabs.filter(t => t.id !== menuTabValue.id).flatMap(t => leafIds(t.root))); })} />
-        <MenuItem label="Close tabs to the right" disabled={menuTabIndex === layout.tabs.length - 1} onClick={() => pick(() => { void closeTerminals(layout.tabs.slice(menuTabIndex + 1).flatMap(t => leafIds(t.root))); })} />
-      </>}
-    </MenuPanel>
-    <MenuPanel controller={paneMenu} label="Pane actions">
-      {menuPane && menuPaneRecord && <>
-        <MenuItem label="Split right" onClick={() => pick(() => actions.split(menuPane, "horizontal"))} />
-        <MenuItem label="Split down" onClick={() => pick(() => actions.split(menuPane, "vertical"))} />
-        <MenuItem label={layout.expandedLeafId === menuPane ? "Restore panes" : "Maximize pane"} onClick={() => pick(() => actions.maximize(menuPane))} />
-        <MenuItem label="Move to new tab" disabled={!menuPaneTab || leafIds(menuPaneTab.root).length < 2} onClick={() => pick(() => detachToTab(menuPane))} />
-        {menuPaneRecord.status !== "running" && <MenuItem label="Restart" onClick={() => pick(() => actions.restart(menuPane))} />}
-        <MenuSeparator />
-        <MenuItem label="Close pane" onClick={() => pick(() => actions.close(menuPane))} />
-      </>}
-    </MenuPanel>
+    {menuTabValue && <MenuPanel controller={tabMenu} label="Tab actions">
+      <MenuItem label="Split right" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "horizontal"))} />
+      <MenuItem label="Split down" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "vertical"))} />
+      <MenuSeparator />
+      <MenuItem label="Rename tab" onClick={() => pick(() => setRenamingTab(menuTabValue.id))} />
+      <MenuSeparator />
+      <MenuItem label="Close tab" onClick={() => pick(() => { void closeTerminals(leafIds(menuTabValue.root)); })} />
+      <MenuItem label="Close other tabs" disabled={layout.tabs.length <= 1} onClick={() => pick(() => { void closeTerminals(layout.tabs.filter(t => t.id !== menuTabValue.id).flatMap(t => leafIds(t.root))); })} />
+      <MenuItem label="Close tabs to the right" disabled={menuTabIndex === layout.tabs.length - 1} onClick={() => pick(() => { void closeTerminals(layout.tabs.slice(menuTabIndex + 1).flatMap(t => leafIds(t.root))); })} />
+    </MenuPanel>}
+    {menuPane && menuPaneRecord && <MenuPanel controller={paneMenu} label="Pane actions">
+      <MenuItem label="Split right" onClick={() => pick(() => actions.split(menuPane, "horizontal"))} />
+      <MenuItem label="Split down" onClick={() => pick(() => actions.split(menuPane, "vertical"))} />
+      <MenuItem label={layout.expandedLeafId === menuPane ? "Restore panes" : "Maximize pane"} onClick={() => pick(() => actions.maximize(menuPane))} />
+      <MenuItem label="Move to new tab" disabled={!menuPaneTab || leafIds(menuPaneTab.root).length < 2} onClick={() => pick(() => detachToTab(menuPane))} />
+      {menuPaneRecord.status !== "running" && <MenuItem label="Restart" onClick={() => pick(() => actions.restart(menuPane))} />}
+      <MenuSeparator />
+      <MenuItem label="Close pane" onClick={() => pick(() => actions.close(menuPane))} />
+    </MenuPanel>}
     {error && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"><span className="flex-1">{error}</span>{(!state || retrySave) && <Button variant="link" size="inline" onClick={() => { if (state) void saveLayout(workspaceId, state.layout).then(() => setError(undefined)).catch(value => { errorHandler(value, "Couldn't save the terminal layout."); if (alive.current) setRetrySave(true); }); else void load(); }}>Retry</Button>}<Button variant="destructive-ghost" size="icon-2xs" aria-label="Dismiss terminal error" onClick={() => setError(undefined)}><X /></Button></div>}
     {shortcuts && <div className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-1 border-b border-border bg-muted/30 px-4 py-3 text-caption sm:grid-cols-3">{TERMINAL_SHORTCUTS.map(s => <div key={s.id} className="flex justify-between gap-3"><span className="text-muted-foreground">{s.label}</span><kbd className="font-mono">{terminalChord(s.id)}</kbd></div>)}</div>}
     <div data-terminal-panel className={cn("relative min-h-0 flex-1 overflow-auto bg-code", backgroundDrop && "bg-selection/20")}

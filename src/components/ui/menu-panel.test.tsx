@@ -67,3 +67,45 @@ it("returns focus to an explicit element after an item is picked", async () => {
   expect(picked).toHaveBeenCalledTimes(1);
   expect(document.activeElement).toBe(origin);
 });
+
+it("focuses the first menu item even when a different element was focused before openAt", async () => {
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
+  const origin = host.querySelector<HTMLButtonElement>("[data-origin]")!;
+  const elsewhere = document.createElement("textarea");
+  host.append(elsewhere);
+  elsewhere.focus();
+  expect(document.activeElement).toBe(elsewhere);
+
+  await act(async () => controller.openAt({ x: 10, y: 10 }, origin));
+  expect(document.activeElement?.textContent).toBe("First");
+
+  await act(async () => { panel()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(origin);
+});
+
+it("does not steal focus when the picked item moves focus to a new control", async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+  const flushFrames = async () => {
+    await act(async () => {
+      while (frames.length) frames.shift()!(0);
+    });
+  };
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
+  const nextInput = document.createElement("input");
+  host.append(nextInput);
+  picked.mockImplementationOnce(() => {
+    controller.close();
+    nextInput.focus();
+  });
+
+  const origin = host.querySelector<HTMLButtonElement>("[data-origin]")!;
+  await act(async () => controller.openAt({ x: 10, y: 10 }, origin));
+  await flushFrames();
+  expect(document.activeElement?.textContent).toBe("First");
+
+  await act(async () => { panel()!.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click(); });
+  await flushFrames();
+  expect(document.activeElement).toBe(nextInput);
+});

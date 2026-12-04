@@ -45,8 +45,10 @@ export function closeLeaf(layout: TerminalLayout, leafId: string): TerminalLayou
     return root ? [{ ...tab, root }] : [];
   });
   const active = tabs.find(tab => tab.id === layout.activeTabId) ?? tabs.at(-1);
-  const activeLeafId = active ? (leafIds(active.root).includes(layout.activeLeafId ?? "") ? layout.activeLeafId : leafIds(active.root)[0]) : null;
-  return { ...layout, tabs, activeTabId: active?.id ?? null, activeLeafId, expandedLeafId: layout.expandedLeafId === leafId ? null : layout.expandedLeafId };
+  const activeIds = active ? leafIds(active.root) : [];
+  const activeLeafId = active ? (activeIds.includes(layout.activeLeafId ?? "") ? layout.activeLeafId : activeIds[0]) : null;
+  const expandedLeafId = activeIds.length > 1 && layout.expandedLeafId !== leafId && activeIds.includes(layout.expandedLeafId ?? "") ? layout.expandedLeafId : null;
+  return { ...layout, tabs, activeTabId: active?.id ?? null, activeLeafId, expandedLeafId };
 }
 
 export function insertSplit(layout: TerminalLayout, target: string, leafId: string, direction: SplitDirection, before = false): TerminalLayout {
@@ -84,7 +86,7 @@ export function restoreLayout(value: unknown, terminals: { terminalId: string; t
   for (const terminal of terminals) if (!seen.has(terminal.terminalId)) tabs.push({ id: `restored-${terminal.terminalId}`, title: terminal.title, root: { type: "leaf", leafId: terminal.terminalId } });
   const active = tabs.find(tab => tab.id === raw.activeTabId) ?? tabs[0];
   const ids = active ? leafIds(active.root) : [];
-  return { version: 1, tabs, activeTabId: active?.id ?? null, activeLeafId: ids.includes(raw.activeLeafId ?? "") ? raw.activeLeafId! : ids[0] ?? null, expandedLeafId: ids.includes(raw.expandedLeafId ?? "") ? raw.expandedLeafId! : null };
+  return { version: 1, tabs, activeTabId: active?.id ?? null, activeLeafId: ids.includes(raw.activeLeafId ?? "") ? raw.activeLeafId! : ids[0] ?? null, expandedLeafId: ids.length > 1 && ids.includes(raw.expandedLeafId ?? "") ? raw.expandedLeafId! : null };
 }
 
 /** Depth of a leaf below `node`, or null when absent. */

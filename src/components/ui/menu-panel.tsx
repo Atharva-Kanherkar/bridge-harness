@@ -12,6 +12,7 @@ import { Tip } from "@/components/ui/tooltip";
 
 export type MenuPanelController<T extends HTMLElement> = {
   open: boolean;
+  openSeq: number;
   anchor: { left: number; top: number };
   triggerRef: RefObject<T>;
   panelRef: RefObject<HTMLDivElement>;
@@ -29,30 +30,43 @@ export type MenuPanelController<T extends HTMLElement> = {
 
 export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: number; height: number }): MenuPanelController<T> {
   const [open, setOpen] = useState(false);
+  const [openSeq, setOpenSeq] = useState(0);
   const [anchor, setAnchor] = useState({ left: 0, top: 0 });
   const triggerRef = useRef<T>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
+  const openedFrom = useRef<HTMLElement | null>(null);
 
   const close = useCallback(() => setOpen(false), []);
   const restoreFocus = useCallback(() => {
-    const target = origin.current?.isConnected ? origin.current : triggerRef.current;
-    window.requestAnimationFrame(() => target?.focus());
+    window.requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && !panelRef.current?.contains(active)) return;
+      const target = origin.current?.isConnected ? origin.current : triggerRef.current;
+      if (target?.isConnected) target.focus();
+    });
   }, []);
-  const isOrigin = useCallback((element: Element | null) => element !== null && (element === triggerRef.current || element === origin.current), []);
+  const isOrigin = useCallback(
+    (element: Element | null) => element !== null && (element === triggerRef.current || element === origin.current || element === openedFrom.current),
+    [],
+  );
 
   const openAt = useCallback((point: { x: number; y: number }, returnFocus?: HTMLElement | null) => {
     const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
-    origin.current = returnFocus ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openedFrom.current = active;
+    origin.current = returnFocus ?? (active && active !== document.body ? active : null);
     setAnchor({
       left: Math.max(8, Math.min(point.x, window.innerWidth - clampedWidth - 8)),
       top: Math.max(8, Math.min(point.y, window.innerHeight - height - 8)),
     });
     setOpen(true);
+    setOpenSeq(n => n + 1);
   }, [width, height]);
 
   const toggle = useCallback(() => {
     origin.current = null;
+    openedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpen(current => {
       if (current) return false;
       const rect = triggerRef.current?.getBoundingClientRect();
@@ -97,7 +111,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: 
     };
   }, [open, close, restoreFocus]);
 
-  return { open, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
+  return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
 
 export function MenuPanel<T extends HTMLElement>({
@@ -111,7 +125,7 @@ export function MenuPanel<T extends HTMLElement>({
   className?: string;
   children: ReactNode;
 }) {
-  const { open, panelRef, isOrigin } = controller;
+  const { open, openSeq, panelRef, isOrigin } = controller;
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
@@ -133,7 +147,7 @@ export function MenuPanel<T extends HTMLElement>({
       observer.disconnect();
       if (frame !== undefined) window.cancelAnimationFrame(frame);
     };
-  }, [open, panelRef, isOrigin]);
+  }, [open, openSeq, panelRef, isOrigin]);
 
   if (!controller.open) return null;
   return createPortal(
