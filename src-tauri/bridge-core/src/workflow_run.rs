@@ -1639,6 +1639,7 @@ mod tests {
         assert!(turn.contains("```workflow-event"));
         assert!(!trigger_turn(&claimed.run, &[]).contains("workflow-event"));
         assert_eq!(EVENT_APPROVAL_WAIT, StdDuration::from_secs(2 * 60 * 60));
+        assert_eq!(APPROVAL_WAIT, StdDuration::from_secs(24 * 60 * 60));
     }
 
     #[test]
