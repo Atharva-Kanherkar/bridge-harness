@@ -45,8 +45,10 @@ export function closeLeaf(layout: TerminalLayout, leafId: string): TerminalLayou
     return root ? [{ ...tab, root }] : [];
   });
   const active = tabs.find(tab => tab.id === layout.activeTabId) ?? tabs.at(-1);
-  const activeLeafId = active ? (leafIds(active.root).includes(layout.activeLeafId ?? "") ? layout.activeLeafId : leafIds(active.root)[0]) : null;
-  return { ...layout, tabs, activeTabId: active?.id ?? null, activeLeafId, expandedLeafId: layout.expandedLeafId === leafId ? null : layout.expandedLeafId };
+  const activeIds = active ? leafIds(active.root) : [];
+  const activeLeafId = active ? (activeIds.includes(layout.activeLeafId ?? "") ? layout.activeLeafId : activeIds[0]) : null;
+  const expandedLeafId = activeIds.length > 1 && layout.expandedLeafId !== leafId && activeIds.includes(layout.expandedLeafId ?? "") ? layout.expandedLeafId : null;
+  return { ...layout, tabs, activeTabId: active?.id ?? null, activeLeafId, expandedLeafId };
 }
 
 export function insertSplit(layout: TerminalLayout, target: string, leafId: string, direction: SplitDirection, before = false): TerminalLayout {
@@ -84,7 +86,7 @@ export function restoreLayout(value: unknown, terminals: { terminalId: string; t
   for (const terminal of terminals) if (!seen.has(terminal.terminalId)) tabs.push({ id: `restored-${terminal.terminalId}`, title: terminal.title, root: { type: "leaf", leafId: terminal.terminalId } });
   const active = tabs.find(tab => tab.id === raw.activeTabId) ?? tabs[0];
   const ids = active ? leafIds(active.root) : [];
-  return { version: 1, tabs, activeTabId: active?.id ?? null, activeLeafId: ids.includes(raw.activeLeafId ?? "") ? raw.activeLeafId! : ids[0] ?? null, expandedLeafId: ids.includes(raw.expandedLeafId ?? "") ? raw.expandedLeafId! : null };
+  return { version: 1, tabs, activeTabId: active?.id ?? null, activeLeafId: ids.includes(raw.activeLeafId ?? "") ? raw.activeLeafId! : ids[0] ?? null, expandedLeafId: ids.length > 1 && ids.includes(raw.expandedLeafId ?? "") ? raw.expandedLeafId! : null };
 }
 
 /** Depth of a leaf below `node`, or null when absent. */
@@ -108,4 +110,26 @@ export function appendToLastLeaf(layout: TerminalLayout, leafId: string, title: 
   if (!active) return addTab(layout, leafId, title);
   const target = leafIds(active.root).filter(id => id !== leafId).at(-1);
   return target ? insertSplit(layout, target, leafId, direction) : layout;
+}
+
+/** Move tab `fromId` beside `targetId`, before it or `after` it. Unknown ids
+ * and a tab dropped on itself leave the layout as it was. */
+export function reorderTab(layout: TerminalLayout, fromId: string, targetId: string, after: boolean): TerminalLayout {
+  const moving = layout.tabs.find(tab => tab.id === fromId);
+  if (!moving || fromId === targetId || !layout.tabs.some(tab => tab.id === targetId)) return layout;
+  const tabs = layout.tabs.filter(tab => tab.id !== fromId);
+  tabs.splice(tabs.findIndex(tab => tab.id === targetId) + (after ? 1 : 0), 0, moving);
+  return { ...layout, tabs };
+}
+
+/** Close several panes at once. When the active tab goes with them, its
+ * neighbour takes over the way a browser's does: the next tab to the right,
+ * else the last one left. */
+export function closeLeaves(layout: TerminalLayout, ids: readonly string[]): TerminalLayout {
+  const next = ids.reduce(closeLeaf, layout);
+  if (!next.tabs.length || next.tabs.some(tab => tab.id === layout.activeTabId)) return next;
+  const activeIndex = layout.tabs.findIndex(tab => tab.id === layout.activeTabId);
+  const survivorsBefore = layout.tabs.slice(0, Math.max(0, activeIndex)).filter(tab => next.tabs.some(kept => kept.id === tab.id)).length;
+  const tab = next.tabs[Math.min(survivorsBefore, next.tabs.length - 1)];
+  return { ...next, activeTabId: tab.id, activeLeafId: leafIds(tab.root)[0], expandedLeafId: null };
 }
