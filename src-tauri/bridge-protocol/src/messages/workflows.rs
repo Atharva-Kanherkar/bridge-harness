@@ -217,6 +217,15 @@ pub struct Workflow {
     /// Why the latest export to the repository failed, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_error: Option<String>,
+    /// Whether the person signed in on this Mac (or `local`, signed out)
+    /// approved the current revision. Approval is per person; `approved`
+    /// carries the same answer for older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by_me: Option<bool>,
+    /// The tools this person always allows for this workflow. A definition's
+    /// own `alwaysAllow` is ignored for decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_always_allow: Option<Vec<String>>,
 }
 
 /// One row of the workflow list.

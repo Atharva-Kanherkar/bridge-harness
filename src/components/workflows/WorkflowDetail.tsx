@@ -42,7 +42,10 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
     : `${definition.steps.length} steps · ${definition.steps.map(candidate => candidate.harness).join(" → ")}`;
   const project = definition.projectId ? projects.find(candidate => candidate.id === definition.projectId)?.name ?? "missing project" : "No project";
   const now = useNow(60_000);
-  const status = !workflow.approved ? { label: "needs approval", tone: "warn" as const }
+  // Approval and "always allow" are per person; an older daemon sends neither field.
+  const approved = workflow.approvedByMe ?? workflow.approved;
+  const alwaysAllowed = workflow.myAlwaysAllow ?? definition.alwaysAllow ?? [];
+  const status = !approved ? { label: "needs approval", tone: "warn" as const }
     : !workflow.enabled ? { label: workflow.disabledReason === "project_removed" ? "project gone" : "paused", tone: "warn" as const }
     : { label: "active", tone: "ok" as const };
   const next = relativeTime(nextRunAt, now);
@@ -53,8 +56,8 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
     <ScreenHeading title={definition.name}
       description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={status.label} tone={status.tone}/><span>{[project, stepSummary, next ? `next run ${next}` : null].filter(Boolean).join(" · ")}</span></span>}
       action={<>
-        {!workflow.approved && <Button size="xs" disabled={busy} onClick={onApprove}><ShieldCheck size={11}/>Approve</Button>}
-        <Button size="xs" variant={workflow.approved ? "default" : "secondary"} disabled={busy || !workflow.approved || !workflow.enabled} onClick={() => onRun(false)}><Play size={11}/>Run now</Button>
+        {!approved && <Button size="xs" disabled={busy} onClick={onApprove}><ShieldCheck size={11}/>Approve</Button>}
+        <Button size="xs" variant={approved ? "default" : "secondary"} disabled={busy || !approved || !workflow.enabled} onClick={() => onRun(false)}><Play size={11}/>Run now</Button>
         <Button size="xs" variant="secondary" disabled={busy || !workflow.enabled} onClick={() => onRun(true)}>Dry run</Button>
         <Button size="xs" variant="secondary" disabled={busy} onClick={onToggle}>{workflow.enabled ? <><Pause size={11}/>Pause</> : <><Play size={11}/>Resume</>}</Button>
         <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}><Pencil size={11}/>Edit</Button>
@@ -109,7 +112,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
             {grant.read && <span className={CHIP}>read</span>}
             {grant.write === "ask" && <span className={CHIP}>write · asks</span>}
           </div>)}
-          {(definition.alwaysAllow ?? []).length > 0 && <p className="mt-2 text-caption text-muted-foreground">Always allowed: {(definition.alwaysAllow ?? []).map(identity => identity.split("__").pop()).join(", ")}</p>}
+          {alwaysAllowed.length > 0 && <p className="mt-2 text-caption text-muted-foreground">Always allowed by you: {alwaysAllowed.map(identity => identity.split("__").pop()).join(", ")}</p>}
         </Section></Card>
         <Card><Section title="Budget">
           <p className="text-meta text-muted-foreground">{Math.round(budget.maxWallSeconds / 60)} min · {budget.maxToolCalls} tool calls per run</p>

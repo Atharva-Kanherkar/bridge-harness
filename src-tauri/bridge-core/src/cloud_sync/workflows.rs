@@ -1,9 +1,11 @@
 //! The `workflow` collection: portable workflow definitions and triggers, so a
 //! second Mac starts with the same repeatable jobs.
 //!
-//! Only the current revision's definition travels. Runs, effects, run steps,
-//! events, ingress items, approvals, and local enablement stay on the Mac that
-//! owns them. Any definition tied to a local project or containing an absolute
+//! Only the current revision's definition travels, with the person's own
+//! "always allow" grants as its `always_allow` (personal sync: every copy
+//! belongs to the same person; a pulled list replaces this person's grants
+//! here). Runs, effects, run steps, events, ingress items, approvals, and
+//! local enablement stay on the Mac that owns them. Any definition tied to a local project or containing an absolute
 //! path, local project/workspace id, credential reference/secret, or connector
 //! account id is refused before queueing with a visible reason rather than
 //! stripped and sent. Pulled workflows arrive disabled with their triggers off
@@ -649,13 +651,20 @@ impl Collection for Workflows {
         for id in ids {
             match workflows::get(db, &id)? {
                 Some(workflow) => {
-                    if let Some(reason) = portability_refusal_with(&workflow.definition, Some(&local_refs)) {
+                    // Personal sync carries the person's own grants as
+                    // `always_allow`: every copy belongs to the same person.
+                    // The stored definition's own list is never sent.
+                    let definition = wire::WorkflowDefinition {
+                        always_allow: workflow.my_always_allow.clone().unwrap_or_default(),
+                        ..workflow.definition
+                    };
+                    if let Some(reason) = portability_refusal_with(&definition, Some(&local_refs)) {
                         refused.push(LocalRefusal { record_id: id, reason });
                     } else {
                         changes.push(LocalChange {
                             record_id: id,
                             scope_key: ACCOUNT.into(),
-                            payload: Some(workflow_payload(&workflow.definition)),
+                            payload: Some(workflow_payload(&definition)),
                         });
                     }
                 }

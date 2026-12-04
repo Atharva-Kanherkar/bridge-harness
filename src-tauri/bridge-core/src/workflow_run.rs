@@ -335,6 +335,7 @@ fn record_effect(
     input: &serde_json::Value,
     decision: &str,
     decided_by: &str,
+    decided_by_person: &str,
 ) -> Result<(), BridgeError> {
     let (key, digest) = effect_key(run_id, identity, input);
     let preview = (decision == "previewed").then(|| {
@@ -346,11 +347,23 @@ fn record_effect(
         text[..cut].to_owned()
     });
     db.execute(
-        "INSERT INTO workflow_run_effects(id,run_id,effect_key,tool_identity,arguments_digest,decision,preview,decided_by,created_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
-         ON CONFLICT(effect_key) DO UPDATE SET decision=excluded.decision, decided_by=excluded.decided_by
+        "INSERT INTO workflow_run_effects(id,run_id,effect_key,tool_identity,arguments_digest,decision,preview,decided_by,decided_by_person,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+         ON CONFLICT(effect_key) DO UPDATE SET decision=excluded.decision, decided_by=excluded.decided_by,
+            decided_by_person=excluded.decided_by_person
             WHERE workflow_run_effects.decision NOT IN ('approved','always_allowed','executed')",
-        params![Uuid::new_v4().to_string(), run_id, key, identity, digest, decision, preview, decided_by, workflow_trigger::stamp(Utc::now())],
+        params![
+            Uuid::new_v4().to_string(),
+            run_id,
+            key,
+            identity,
+            digest,
+            decision,
+            preview,
+            decided_by,
+            decided_by_person,
+            workflow_trigger::stamp(Utc::now())
+        ],
     )?;
     Ok(())
 }
@@ -383,15 +396,30 @@ pub fn permission_decision(
     if prior.as_deref().is_some_and(|decision| matches!(decision, "approved" | "always_allowed" | "executed")) {
         return Ok(Some(PermissionDecision::Decline(format!("`{identity}` already ran with these arguments in this run"))));
     }
+    // The person whose run this is: the one on this Mac. Their grants, and
+    // nobody else's, can skip a card; the definition's own `always_allow` is
+    // never read here.
+    let person = workflows::current_person(db)?;
     if run.dry_run {
-        record_effect(db, &run.id, &identity, &input, "previewed", "workflow")?;
+        record_effect(db, &run.id, &identity, &input, "previewed", "workflow", &person)?;
         return Ok(Some(PermissionDecision::Decline(format!("dry run: `{identity}` was recorded as a preview, not sent"))));
     }
-    if definition.always_allow.contains(&identity) {
-        record_effect(db, &run.id, &identity, &input, "always_allowed", "workflow")?;
+    if step_may_write(&definition, &identity) && workflows::has_grant(db, &run.workflow_id, &person, &identity)? {
+        record_effect(db, &run.id, &identity, &input, "always_allowed", "workflow", &person)?;
         return Ok(Some(PermissionDecision::Accept(format!("`{identity}` is always allowed for this workflow"))));
     }
     Ok(None)
+}
+
+/// Does this step's view grant writes on the server `identity` names? A grant
+/// only skips a card for a tool the step may ask to write with at all.
+fn step_may_write(definition: &wire::WorkflowDefinition, identity: &str) -> bool {
+    workflows::split_identity(identity).is_some_and(|(server, _)| {
+        definition
+            .grants
+            .iter()
+            .any(|grant| workflows::wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask)
+    })
 }
 
 /// Refuse a person's approval on a run that has ended (cancelled, reclaimed
@@ -409,7 +437,8 @@ pub fn refuse_approval_after_the_run_ended(db: &Connection, session_id: &str, de
     }
 }
 
-/// Record a person's answer to a workflow session's card as an effect.
+/// Record a person's answer to a workflow session's card as an effect, with
+/// the answering person: the one on this Mac, where the card is.
 pub fn record_human_decision(
     db: &Connection,
     session_id: &str,
@@ -422,7 +451,21 @@ pub fn record_human_decision(
     let Some(identity) = request.get("tool_name").and_then(serde_json::Value::as_str) else { return Ok(()) };
     let input = request.get("tool_input").cloned().unwrap_or_else(|| serde_json::json!({}));
     let recorded = if accepting { "approved" } else { "declined" };
-    record_effect(db, &run.id, identity, &input, recorded, actor)
+    let person = workflows::current_person(db)?;
+    record_effect(db, &run.id, identity, &input, recorded, actor, &person)
+}
+
+/// Who decided each effect of a run, oldest first: `(tool, decision,
+/// decided_by, decided_by_person)`.
+pub fn effect_people(db: &Connection, run_id: &str) -> Result<Vec<(String, String, Option<String>, Option<String>)>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT tool_identity, decision, decided_by, decided_by_person FROM workflow_run_effects
+         WHERE run_id=?1 ORDER BY created_at, rowid",
+    )?;
+    let rows = statement
+        .query_map(params![run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// Every effect of a run, oldest first.
@@ -1340,6 +1383,78 @@ mod tests {
         let decision = permission_decision(&db, "run-session", &ask("mcp__claude_ai_Slack__slack_send_message", "hi")).unwrap();
         assert!(matches!(decision, Some(PermissionDecision::Accept(_))));
         assert_eq!(effects(&db, &run.run.id).unwrap(), vec![("mcp__claude_ai_Slack__slack_send_message".into(), "always_allowed".into(), None)]);
+    }
+
+    fn sign_in(db: &Connection, person: &str) {
+        db.execute(
+            "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, 'p@example.com', 'P', 'now')
+             ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id",
+            params![person],
+        )
+        .unwrap();
+    }
+
+    /// Contract test 1: B's "always allow" never skips A's card on the same
+    /// workflow, and neither does the definition's own `always_allow`.
+    #[test]
+    fn another_persons_grant_never_skips_my_card() {
+        let (dir, core) = test_support::core();
+        let mut definition = writable();
+        definition.always_allow.clear();
+        let run = bound_run(&core, dir.path(), &definition, false);
+        let db = core.db.lock().unwrap();
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        workflows::grant(&db, &run.run.workflow_id, "person-b", send).unwrap();
+        sign_in(&db, "person-a");
+        assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "A answers A's card");
+
+        // A definition that still lists the tool (an older store) decides nothing.
+        let mut legacy = definition.clone();
+        legacy.always_allow = vec![send.into()];
+        db.execute(
+            "UPDATE workflow_revisions SET definition=?2 WHERE id=?1",
+            params![run.run.revision_id, serde_json::to_string(&legacy).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "definition always_allow is ignored");
+        assert!(effects(&db, &run.run.id).unwrap().is_empty());
+
+        // B, on this Mac, is accepted by B's own grant.
+        sign_in(&db, "person-b");
+        assert!(matches!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), Some(PermissionDecision::Accept(_))));
+
+        // A grant for a tool the step may not write with skips nothing.
+        let read_only = "mcp__claude_ai_Linear__save_issue";
+        workflows::grant(&db, &run.run.workflow_id, "person-b", read_only).unwrap();
+        assert_eq!(permission_decision(&db, "run-session", &ask(read_only, "x")).unwrap(), None);
+    }
+
+    /// Contract test 6: every effect names the person whose grant accepted it
+    /// or who answered its card; a signed-out Mac names `local`.
+    #[test]
+    fn every_effect_names_the_person_who_decided_it() {
+        let (dir, core) = test_support::core();
+        let run = bound_run(&core, dir.path(), &writable(), false);
+        let db = core.db.lock().unwrap();
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        // Signed out: the grant `save_approved` gave is `local`'s.
+        assert!(matches!(permission_decision(&db, "run-session", &ask(send, "one")).unwrap(), Some(PermissionDecision::Accept(_))));
+        sign_in(&db, "person-a");
+        workflows::grant(&db, &run.run.workflow_id, "person-a", send).unwrap();
+        assert!(matches!(permission_decision(&db, "run-session", &ask(send, "two")).unwrap(), Some(PermissionDecision::Accept(_))));
+        let request = serde_json::json!({ "tool_name": "mcp__claude_ai_Slack__slack_delete_message", "tool_input": { "text": "x" } });
+        record_human_decision(&db, "run-session", &request, "accept", "human").unwrap();
+        let declined = serde_json::json!({ "tool_name": "mcp__claude_ai_Slack__slack_delete_message", "tool_input": { "text": "y" } });
+        record_human_decision(&db, "run-session", &declined, "decline", "human").unwrap();
+        assert_eq!(
+            effect_people(&db, &run.run.id).unwrap(),
+            vec![
+                (send.into(), "always_allowed".into(), Some("workflow".into()), Some(workflows::LOCAL_PERSON.into())),
+                (send.into(), "always_allowed".into(), Some("workflow".into()), Some("person-a".into())),
+                ("mcp__claude_ai_Slack__slack_delete_message".into(), "approved".into(), Some("human".into()), Some("person-a".into())),
+                ("mcp__claude_ai_Slack__slack_delete_message".into(), "declined".into(), Some("human".into()), Some("person-a".into())),
+            ]
+        );
     }
 
     #[test]

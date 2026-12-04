@@ -2140,7 +2140,8 @@ function mockWorkflowWidens(previous: WorkflowDefinition, next: WorkflowDefiniti
     const old = (previous.grants ?? []).find(candidate => candidate.server === grant.server);
     return !old || (grant.read && !old.read) || (grant.write === "ask" && old.write === "never");
   });
-  return grantWidens || (next.alwaysAllow ?? []).some(identity => !(previous.alwaysAllow ?? []).includes(identity));
+  // "Always allow" is a person's grant, never part of the definition: it does not widen.
+  return grantWidens;
 }
 
 function mockWorkflowSummary(workflow: Workflow): WorkflowSummary {
@@ -2944,7 +2945,7 @@ export const bridgeApi = {
     return { draft: { definition, notes: [`Made from the chat "${definition.name}". Check the instructions read as a standing job, then set when it runs.`] } };
   },
   // "Always allow for this workflow" on a run's pending card: answers the card
-  // and records the tool in a new, already-approved revision.
+  // and records the tool as this person's grant. No revision, no approval.
   alwaysAllowWorkflowTool: async (workflowId: string, sessionId: string, eventId: number, toolIdentity: string): Promise<AlwaysAllowToolResult> => {
     if (hasBackend()) return call("workflows/always_allow_tool", { workflowId, sessionId, eventId, toolIdentity });
     throw new Error("Approving a workflow run's tool requires the desktop app.");

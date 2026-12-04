@@ -248,6 +248,27 @@ pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
+/// Migration 124: a person's "always allow" grants travel with the personal
+/// `workflow` record (its `always_allow`), so adding or removing one logs the
+/// workflow. Installed after the backfill, which changes nothing a pushed
+/// payload did not already carry.
+pub(crate) fn install_workflow_grant_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS sync_log_workflow_grant_insert AFTER INSERT ON workflow_grants
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = NEW.workflow_id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', NEW.workflow_id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS sync_log_workflow_grant_delete AFTER DELETE ON workflow_grants
+        WHEN EXISTS(SELECT 1 FROM workflows WHERE id = OLD.workflow_id)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = OLD.workflow_id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', OLD.workflow_id);
+        END;",
+    )?;
+    Ok(())
+}
+
 /// Migration 123: organizations and teams on the device.
 ///
 /// Rebuilds `memory_records` so `visibility` accepts `'private' | 'team' | 'org'`

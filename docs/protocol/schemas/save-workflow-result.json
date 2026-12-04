@@ -58,6 +58,13 @@
             "null"
           ]
         },
+        "approvedByMe": {
+          "description": "Whether the person signed in on this Mac (or `local`, signed out) approved the current revision. Approval is per person; `approved` carries the same answer for older clients.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "createdAt": {
           "type": "string"
         },
@@ -76,6 +83,16 @@
         },
         "id": {
           "type": "string"
+        },
+        "myAlwaysAllow": {
+          "description": "The tools this person always allows for this workflow. A definition's own `alwaysAllow` is ignored for decisions.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "repoFileError": {
           "description": "Why the latest export to the repository failed, if it did.",

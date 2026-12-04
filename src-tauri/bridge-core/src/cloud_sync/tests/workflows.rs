@@ -970,14 +970,32 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
         notify: wire::WorkflowNotify { on_success: true },
     };
 
+    // "Always allow" is the person's grant; personal sync carries it as the
+    // record's `always_allow` and the definition itself stores none.
     let id = a.save(None, &def).workflow.id;
+    assert!(workflows::grant(&a.db(), &id, "ana", "mcp__claude_ai_Slack__post_message").unwrap());
     a.sync(&cloud);
+    assert_eq!(payload_of(&cloud, &id)["always_allow"], json!(["mcp__claude_ai_Slack__post_message"]));
     b.sync(&cloud);
 
     let pulled = b.get(&id).expect("multi-step event workflow synced");
-    assert_eq!(pulled.definition, def);
+    assert_eq!(pulled.definition, wire::WorkflowDefinition { always_allow: vec![], ..def.clone() });
+    assert_eq!(pulled.my_always_allow, Some(vec!["mcp__claude_ai_Slack__post_message".to_owned()]));
     assert!(!pulled.enabled);
     assert!(!pulled.approved);
+
+    // Removing the grant on Mac B removes it on Mac A, with no new revision.
+    let revision_on_a = a.get(&id).unwrap().revision;
+    assert!(workflows::replace_grants(&b.db(), &id, "ana", &[]).unwrap());
+    b.sync(&cloud);
+    a.sync(&cloud);
+    let on_a = a.get(&id).unwrap();
+    assert_eq!(on_a.my_always_allow, Some(vec![]));
+    assert_eq!(on_a.revision, revision_on_a);
+    let before = pushes(&cloud);
+    a.sync(&cloud);
+    b.sync(&cloud);
+    assert_eq!(pushes(&cloud), before, "no echo after a grant change");
     // Event listener list excludes disabled pulled workflows until enabled on Mac B.
     assert!(workflow_events::listening_workflows(&b.db()).unwrap().is_empty());
 

@@ -58,7 +58,7 @@ fn listening(core: &Arc<BridgeCore>, dir: &std::path::Path, trigger: wire::Workf
     let mut definition = test_support::definition();
     definition.trigger = trigger;
     let workflow = test_support::save_approved(&db, dir, &definition);
-    db.execute("UPDATE workflow_revisions SET approved_at=?2 WHERE id=?1", params![workflow.revision_id, approved_at]).unwrap();
+    db.execute("UPDATE workflow_approvals SET approved_at=?2 WHERE revision_id=?1", params![workflow.revision_id, approved_at]).unwrap();
     db.execute("UPDATE workflows SET updated_at=?2 WHERE id=?1", params![workflow.id, approved_at]).unwrap();
     crate::workflows::require(&db, &workflow.id).unwrap()
 }

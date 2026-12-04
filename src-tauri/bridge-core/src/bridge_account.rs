@@ -167,6 +167,9 @@ fn store_user(db: &Connection, user: &AccountUser) -> Result<(), BridgeError> {
             avatar_url = excluded.avatar_url, organization_id = excluded.organization_id",
         params![user.id, user.email, user.name, user.avatar_url, user.organization_id, chrono::Utc::now().to_rfc3339()],
     )?;
+    // Workflow approvals and grants given while signed out on this Mac
+    // become this person's, so signing in does not ask for them again.
+    crate::workflows::claim_local(db, &user.id)?;
     Ok(())
 }
 

@@ -1120,7 +1120,7 @@ mod tests {
         let mut definition = test_support::definition();
         definition.trigger = wire::WorkflowTrigger::Schedule { cron: cron.into(), timezone: "UTC".into() };
         let workflow = test_support::save_approved(db, dir, &definition);
-        db.execute("UPDATE workflow_revisions SET approved_at=?2 WHERE id=?1", params![workflow.revision_id, approved_at]).unwrap();
+        db.execute("UPDATE workflow_approvals SET approved_at=?2 WHERE revision_id=?1", params![workflow.revision_id, approved_at]).unwrap();
         db.execute("UPDATE workflows SET updated_at=?2 WHERE id=?1", params![workflow.id, approved_at]).unwrap();
         workflows::require(db, &workflow.id).unwrap()
     }

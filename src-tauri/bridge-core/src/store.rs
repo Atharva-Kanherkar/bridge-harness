@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 123;
+const LATEST_SCHEMA_VERSION: i64 = 124;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -998,6 +998,15 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 if !column_exists(&transaction, "memory_records", "cloud_owner_id")? {
                     crate::cloud_sync::store::install_org_teams(&transaction)?;
                 }
+            }
+            // Workflow approvals and "always allow" grants per person, the
+            // person on each write, and the owner a shared workflow will
+            // carry. Backfills today's approvals and grants as the signed-in
+            // person's (or `local`'s), then logs later grant changes for
+            // personal sync. See `workflows::install_people`.
+            124 => {
+                crate::workflows::install_people(&transaction)?;
+                crate::cloud_sync::store::install_workflow_grant_sync(&transaction)?;
             }
             _ => {
                 return Err(BridgeError::Invalid(format!(
