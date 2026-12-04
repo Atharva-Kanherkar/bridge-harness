@@ -2,10 +2,12 @@
 //! engine's own bookkeeping, next to data that collections keep elsewhere.
 //! No column holds a token.
 
+use super::policy::OrgPolicy;
 use crate::BridgeError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
@@ -436,6 +438,80 @@ pub(crate) fn install_managed_notice(transaction: &Transaction<'_>) -> Result<()
         );",
     )?;
     Ok(())
+}
+
+/// Migration 125: each organization's policy, as the signed-in person's last
+/// `GET /v1/me` listed it on the organization's own owner.
+pub(crate) fn install_org_policy(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_org_policy (
+            person_id TEXT NOT NULL,
+            org_id TEXT NOT NULL,
+            org_name TEXT NOT NULL,
+            policy TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (person_id, org_id)
+        );",
+    )?;
+    Ok(())
+}
+
+/// One organization's policy, as `/v1/me` listed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OrgPolicyRow {
+    pub org_id: String,
+    pub org_name: String,
+    pub policy: OrgPolicy,
+}
+
+/// Replace what this install knows of `person_id`'s organizations' policies.
+pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: &[OrgPolicyRow], now: DateTime<Utc>) -> Result<(), BridgeError> {
+    tx.execute("DELETE FROM sync_org_policy WHERE person_id = ?1", [person_id])?;
+    for row in rows {
+        let policy = serde_json::to_string(&row.policy).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO sync_org_policy (person_id, org_id, org_name, policy, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (person_id, org_id) DO UPDATE SET
+               org_name = excluded.org_name, policy = excluded.policy, updated_at = excluded.updated_at",
+            params![person_id, row.org_id, row.org_name, policy, stamp(now)],
+        )?;
+    }
+    Ok(())
+}
+
+/// The policy of the organization that manages `person_id`, with the name
+/// the notice gave it. `None` for a person no organization manages.
+pub(crate) fn managing_policy(db: &Connection, person_id: &str) -> Result<Option<(String, OrgPolicy)>, BridgeError> {
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT m.org_name, p.policy FROM sync_managed m
+             JOIN sync_org_policy p ON p.person_id = m.person_id AND p.org_id = m.org_id
+             WHERE m.person_id = ?1",
+            [person_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(name, policy)| (name, serde_json::from_str(&policy).unwrap_or_default())))
+}
+
+/// The collections, of `names`, the managing organization keeps out of the
+/// person's own owner, and that organization's name.
+pub(crate) fn held_collections<'a>(db: &Connection, person_id: &str, names: impl IntoIterator<Item = &'a str>) -> Result<(BTreeSet<&'a str>, String), BridgeError> {
+    Ok(match managing_policy(db, person_id)? {
+        Some((org_name, policy)) => (names.into_iter().filter(|name| policy.blocks_personal(name)).collect(), org_name),
+        None => (BTreeSet::new(), String::new()),
+    })
+}
+
+/// Drop what this install holds of one collection from a team or
+/// organization owner, cursor included: its organization no longer allows
+/// that collection. A later pull starts it over if it is allowed again.
+pub(crate) fn forget_owner_collection(tx: &Transaction<'_>, owner_id: &str, collection: &str) -> Result<bool, BridgeError> {
+    let mut dropped = 0;
+    for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state"] {
+        dropped += tx.execute(&format!("DELETE FROM {table} WHERE owner_id = ?1 AND collection = ?2"), params![owner_id, collection])?;
+    }
+    Ok(dropped > 0)
 }
 
 /// The organization that manages a person, as this install knows it.

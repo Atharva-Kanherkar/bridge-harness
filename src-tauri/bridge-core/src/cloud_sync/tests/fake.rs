@@ -55,6 +55,10 @@ pub struct State {
     pub refuse_ids: HashSet<String>,
     /// Refuse any change whose payload contains this text.
     pub refuse_marker: Option<String>,
+    /// The reason those refusals give; `payload_too_large` when unset.
+    pub refuse_reason: Option<String>,
+    /// The policy `/v1/me` lists on every organization owner.
+    pub org_policy: Option<Value>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
     pub team_admin_owners: HashSet<String>,
@@ -325,7 +329,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                     "person": { "id": person, "managed_org_id": state.managed_org },
                     "owners": state.org_owners.iter()
                         .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
-                            "workos_organization_id": "org_workos_1" }))
+                            "workos_organization_id": "org_workos_1", "policy": state.org_policy }))
                         .chain(state.team_owners.iter()
                             .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
                                 "role": if state.team_admin_owners.contains(team) { "team_admin" } else { "member" } })))
@@ -452,7 +456,8 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
         let id = change["id"].as_str().unwrap_or_default().to_owned();
         let marked = state.refuse_marker.as_ref().is_some_and(|marker| change["payload"].to_string().contains(marker.as_str()));
         if state.refuse_ids.contains(&id) || marked {
-            results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": "payload_too_large" }));
+            let reason = state.refuse_reason.as_deref().unwrap_or("payload_too_large");
+            results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": reason }));
             continue;
         }
         let base_rev = change["base_rev"].as_u64().unwrap_or(0);

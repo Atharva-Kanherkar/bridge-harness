@@ -6,6 +6,7 @@
 use super::client::{CallError, Client, Me, Owner, PushResult, WireChange, PUSH_BATCH};
 use super::collection::{valid_record_id, valid_scope_key, Applied, Collection, LocalChange, PulledRecord};
 use super::config::Config;
+use super::policy::OrgPolicy;
 use super::store::{self, Device, OutboxRow};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
@@ -133,13 +134,19 @@ fn signed_in(core: &BridgeCore) -> Result<Option<AccountUser>, PassError> {
     Ok(crate::bridge_account::stored_user(&db)?)
 }
 
-/// The registered collections this person turned on.
-pub(crate) fn switched_on(core: &BridgeCore, person_id: &str, collections: &[Arc<dyn Collection>]) -> Result<Vec<Arc<dyn Collection>>, PassError> {
+/// The collections a pass works on: the ones the person turned on, and the
+/// ones the organization that manages them holds off for their own owner. A
+/// held collection never syncs for their own owner, but what their
+/// organization and teams share in it still arrives.
+pub(crate) fn in_pass(core: &BridgeCore, person_id: &str, collections: &[Arc<dyn Collection>]) -> Result<Vec<Arc<dyn Collection>>, PassError> {
     let db = core.try_db()?;
     let switches = store::switches(&db, person_id)?;
+    let (held, _) = store::held_collections(&db, person_id, collections.iter().map(|collection| collection.name()))?;
     Ok(collections
         .iter()
-        .filter(|collection| switches.iter().any(|switch| switch.enabled && switch.collection == collection.name()))
+        .filter(|collection| {
+            held.contains(collection.name()) || switches.iter().any(|switch| switch.enabled && switch.collection == collection.name())
+        })
         .cloned()
         .collect())
 }
@@ -155,7 +162,7 @@ pub(crate) fn run(
 ) -> Result<Outcome, PassError> {
     let Some(config) = config else { return Ok(Outcome::Idle(Idle::NoAddress)) };
     let Some(person) = signed_in(core)? else { return Ok(Outcome::Idle(Idle::SignedOut)) };
-    let on = switched_on(core, &person.id, collections)?;
+    let on = in_pass(core, &person.id, collections)?;
     if on.is_empty() {
         return Ok(Outcome::Idle(Idle::NothingOn));
     }
@@ -166,6 +173,8 @@ pub(crate) fn run(
     if !pass.managed_gate(&me)? {
         return Ok(Outcome::Held);
     }
+    pass.hold(collections)?;
+    pass.on = in_pass(core, &pass.person.id, collections)?;
     for owner in &me.owners {
         pass.sync_owner(owner)?;
     }
@@ -191,6 +200,11 @@ struct Pass<'a> {
     /// The kind of the team or organization owner being synced, whose
     /// records are kept apart and never pushed. `None` for the personal one.
     shared: Option<String>,
+    /// Collections the managing organization keeps out of the person's own
+    /// owner. Their switches are off; shared records in them still arrive.
+    held: BTreeSet<&'static str>,
+    /// Each organization's policy from `/me`, by organization id.
+    policies: BTreeMap<String, OrgPolicy>,
 }
 
 /// One signed-in person's direct calls to Bridge Cloud outside a pass: the
@@ -276,6 +290,8 @@ impl<'a> Pass<'a> {
             errored: BTreeSet::new(),
             personal: false,
             shared: None,
+            held: BTreeSet::new(),
+            policies: BTreeMap::new(),
         };
         pass.same_person()?;
         Ok(pass)
@@ -373,7 +389,8 @@ impl Pass<'_> {
     /// Offboarding (rule 11): a team or organization owner this person
     /// synced here that `/me` no longer lists has ended for them. Its records
     /// and bookkeeping go now; their own owner and the collections' own data
-    /// stay. Also refreshes the local `sync_owners` cache from `/me`.
+    /// stay. Also refreshes the local `sync_owners` cache and each
+    /// organization's policy from `/me`.
     fn drop_departed(&mut self, me: &Me) -> Result<(), PassError> {
         self.same_person()?;
         let listed: BTreeSet<&str> = me.owners.iter().map(|owner| owner.id.as_str()).collect();
@@ -390,6 +407,19 @@ impl Pass<'_> {
                 workos_organization_id: owner.workos_organization_id.clone(),
             })
             .collect();
+        let policies: Vec<store::OrgPolicyRow> = me
+            .owners
+            .iter()
+            .filter(|owner| owner.kind == "org")
+            .filter_map(|owner| {
+                Some(store::OrgPolicyRow {
+                    org_id: owner.org_id.clone()?,
+                    org_name: org_name(owner),
+                    policy: owner.policy.clone().unwrap_or_default(),
+                })
+            })
+            .collect();
+        self.policies = policies.iter().map(|row| (row.org_id.clone(), row.policy.clone())).collect();
         let mut dropped_any = false;
         {
             let mut db = self.core.try_db()?;
@@ -402,6 +432,7 @@ impl Pass<'_> {
                 }
             }
             store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
+            store::replace_org_policies(&tx, &self.person.id, &policies, self.now)?;
             tx.commit()?;
         }
         if dropped_any {
@@ -461,10 +492,27 @@ impl Pass<'_> {
                 }
             }
         }
-        let name = org.map(|owner| owner.name.trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "your company".to_owned());
+        let name = org.map_or_else(|| "your company".to_owned(), org_name);
         self.same_person()?;
         let db = self.core.try_db()?;
         Ok(store::record_managed(&db, &self.person.id, &org_id, &name, self.now)?)
+    }
+
+    /// The organization that manages this person keeps some collections out
+    /// of their own owner: turn those switches off. They stay off if the
+    /// policy is lifted, until the person turns them on again.
+    fn hold(&mut self, collections: &[Arc<dyn Collection>]) -> Result<(), PassError> {
+        self.same_person()?;
+        let db = self.core.try_db()?;
+        let (held, _) = store::held_collections(&db, &self.person.id, collections.iter().map(|collection| collection.name()))?;
+        for name in &held {
+            if store::collection_enabled(&db, &self.person.id, name)? {
+                store::set_enabled(&db, &self.person.id, name, false)?;
+                self.changed = true;
+            }
+        }
+        self.held = held;
+        Ok(())
     }
 
     fn sync_owner(&mut self, owner: &Owner) -> Result<(), PassError> {
@@ -478,6 +526,11 @@ impl Pass<'_> {
         let mut active = Vec::new();
         let mut fresh = Vec::new();
         for collection in self.on.clone() {
+            // Held by the managing organization: never gathered, queued,
+            // pushed or pulled for the person's own owner.
+            if self.held.contains(collection.name()) {
+                continue;
+            }
             self.same_person()?;
             let cursor = {
                 let db = self.core.try_db()?;
@@ -514,9 +567,20 @@ impl Pass<'_> {
     fn sync_shared(&mut self, owner: &Owner) -> Result<(), PassError> {
         self.personal = false;
         self.shared = Some(owner.kind.clone());
+        let policy = owner.org_id.as_ref().and_then(|org_id| self.policies.get(org_id)).cloned();
         let mut active = Vec::new();
+        let mut forgot = false;
         for collection in self.on.clone() {
             self.same_person()?;
+            // The organization does not allow it: not pulled, and what this
+            // Mac held of it from this owner goes.
+            if policy.as_ref().is_some_and(|policy| !policy.allows(collection.name())) {
+                let mut db = self.core.try_db()?;
+                let tx = db.transaction()?;
+                forgot |= store::forget_owner_collection(&tx, &owner.id, collection.name())?;
+                tx.commit()?;
+                continue;
+            }
             let enabled = {
                 let db = self.core.try_db()?;
                 store::track(&db, &owner.id, &owner.kind, collection.name(), &self.person.id)?;
@@ -525,6 +589,12 @@ impl Pass<'_> {
             if enabled {
                 active.push(collection);
             }
+        }
+        if forgot {
+            self.changed = true;
+            self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
+                scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
+            });
         }
         if !active.is_empty() && self.pull(&owner.id, &active)?.is_none() {
             // The membership ended between `/me` and this pull.
@@ -595,7 +665,7 @@ impl Pass<'_> {
     /// The collections in `active` the person still has on. A switch turned
     /// off mid-pass stops further requests and applied records for it.
     fn still_on(&self, active: &[Arc<dyn Collection>]) -> Result<Vec<Arc<dyn Collection>>, PassError> {
-        switched_on(self.core, &self.person.id, active)
+        in_pass(self.core, &self.person.id, active)
     }
 
     // ------------------------------------------------------------ pull
@@ -894,10 +964,19 @@ fn wire_change(row: &OutboxRow) -> WireChange {
     }
 }
 
+/// An organization's name as `/me` gives it on its own owner.
+fn org_name(owner: &Owner) -> String {
+    let name = owner.name.trim();
+    if name.is_empty() { "your company".to_owned() } else { name.to_owned() }
+}
+
 fn refused_message(collection: &str, reason: &str) -> String {
     let why = match reason {
         "payload_too_large" => "it is larger than Bridge Cloud takes",
         "locked" => "your organization locked that record",
+        "policy_collections_allowed" => "your organization does not allow syncing it",
+        "policy_personal_sync" => "your organization turned off syncing for this account",
+        "policy_about_me_memory" => "your organization does not allow syncing memories about you",
         "audit_required" => "Bridge Cloud does not accept changes to organization records yet",
         _ => "Bridge Cloud did not accept it",
     };

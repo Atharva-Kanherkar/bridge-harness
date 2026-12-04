@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 124;
+const LATEST_SCHEMA_VERSION: i64 = 125;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1002,6 +1002,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // The organization that manages a signed-in person, and whether
             // they read the notice about it.
             124 => crate::cloud_sync::store::install_managed_notice(&transaction)?,
+            // Each organization's policy, as the signed-in person's last
+            // `/v1/me` listed it.
+            125 => crate::cloud_sync::store::install_org_policy(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
