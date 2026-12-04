@@ -26,6 +26,7 @@ export default defineConfig({
           // Tokens from these client ids are accepted; anything else is refused.
           WORKOS_CLIENT_IDS: "client_test_primary, client_test_secondary",
           WORKOS_API_KEY: "sk_test_bridge_cloud_secret",
+          WORKOS_WEBHOOK_SECRET: "whsec_test_bridge_cloud",
           TEST_MIGRATIONS: await readD1Migrations(migrationsDir),
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
           APNS_TEAM_ID: "TEAMID1234",
@@ -39,5 +40,9 @@ export default defineConfig({
   ],
   test: {
     setupFiles: ["./test/setup.ts"],
+    // Each test runs whole flows through workerd, D1 and Durable Objects. On a
+    // busy CI runner a few of them passed 5 s while finishing in milliseconds
+    // locally, so the default timeout turned load into failures.
+    testTimeout: 20_000,
   },
 });

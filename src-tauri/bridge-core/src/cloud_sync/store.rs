@@ -423,6 +423,69 @@ pub(crate) fn install_org_teams(transaction: &Transaction<'_>) -> Result<(), Bri
     Ok(())
 }
 
+/// Migration 124: the organization that manages each signed-in person, as
+/// `GET /v1/me` last said, and whether they have read the notice about it.
+pub(crate) fn install_managed_notice(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_managed (
+            person_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            org_name TEXT NOT NULL,
+            acknowledged_at TEXT,
+            updated_at TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// The organization that manages a person, as this install knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManagedNotice {
+    pub org_id: String,
+    pub org_name: String,
+    pub acknowledged: bool,
+}
+
+pub(crate) fn managed_notice(db: &Connection, person_id: &str) -> Result<Option<ManagedNotice>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT org_id, org_name, acknowledged_at IS NOT NULL FROM sync_managed WHERE person_id = ?1",
+            [person_id],
+            |row| Ok(ManagedNotice { org_id: row.get(0)?, org_name: row.get(1)?, acknowledged: row.get(2)? }),
+        )
+        .optional()?)
+}
+
+/// Record that `org_id` manages the person. A different organization than
+/// before needs reading again. Returns whether the notice was acknowledged.
+pub(crate) fn record_managed(db: &Connection, person_id: &str, org_id: &str, org_name: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    db.execute(
+        "INSERT INTO sync_managed (person_id, org_id, org_name, acknowledged_at, updated_at)
+         VALUES (?1, ?2, ?3, NULL, ?4)
+         ON CONFLICT (person_id) DO UPDATE SET
+           acknowledged_at = CASE WHEN sync_managed.org_id = excluded.org_id THEN sync_managed.acknowledged_at END,
+           org_id = excluded.org_id,
+           org_name = excluded.org_name,
+           updated_at = excluded.updated_at",
+        params![person_id, org_id, org_name, stamp(now)],
+    )?;
+    Ok(managed_notice(db, person_id)?.is_some_and(|notice| notice.acknowledged))
+}
+
+pub(crate) fn clear_managed(db: &Connection, person_id: &str) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM sync_managed WHERE person_id = ?1", [person_id])?;
+    Ok(())
+}
+
+/// The person read the notice. False when there is none to read.
+pub(crate) fn acknowledge_managed(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let changed = db.execute(
+        "UPDATE sync_managed SET acknowledged_at = coalesce(acknowledged_at, ?2), updated_at = ?2 WHERE person_id = ?1",
+        params![person_id, stamp(now)],
+    )?;
+    Ok(changed > 0)
+}
+
 /// What changed in `collection` after `after` (a change-log `seq`), in order,
 /// and the highest `seq` it holds.
 pub(crate) fn local_changes(db: &Connection, collection: &str, after: i64) -> Result<(Vec<String>, i64), BridgeError> {

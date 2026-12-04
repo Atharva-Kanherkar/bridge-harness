@@ -48,6 +48,7 @@ const MAX_TOKEN_BYTES: usize = 16 * 1024;
 const NOT_SET_UP: &str = "Sign-in is not set up in this build of Bridge.";
 const NO_KEYCHAIN: &str = "Signing in to Bridge needs the macOS Keychain, which this build does not have.";
 const EXPIRED: &str = "Your Bridge sign-in expired. Sign in again.";
+const ORG_REFUSED: &str = "Your company's sign-in no longer accepts this Bridge account, so Bridge signed you out. Sign in again.";
 const TIMED_OUT: &str = "Sign-in timed out. Try again.";
 const MISMATCH: &str = "The sign-in response did not match this request. Try again.";
 const REFUSED: &str = "WorkOS did not accept the sign-in. Try again.";
@@ -770,12 +771,7 @@ fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<
             }
             Err(AuthError::Unreachable) => return Refresh::Unreachable,
             Err(AuthError::Rejected) => {
-                inner.epoch += 1;
-                inner.access_token = None;
-                inner.error = Some(EXPIRED.into());
-                keychain::delete().ok();
-                clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
-                core.notes.set_person(None);
+                end_session(core, &mut inner, EXPIRED);
                 true
             }
         }
@@ -790,6 +786,85 @@ fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<
         core.events.publish(CoreEvent::AccountChanged);
         Refresh::Refreshed
     }
+}
+
+/// WorkOS said no: forget the session here and say why.
+fn end_session(core: &BridgeCore, inner: &mut Inner, message: &str) {
+    inner.epoch += 1;
+    inner.access_token = None;
+    inner.error = Some(message.into());
+    keychain::delete().ok();
+    clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
+    core.notes.set_person(None);
+}
+
+/// What scoping the session to an organization came to.
+pub enum OrgSession {
+    /// The session is scoped to it now; a token from that session.
+    Token(Zeroizing<String>),
+    /// WorkOS refused the organization. The person was signed out with a
+    /// message that says why.
+    Refused,
+    /// WorkOS could not be reached. Nothing changed; try again later.
+    Unreachable,
+    /// Nobody, or someone else, is signed in.
+    SignedOut,
+}
+
+/// Make the session `person_id`'s session in `organization_id` (a WorkOS
+/// organization id), for a person that organization manages. Unlike
+/// [`refresh_for_org`] there is no unscoped fallback: a company that no
+/// longer accepts the account ends the session here.
+pub fn select_organization(core: &BridgeCore, person_id: &str, organization_id: &str) -> OrgSession {
+    match Config::resolve() {
+        Some(config) => select_organization_with(core, &config, person_id, organization_id),
+        None => OrgSession::SignedOut,
+    }
+}
+
+pub(crate) fn select_organization_with(core: &BridgeCore, config: &Config, person_id: &str, organization_id: &str) -> OrgSession {
+    let _turn = core.account.refresh_turn();
+    let Ok(Some(user)) = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) else {
+        return OrgSession::SignedOut;
+    };
+    if user.id != person_id {
+        return OrgSession::SignedOut;
+    }
+    if user.organization_id.as_deref() == Some(organization_id) {
+        // Someone else's turn already scoped it.
+        return access_token_for_person(core, person_id).map_or(OrgSession::SignedOut, OrgSession::Token);
+    }
+    let epoch = core.account.lock().epoch;
+    let outcome = match keychain::read() {
+        Some(token) => exchange_refresh(config, &token, Some(organization_id)),
+        None => Err(AuthError::Rejected),
+    };
+    let answer = {
+        let mut inner = core.account.lock();
+        if inner.epoch != epoch || inner.pending.is_some() {
+            return OrgSession::SignedOut;
+        }
+        match outcome {
+            Ok(session) if session.user.id == person_id => {
+                if let Err(error) = adopt(core, &mut inner, session) {
+                    eprintln!("bridge account: could not keep the organization session: {error}");
+                    return OrgSession::Unreachable;
+                }
+                inner.access_token.clone().map_or(OrgSession::SignedOut, OrgSession::Token)
+            }
+            Err(AuthError::Unreachable) => return OrgSession::Unreachable,
+            // A rejection, or WorkOS answering for another user.
+            Ok(_) | Err(AuthError::Rejected) => {
+                end_session(core, &mut inner, ORG_REFUSED);
+                OrgSession::Refused
+            }
+        }
+    };
+    match answer {
+        OrgSession::Refused => announce(core),
+        _ => core.events.publish(CoreEvent::AccountChanged),
+    }
+    answer
 }
 
 /// Refresh once, off the boot path. Startup never waits on WorkOS.

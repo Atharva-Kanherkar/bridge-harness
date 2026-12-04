@@ -27,6 +27,7 @@ import {
   type PublicContext,
 } from "./companion";
 import {
+  adminPortalHandler,
   changeRoleHandler,
   createOrgHandler,
   createTeamHandler,
@@ -42,6 +43,7 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import type { Page } from "./owner-store";
+import { workosWebhook } from "./webhooks";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
@@ -339,6 +341,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/admin_portal$/,
+    name: "/v1/organizations/:org_id/admin_portal",
+    device: "registered",
+    handle: adminPortalHandler,
+  },
+  {
+    method: "POST",
     pattern: /^\/v1\/organizations\/([^/]+)\/invitations$/,
     name: "/v1/organizations/:org_id/invitations",
     device: "registered",
@@ -376,4 +385,11 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: putPhoneTokens,
   },
   { method: "DELETE", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: deletePhone },
+  {
+    method: "POST",
+    pattern: /^\/v1\/webhooks\/workos$/,
+    name: "/v1/webhooks/workos",
+    public: true,
+    handle: workosWebhook,
+  },
 ];

@@ -47,6 +47,7 @@ impl Failure {
             }
             Self::Refused(Refusal { status, .. }) => format!("Bridge Cloud refused the request (error {status})."),
             Self::Pass(PassError::SignInAgain) => "Bridge Cloud did not accept your sign-in. Sign in to Bridge again.".into(),
+            Self::Pass(PassError::DeviceRevoked) => "Bridge Cloud removed this Mac from your devices. Sign in to Bridge again.".into(),
             Self::Pass(PassError::Unreachable) => "Bridge could not reach Bridge Cloud.".into(),
             Self::Pass(PassError::Server(status)) => format!("Bridge Cloud had a problem (error {status}). Try again."),
             Self::Pass(PassError::Rejected(status)) => format!("Bridge Cloud refused a request from this version of Bridge (error {status})."),

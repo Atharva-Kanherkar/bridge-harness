@@ -23,7 +23,7 @@ const MAX_PUSH_BATCHES: usize = 20;
 const ROW_BACKOFF_BASE: Duration = Duration::from_secs(30);
 const ROW_BACKOFF_CAP: Duration = Duration::from_secs(30 * 60);
 
-pub(crate) use crate::bridge_account::CloudToken;
+pub(crate) use crate::bridge_account::{CloudToken, OrgSession};
 
 /// Where a pass gets its access token. In the app this is the Bridge account.
 /// Both only ever answer with a token belonging to `person_id`.
@@ -32,6 +32,9 @@ pub(crate) trait Auth: Send + Sync {
     /// Refresh once. `rejected` is the token the cloud just refused; a caller
     /// that finds someone else already replaced it gets the new one for free.
     fn refresh(&self, person_id: &str, rejected: Option<&str>) -> CloudToken;
+    /// Scope the session to `organization_id` (a WorkOS organization id) for
+    /// a person that organization manages. No unscoped fallback.
+    fn select_org(&self, person_id: &str, organization_id: &str) -> OrgSession;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +49,17 @@ pub(crate) enum Outcome {
     /// Returned before any request.
     Idle(Idle),
     Synced { changed: bool },
+    /// Stopped before any owner synced: the person's company manages them
+    /// and they have not read the notice about it yet.
+    Held,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PassError {
     SignInAgain,
+    /// This Mac, or the session it held, was revoked. Its copies of team and
+    /// organization records are gone; the person's own stay.
+    DeviceRevoked,
     Unreachable,
     Server(u16),
     Rejected(u16),
@@ -65,6 +74,7 @@ impl PassError {
     pub fn message(&self) -> String {
         match self {
             Self::SignInAgain => "Bridge Cloud did not accept your sign-in. Sign in to Bridge again to sync.".into(),
+            Self::DeviceRevoked => "Bridge Cloud removed this Mac from your devices, so it stopped syncing. Sign in to Bridge again to sync.".into(),
             Self::Unreachable => "Bridge could not reach Bridge Cloud. It will try again.".into(),
             Self::Server(status) => format!("Bridge Cloud had a problem (error {status}). Bridge will try again."),
             Self::Rejected(status) => format!("Bridge Cloud refused a request from this version of Bridge (error {status})."),
@@ -84,6 +94,7 @@ impl From<CallError> for PassError {
     fn from(error: CallError) -> Self {
         match error {
             CallError::Unauthorized => Self::SignInAgain,
+            CallError::DeviceRevoked => Self::DeviceRevoked,
             CallError::NotFound | CallError::Malformed => Self::Malformed,
             CallError::Unreachable => Self::Unreachable,
             CallError::Server(status) => Self::Server(status),
@@ -152,6 +163,9 @@ pub(crate) fn run(
     let me = pass.who_am_i()?;
     pass.register(&me)?;
     pass.drop_departed(&me)?;
+    if !pass.managed_gate(&me)? {
+        return Ok(Outcome::Held);
+    }
     for owner in &me.owners {
         pass.sync_owner(owner)?;
     }
@@ -305,7 +319,7 @@ impl Pass<'_> {
         let person = self.person.clone();
         match self.call(|client, token, device| client.me(token, device, &person)) {
             Ok(me) => self.check(me),
-            Err(CallError::Unauthorized) => self.as_a_new_device(),
+            Err(CallError::Unauthorized | CallError::DeviceRevoked) => self.as_a_new_device(),
             Err(error) => Err(error.into()),
         }
     }
@@ -326,7 +340,16 @@ impl Pass<'_> {
     fn as_a_new_device(&mut self) -> Result<Me, PassError> {
         self.same_person()?;
         let candidate = Device { id: store::new_device_id(), name: self.device.name.clone() };
-        let me = self.client.me(&self.token, &candidate.id, &self.person).map_err(PassError::from)?;
+        let me = match self.client.me(&self.token, &candidate.id, &self.person) {
+            Ok(me) => me,
+            // The session itself was revoked (from another device, or by the
+            // person's company): nothing here may keep shared records.
+            Err(CallError::DeviceRevoked) => {
+                self.drop_all_shared()?;
+                return Err(PassError::DeviceRevoked);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let me = self.check(me)?;
         self.same_person()?;
         let settled = {
@@ -387,6 +410,61 @@ impl Pass<'_> {
             });
         }
         Ok(())
+    }
+
+    /// This Mac lost access to everything in the cloud: drop its copies of
+    /// every team and organization owner's records, and the notice about a
+    /// company that may no longer manage the person. Their own records stay.
+    fn drop_all_shared(&mut self) -> Result<(), PassError> {
+        self.same_person()?;
+        let dropped = {
+            let mut db = self.core.try_db()?;
+            let tx = db.transaction()?;
+            let owners = store::shared_owners(&tx, &self.person.id)?;
+            for owner_id in &owners {
+                store::forget_owner(&tx, owner_id)?;
+            }
+            store::clear_managed(&tx, &self.person.id)?;
+            tx.commit()?;
+            !owners.is_empty()
+        };
+        if dropped {
+            self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
+                scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// A person their company manages: the session must be the company's,
+    /// and the person hears about it once before anything more syncs. False
+    /// holds the pass until they acknowledge the notice.
+    fn managed_gate(&mut self, me: &Me) -> Result<bool, PassError> {
+        self.same_person()?;
+        let Some(org_id) = me.person.managed_org_id.clone() else {
+            let db = self.core.try_db()?;
+            store::clear_managed(&db, &self.person.id)?;
+            return Ok(true);
+        };
+        let org = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id.as_str()));
+        if let Some(workos_id) = org.and_then(|owner| owner.workos_organization_id.clone()) {
+            if self.person.organization_id.as_deref() != Some(workos_id.as_str()) {
+                match self.auth.select_org(&self.person.id, &workos_id) {
+                    OrgSession::Token(token) => {
+                        self.token = token;
+                        self.person.organization_id = Some(workos_id);
+                    }
+                    OrgSession::Unreachable => return Err(PassError::Unreachable),
+                    // Signed out, with the reason on the account.
+                    OrgSession::Refused => return Err(PassError::SignInAgain),
+                    OrgSession::SignedOut => return Err(PassError::PersonChanged),
+                }
+            }
+        }
+        let name = org.map(|owner| owner.name.trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "your company".to_owned());
+        self.same_person()?;
+        let db = self.core.try_db()?;
+        Ok(store::record_managed(&db, &self.person.id, &org_id, &name, self.now)?)
     }
 
     fn sync_owner(&mut self, owner: &Owner) -> Result<(), PassError> {

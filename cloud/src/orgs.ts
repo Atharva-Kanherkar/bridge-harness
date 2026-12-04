@@ -7,6 +7,7 @@ import {
   createTeamChecked,
   ensurePerson,
   getMemberRole,
+  getMembershipSource,
   getOrgAccess,
   getOrgPolicy,
   getOrgWorkosId,
@@ -14,8 +15,11 @@ import {
   listChildTeams,
   listOrgTeams,
   listOrgsWithPendingInvites,
+  isDirectoryTeam,
   listOwnerMembers,
+  managedHere,
   markTeamsDeleted,
+  newAuditId,
   ownerAccess,
   recordPendingInvite,
   removeMembership,
@@ -31,6 +35,7 @@ import type { Context } from "./routes";
 import {
   ORG_ID,
   OWNER_ID,
+  parseAdminPortalInput,
   parseCascadeQuery,
   parseChangeRoleInput,
   parseCreateOrgInput,
@@ -45,6 +50,7 @@ import {
   createWorkosOrgMembership,
   createWorkosOrganization,
   deleteWorkosOrgMembership,
+  generateWorkosPortalLink,
   listWorkosOrgMemberships,
   sendWorkosInvitation,
   workosConfigured,
@@ -82,6 +88,25 @@ function requireOrgAdmin(role: Role | null): void {
   if (!role || !ORG_ADMIN_ROLES.includes(role)) {
     throw new HttpError(403, "role_required");
   }
+}
+
+const directoryTeam = () =>
+  new HttpError(409, "directory_managed", "This team comes from your company's directory. Change it there.");
+const directoryMembership = () =>
+  new HttpError(
+    409,
+    "directory_managed",
+    "This membership comes from your company's directory or sign-in. Change it there.",
+  );
+
+/**
+ * A membership the company's directory or SSO owns: one made by the
+ * directory, or a managed person's place in the organization that manages
+ * them. Hand edits to it are refused; WorkOS changes it.
+ */
+async function refuseDirectoryMembership(db: D1Database, ownerId: string, personId: string): Promise<void> {
+  if ((await getMembershipSource(db, ownerId, personId)) === "directory") throw directoryMembership();
+  if (await managedHere(db, ownerId, personId)) throw directoryMembership();
 }
 
 /** Best-effort WorkOS org membership removal when a person leaves or is removed from an org. */
@@ -180,6 +205,7 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
   requireOrgAdmin(access.role);
   const input = parseCreateTeamInput(await readJson(ctx.request));
   const parentOwnerId = input.parent_owner_id ?? access.orgOwnerId;
+  if (await isDirectoryTeam(ctx.env.DB, parentOwnerId)) throw directoryTeam();
   const result = await createTeamChecked(
     ctx.env.DB,
     {
@@ -217,6 +243,7 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
     throw notFound();
   }
   if (!teamAccess.canWrite) throw new HttpError(403, "role_required");
+  if (await isDirectoryTeam(ctx.env.DB, teamOwnerId)) throw directoryTeam();
 
   const input = parseUpdateTeamInput(await readJson(ctx.request));
   const updated = await updateTeam(
@@ -250,6 +277,7 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
   if (!teamAccess || teamAccess.owner.kind !== "team" || teamAccess.owner.org_id !== orgAccess.org.id) {
     throw notFound();
   }
+  if (await isDirectoryTeam(ctx.env.DB, teamOwnerId)) throw directoryTeam();
 
   const childTeams = await listChildTeams(ctx.env.DB, orgAccess.org.id, teamOwnerId);
   const memberCount = await countMembers(ctx.env.DB, teamOwnerId);
@@ -303,6 +331,7 @@ export async function inviteMemberHandler(ctx: Context): Promise<Response> {
     if (!teamAccess || teamAccess.owner.kind !== "team" || teamAccess.owner.org_id !== access.org.id) {
       throw badRequest("body.team_owner_id: team does not exist in this organization");
     }
+    if (await isDirectoryTeam(ctx.env.DB, input.team_owner_id)) throw directoryTeam();
   }
   if (!access.org.workos_organization_id) {
     throw new HttpError(503, "workos_unavailable");
@@ -372,6 +401,9 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
 
   const currentRole = await getMemberRole(ctx.env.DB, access.owner.id, targetPersonId);
   if (!currentRole) throw notFound();
+  if ((await getMembershipSource(ctx.env.DB, access.owner.id, targetPersonId)) === "directory") {
+    throw directoryMembership();
+  }
 
   if (access.owner.kind === "org") {
     // Only an org_owner may grant or revoke org_owner.
@@ -408,6 +440,7 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
   if (!targetPersonId) throw notFound();
   const currentRole = await getMemberRole(ctx.env.DB, access.owner.id, targetPersonId);
   if (!currentRole) throw notFound();
+  await refuseDirectoryMembership(ctx.env.DB, access.owner.id, targetPersonId);
 
   if (access.owner.kind === "org") {
     if (currentRole === "org_owner" && access.orgRole !== "org_owner") {
@@ -437,6 +470,7 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
   const access = await requireOwnerAccess(ctx);
   if (access.owner.kind === "person") throw new HttpError(403, "not_leavable");
   if (access.role === null) throw notFound();
+  await refuseDirectoryMembership(ctx.env.DB, access.owner.id, ctx.caller.personId);
 
   if (
     access.owner.kind === "org" &&
@@ -568,4 +602,27 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
       seq: applied.seq,
     },
   });
+}
+
+/**
+ * POST /v1/organizations/:org_id/admin_portal
+ * A WorkOS Admin Portal link where the company's IT team sets up SSO, the
+ * directory or domain verification. The link is answered once, never stored,
+ * and its audit row holds only the intent.
+ */
+export async function adminPortalHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const { intent } = parseAdminPortalInput(await readJson(ctx.request));
+  if (!access.org.workos_organization_id) throw new HttpError(503, "workos_unavailable");
+  const link = await generateWorkosPortalLink(ctx.env, access.org.workos_organization_id, intent);
+  await ctx.env.DB.prepare(
+    `INSERT INTO audit_events
+       (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+     VALUES (?1, ?2, ?3, ?4, 'admin_portal.link', 'organization', ?2, json_object('intent', ?5), ?6)`,
+  )
+    .bind(newAuditId(), access.org.id, ctx.caller.personId, ctx.deviceId, intent, iso(ctx.now))
+    .run();
+  return json(200, { link, expires_in_seconds: 300 });
 }

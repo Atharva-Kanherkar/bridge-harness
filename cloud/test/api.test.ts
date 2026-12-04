@@ -251,11 +251,12 @@ describe("devices", () => {
     expect(revoked.status).toBe(200);
     expect(revoked.body.device.revoked_at).toEqual(expect.any(String));
 
-    const unauthorized = { status: 401, body: { error: "unauthorized" } };
-    expect(await callJson("/v1/me", { token: who.token, device: who.device })).toEqual(unauthorized);
-    expect(await callJson("/v1/devices", { token: who.token, device: who.device })).toEqual(unauthorized);
-    expect(await pull(who)).toEqual(unauthorized);
-    expect(await push(who, [change({ id: "after_revoke" })])).toEqual(unauthorized);
+    // Their own revoked device is told why, not just refused.
+    const revokedAnswer = { status: 401, body: { error: "device_revoked" } };
+    expect(await callJson("/v1/me", { token: who.token, device: who.device })).toEqual(revokedAnswer);
+    expect(await callJson("/v1/devices", { token: who.token, device: who.device })).toEqual(revokedAnswer);
+    expect(await pull(who)).toEqual(revokedAnswer);
+    expect(await push(who, [change({ id: "after_revoke" })])).toEqual(revokedAnswer);
     expect(
       await callJson("/v1/devices", {
         method: "POST",
@@ -263,7 +264,7 @@ describe("devices", () => {
         device: who.device,
         body: { id: who.device, name: "Back", platform: "macos" },
       }),
-    ).toEqual(unauthorized);
+    ).toEqual(revokedAnswer);
 
     // Even a session that still works cannot bring the revoked id back.
     expect(
@@ -273,7 +274,7 @@ describe("devices", () => {
         device: who.device,
         body: { id: who.device, name: "Back", platform: "macos" },
       }),
-    ).toEqual(unauthorized);
+    ).toEqual(revokedAnswer);
 
     // Revoking twice is fine and keeps the first timestamp.
     const again = await callJson<{ device: { revoked_at: string } }>(`/v1/devices/${who.device}`, {
@@ -305,8 +306,8 @@ describe("devices", () => {
     expect(revoked.status).toBe(200);
 
     const fresh = device();
-    const unauthorized = { status: 401, body: { error: "unauthorized" } };
-    expect(await callJson("/v1/me", { token: who.token, device: fresh })).toEqual(unauthorized);
+    const revokedAnswer = { status: 401, body: { error: "device_revoked" } };
+    expect(await callJson("/v1/me", { token: who.token, device: fresh })).toEqual(revokedAnswer);
     expect(
       await callJson("/v1/devices", {
         method: "POST",
@@ -314,8 +315,8 @@ describe("devices", () => {
         device: fresh,
         body: { id: fresh, name: "New id", platform: "macos" },
       }),
-    ).toEqual(unauthorized);
-    expect(await pull({ ...who, device: fresh })).toEqual(unauthorized);
+    ).toEqual(revokedAnswer);
+    expect(await pull({ ...who, device: fresh })).toEqual(revokedAnswer);
     expect(await count("devices", "id = ?1", fresh)).toBe(0);
     // The other Mac's session is untouched.
     expect((await pull(other)).status).toBe(200);

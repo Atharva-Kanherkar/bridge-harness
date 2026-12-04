@@ -36,6 +36,23 @@
         "pending"
       ],
       "type": "object"
+    },
+    "SyncManagedNotice": {
+      "description": "A company manages this account: people who sign in with a company identity, or whom its directory provisioned. Until `acknowledged`, sync holds and the Account page explains what that means.",
+      "properties": {
+        "acknowledged": {
+          "description": "The person read the notice; sync runs again.",
+          "type": "boolean"
+        },
+        "organizationName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "acknowledged",
+        "organizationName"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -56,6 +73,17 @@
         "string",
         "null"
       ]
+    },
+    "managed": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/SyncManagedNotice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The company that manages the signed-in person's cloud copy, once Bridge Cloud says one does. Absent for everyone else."
     },
     "reason": {
       "description": "Why it is not available, in words a person can act on.",

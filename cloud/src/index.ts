@@ -9,6 +9,8 @@ import { parseDeviceHeader } from "./validate";
 export { CompanionHub } from "./companion-hub";
 export { OwnerStore } from "./owner-store";
 
+const deviceRevoked = () => new HttpError(401, "device_revoked");
+
 const KNOWN_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
 type Match = { route: Route | PublicRoute; params: string[] } | { allow: string[] } | null;
@@ -40,13 +42,15 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     now,
   );
   if (!caller) throw unauthorized();
-  if (await sessionRevoked(env.DB, caller.sessionId)) throw unauthorized();
+  // The caller's own device or session was revoked: say so, so the app can
+  // tell the person why it stopped syncing. Someone else's device id is
+  // only ever `unauthorized`.
+  if (await sessionRevoked(env.DB, caller.sessionId)) throw deviceRevoked();
 
   const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
   const device = await getDevice(env.DB, deviceId);
-  if (device && (device.person_id !== caller.personId || device.revoked_at !== null)) {
-    throw unauthorized();
-  }
+  if (device && device.person_id !== caller.personId) throw unauthorized();
+  if (device && device.revoked_at !== null) throw deviceRevoked();
   if (route.device === "registered" && !device) {
     throw new HttpError(403, "device_not_registered");
   }

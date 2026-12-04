@@ -110,9 +110,9 @@ const bodyTooLarge = () => new HttpError(413, "body_too_large");
  * (chunked, or HTTP/2) is cut off as soon as it passes the limit instead of
  * being buffered whole first.
  */
-async function readBody(request: Request): Promise<Uint8Array> {
+export async function readBody(request: Request, maxBytes: number = LIMITS.maxBodyBytes): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > LIMITS.maxBodyBytes) throw bodyTooLarge();
+  if (declared > maxBytes) throw bodyTooLarge();
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -121,7 +121,7 @@ async function readBody(request: Request): Promise<Uint8Array> {
     const { done, value } = (await reader.read()) as ReadableStreamReadResult<Uint8Array>;
     if (done) break;
     total += value.byteLength;
-    if (total > LIMITS.maxBodyBytes) {
+    if (total > maxBytes) {
       await reader.cancel();
       throw bodyTooLarge();
     }
@@ -335,6 +335,18 @@ export function parseCreateOrgInput(body: unknown): { name: string } {
   const obj = strictObject(body, ["name"], "body");
   requireKeys(obj, ["name"], "body");
   return { name: trimmedName(obj.name, "body.name") };
+}
+
+/** The Admin Portal screens an org admin may open for their IT team. */
+export const ADMIN_PORTAL_INTENTS = ["sso", "dsync", "domain_verification"] as const;
+export type AdminPortalIntent = (typeof ADMIN_PORTAL_INTENTS)[number];
+
+export function parseAdminPortalInput(body: unknown): { intent: AdminPortalIntent } {
+  const obj = strictObject(body, ["intent"], "body");
+  requireKeys(obj, ["intent"], "body");
+  const intent = ADMIN_PORTAL_INTENTS.find((value) => value === obj.intent);
+  if (!intent) throw badRequest(`body.intent: one of ${ADMIN_PORTAL_INTENTS.join(", ")}`);
+  return { intent };
 }
 
 export interface CreateTeamInput {

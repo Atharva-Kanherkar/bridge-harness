@@ -178,3 +178,41 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
     `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`,
   );
 }
+
+/** AuthKit user ids with this email. WorkOS keeps an email to one user per environment. */
+export async function listWorkosUserIdsByEmail(env: Env, email: string): Promise<string[]> {
+  const query = new URLSearchParams({ email });
+  const response = await workosRequest(env, "GET", `/user_management/users?${query.toString()}`);
+  const body = (await response.json()) as { data?: unknown };
+  if (!Array.isArray(body.data)) return [];
+  const ids: string[] = [];
+  for (const item of body.data) {
+    const row = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : null;
+    const rowEmail = typeof row?.email === "string" ? row.email.toLowerCase() : null;
+    if (row && typeof row.id === "string" && row.id.length > 0 && rowEmail === email.toLowerCase()) {
+      ids.push(row.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * A one-time Admin Portal link for the organization's IT team. WorkOS lets
+ * it live five minutes; it is handed to the admin who asked and never stored
+ * or logged.
+ */
+export async function generateWorkosPortalLink(
+  env: Env,
+  organizationId: string,
+  intent: "sso" | "dsync" | "domain_verification",
+): Promise<string> {
+  const response = await workosRequest(env, "POST", "/portal/generate_link", {
+    organization: organizationId,
+    intent,
+  });
+  const data = (await response.json()) as { link?: unknown };
+  if (typeof data.link !== "string" || !data.link.startsWith("https://")) {
+    throw new HttpError(502, "workos_error");
+  }
+  return data.link;
+}

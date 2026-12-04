@@ -1595,6 +1595,8 @@ async fn set_sync_collection(collection: String, enabled: bool, state: State<'_,
 #[tauri::command]
 async fn run_sync_now(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::run_sync_now(state.inner()) }
 #[tauri::command]
+async fn acknowledge_managed_notice(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::acknowledge_managed_notice(state.inner()) }
+#[tauri::command]
 async fn list_sync_devices(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncDevices, BridgeError> {
     let core = state.inner().clone();
     blocking("List sync devices", move || api::list_sync_devices(&core)).await
@@ -4695,6 +4697,7 @@ pub fn run() -> i32 {
             sync_status,
             set_sync_collection,
             run_sync_now,
+            acknowledge_managed_notice,
             list_sync_devices,
             revoke_sync_device,
             delete_cloud_data,

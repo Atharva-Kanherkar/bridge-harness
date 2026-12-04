@@ -82,8 +82,9 @@ export async function ensurePersonAndOwner(
     upsertPerson(db, personId, hints, now),
     db
       .prepare(
+        // A person the organization manages gets their own space inside it.
         `INSERT INTO owners (id, kind, name, org_id, created_at)
-         SELECT ?1, 'person', 'Personal', NULL, ?2
+         SELECT ?1, 'person', 'Personal', (SELECT managed_org_id FROM persons WHERE id = ?3), ?2
          WHERE NOT EXISTS (
            SELECT 1 FROM memberships m JOIN owners o ON o.id = m.owner_id
            WHERE m.person_id = ?3 AND o.kind = 'person' AND o.deleted_at IS NULL
@@ -245,6 +246,12 @@ export interface Actor {
   deviceId: string | null;
 }
 
+/** An actor as an audit row holds it: no person for a change the directory made. */
+export interface AuditActor {
+  personId: string | null;
+  deviceId: string | null;
+}
+
 export function newAuditId(): string {
   return `aud_${crypto.randomUUID().replace(/-/g, "")}`;
 }
@@ -254,10 +261,10 @@ export function newAuditId(): string {
  * `onlyIf` is SQL that decides, inside the same batch, whether the change it
  * records happened; it sees the row the previous statement wrote.
  */
-function auditStatement(
+export function auditStatement(
   db: D1Database,
   event: { action: string; targetId: string; detail: Record<string, unknown> },
-  actor: Actor,
+  actor: AuditActor,
   now: string,
   onlyIf: string,
 ): D1PreparedStatement {
@@ -335,10 +342,10 @@ export async function addMembership(
   return inserted?.meta.changes === 1;
 }
 
-function addMembershipStatements(
+export function addMembershipStatements(
   db: D1Database,
   input: { ownerId: string; personId: string; role: Role; source: "manual" | "directory" },
-  actor: Actor,
+  actor: AuditActor,
   now: string,
   invitationId?: string,
 ): D1PreparedStatement[] {
@@ -1141,4 +1148,44 @@ export async function touchDevice(
     .prepare("UPDATE devices SET last_seen_at = ?2, session_id = ?3 WHERE id = ?1 AND revoked_at IS NULL")
     .bind(device.id, new Date(nowMs).toISOString(), sessionId)
     .run();
+}
+
+// ---------------------------------------------------------------- directory-owned
+
+/** Where a membership came from, or null when there is none. */
+export async function getMembershipSource(
+  db: D1Database,
+  ownerId: string,
+  personId: string,
+): Promise<"manual" | "directory" | null> {
+  const row = await db
+    .prepare("SELECT source FROM memberships WHERE owner_id = ?1 AND person_id = ?2")
+    .bind(ownerId, personId)
+    .first<{ source: "manual" | "directory" }>();
+  return row?.source ?? null;
+}
+
+/** A live team that a directory group maps to. */
+export async function isDirectoryTeam(db: D1Database, ownerId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT directory_group_id FROM owners WHERE id = ?1 AND kind = 'team' AND deleted_at IS NULL")
+    .bind(ownerId)
+    .first<{ directory_group_id: string | null }>();
+  return typeof row?.directory_group_id === "string";
+}
+
+/**
+ * True when `personId` is managed by the organization whose org owner is
+ * `ownerId`: their membership there belongs to the company's directory or
+ * sign-in, whatever its source says.
+ */
+export async function managedHere(db: D1Database, ownerId: string, personId: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS hit FROM persons p JOIN owners o ON o.org_id = p.managed_org_id
+       WHERE p.id = ?1 AND o.id = ?2 AND o.kind = 'org'`,
+    )
+    .bind(personId, ownerId)
+    .first<{ hit: number }>();
+  return row !== null;
 }

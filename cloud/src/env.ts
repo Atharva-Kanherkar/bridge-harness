@@ -25,4 +25,10 @@ export interface Env {
    * `workos_unavailable` and the rest of the API is unaffected.
    */
   WORKOS_API_KEY?: string;
+  /**
+   * The signing secret of the WorkOS webhook endpoint that points at
+   * `/v1/webhooks/workos` (`wrangler secret put WORKOS_WEBHOOK_SECRET`).
+   * Unset, that route answers 503 `webhooks_unavailable` and reads nothing.
+   */
+  WORKOS_WEBHOOK_SECRET?: string;
 }
