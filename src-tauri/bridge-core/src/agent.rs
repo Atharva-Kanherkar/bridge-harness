@@ -2657,6 +2657,11 @@ fn normalize_claude_result(
         message,
         json!({"turn": {"status": subtype}, "result": message.get("result").cloned().unwrap_or(Value::Null)}),
     );
+    // A workflow run's sidecar names the connectors it could not reach, and
+    // their states, as data: Bridge marks them needing sign-in from it.
+    if let Some(connectors) = message.get("connectors").filter(|connectors| connectors.is_array()) {
+        turn.data["connectors"] = connectors.clone();
+    }
     turn.status = Some(if subtype == "success" {
         "completed".into()
     } else {
@@ -5635,6 +5640,23 @@ mod provider_failure_stream_tests {
         assert!(errors(&events).is_empty(), "a recovered turn must not fail on result");
         assert!(events.iter().any(|event| event.kind == "model.rerouted"));
         assert!(events.iter().any(|event| event.kind == "message.completed"));
+    }
+
+    #[test]
+    fn claude_connector_unavailable_result_keeps_its_connectors_as_data() {
+        let connectors = json!([{"name": "claude.ai Gmail", "status": "needs-auth"}]);
+        let completed = |message: Value| {
+            normalize_claude_message_with_state(&message, &mut ClaudeStreamState::default())
+                .into_iter()
+                .find(|event| event.kind == "turn.completed")
+                .unwrap()
+        };
+        let turn = completed(json!({"type": "result", "subtype": "error_connector_unavailable", "is_error": true,
+            "result": "Not connected: claude.ai Gmail (needs-auth). Reconnect it in Claude, then try again.", "connectors": connectors}));
+        assert_eq!(turn.data["connectors"], connectors);
+        assert_eq!(turn.data["result"], "Not connected: claude.ai Gmail (needs-auth). Reconnect it in Claude, then try again.");
+        let plain = completed(json!({"type": "result", "subtype": "success", "result": "done", "connectors": "not a list"}));
+        assert!(plain.data.get("connectors").is_none(), "only a list is carried");
     }
 
     #[test]
