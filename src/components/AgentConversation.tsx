@@ -1408,6 +1408,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
   const [waiving, setWaiving] = useState(false);
   const [waiverError, setWaiverError] = useState<string>();
   const unresolved = summary.checks.filter(check => check.required && check.status !== "passed");
+  const waiverChecks = summary.verdict === "superseded" ? summary.checks.filter(check => check.required) : unresolved;
   const failedVerdict = summary.verdict === "changes_requested" || summary.verdict === "failed";
   // A neutral card; the verdict's colour lives in its title and icons. Only a
   // real failure earns a red outline and wash.
@@ -1420,6 +1421,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
         <ChevronRight size={14} className="shrink-0 text-muted-foreground transition-transform group-open/verification:rotate-90" aria-hidden="true" />
         <strong className="font-semibold text-foreground">{title}</strong>
         <span className="text-caption text-muted-foreground">{summary.passedRequired} of {summary.totalRequired} required checks passed</span>
+        {summary.reverifyReason && <span className="text-caption text-warning">{summary.reverifyReason}</span>}
         <span className="ml-auto text-caption text-muted-foreground">Proof and checks</span>
       </summary>
       <div className="space-y-2 border-t border-border px-4 py-3">
@@ -1427,12 +1429,12 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
         {!summary.markdownCommitted && <p className="text-caption text-muted-foreground">Verification record is saved locally and has not been committed.</p>}
         {summary.checks.map(check => <div key={check.checkId} className="flex items-start gap-2 text-xs text-muted-foreground">{statusIcon(check.status)}<div className="min-w-0 flex-1"><div className="flex flex-wrap gap-x-2"><span className="text-foreground">{check.command || check.checkId}</span><span>{humanizeCheckKind(check.kind)}</span>{check.verifierFamily && <span>· {check.verifierFamily}</span>}</div>{check.detail && <p className="mt-0.5 truncate font-mono text-caption">{check.detail}</p>}</div><span className="shrink-0 text-caption">{humanizeCheckStatus(check.status)}</span></div>)}
         {summary.waiverReason && <p className="mt-2 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-warning">Waiver: {summary.waiverReason}</p>}
-        {onWaive && unresolved.length > 0 && !["verified", "waived", "superseded"].includes(summary.verdict) && <div className="pt-2">
-          {!waiverOpen ? <Button variant="outline" size="sm" onClick={() => setWaiverOpen(true)}>Waive unresolved checks</Button> : <form onSubmit={event => { event.preventDefault(); const reason = waiverReason.trim(); if (!reason) { setWaiverError("Explain why these checks can be waived."); return; } setWaiving(true); setWaiverError(undefined); void onWaive(summary.attemptId, unresolved.map(check => check.checkId), reason).then(() => { setWaiverOpen(false); setWaiverReason(""); }).catch(error => setWaiverError(friendlyError(error, "Couldn't record the waiver."))).finally(() => setWaiving(false)); }} className="space-y-2 rounded-lg border border-border bg-background p-2.5">
-            <p className="text-xs text-warning">This records human-approved risk for: {unresolved.map(check => check.command || check.checkId).join(", ")}. It remains distinct from Verified.</p>
+        {onWaive && waiverChecks.length > 0 && !["verified", "waived"].includes(summary.verdict) && (summary.verdict !== "superseded" || summary.canWaiveSuperseded) && <div className="pt-2">
+          {!waiverOpen ? <Button variant="outline" size="sm" onClick={() => setWaiverOpen(true)}>{summary.verdict === "superseded" ? "Waive all required checks" : "Waive unresolved checks"}</Button> : <form onSubmit={event => { event.preventDefault(); const reason = waiverReason.trim(); if (!reason) { setWaiverError("Explain why these checks can be waived."); return; } setWaiving(true); setWaiverError(undefined); void onWaive(summary.attemptId, waiverChecks.map(check => check.checkId), reason).then(() => { setWaiverOpen(false); setWaiverReason(""); }).catch(error => setWaiverError(friendlyError(error, "Couldn't record the waiver."))).finally(() => setWaiving(false)); }} className="space-y-2 rounded-lg border border-border bg-background p-2.5">
+            <p className="text-xs text-warning">This records human-approved risk for: {waiverChecks.map(check => check.command || check.checkId).join(", ")}. It remains distinct from Verified.</p>
             <Textarea autoFocus size="sm" value={waiverReason} onChange={event => setWaiverReason(event.target.value)} rows={2} placeholder="Reason for waiver" aria-label="Waiver reason"/>
             {waiverError && <p role="alert" className="text-xs text-destructive">{waiverError}</p>}
-            <div className="flex flex-wrap gap-2"><Button variant="quiet" size="sm" type="submit" disabled={waiving} loading={waiving}>{`Waive ${unresolved.length} check${unresolved.length === 1 ? "" : "s"}`}</Button><Button variant="outline" size="sm" disabled={waiving} onClick={() => { setWaiverOpen(false); setWaiverError(undefined); }}>Cancel</Button></div>
+            <div className="flex flex-wrap gap-2"><Button variant="quiet" size="sm" type="submit" disabled={waiving} loading={waiving}>{`Waive ${waiverChecks.length} check${waiverChecks.length === 1 ? "" : "s"}`}</Button><Button variant="outline" size="sm" disabled={waiving} onClick={() => { setWaiverOpen(false); setWaiverError(undefined); }}>Cancel</Button></div>
           </form>}
         </div>}
       </div>

@@ -642,6 +642,41 @@ describe("AgentConversation", () => {
     expect(open).toContain("Waive unresolved checks");
     const verified = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} onWaiveCompletion={async () => undefined} events={[]} completion={completion("verified")}/>);
     expect(verified).not.toContain("Waive unresolved checks");
+    const legacy = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} onWaiveCompletion={async () => undefined} events={[]} completion={completion("superseded")}/>);
+    expect(legacy).not.toContain("Waive all required checks");
+  });
+
+  it("shows why a superseded proof waits and waives every required check", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const waive = vi.fn().mockResolvedValue(undefined);
+    const stale = completion("superseded");
+    stale.canWaiveSuperseded = true;
+    stale.reverifyReason = "verification attempt budget exhausted; a human waiver is required";
+    stale.checks = [
+      { ...stale.checks[0], checkId: "previously-passed", status: "passed" },
+      { ...stale.checks[0], checkId: "stale-check", status: "stale" },
+      { ...stale.checks[0], checkId: "optional", required: false, status: "stale" },
+    ];
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<AgentConversation session={session} onResolve={() => undefined} onWaiveCompletion={waive} events={[]} completion={stale}/>));
+      expect(host.textContent).toContain(stale.reverifyReason);
+      const button = [...host.querySelectorAll("button")].find(item => item.textContent?.includes("Waive all required checks"));
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+      const input = host.querySelector('textarea[aria-label="Waiver reason"]') as HTMLTextAreaElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Reviewed the adopted tree");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(waive).toHaveBeenCalledWith("a", ["previously-passed", "stale-check"], "Reviewed the adopted tree");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 
   it("renders normalized primitives as GUI cards without a terminal surface", () => {

@@ -823,6 +823,10 @@ pub fn dispatch(
                 p.markdown_committed,
             ))
         }
+        MethodName::ReverifySuperseded => {
+            let p: wire::ReverifySupersededParams = decode(method, params)?;
+            reply(api::reverify_superseded(core, &p.attempt_id))
+        }
         MethodName::RecordCompletionCheck => {
             let p: wire::RecordCompletionCheckParams = decode(method, params)?;
             let run = into_core(method, &p.run)?;

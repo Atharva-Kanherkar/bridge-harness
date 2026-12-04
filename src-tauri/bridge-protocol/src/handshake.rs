@@ -369,13 +369,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// and checkout-wide dirty file count without fetching or updating the
 /// workspace cache. Additive: a 1.78 client still pairs and never calls it; a
 /// 1.78 daemon refuses a 1.79 client.
+///
+/// **1.80 re-verifies a superseded proof**:
+/// `completion/reverify_superseded { attemptId }` opens one fresh attempt of
+/// the stored plan against the current checkout. Additive: a 1.79 client
+/// still pairs and never calls it; a 1.79 daemon refuses a 1.80 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SESSION_CHECKOUT_DIVERGENCE_MINOR,
+    minor: REVERIFY_SUPERSEDED_MINOR,
 };
 
 /// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
+
+/// First minor supporting manual re-verification of superseded proofs.
+pub const REVERIFY_SUPERSEDED_MINOR: u32 = 80;
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
@@ -971,6 +979,17 @@ mod tests {
             !marked.accepts(ProtocolVersion { major: 1, minor: 64 }),
             "1.71 preserves the 1.65 multi-step workflow boundary"
         );
+    }
+
+    #[test]
+    fn reverify_superseded_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(current));
+        for minor in [76, 77, 78, 79] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
     }
 
     #[test]

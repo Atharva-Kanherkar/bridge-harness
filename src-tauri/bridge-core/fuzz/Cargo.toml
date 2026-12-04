@@ -80,3 +80,10 @@ path = "fuzz_targets/shared_capabilities.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "completion_reverify"
+path = "fuzz_targets/completion_reverify.rs"
+test = false
+doc = false
+bench = false

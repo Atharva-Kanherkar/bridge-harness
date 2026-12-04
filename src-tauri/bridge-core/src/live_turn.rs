@@ -5801,7 +5801,24 @@ pub fn launch_worker_outcome(
     directive: &delegation::DelegationRequest,
     queue_on_block: bool,
 ) -> WorkerLaunchOutcome {
+    launch_worker_for_attempt(core, parent_session_id, turn_id, directive, queue_on_block, None)
+}
+
+fn launch_worker_for_attempt(
+    core: &Arc<BridgeCore>,
+    parent_session_id: &str,
+    turn_id: &str,
+    directive: &delegation::DelegationRequest,
+    queue_on_block: bool,
+    expected_attempt_id: Option<&str>,
+) -> WorkerLaunchOutcome {
     let state = core.clone();
+    if let Some(expected) = expected_attempt_id {
+        let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches!(completion::verification_target(&db, parent_session_id), Ok(Some(target)) if target.attempt_id == expected) {
+            return WorkerLaunchOutcome::Failed;
+        }
+    }
     let repository_state = match {
         let db = state.db.lock().unwrap();
         store::repository_path_for_session(&db, parent_session_id)
@@ -5908,7 +5925,7 @@ pub fn launch_worker_outcome(
             !is_direct_agent_turn(turn_id),
         );
     }
-    if directive.role == delegation::WorkerRole::Verification {
+    if directive.role == delegation::WorkerRole::Verification && expected_attempt_id.is_none() {
         // Bind the verifier to an implementation revision *before* reserving it
         // (issue #327): an existing gate passes through untouched; edits the
         // orchestrator made itself are recorded here straight from Git; anything
@@ -6094,7 +6111,7 @@ pub fn launch_worker_outcome(
     }
     if directive.role == delegation::WorkerRole::Verification {
         let verification_path = completion::bind_verification_worker(
-            &state.db, parent_session_id, &reservation.session_id,
+            &state.db, parent_session_id, &reservation.session_id, expected_attempt_id,
         );
         match verification_path {
             Ok(Some(path)) => {
@@ -11816,14 +11833,33 @@ const CHECK_RUNNER_INTERVAL: Duration = Duration::from_secs(5);
 /// and two concurrent builds in the same checkout would fight over target
 /// directories and lockfiles.
 pub fn start_completion_check_maintenance(core: Arc<BridgeCore>) {
-    thread::spawn(move || loop {
-        thread::sleep(CHECK_RUNNER_INTERVAL);
-        run_due_completion_checks(&core);
+    thread::spawn(move || {
+        // A crash between claiming a check and binding its worker leaves no
+        // active reservation. Recover that claim once at startup.
+        {
+            let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = db.execute("UPDATE eval_check_runs SET status='pending' WHERE status='running' AND executor='bridge.worker'
+                AND EXISTS(SELECT 1 FROM eval_attempts a WHERE a.id=eval_check_runs.attempt_id AND EXISTS(SELECT 1 FROM eval_attempts old WHERE old.plan_id=a.plan_id AND old.adoption_reverify=2 AND old.id<>a.id))
+                AND NOT EXISTS(SELECT 1 FROM worker_runtime w JOIN worker_completion_inputs i ON i.child_session_id=w.session_id WHERE i.verification_attempt_id=eval_check_runs.attempt_id AND w.result_status!='reported')
+                AND NOT EXISTS(SELECT 1 FROM durable_outbox o WHERE o.status='pending' AND o.event_type='worker.result' AND json_extract(o.payload,'$.verification_attempt_id')=eval_check_runs.attempt_id)", []);
+        }
+        loop {
+            thread::sleep(CHECK_RUNNER_INTERVAL);
+            run_due_completion_checks(&core);
+        }
     });
 }
 
 fn run_due_completion_checks(core: &Arc<BridgeCore>) {
     let state = core.clone();
+    let candidates: Vec<String> = {
+        let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        completion::superseded_reverify_candidates(&db).unwrap_or_default()
+    };
+    for attempt_id in candidates {
+        let _ = crate::api::reverify_superseded(core, &attempt_id);
+    }
+    dispatch_reverification_checks(core);
     let escalated = {
         let db = state.db.lock().unwrap();
         check_runner::escalate_stalled_attempts(&db).unwrap_or_default()
@@ -11864,6 +11900,66 @@ fn run_due_completion_checks(core: &Arc<BridgeCore>) {
             core.events.publish(CoreEvent::StateChanged);
         }
     }
+}
+
+/// Resume semantic checks from an adoption reverification, one worker at a time.
+/// The running row is durable; startup reclaims it only when no bound verifier
+/// or pending result is still outstanding. A failed launch is left blocked for the
+/// deadline/operator rather than retried in a tight loop.
+fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
+    use rusqlite::OptionalExtension;
+    let candidate: Option<(String, String, String, String, String)> = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.query_row(
+            "SELECT a.id,a.session_id,r.check_id,p.plan,c.acceptance_criteria FROM eval_attempts a
+             JOIN eval_plans p ON p.id=a.plan_id JOIN completion_contracts c ON c.id=p.contract_id JOIN eval_check_runs r ON r.attempt_id=a.id
+             WHERE a.status IN ('verifying','changes_requested')
+               AND a.id=(SELECT id FROM eval_attempts WHERE session_id=a.session_id ORDER BY started_at DESC,rowid DESC LIMIT 1)
+               AND EXISTS(SELECT 1 FROM eval_attempts old WHERE old.plan_id=a.plan_id AND old.adoption_reverify=2 AND old.id<>a.id)
+               AND r.executor='bridge.worker' AND r.status='pending'
+               AND NOT EXISTS(SELECT 1 FROM worker_runtime w JOIN worker_completion_inputs i ON i.child_session_id=w.session_id WHERE i.verification_attempt_id=a.id AND w.result_status!='reported')
+               AND NOT EXISTS(SELECT 1 FROM durable_outbox o WHERE o.status='pending' AND o.event_type='worker.result' AND json_extract(o.payload,'$.verification_attempt_id')=a.id)
+             ORDER BY a.started_at,r.rowid LIMIT 1", [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional().ok().flatten()
+    };
+    let Some((attempt_id, session_id, check_id, serialized, criteria)) = candidate else { return; };
+    let Ok(plan) = serde_json::from_str::<completion::EvalPlan>(&serialized) else { return; };
+    let Ok(criteria) = serde_json::from_str::<Vec<String>>(&criteria) else { return; };
+    if criteria.is_empty() { return; }
+    let Some(check) = plan.checks.iter().find(|check| check.id == check_id) else { return; };
+    let claimed = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.execute(
+            "UPDATE eval_check_runs SET status='running',started_at=COALESCE(started_at,?3)
+             WHERE attempt_id=?1 AND check_id=?2 AND status='pending'
+               AND EXISTS(SELECT 1 FROM eval_attempts a WHERE a.id=?1 AND a.status IN ('verifying','changes_requested') AND a.id=(SELECT id FROM eval_attempts WHERE session_id=a.session_id ORDER BY started_at DESC,rowid DESC LIMIT 1))
+               AND NOT EXISTS(SELECT 1 FROM worker_runtime w JOIN worker_completion_inputs i ON i.child_session_id=w.session_id WHERE i.verification_attempt_id=?1 AND w.result_status!='reported')
+               AND NOT EXISTS(SELECT 1 FROM durable_outbox o WHERE o.status='pending' AND o.event_type='worker.result' AND json_extract(o.payload,'$.verification_attempt_id')=?1)",
+            params![attempt_id, check_id, Utc::now().to_rfc3339()],
+        ).unwrap_or(0) == 1
+    };
+    if !claimed { return; }
+    let request = delegation::DelegationRequest {
+        schema_version: delegation::SCHEMA_VERSION,
+        role: delegation::WorkerRole::Verification,
+        objective: format!("Review check {}: {}", check.id, check.label),
+        acceptance_criteria: criteria,
+        known_facts: vec![format!("Required capabilities: {}. {}", check.required_capabilities.join(", "), check.reason)],
+        decisions: vec![], evidence_ids: vec![], relevant_files: vec![], owned_paths: vec![],
+        write_mode: delegation::WriteMode::ReadOnly,
+        capability_tier: delegation::CapabilityTier::Standard,
+        effort: delegation::Effort::Medium,
+        network_access: false, writable_output_paths: vec![], verification: vec![],
+        output_contract: delegation::OutputContract::VerificationResult,
+        harness: None, model: None,
+    };
+    let outcome = launch_worker_for_attempt(core, &session_id, &format!("direct-agent-reverify-{attempt_id}"), &request, false, Some(&attempt_id));
+    if !matches!(outcome, WorkerLaunchOutcome::Launched(_)) {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = db.execute("UPDATE eval_check_runs SET status='blocked',detail='Could not launch the semantic verifier' WHERE attempt_id=?1 AND check_id=?2 AND status='running'", params![attempt_id, check_id]);
+    }
+    core.events.publish(CoreEvent::StateChanged);
 }
 
 /// Measure outside the global lock, then compare and apply while the same
