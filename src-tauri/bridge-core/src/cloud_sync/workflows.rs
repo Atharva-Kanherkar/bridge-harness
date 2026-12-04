@@ -159,7 +159,9 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn has_absolute_path(text: &str) -> bool {
+/// Whether `text` names an absolute local path (home, root, drive, UNC, or
+/// `file:` URI). Shared with the memory collection.
+pub(super) fn has_absolute_path(text: &str) -> bool {
     if re_is_match(&FILE_URI_RE, text) {
         return true;
     }

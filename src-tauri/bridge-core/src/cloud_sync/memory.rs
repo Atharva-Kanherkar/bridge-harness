@@ -8,7 +8,7 @@
 //! proposals, non-account scopes, extractor rationale/confidence, source
 //! sessions, usage stamps, and evidence stay local.
 
-use super::collection::{valid_record_id, Applied, Collection, LocalChange, LocalChanges, PulledRecord};
+use super::collection::{valid_record_id, Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
 use super::store;
 use crate::events::CoreEvent;
 use crate::memory_ledger::{self, ApplyMemoryOutcome, SyncedMemory};
@@ -31,6 +31,8 @@ const STATUSES: [&str; 3] = ["active", "superseded", "expired"];
 const MAX_PROVENANCE_BYTES: usize = 64;
 const MAX_CONFLICT_GROUP_CHARS: usize = 128;
 const REFUSED: &str = "A memory from another device could not be used by this version of Bridge, so it was not applied.";
+const NAMES_A_PATH: &str = "A memory names a file or folder on this Mac, so it was not synced. Edit it to leave the path out and it syncs.";
+const OTHER_SCOPE: &str ="A memory from another device has the same id as a project or workspace memory on this Mac, so it was not applied.";
 
 #[derive(Default)]
 pub(crate) struct Memory {
@@ -57,6 +59,21 @@ fn travels(memory: &SyncedMemory) -> Option<bool> {
         "deleted" => Some(false),
         _ => None,
     }
+}
+
+/// Whether a memory's free text names an absolute path on this Mac, which
+/// would carry the person's user name and folder layout to the cloud.
+fn names_a_path(memory: &SyncedMemory) -> bool {
+    [Some(memory.body.as_str()), memory.conflict_group.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(super::workflows::has_absolute_path)
+}
+
+/// Whether `text` holds nothing the credential detectors catch: the same
+/// check a pinned memory's body gets.
+fn no_secret(text: &str) -> bool {
+    crate::secret_interception::intercept(text).sanitized.interceptions.is_empty()
 }
 
 fn memory_payload(memory: &SyncedMemory) -> Value {
@@ -135,7 +152,14 @@ fn parse_memory(scope_key: &str, payload: &Value) -> Option<SyncedMemory> {
             .is_some_and(|(to, dt)| to != wire.valid_from && dt > valid_from),
         _ => false,
     };
-    let ok = KINDS.contains(&wire.kind.as_str())
+    // The body was scanned by `require_body`; every other stored string is too.
+    let clean = [Some(&wire.kind), Some(&wire.status), Some(&wire.provenance), Some(&wire.valid_from), Some(&created_at)]
+        .into_iter()
+        .chain([wire.supersedes.as_ref(), wire.superseded_by.as_ref(), wire.valid_to.as_ref(), wire.conflict_group.as_ref()])
+        .flatten()
+        .all(|text| no_secret(text));
+    let ok = clean
+        && KINDS.contains(&wire.kind.as_str())
         && STATUSES.contains(&wire.status.as_str())
         && interval_ok
         && valid_provenance(&wire.provenance)
@@ -181,12 +205,17 @@ impl Collection for Memory {
             None => (memory_ledger::memory_ids(db)?, store::latest_change(db, NAME)?),
         };
         let mut changes = Vec::new();
+        let mut refused = Vec::new();
         for id in ids {
             match memory_ledger::synced_memory(db, &id)? {
                 Some((layer, memory))
                     if layer == MEMORY_LAYER && memory.scope_key == ACCOUNT_MEMORY_SCOPE =>
                 {
                     let Some(record) = travels(&memory) else { continue };
+                    if record && names_a_path(&memory) {
+                        refused.push(LocalRefusal { record_id: id, reason: NAMES_A_PATH.into() });
+                        continue;
+                    }
                     changes.push(LocalChange {
                         record_id: id,
                         scope_key: ACCOUNT.into(),
@@ -204,7 +233,7 @@ impl Collection for Memory {
                 }
             }
         }
-        Ok(LocalChanges { changes, refused: Vec::new(), watermark: Some(top.to_string()) })
+        Ok(LocalChanges { changes, refused, watermark: Some(top.to_string()) })
     }
 
     fn apply_record(&self, tx: &Transaction<'_>, record: &PulledRecord<'_>) -> Result<Applied, BridgeError> {
@@ -230,6 +259,7 @@ impl Collection for Memory {
             }
             ApplyMemoryOutcome::Unchanged => Ok(Applied::Done),
             ApplyMemoryOutcome::WrongLayer => Ok(Applied::Refused(REFUSED.into())),
+            ApplyMemoryOutcome::OtherScope => Ok(Applied::Refused(OTHER_SCOPE.into())),
             ApplyMemoryOutcome::OverBudget(reason) => Ok(Applied::Deferred(reason)),
         }
     }

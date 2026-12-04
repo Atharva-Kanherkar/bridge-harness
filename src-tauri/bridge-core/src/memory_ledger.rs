@@ -2152,6 +2152,8 @@ pub(crate) enum ApplyMemoryOutcome {
     Applied,
     Unchanged,
     WrongLayer,
+    /// A memory in another scope holds the id; it was left alone.
+    OtherScope,
     OverBudget(String),
 }
 
@@ -2416,7 +2418,8 @@ fn write_synced_memory_row(
             supersedes=excluded.supersedes, superseded_by=excluded.superseded_by,
             valid_from=excluded.valid_from, valid_to=excluded.valid_to,
             conflict_group=excluded.conflict_group, created_at=excluded.created_at,
-            updated_at=excluded.updated_at",
+            updated_at=excluded.updated_at
+         WHERE memory_records.layer='memory' AND memory_records.scope_key=excluded.scope_key",
         params![
             record_id,
             memory.scope_key,
@@ -2450,6 +2453,10 @@ pub(crate) fn apply_synced_memory(
     let existing = synced_memory(db, record_id)?;
     if existing.as_ref().is_some_and(|(layer, _)| layer != MEMORY_LAYER) {
         return Ok(ApplyMemoryOutcome::WrongLayer);
+    }
+    // Never move, overwrite, or count another scope's memory as this one.
+    if existing.as_ref().is_some_and(|(_, row)| row.scope_key != memory.scope_key) {
+        return Ok(ApplyMemoryOutcome::OtherScope);
     }
     let existing_memory = existing.map(|(_, row)| row);
     let already_active = existing_memory.as_ref().is_some_and(|row| row.status == STATUS_ACTIVE);
@@ -2485,26 +2492,120 @@ pub(crate) fn apply_synced_memory(
                 params![STATUS_SUPERSEDED, record_id, close_at, at, member_id, STATUS_ACTIVE],
             )?;
         }
+        // Two successors of one memory leave the same backlink on every Mac.
+        if let Some(predecessor) = effective.supersedes.as_deref().filter(|id| *id != record_id) {
+            relink_superseded_by(db, predecessor, at)?;
+        }
         Ok(())
     })?;
 
     Ok(ApplyMemoryOutcome::Applied)
 }
 
-/// Another Mac forgot a memory: forget it here through `forget` when active,
-/// or mark it deleted otherwise, leaving `taste` rows untouched.
+/// Leave `record_id`'s conflict group with one active member after a local
+/// write made it active (a restore), by the same rule a pull follows: the
+/// winner closes every other active member, or, when a member already here
+/// wins, `record_id` is closed as superseded by it.
+pub(crate) fn settle_conflict_group(db: &Connection, record_id: &str, at: &str) -> Result<(), BridgeError> {
+    let Some((layer, memory)) = synced_memory(db, record_id)? else {
+        return Ok(());
+    };
+    if layer != MEMORY_LAYER || memory.status != STATUS_ACTIVE || memory.conflict_group.is_none() {
+        return Ok(());
+    }
+    match resolve_pull_conflicts(db, record_id, &memory, &[])? {
+        PullResolution::Keep(to_close) => {
+            for (member_id, member_valid_from) in &to_close {
+                db.execute(
+                    "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?4
+                     WHERE id=?5 AND layer='memory' AND status=?6",
+                    params![
+                        STATUS_SUPERSEDED,
+                        record_id,
+                        contiguous_close(&memory.valid_from, member_valid_from, at),
+                        at,
+                        member_id,
+                        STATUS_ACTIVE
+                    ],
+                )?;
+            }
+        }
+        PullResolution::SupersededBy { id, valid_from } => {
+            db.execute(
+                "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?4
+                 WHERE id=?5 AND layer='memory' AND status=?6",
+                params![
+                    STATUS_SUPERSEDED,
+                    id,
+                    contiguous_close(&valid_from, &memory.valid_from, at),
+                    at,
+                    record_id,
+                    STATUS_ACTIVE
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Point a superseded account memory's `superseded_by` at the one successor
+/// every Mac picks, whichever arrived first: of the memories that name it in
+/// `supersedes`, the one that wins by the conflict-group order. Left alone
+/// when nothing names it or it is not superseded.
+fn relink_superseded_by(db: &Connection, predecessor: &str, at: &str) -> Result<(), BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT id, valid_from, supersedes FROM memory_records
+         WHERE supersedes=?1 AND scope_key=?2 AND layer='memory'
+           AND status IN ('active','superseded','expired')
+         ORDER BY id",
+    )?;
+    let successors = statement
+        .query_map(params![predecessor, ACCOUNT_MEMORY_SCOPE], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut best: Option<&(String, String, Option<String>)> = None;
+    for candidate in &successors {
+        let wins = best.is_none_or(|(best_id, best_from, best_sup)| {
+            wins_conflict_group(
+                &candidate.0,
+                &candidate.1,
+                candidate.2.as_deref(),
+                best_id,
+                best_from,
+                best_sup.as_deref(),
+            )
+        });
+        if wins {
+            best = Some(candidate);
+        }
+    }
+    if let Some((successor, _, _)) = best {
+        db.execute(
+            "UPDATE memory_records SET superseded_by=?1, updated_at=?2
+             WHERE id=?3 AND scope_key=?4 AND layer='memory' AND status=?5
+               AND superseded_by IS NOT ?1",
+            params![successor, at, predecessor, ACCOUNT_MEMORY_SCOPE, STATUS_SUPERSEDED],
+        )?;
+    }
+    Ok(())
+}
+
+/// Another Mac forgot an account memory: forget it here through `forget` when
+/// active, or mark it deleted otherwise, leaving `taste` rows and other
+/// scopes' memories untouched.
 pub(crate) fn forget_synced_memory(db: &Connection, record_id: &str, at: &str) -> Result<bool, BridgeError> {
-    let existing: Option<(String, String)> = db
+    let existing: Option<(String, String, String)> = db
         .query_row(
-            "SELECT layer, status FROM memory_records WHERE id=?1",
+            "SELECT layer, scope_key, status FROM memory_records WHERE id=?1",
             params![record_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((layer, status)) = existing else {
+    let Some((layer, scope_key, status)) = existing else {
         return Ok(false);
     };
-    if layer != MEMORY_LAYER || status == STATUS_DELETED {
+    if layer != MEMORY_LAYER || scope_key != ACCOUNT_MEMORY_SCOPE || status == STATUS_DELETED {
         return Ok(false);
     }
     if status == STATUS_ACTIVE {
