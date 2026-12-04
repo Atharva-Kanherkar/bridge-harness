@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
 import type { Env } from "./env";
 import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
@@ -64,7 +65,7 @@ interface PendingAudit {
   org_id: string;
   actor_person_id: string;
   actor_device_id: string;
-  action: string;
+  action: AuditAction;
   target_kind: string;
   target_id: string;
   detail: string;

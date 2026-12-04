@@ -1,3 +1,4 @@
+import type { AuditAction } from "./audit";
 import {
   addMembershipStatements,
   auditStatement,
@@ -219,7 +220,7 @@ async function inOrg(db: D1Database, org: BridgeOrg, personId: string): Promise<
  * An audit row per row of `where`, for offboarding. `?1` is the person, `?2`
  * the organization and `?3` the time; every other piece is a constant here.
  */
-function auditEach(action: string, targetKind: string, target: string, where: string, detailSql: string): string {
+function auditEach(action: AuditAction, targetKind: string, target: string, where: string, detailSql: string): string {
   return `INSERT INTO audit_events
        (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
      SELECT 'aud_' || lower(hex(randomblob(16))), ?2, NULL, NULL, '${action}', '${targetKind}', ${target}, ${detailSql}, ?3

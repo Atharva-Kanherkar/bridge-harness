@@ -1,3 +1,4 @@
+import type { AuditAction } from "./audit";
 import type { DisplayHints } from "./validate";
 
 /**
@@ -263,7 +264,7 @@ export function newAuditId(): string {
  */
 export function auditStatement(
   db: D1Database,
-  event: { action: string; targetId: string; detail: Record<string, unknown> },
+  event: { action: AuditAction; targetId: string; detail: Record<string, unknown> },
   actor: AuditActor,
   now: string,
   onlyIf: string,

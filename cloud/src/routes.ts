@@ -1,3 +1,4 @@
+import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
   countMembers,
@@ -345,6 +346,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/admin_portal",
     device: "registered",
     handle: adminPortalHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/audit$/,
+    name: "/v1/organizations/:org_id/audit",
+    device: "registered",
+    handle: auditListHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/audit\/export$/,
+    name: "/v1/organizations/:org_id/audit/export",
+    device: "registered",
+    handle: auditExportHandler,
   },
   {
     method: "POST",
