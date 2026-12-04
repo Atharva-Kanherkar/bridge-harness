@@ -63,6 +63,7 @@ function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: Sync
     onAccountChanged: vi.fn(async (handler: () => void) => { account.add(handler); return () => { account.delete(handler); }; }),
     syncStatus: vi.fn(async () => syncState),
     setSyncCollection: vi.fn(async (collection: string, enabled: boolean) => (syncState = { ...syncState, collections: syncState.collections.map(item => item.collection === collection ? { ...item, enabled } : item) })),
+    acknowledgeManagedNotice: vi.fn(async () => (syncState = syncState.managed ? { ...syncState, managed: { ...syncState.managed, acknowledged: true } } : syncState)),
     listSyncDevices: vi.fn(async () => deviceState),
     revokeSyncDevice: vi.fn(async (id: string) => (deviceState = { devices: deviceState.devices.filter(device => device.id !== id) })),
     listCloudOwners: vi.fn(async () => ownerState),
@@ -485,6 +486,39 @@ it("keeps the leave dialog open and shows an alert when leaving is refused", asy
   expect(document.body.querySelector("[role=alert]")?.textContent).toContain("last owner of Acme");
   expect(button("Leave organization")).toBeTruthy();
   expect(container.textContent).toContain("Acme");
+});
+
+it("tells a managed person once, in plain words, what their company can and cannot see", async () => {
+  const managed: SyncStatus = { ...SYNC_OFF, managed: { organizationName: "Acme", acknowledged: false } };
+  const { api } = await mount(SIGNED_IN, undefined, managed);
+  const notice = container.querySelector("[role=region][aria-label='Acme manages this account']");
+  expect(notice?.textContent).toContain("Acme manages the cloud copy of this Bridge account.");
+  expect(notice?.textContent).toContain("Acme can see its teams, its organization rules, and who belongs to them. It cannot see your own memories, settings, taste rules, or workflows.");
+  expect(notice?.textContent).toContain("If you leave Acme, Bridge Cloud deletes its copy of your own records.");
+  expect(container.textContent).toContain("Sync is paused until you read this.");
+
+  await act(async () => button("Got it")?.click());
+  expect(api.acknowledgeManagedNotice).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("[role=region][aria-label='Acme manages this account']")).toBeNull();
+  expect(button("Got it")).toBeUndefined();
+  expect(container.textContent).toContain("Managed by Acme");
+  expect(container.textContent).toContain("Acme manages this account's cloud copy. It cannot see your own records.");
+  expect(container.textContent).not.toContain("Sync is paused");
+});
+
+it("shows nothing about a company when nobody manages the account", async () => {
+  await mount(SIGNED_IN, undefined, SYNC_OFF);
+  expect(container.textContent).not.toContain("Managed");
+  expect(button("Got it")).toBeUndefined();
+});
+
+it("keeps the managed notice and says so when saving that it was read fails", async () => {
+  const managed: SyncStatus = { ...SYNC_OFF, managed: { organizationName: "Acme", acknowledged: false } };
+  const { api } = await mount(SIGNED_IN, undefined, managed);
+  api.acknowledgeManagedNotice.mockRejectedValueOnce("Sign in to Bridge to sync.");
+  await act(async () => button("Got it")?.click());
+  expect(container.querySelector("[role=alert]")?.textContent).toContain("Sign in to Bridge to sync.");
+  expect(button("Got it")).toBeTruthy();
 });
 
 it("is found by settings search for sync, organizations, devices and delete cloud data", () => {

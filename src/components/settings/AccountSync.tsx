@@ -10,11 +10,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
-import type { CloudOwner, CloudOwners, SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, SyncDevices, SyncManagedNotice, SyncStatus } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
 
-export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "listCloudOwners" | "leaveCloudOwner" | "onSyncChanged" | "onAccountChanged">;
+export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "acknowledgeManagedNotice" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "listCloudOwners" | "leaveCloudOwner" | "onSyncChanged" | "onAccountChanged">;
 
 function markPending(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string, active: boolean) {
   setter(current => {
@@ -50,6 +50,33 @@ function ownerDescription(owner: CloudOwner, all: CloudOwner[]): string {
   return `${scope} · ${role}`;
 }
 
+/** What a company that manages the account can and cannot do, in plain words. */
+function ManagedNotice({ notice, busy, failure, onAcknowledge }: {
+  notice: SyncManagedNotice;
+  busy: boolean;
+  failure?: string;
+  onAcknowledge: () => void;
+}) {
+  const name = notice.organizationName;
+  if (notice.acknowledged) {
+    return <SettingsGroup label="Managed account">
+      <SettingsRow label={`Managed by ${name}`} description={`${name} manages this account's cloud copy. It cannot see your own records.`} />
+    </SettingsGroup>;
+  }
+  return <SettingsGroup label="Managed account" note="Sync is paused until you read this.">
+    <div role="region" aria-label={`${name} manages this account`} className="flex flex-col gap-3 px-3 py-3">
+      <p className="text-ui font-medium text-foreground">{name} now manages this account</p>
+      <ul className="flex list-disc flex-col gap-1.5 pl-5 text-caption text-muted-foreground">
+        <li>{name} manages the cloud copy of this Bridge account.</li>
+        <li>{name} can see its teams, its organization rules, and who belongs to them. It cannot see your own memories, settings, taste rules, or workflows.</li>
+        <li>If you leave {name}, Bridge Cloud deletes its copy of your own records. This Mac keeps what it has.</li>
+      </ul>
+      {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
+      <div><Button size="xs" loading={busy} onClick={onAcknowledge}>Got it</Button></div>
+    </div>
+  </SettingsGroup>;
+}
+
 function seen(iso: string | null | undefined): string {
   const ago = relativeTime(iso, Date.now());
   return ago ? `Last seen ${ago}` : "Never seen";
@@ -83,6 +110,8 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [typed, setTyped] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string>();
+  const [acknowledging, setAcknowledging] = useState(false);
+  const [acknowledgeFailure, setAcknowledgeFailure] = useState<string>();
   const alive = useRef(true);
 
   // Status, devices, and owners each have a ticket, taken when an operation
@@ -241,6 +270,20 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     }
   }
 
+  async function acknowledgeManaged() {
+    const mine = ++statusTicket.current;
+    setAcknowledging(true);
+    setAcknowledgeFailure(undefined);
+    try {
+      const next = await api.acknowledgeManagedNotice();
+      if (alive.current && mine === statusTicket.current) setStatus(next);
+    } catch (error) {
+      if (alive.current) { setAcknowledgeFailure(friendlyError(error, "Couldn't save that you read this. Try again.")); readStatus(false); }
+    } finally {
+      if (alive.current) setAcknowledging(false);
+    }
+  }
+
   function closeLeaveDialog() {
     setLeavingOwner(undefined);
     setLeaveFailure(undefined);
@@ -295,6 +338,8 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const showingOwners = anyEnabled || ownersShown || Boolean(owners || ownersFailure);
 
   return <>
+    {status.managed && <ManagedNotice notice={status.managed} busy={acknowledging} failure={acknowledgeFailure} onAcknowledge={() => void acknowledgeManaged()} />}
+
     <SettingsGroup anchor="account-sync" label="Sync" note="Optional. Each collection is off until you turn it on.">
       {status.collections.map(item => {
         const copy = COLLECTION_COPY[item.collection];
