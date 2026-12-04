@@ -36,6 +36,7 @@ themselves, and learning or sharing can never grant one.
 | T6 | Who is named on a write? | Every effect records `decided_by_person`: the WorkOS id of the person who answered the card or whose grant accepted it. A signed-out device records `local`. A shared workflow cannot run while signed out. | Acceptance: every write in a shared run names the person who approved it. |
 | T7 | Where does a shared run's history live, and who may read it? | On the running member's Mac only. Runs, steps, effects and transcripts never sync, and other members cannot open them. Showing a run to others, chosen by the runner per run, is deferred to #108. | A run that touched someone's Slack is that person's data; run sessions already stay out of memory and search (C1). |
 | T8 | Who may share or edit a shared workflow? | Sharing follows `records:share`, including `share_requires_approval`. Editing the shared definition follows `can_write_owner`; for everyone else it is read-only, with "Copy to personal". Only project-free workflows can be shared (the existing sync refusals apply). | Same roles as shared taste rules; no new roles (out of scope). |
+| T10 | Who is "the person" on a Mac, and what happens to a definition's `alwaysAllow`? | The signed-in person; when signed out, the last person who signed in on this Mac (kept in `bridge_last_person`, which sign-out does not clear), so signing out loses no approval or grant; `local` only if nobody ever signed in here. On sign-in, `local`'s approvals and grants become the signing-in person's (`claim_local`); another person's rows are never claimed, so a second person starts with none. A saved definition's `alwaysAllow` is dropped, not turned into grants: only a card's "Always allow", personal sync, or the migration 124 backfill creates a grant. | Approvals given signed out stay with the person who gave them, and a definition (a repo file, a template, a share) can never hand out a grant. |
 | T9 | Removing a member | Before every run of a shared workflow, Bridge refreshes `/v1/me` and confirms membership of the owning team or org. If it cannot be confirmed, the run does not start. When `drop_departed` or a leave forgets an owner, its workflows are switched off with reason `owner_left` and their active runs stop. `drop_departed` also runs when no sync collection is on. | Grants are per person, so no other member ever used the removed person's grants; this makes the removed person stop running the team's workflow at once, not after the next 5-minute pass. |
 
 ## Storage (migration 124)
@@ -44,14 +45,21 @@ themselves, and learning or sharing can never grant one.
 - `workflow_grants(workflow_id, person_id, tool_identity, granted_at)`, primary key
   `(workflow_id, person_id, tool_identity)`.
 - `workflow_run_effects.decided_by_person TEXT`.
-- `workflows.cloud_owner_id TEXT` (null for personal) and `disabled_reason` gains `owner_left`.
+- `workflows.cloud_owner_id TEXT` (null for personal) and `disabled_reason` gains `owner_left`
+  (the reason lands with the team step).
+- `bridge_last_person(user_id)`, one row: who last signed in on this Mac (T10). Backfilled
+  from `bridge_account`; sign-out never clears it.
+- Triggers on `workflow_grants` log the workflow for personal sync, whose `always_allow` is the
+  person's own grants; a pulled list replaces that person's grants here.
 - Backfill: each `approved_at` becomes an approval and each `always_allow` entry becomes a
   grant, under the signed-in person's id or `local`. `approved_at` and `always_allow` stay
   readable for one release and are no longer written.
 
 ## Wire contract
 
-Protocol bump, additive only.
+Protocol bump to 1.82, additive only. Step 1 (local per-person approvals and grants) ships
+`approvedByMe` and `myAlwaysAllow`; `approved` answers for the current person too, for older
+clients.
 
 | Method or field | Change |
 | --- | --- |
@@ -60,7 +68,7 @@ Protocol bump, additive only.
 | `Workflow.readOnly` | New. True when `can_write_owner` refuses. |
 | `Workflow.approvedByMe` | New. Whether the current person approved the current revision. |
 | `Workflow.myAlwaysAllow` | New. The current person's grants; `alwaysAllow` on a definition is ignored for decisions. |
-| `WorkflowRunEffect.decidedByPerson` | New. Plus a display name when the person is known. |
+| `WorkflowRunEffect.decidedByPerson` | Deferred to the UI step: there is no effect type on the wire yet. Stored now in `workflow_run_effects.decided_by_person`; the UI step adds the effect type with this field and a display name when the person is known. |
 
 ## Tests
 
