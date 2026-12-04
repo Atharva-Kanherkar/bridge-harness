@@ -38,6 +38,7 @@ import {
   leaveOwnerHandler,
   listMembersHandler,
   listTeamsHandler,
+  lockRecordHandler,
   reconcileInvitesOnMe,
   removeForbiddenRecordsHandler,
   removeMemberHandler,
@@ -294,6 +295,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/records:share",
     device: "registered",
     handle: shareRecordHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/records\/([^/]+)\/([^/]+)\/(lock|unlock)$/,
+    name: "/v1/owners/:owner_id/records/:collection/:record_id/:lock_or_unlock",
+    device: "registered",
+    handle: lockRecordHandler,
   },
   {
     method: "GET",

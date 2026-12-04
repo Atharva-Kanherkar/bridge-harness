@@ -72,7 +72,14 @@ async function organization(): Promise<Org> {
 }
 
 interface AuditPage {
-  events: { id: string; at: string; action: string; actor_person_id: string | null; detail: Record<string, unknown> }[];
+  events: {
+    id: string;
+    at: string;
+    action: string;
+    actor_person_id: string | null;
+    target_id: string | null;
+    detail: Record<string, unknown>;
+  }[];
   next_after: string | null;
 }
 
@@ -574,5 +581,78 @@ describe("policy enforcement", () => {
     const rows = (await readLog(org, org.owner, "?action=policy.remove_records")).body.events;
     expect(rows.map((event) => (event.detail as { removed: unknown }).removed)).toEqual([{ taste_rule: 1 }, { memory: 3 }]);
     expect(rows.map((event) => event.actor_person_id)).toEqual([org.owner.sub, org.admin.sub]);
+  });
+});
+
+function lock(who: Person, ownerId: string, recordId: string, verb: "lock" | "unlock" = "lock", collection = "taste_rule") {
+  return callJson<{ record: { collection: string; id: string; rev: number; seq: number; locked: boolean }; error?: string }>(
+    `/v1/owners/${ownerId}/records/${collection}/${encodeURIComponent(recordId)}/${verb}`,
+    { method: "POST", token: who.token, device: who.device },
+  );
+}
+
+describe("locked records", () => {
+  it("lock_unlock_org_records_only", async () => {
+    const org = await organization();
+    await push(org.admin, [rule("org_t"), rule("org:dotted.id")], org.ownerId);
+    const before = (await pull(org.member, "", org.ownerId)).body.records.find((record) => record.id === "org_t");
+
+    const locked = await lock(org.admin, org.ownerId, "org_t");
+    expect(locked.status).toBe(200);
+    expect(locked.body.record).toMatchObject({ collection: "taste_rule", id: "org_t", rev: 2, locked: true });
+    expect(locked.body.record.seq).toBeGreaterThan(before?.seq ?? Infinity);
+    const again = await lock(org.owner, org.ownerId, "org_t");
+    expect(again.body.record).toEqual(locked.body.record);
+    expect((await lock(org.admin, org.ownerId, "org:dotted.id")).body.record.locked).toBe(true);
+
+    const pulled = (await pull(org.member, "", org.ownerId)).body.records.find((record) => record.id === "org_t");
+    expect(pulled).toMatchObject({ locked: true, rev: 2, deleted: false });
+    expect(pulled?.payload).toEqual({ kind: "prefer", body: "Rule org_t" });
+
+    // Nobody pushes over a lock, org owner and admin included; a push cannot clear it.
+    for (const who of [org.admin, org.owner]) {
+      const edit = await push(who, [{ ...rule("org_t"), base_rev: 2 }], org.ownerId);
+      expect(edit.body.results.map(outcome)).toEqual(["locked"]);
+      expect((await push(who, [{ ...rule("org_t"), base_rev: 2, deleted: true }], org.ownerId)).body.results.map(outcome)).toEqual([
+        "locked",
+      ]);
+    }
+
+    for (const who of [org.member, org.teamAdmin]) {
+      const refused = await lock(who, org.ownerId, "org_t", "unlock");
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toBe("role_required");
+    }
+    expect((await lock(await person("outsider"), org.ownerId, "org_t")).status).toBe(404);
+
+    await push(org.teamAdmin, [rule("team_t")], org.teamId);
+    for (const who of [org.admin, org.teamAdmin]) {
+      const refused = await lock(who, org.teamId, "team_t");
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toBe("lock_org_only");
+    }
+    await push(org.member, [rule("own_t")]);
+    expect((await lock(org.member, org.member.ownerId, "own_t")).body.error).toBe("lock_org_only");
+
+    expect((await lock(org.admin, org.ownerId, "missing")).status).toBe(404);
+    expect((await lock(org.admin, org.ownerId, "org_t", "lock", "memory")).status).toBe(404);
+    expect((await lock(org.admin, org.ownerId, "org_t", "lock", "BAD")).status).toBe(404);
+    await push(org.admin, [rule("gone_t")], org.ownerId);
+    await push(org.admin, [{ ...rule("gone_t"), base_rev: 1, deleted: true }], org.ownerId);
+    expect((await lock(org.admin, org.ownerId, "gone_t")).status).toBe(404);
+
+    const unlocked = await lock(org.admin, org.ownerId, "org_t", "unlock");
+    expect(unlocked.body.record).toMatchObject({ rev: 3, locked: false });
+    expect((await push(org.admin, [{ ...rule("org_t"), base_rev: 3 }], org.ownerId)).body.results.map(outcome)).toEqual([
+      "applied",
+    ]);
+
+    const rows = (await readLog(org, org.owner)).body.events.filter((event) => event.action.startsWith("record."));
+    expect(rows.map((event) => [event.action, event.detail, event.actor_person_id])).toEqual([
+      ["record.unlock", { collection: "taste_rule", record_id: "org_t" }, org.admin.sub],
+      ["record.lock", { collection: "taste_rule", record_id: "org:dotted.id" }, org.admin.sub],
+      ["record.lock", { collection: "taste_rule", record_id: "org_t" }, org.admin.sub],
+    ]);
+    expect(rows.every((event) => event.target_id === org.ownerId)).toBe(true);
   });
 });

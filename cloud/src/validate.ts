@@ -291,6 +291,11 @@ export type Refusal =
   | "locked"
   | PolicyRefusal;
 
+/** Whether `collection` and `id` name a record the store could hold. */
+export function validRecordRef(collection: string, id: string): boolean {
+  return COLLECTION.test(collection) && RECORD_ID.test(id);
+}
+
 export function validScopeKey(value: string): boolean {
   if (value === "account") return true;
   const match = PROJECT_SCOPE.exec(value);

@@ -49,6 +49,7 @@ import {
   parseUpdateTeamInput,
   readJson,
   strictQuery,
+  validRecordRef,
 } from "./validate";
 import {
   createWorkosOrgMembership,
@@ -260,6 +261,40 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     if (updated?.meta.changes === 1) return json(200, { policy: after });
   }
   throw new HttpError(409, "policy_changed", "The policy changed while saving. Try again.");
+}
+
+/**
+ * POST /v1/owners/:owner_id/records/:collection/:record_id/lock (and
+ * /unlock). Only an organization's own records lock, only by its org owner
+ * or org admin. A locked record refuses every push, theirs included, until
+ * it is unlocked.
+ */
+export async function lockRecordHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const target = await requireOwnerAccess(ctx);
+  let collection: string;
+  let recordId: string;
+  try {
+    collection = decodeURIComponent(ctx.params[1] ?? "");
+    recordId = decodeURIComponent(ctx.params[2] ?? "");
+  } catch {
+    throw notFound();
+  }
+  if (!validRecordRef(collection, recordId)) throw notFound();
+  const { owner } = target;
+  if (owner.kind !== "org" || owner.org_id === null) {
+    throw new HttpError(403, "lock_org_only", "Only an organization's own records can be locked.");
+  }
+  if (!target.canWrite) throw new HttpError(403, "role_required");
+  const result = await storeFor(ctx.env, owner.id).setLocked(
+    { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: { orgId: owner.org_id, ownerId: owner.id } },
+    collection,
+    recordId,
+    ctx.params[3] === "lock",
+    iso(ctx.now),
+  );
+  if (!result || "gone" in result) throw new HttpError(404, "record_not_found");
+  return json(200, { record: result.record });
 }
 
 /** Owners whose stores `remove_records` asks at once. */

@@ -98,6 +98,15 @@ export interface StoredRecord {
   updated_by_device: string;
 }
 
+/** A record's lock as `setLocked` answers it. */
+export interface LockState {
+  collection: string;
+  id: string;
+  rev: number;
+  seq: number;
+  locked: boolean;
+}
+
 export interface Page {
   records: StoredRecord[];
   next_after: number;
@@ -372,6 +381,70 @@ export class OwnerStore extends DurableObject<Env> {
       updated_by_person: row.updated_by_person,
       updated_by_device: row.updated_by_device,
     };
+  }
+
+  /**
+   * Lock or unlock one live record. A change bumps its rev and seq, so the
+   * next pull carries the flag, and queues one `record.lock` or
+   * `record.unlock` audit row in the same transaction. Setting the state it
+   * already has changes nothing and audits nothing. Null when the record is
+   * missing or deleted.
+   */
+  async setLocked(
+    writer: Writer,
+    collection: string,
+    id: string,
+    locked: boolean,
+    now = new Date().toISOString(),
+  ): Promise<{ record: LockState; changed: boolean } | null | Gone> {
+    if (this.wiped()) return { gone: true };
+    const sql = this.ctx.storage.sql;
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const row = sql
+        .exec<{ rev: number; seq: number; locked: number }>(
+          "SELECT rev, seq, locked FROM records WHERE collection = ? AND id = ? AND deleted_at IS NULL",
+          collection,
+          id,
+        )
+        .toArray()[0];
+      if (!row) return null;
+      if ((row.locked !== 0) === locked) {
+        return { record: { collection, id, rev: row.rev, seq: row.seq, locked }, changed: false };
+      }
+      const rev = row.rev + 1;
+      const seq = this.nextSeq();
+      sql.exec(
+        `UPDATE records
+         SET locked = ?, rev = ?, seq = ?, updated_at = ?, updated_by_person = ?, updated_by_device = ?
+         WHERE collection = ? AND id = ?`,
+        locked ? 1 : 0,
+        rev,
+        seq,
+        now,
+        writer.personId,
+        writer.deviceId,
+        collection,
+        id,
+      );
+      const audit = writer.audit;
+      if (audit) {
+        const event: PendingAudit = {
+          id: newAuditId(),
+          org_id: audit.orgId,
+          actor_person_id: writer.personId,
+          actor_device_id: writer.deviceId,
+          action: locked ? "record.lock" : "record.unlock",
+          target_kind: "owner",
+          target_id: audit.ownerId,
+          detail: JSON.stringify({ collection, record_id: id }),
+          at: now,
+        };
+        this.ctx.storage.kv.put(`${AUDIT_PREFIX}${event.id}`, event);
+      }
+      return { record: { collection, id, rev, seq, locked }, changed: true };
+    });
+    if (outcome?.changed && writer.audit) await this.deliverAudit();
+    return outcome;
   }
 
   /**
