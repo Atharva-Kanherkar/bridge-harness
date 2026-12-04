@@ -164,6 +164,32 @@ describe("a workflow's steps", () => {
     expect(saved.steps[0].servers).toEqual([]);
   });
 
+  it("enabling worktree access in multi-step mode keeps step 1 out of the worktree", async () => {
+    const options = await bridgeApi.workflowOptions();
+    const projects = [{ id: "proj-1", name: "app", path: "/repo/app" }] as never;
+    const submitted: EditorSubmit[] = [];
+    await act(async () => root.render(<WorkflowEditor open workflow={null} options={options} projects={projects} busy={false} error={null} onCancel={() => {}} onSubmit={submit => submitted.push(submit)}/>));
+    change(field<HTMLInputElement>("Workflow name")!, "Template to multi-step");
+    change(field<HTMLTextAreaElement>("Workflow instructions")!, "Read Slack.");
+    await chooseOption(field("Workflow project")!, "proj-1");
+    await click(field<HTMLInputElement>("Read claude.ai Slack"));
+    await click(button("Add a step"));
+    await click(field<HTMLInputElement>("Work in a worktree"));
+    // Step 1 kept Slack and stayed out of the worktree; step 2 can take the worktree on Codex.
+    expect(field<HTMLInputElement>("Step 1 works in the worktree")!.getAttribute("aria-checked")).toBe("false");
+    expect(field<HTMLInputElement>("Step 1 uses claude.ai Slack")!.getAttribute("aria-checked")).toBe("true");
+    await click(field<HTMLInputElement>("Step 2 works in the worktree"));
+    await chooseOption(field("Step 2 agent")!, "codex");
+    change(field<HTMLTextAreaElement>("Step 2 instructions")!, "Patch in worktree.");
+    await settle();
+    expect(button("Approve and save")!.disabled).toBe(false);
+    await click(button("Approve and save"));
+    const saved = submitted.at(-1)!.definition;
+    expect(saved.files).toBe("worktree");
+    expect(saved.steps[0].files).toBe("none");
+    expect(saved.steps[1]).toMatchObject({ harness: "codex", files: "worktree", servers: [] });
+  });
+
   it("leave one step with exactly what it had when the others are removed", async () => {
     const options = await bridgeApi.workflowOptions();
     const submitted: EditorSubmit[] = [];

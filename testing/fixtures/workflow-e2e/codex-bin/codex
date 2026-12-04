@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+// A stand-in `codex` executable for the workflow end-to-end tests in
+// src-tauri/bridged/tests/workflows.rs and scripts/e2e-workflows-p2.mjs.
+//
+// Speaks `--version` and the `app-server --listen stdio://` JSON-RPC protocol,
+// honouring `-c key=value` overrides so Bridge's real two-process workflow
+// connector-isolation gate (inventory config/read -> isolated config/read ->
+// thread/start -> mcpServerStatus/list -> turn/start) runs unmodified.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  process.stdout.write("codex-cli 0.200.0\n");
+  process.exit(0);
+}
+if (args.includes("generate-json-schema")) {
+  process.exit(0);
+}
+
+// Parse `-c key=value` overrides passed before `app-server`.
+const overrides = new Map();
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === "-c" && i + 1 < args.length) {
+    const pair = args[i + 1];
+    const eq = pair.indexOf("=");
+    if (eq > 0) overrides.set(pair.slice(0, eq), pair.slice(eq + 1));
+    i += 1;
+  }
+}
+
+function buildConfig() {
+  const railwayEnabled = overrides.get("mcp_servers.railway.enabled") !== "false";
+  const feature = (key, fallback) => {
+    const raw = overrides.get(`features.${key}`);
+    return raw === "false" ? false : raw === "true" ? true : fallback;
+  };
+  return {
+    config: {
+      mcp_servers: {
+        railway: { enabled: railwayEnabled },
+      },
+      features: {
+        apps: feature("apps", true),
+        plugins: feature("plugins", true),
+        remote_plugin: feature("remote_plugin", true),
+        skill_mcp_dependency_install: feature("skill_mcp_dependency_install", true),
+      },
+    },
+    layers: [],
+  };
+}
+
+const send = (payload) => process.stdout.write(`${JSON.stringify(payload)}\n`);
+let threadCwd = process.cwd();
+let threadId = "codex-thread-e2e";
+let turnCounter = 0;
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let frame;
+  try {
+    frame = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  const { id, method, params = {} } = frame;
+  if (method === "initialize") {
+    send({ id, result: { userAgent: "codex-fake/0.200.0" } });
+    return;
+  }
+  if (method === "initialized") {
+    return;
+  }
+  if (method === "model/list") {
+    send({
+      id,
+      result: {
+        data: [
+          {
+            id: "gpt-5.4",
+            model: "gpt-5.4",
+            displayName: "GPT-5.4",
+            isDefault: true,
+          },
+        ],
+      },
+    });
+    return;
+  }
+  if (method === "config/read") {
+    send({ id, result: buildConfig() });
+    return;
+  }
+  if (method === "thread/start") {
+    if (typeof params.cwd === "string" && params.cwd) threadCwd = params.cwd;
+    send({ id, result: { thread: { id: threadId } } });
+    return;
+  }
+  if (method === "mcpServerStatus/list") {
+    const railwayEnabled = overrides.get("mcp_servers.railway.enabled") !== "false";
+    send({
+      id,
+      result: {
+        data: [
+          {
+            name: "railway",
+            tools: railwayEnabled ? { railway_deploy: {} } : {},
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    return;
+  }
+  if (method === "turn/start") {
+    turnCounter += 1;
+    const turnId = `codex-turn-${turnCounter}`;
+    const text = (params.input ?? [])
+      .filter((item) => item?.type === "text" && typeof item.text === "string")
+      .map((item) => item.text)
+      .join("\n");
+    const earlierMatch = text.match(/```workflow-earlier-steps\n([\s\S]*?)\n```/);
+    const handed = earlierMatch
+      ? JSON.parse(earlierMatch[1]).map((entry) => entry.summary).join(" ")
+      : "no prior step";
+    const note = `Fixed by Codex in worktree.\nContext: ${handed}\n`;
+    writeFileSync(join(threadCwd, "CODEX_FIX.md"), note, "utf8");
+    const summary = `Codex patched CODEX_FIX.md from: ${handed}`;
+    const reply = `${summary}\n\`\`\`workflow-result\n${JSON.stringify({ status: "done", summary })}\n\`\`\``;
+    send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+    send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
+    send({
+      method: "item/completed",
+      params: {
+        threadId,
+        turnId,
+        item: { type: "agentMessage", id: `msg-${turnCounter}`, text: reply, status: "completed" },
+      },
+    });
+    send({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId,
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 90, outputTokens: 30, totalTokens: 120 },
+          total: { inputTokens: 90, outputTokens: 30, totalTokens: 120 },
+        },
+      },
+    });
+    send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+    return;
+  }
+  if (id !== undefined) {
+    send({ id, result: {} });
+  }
+});
