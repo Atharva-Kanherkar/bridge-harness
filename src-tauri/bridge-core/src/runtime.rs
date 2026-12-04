@@ -798,6 +798,18 @@ impl BridgeCore {
         )
     }
 
+    /// [`Self::for_tests`] over a store file in `scratch`, so a second
+    /// connection can open it: with `read_pool` the pooled reads are real,
+    /// without it every read takes the primary lock (`BRIDGE_READ_POOL=off`).
+    #[cfg(test)]
+    pub(crate) fn for_tests_on_disk(scratch: &std::path::Path, read_pool: bool) -> BridgeCore {
+        let mut core = Self::for_tests(scratch);
+        let connection = store::open(&core.database_path).unwrap();
+        core.reads = crate::read_pool::ReadPool::for_primary_enabled(&connection, read_pool);
+        core.db = DbLock::new(connection);
+        core
+    }
+
     /// A runtime around in-memory stores with no adapters, no discovery, and
     /// a dormant browser supervisor — for exercising domain methods in tests.
     #[cfg(test)]

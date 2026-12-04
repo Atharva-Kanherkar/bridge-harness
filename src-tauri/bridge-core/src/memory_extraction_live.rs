@@ -35,15 +35,18 @@ const POLL_SECONDS: u64 = 60;
 pub fn start_extraction_maintenance(core: Arc<BridgeCore>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(StdDuration::from_secs(POLL_SECONDS));
-        let claimed = {
-            let db = core.db.lock().unwrap();
-            crate::memory_model::resolve(&db, &core.adapter_registry)
-                .and_then(|memory| memory_extraction::claim_due(&db, Utc::now(), &memory))
-        };
-        if let Ok(Some(run)) = claimed {
+        if let Ok(Some(run)) = claim_next(&core) {
             execute(&core, run);
         }
     });
+}
+
+/// One tick's claim: the memory model as it resolves now, and at most one due
+/// run leased on it.
+pub(crate) fn claim_next(core: &BridgeCore) -> Result<Option<ClaimedExtraction>, crate::BridgeError> {
+    let db = core.db.lock().unwrap();
+    crate::memory_model::resolve(&db, &core.adapter_registry)
+        .and_then(|memory| memory_extraction::claim_due(&db, Utc::now(), &memory))
 }
 
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
@@ -369,8 +372,63 @@ fn settle_session(core: &Arc<BridgeCore>, session_id: &str, status: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A file-backed core, its read pool on or off, with a stub Claude that
+    /// can run memory jobs or with no adapter at all.
+    pub(crate) fn memory_core(scratch: &std::path::Path, read_pool: bool, claude: bool) -> BridgeCore {
+        let mut core = BridgeCore::for_tests_on_disk(scratch, read_pool);
+        if claude {
+            let mut registry = crate::adapters::AdapterRegistry::empty();
+            registry
+                .register(Box::new(crate::workflows::test_support::StubAdapter { id: "claude" }))
+                .unwrap();
+            core.adapter_registry = Arc::new(registry);
+        }
+        core
+    }
+
+    #[test]
+    fn a_due_run_is_leased_on_the_memory_model_or_cancelled_without_one() {
+        for (read_pool, claude) in [(false, true), (true, true), (false, false), (true, false)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let core = memory_core(scratch.path(), read_pool, claude);
+            let chat = core.create_chat_id(&crate::model::Harness::Claude, None, Some("remember me")).unwrap();
+            let scope = crate::memory_ledger::account_memory_scope();
+            {
+                let db = core.db.lock().unwrap();
+                memory_extraction::update_settings(&db, scope, memory_extraction::MODE_PROPOSE).unwrap();
+                db.execute(
+                    "INSERT INTO memory_extraction_runs(id,scope_key,session_id,mode,status,due_at,created_at,updated_at)
+                     VALUES('run-1',?1,?2,'propose','queued','2000-01-01T00:00:00+00:00','2000-01-01T00:00:00+00:00','2000-01-01T00:00:00+00:00')",
+                    params![scope, chat],
+                )
+                .unwrap();
+            }
+            let claimed = claim_next(&core).unwrap();
+            let row: (String, Option<String>, Option<String>) = core
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT status, detail, lease_owner FROM memory_extraction_runs WHERE id='run-1'", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .unwrap();
+            let case = format!("read pool {read_pool}, claude {claude}");
+            if claude {
+                let claimed = claimed.unwrap_or_else(|| panic!("{case}: {row:?}"));
+                assert_eq!((claimed.run_id.as_str(), claimed.session_id.as_str()), ("run-1", chat.as_str()), "{case}");
+                assert_eq!((claimed.harness.as_str(), claimed.model.as_deref()), ("claude", Some("haiku")), "{case}");
+                assert_eq!(claimed.mode, "propose", "{case}");
+                assert_eq!(row, ("running".into(), None, Some(claimed.lease_owner.clone())), "{case}");
+                assert!(claim_next(&core).unwrap().is_none(), "{case}: a leased run is not claimed twice");
+            } else {
+                assert!(claimed.is_none(), "{case}");
+                assert_eq!(row, ("cancelled".into(), Some("no_memory_model".into()), None), "{case}");
+            }
+        }
+    }
     use serde_json::json;
 
     #[test]

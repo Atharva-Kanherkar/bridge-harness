@@ -64,25 +64,31 @@ pub fn start_consolidation_maintenance(core: Arc<BridgeCore>) {
                 scope_key: memory_ledger::account_memory_scope().to_string(),
             });
         }
-        let claimed = {
-            let db = core.db.lock().unwrap();
-            crate::memory_model::resolve(&db, &core.adapter_registry).and_then(|memory| {
-                // The local clock decides the night; a failed check is logged
-                // and the tick still claims whatever is already due.
-                if let Err(error) = memory_consolidation::enqueue_nightly(&db, &chrono::Local::now(), &memory)
-                    .and_then(|_| memory_consolidation::enqueue_when_full(&db, now, &memory))
-                {
-                    eprintln!("memory dream: scheduling failed: {error}");
-                }
-                memory_consolidation::claim_due(&db, now, &memory)
-            })
-        };
-        if let Ok(Some(run)) = claimed {
+        if let Ok(Some(run)) = schedule_and_claim(&core, now) {
             execute(&core, run);
         }
         learn_taste_if_due(&core);
         rescore_taste_hourly(&core);
     });
+}
+
+/// Queue tonight's dream or a full scope's, then lease at most one due run,
+/// all on the memory model as it resolves now.
+pub(crate) fn schedule_and_claim(
+    core: &BridgeCore,
+    now: chrono::DateTime<Utc>,
+) -> Result<Option<ClaimedConsolidation>, BridgeError> {
+    let db = core.db.lock().unwrap();
+    crate::memory_model::resolve(&db, &core.adapter_registry).and_then(|memory| {
+        // The local clock decides the night; a failed check is logged
+        // and the tick still claims whatever is already due.
+        if let Err(error) = memory_consolidation::enqueue_nightly(&db, &chrono::Local::now(), &memory)
+            .and_then(|_| memory_consolidation::enqueue_when_full(&db, now, &memory))
+        {
+            eprintln!("memory dream: scheduling failed: {error}");
+        }
+        memory_consolidation::claim_due(&db, now, &memory)
+    })
 }
 
 /// Taste rules are rescored from what happened, at most once an hour: their
@@ -113,14 +119,7 @@ fn rescore_taste_hourly(core: &Arc<BridgeCore>) {
 /// on the memory model, when dreaming is on. Its proposals wait for the
 /// person like any other.
 fn learn_taste_if_due(core: &Arc<BridgeCore>) {
-    let due = {
-        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::memory_model::resolve(&db, &core.adapter_registry).and_then(|memory| {
-            let Some(model) = memory.resolved else { return Ok(None) };
-            Ok(crate::taste::learn::due_scope(&db, &chrono::Local::now())?.map(|scope| (scope, model)))
-        })
-    };
-    let (scope, model) = match due {
+    let (scope, model) = match taste_learning_due(core) {
         Ok(Some(due)) => due,
         Ok(None) => return,
         Err(error) => {
@@ -137,6 +136,18 @@ fn learn_taste_if_due(core: &Arc<BridgeCore>) {
         Ok(_) => {}
         Err(error) => eprintln!("[taste] learning {scope} failed: {error}"),
     }
+}
+
+/// The repository the taste learner should look at now, with the memory
+/// model to run it on, or `None` when nothing is due or nothing can run.
+pub(crate) fn taste_learning_due(
+    core: &BridgeCore,
+) -> Result<Option<(String, wire::ResolvedMemoryModel)>, BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::memory_model::resolve(&db, &core.adapter_registry).and_then(|memory| {
+        let Some(model) = memory.resolved else { return Ok(None) };
+        Ok(crate::taste::learn::due_scope(&db, &chrono::Local::now())?.map(|scope| (scope, model)))
+    })
 }
 
 /// The core's store, locked only for each step of a dream.
@@ -398,4 +409,65 @@ fn settle_session(core: &Arc<BridgeCore>, session_id: &str, status: &str) {
         "UPDATE sessions SET status=?2,ended_at=?3 WHERE id=?1",
         params![session_id, status, Utc::now().to_rfc3339()],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory_extraction_live::tests::memory_core;
+
+    #[test]
+    fn a_due_dream_is_leased_on_the_memory_model_or_cancelled_without_one() {
+        for (read_pool, claude) in [(false, true), (true, true), (false, false), (true, false)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let core = memory_core(scratch.path(), read_pool, claude);
+            let scope = memory_ledger::account_memory_scope();
+            core.db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO memory_consolidation_runs(id,scope_key,session_id,status,due_at,trigger,created_at,updated_at)
+                     VALUES('dream-1',?1,NULL,'queued','2000-01-01T00:00:00+00:00','manual','2000-01-01T00:00:00+00:00','2000-01-01T00:00:00+00:00')",
+                    params![scope],
+                )
+                .unwrap();
+            let claimed = schedule_and_claim(&core, Utc::now()).unwrap();
+            let row: (String, Option<String>, Option<String>) = core
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT status, detail, lease_owner FROM memory_consolidation_runs WHERE id='dream-1'", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .unwrap();
+            let open: i64 = core
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM memory_consolidation_runs", [], |row| row.get(0))
+                .unwrap();
+            let case = format!("read pool {read_pool}, claude {claude}");
+            assert_eq!(open, 1, "{case}: nothing new was scheduled beside the manual run");
+            if claude {
+                let claimed = claimed.unwrap_or_else(|| panic!("{case}: {row:?}"));
+                assert_eq!((claimed.run_id.as_str(), claimed.trigger.as_str()), ("dream-1", "manual"), "{case}");
+                assert_eq!((claimed.harness.as_str(), claimed.model.as_deref()), ("claude", Some("haiku")), "{case}");
+                assert_eq!(row, ("running".into(), None, Some(claimed.lease_owner.clone())), "{case}");
+                assert!(schedule_and_claim(&core, Utc::now()).unwrap().is_none(), "{case}: leased once");
+            } else {
+                assert!(claimed.is_none(), "{case}");
+                assert_eq!(row, ("cancelled".into(), Some("no_memory_model".into()), None), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn taste_learning_waits_for_dreaming_and_a_memory_model() {
+        for (read_pool, claude) in [(false, true), (true, true), (false, false), (true, false)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let core = memory_core(scratch.path(), read_pool, claude);
+            // Dreaming is off by default: nothing is due either way.
+            assert!(taste_learning_due(&core).unwrap().is_none(), "read pool {read_pool}, claude {claude}");
+        }
+    }
 }
