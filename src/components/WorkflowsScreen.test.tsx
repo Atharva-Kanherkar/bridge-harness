@@ -188,6 +188,56 @@ describe("importing", () => {
     expect(importer).not.toHaveBeenCalled();
   });
 
+  it("sends a file of exactly 2 MiB, and the mock counts bytes rather than characters", async () => {
+    const importer = vi.spyOn(bridgeApi, "draftWorkflowFromImport");
+    await render();
+    await choose("x".repeat(2 * 1024 * 1024));
+    expect(importer).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("larger than 2 MiB");
+    // "é" is two bytes in UTF-8: just over 2 MiB in bytes, half that in characters.
+    await expect(bridgeApi.draftWorkflowFromImport("é".repeat(1024 * 1024 + 1))).rejects.toThrow("larger than 2 MiB");
+    await expect(bridgeApi.draftWorkflowFromImport("x".repeat(2 * 1024 * 1024 + 1))).rejects.toThrow("larger than 2 MiB");
+  });
+
+  it("clears the last error and list on the next file, and is ready again after a refusal", async () => {
+    await render();
+    await choose("{ not json");
+    expect(container.textContent).toContain("This isn't valid JSON.");
+    expect(button("Import")!.getAttribute("aria-busy")).toBeNull();
+    await choose(JSON.stringify({ zaps: [{ title: "One", nodes: {} }, { title: "Two", nodes: {} }] }));
+    expect(container.textContent).not.toContain("This isn't valid JSON.");
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeTruthy();
+    await choose(JSON.stringify({ hello: "world" }));
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
+    expect(container.textContent).toContain("This isn't an n8n or Zapier export");
+  });
+
+  it("resets the file input so the same file can be chosen again", async () => {
+    await render();
+    const input = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose an n8n or Zapier export"]')!;
+    let value = "C:\\fakepath\\export.json";
+    Object.defineProperty(input, "value", { configurable: true, get: () => value, set: next => { value = next; } });
+    await choose(JSON.stringify(n8n("Again")));
+    expect(value).toBe("");
+  });
+
+  it("counts each listed workflow's notes", async () => {
+    const { draft } = await bridgeApi.draftWorkflowFromText("Post release notes to #releases");
+    vi.spyOn(bridgeApi, "draftWorkflowFromImport").mockResolvedValue({
+      format: "n8n",
+      drafts: [
+        { sourceName: "Single", draft: { ...draft, notes: ["one"] } },
+        { sourceName: "Pair", draft: { ...draft, notes: ["one", "two"] } },
+      ],
+    });
+    await render();
+    await choose("{}");
+    const list = document.querySelector('[aria-label="Imported workflows"]')!;
+    expect(list.textContent).toContain("2 workflows from n8n");
+    expect(button("Single")!.textContent).toMatch(/1 note$/);
+    expect(button("Pair")!.textContent).toMatch(/2 notes$/);
+  });
+
   it("saves only when the person presses save", async () => {
     const save = vi.spyOn(bridgeApi, "saveWorkflow");
     await render();
