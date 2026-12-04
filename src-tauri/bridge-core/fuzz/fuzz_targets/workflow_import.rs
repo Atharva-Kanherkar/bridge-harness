@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use bridge_core::workflow_draft::DraftContext;
-use bridge_core::workflow_import::draft_from_import;
+use bridge_core::workflow_import::{draft_from_import, within_save_limits};
 use bridge_protocol::messages as wire;
 use libfuzzer_sys::fuzz_target;
 use serde_json::{json, Value};
@@ -100,7 +100,19 @@ fn parameters(bytes: &mut Bytes, operation: Option<&str>) -> Value {
     }
     parameters.insert("headerParameters".into(), json!({ "parameters": [{ "name": "Authorization", "value": format!("Bearer {CANARY}-header") }] }));
     parameters.insert("jsCode".into(), json!(format!("return '{CANARY}-code';")));
-    match bytes.next() % 4 {
+    match bytes.next() % 5 {
+        3 => {
+            // Many comparisons, some on headers or tokens: the draft must
+            // still fit the save limits and never copy the header.
+            let count = usize::from(bytes.next()) * 4;
+            let conditions: Vec<Value> = (0..count)
+                .map(|index| {
+                    let field = if index % 7 == 3 { format!("headers.authorization{index}") } else { format!("field{index}") };
+                    json!({ "leftValue": format!("={{{{ $json.{field} }}}}"), "rightValue": format!("Bearer {CANARY}{index}"), "operator": { "operation": "equals" } })
+                })
+                .collect();
+            parameters.insert("conditions".into(), json!({ "conditions": conditions, "combinator": if count % 2 == 0 { "and" } else { "or" } }));
+        }
         0 => {
             parameters.insert("channelId".into(), json!({ "__rl": true, "value": format!("xoxp-{CANARY}0000-abcdefgh"), "mode": "name" }));
         }
@@ -206,6 +218,11 @@ fuzz_target!(|data: &[u8]| {
         let content = String::from_utf8_lossy(rest);
         let first = draft_from_import(&content, None, &context);
         assert_eq!(render(&first), render(&draft_from_import(&content, None, &context)), "deterministic");
+        if let Ok(result) = &first {
+            for imported in &result.drafts {
+                assert_eq!(within_save_limits(&imported.draft.definition), Ok(()), "every draft fits what a workflow may save");
+            }
+        }
         return;
     }
     let mut bytes = Bytes(rest, 0);
@@ -220,6 +237,7 @@ fuzz_target!(|data: &[u8]| {
         let definition = &imported.draft.definition;
         assert!(definition.steps.len() <= 5 && !definition.steps.is_empty());
         assert!(definition.name.chars().count() <= 80);
+        assert_eq!(within_save_limits(definition), Ok(()), "every draft fits what a workflow may save: {out}");
         for grant in &definition.grants {
             let Some((read, write)) = used.get(grant.server.as_str()) else { panic!("over-grant: {} was never used: {out}", grant.server) };
             assert!(grant.read || grant.write == wire::WorkflowWriteAccess::Ask, "an empty grant: {out}");

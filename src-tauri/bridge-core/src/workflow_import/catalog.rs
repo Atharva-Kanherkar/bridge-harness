@@ -19,21 +19,51 @@ pub(crate) struct App {
     n8n: &'static [&'static str],
     /// Zapier `selected_api` names, before the `@version`.
     zapier: &'static [&'static str],
-    /// The resource and operation an n8n node of this app has when the export
-    /// leaves them out: n8n omits parameters that equal their default.
-    pub n8n_default: (&'static str, &'static str),
+    /// The resource an n8n node of this app has when the export leaves it out:
+    /// n8n omits parameters that equal their default.
+    pub n8n_resource: &'static str,
+    /// That resource's default operation, and the node `typeVersion`s
+    /// (inclusive, in hundredths: 230 is 2.3) for which Bridge is certain of
+    /// it. Outside them, or with no entry, a node that leaves out its
+    /// operation is [`Access::Unknown`]: read only, writes off, with a note.
+    /// A default never becomes a write by guesswork.
+    n8n_operation: Option<(&'static str, u32, u32)>,
 }
 
+impl App {
+    /// The operation an n8n node of `version` runs when it names none, when
+    /// Bridge is certain of it.
+    pub(crate) fn n8n_default_operation(&self, version: f64) -> Option<&'static str> {
+        if !version.is_finite() || !(0.0..=1000.0).contains(&version) {
+            return None;
+        }
+        // In range and finite: the cast cannot truncate meaningfully.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let hundredths = (version * 100.0).round() as u32;
+        self.n8n_operation.filter(|(_, low, high)| (*low..=*high).contains(&hundredths)).map(|(operation, ..)| operation)
+    }
+}
+
+/// Defaults as n8n's node descriptions set them, for the versions checked.
 pub(crate) const APPS: &[App] = &[
-    App { label: "Slack", family: "slack", n8n: &["slack"], zapier: &["SlackCLIAPI", "SlackAPI"], n8n_default: ("message", "post") },
-    App { label: "GitHub", family: "github", n8n: &["github"], zapier: &["GitHubCLIAPI", "GitHubAPI"], n8n_default: ("issue", "create") },
-    App { label: "Gmail", family: "gmail", n8n: &["gmail"], zapier: &["GoogleMailV2CLIAPI", "GmailCLIAPI", "GmailAPI"], n8n_default: ("message", "send") },
-    App { label: "Linear", family: "linear", n8n: &["linear"], zapier: &["LinearCLIAPI", "LinearAPI"], n8n_default: ("issue", "create") },
-    App { label: "Notion", family: "notion", n8n: &["notion"], zapier: &["NotionCLIAPI", "NotionAPI"], n8n_default: ("block", "append") },
-    App { label: "Google Calendar", family: "google calendar", n8n: &["googleCalendar"], zapier: &["GoogleCalendarCLIAPI", "GoogleCalendarAPI"], n8n_default: ("event", "create") },
-    App { label: "Google Drive", family: "google drive", n8n: &["googleDrive"], zapier: &["GoogleDriveCLIAPI", "GoogleDriveAPI"], n8n_default: ("file", "upload") },
-    App { label: "Google Sheets", family: "google sheets", n8n: &["googleSheets"], zapier: &["GoogleSheetsV2CLIAPI", "GoogleSheetsCLIAPI", "GoogleSheetsAPI"], n8n_default: ("sheet", "append") },
-    App { label: "Jira", family: "jira", n8n: &["jira"], zapier: &["JiraSoftwareCloudCLIAPI", "JiraCLIAPI"], n8n_default: ("issue", "create") },
+    // Slack 1-2.3: message, post.
+    App { label: "Slack", family: "slack", n8n: &["slack"], zapier: &["SlackCLIAPI", "SlackAPI"], n8n_resource: "message", n8n_operation: Some(("post", 100, 230)) },
+    // GitHub 1-1.1: issue, create.
+    App { label: "GitHub", family: "github", n8n: &["github"], zapier: &["GitHubCLIAPI", "GitHubAPI"], n8n_resource: "issue", n8n_operation: Some(("create", 100, 110)) },
+    // Gmail 2-2.1: message, send. Gmail 1 defaulted otherwise: unknown.
+    App { label: "Gmail", family: "gmail", n8n: &["gmail"], zapier: &["GoogleMailV2CLIAPI", "GmailCLIAPI", "GmailAPI"], n8n_resource: "message", n8n_operation: Some(("send", 200, 210)) },
+    // Linear 1-1.1: issue, create.
+    App { label: "Linear", family: "linear", n8n: &["linear"], zapier: &["LinearCLIAPI", "LinearAPI"], n8n_resource: "issue", n8n_operation: Some(("create", 100, 110)) },
+    // Notion's default operation differs across versions: never assumed.
+    App { label: "Notion", family: "notion", n8n: &["notion"], zapier: &["NotionCLIAPI", "NotionAPI"], n8n_resource: "page", n8n_operation: None },
+    // Google Calendar 1-1.3: event, create.
+    App { label: "Google Calendar", family: "google calendar", n8n: &["googleCalendar"], zapier: &["GoogleCalendarCLIAPI", "GoogleCalendarAPI"], n8n_resource: "event", n8n_operation: Some(("create", 100, 130)) },
+    // Google Drive's default operation differs across versions: never assumed.
+    App { label: "Google Drive", family: "google drive", n8n: &["googleDrive"], zapier: &["GoogleDriveCLIAPI", "GoogleDriveAPI"], n8n_resource: "file", n8n_operation: None },
+    // Google Sheets 4-4.7: sheet, read. Earlier versions: unknown.
+    App { label: "Google Sheets", family: "google sheets", n8n: &["googleSheets"], zapier: &["GoogleSheetsV2CLIAPI", "GoogleSheetsCLIAPI", "GoogleSheetsAPI"], n8n_resource: "sheet", n8n_operation: Some(("read", 400, 470)) },
+    // Jira 1: issue, create.
+    App { label: "Jira", family: "jira", n8n: &["jira"], zapier: &["JiraSoftwareCloudCLIAPI", "JiraCLIAPI"], n8n_resource: "issue", n8n_operation: Some(("create", 100, 100)) },
 ];
 
 /// The app an n8n node base name belongs to (`slack` or `slackTrigger`).
@@ -135,7 +165,8 @@ pub(crate) fn n8n_node_label(base: &str) -> String {
         _ => "",
     };
     if known.is_empty() {
-        base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | '/')).take(60).collect()
+        // Scrubbed whole, then cut: a cut token no longer looks like one.
+        super::secrets::scrub(base).0.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | '/' | '[' | ']')).take(60).collect()
     } else {
         known.to_owned()
     }
@@ -161,7 +192,7 @@ pub(crate) fn zapier_label(selected_api: &str) -> String {
         return known.to_owned();
     }
     let short = name.strip_suffix("CLIAPI").or_else(|| name.strip_suffix("API")).unwrap_or(name);
-    let short: String = short.chars().filter(char::is_ascii_alphanumeric).take(60).collect();
+    let short: String = super::secrets::scrub(short).0.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '[' | ']')).take(60).collect();
     if short.is_empty() {
         "an unknown app".to_owned()
     } else {

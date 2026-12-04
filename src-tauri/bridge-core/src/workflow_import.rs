@@ -42,6 +42,12 @@ const MAX_NOTE_CHARS: usize = 300;
 const MAX_LABEL_CHARS: usize = 60;
 const MAX_DETAIL_CHARS: usize = 80;
 const MAX_SOURCE_NAME_CHARS: usize = 120;
+/// The longest condition an instruction writes out. A longer one becomes a
+/// placeholder that names the node, with a note.
+pub(crate) const MAX_CONDITION_CHARS: usize = 400;
+/// How much of each condition survives when a step's instructions would be
+/// longer than a workflow may save.
+const SHORT_CONDITION_CHARS: usize = 60;
 
 pub(crate) const NOT_AN_EXPORT: &str = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
 
@@ -96,9 +102,73 @@ pub(crate) fn identifier(value: Option<&Value>) -> Option<String> {
     valid.then(|| text.to_owned())
 }
 
-/// A node or workflow name as a note quotes it.
+/// A node or workflow name as a note quotes it: scrubbed whole, then cut, so
+/// a cut never leaves a token fragment the scrubber no longer recognises.
 pub(crate) fn label(name: &str) -> String {
-    secrets::cap(&name.replace(|c: char| c.is_control(), " "), MAX_LABEL_CHARS)
+    secrets::cap(&secrets::scrub(&name.replace(|c: char| c.is_control(), " ")).0, MAX_LABEL_CHARS)
+}
+
+/// Whether a source setting holds anything: not null, false, blank or empty.
+pub(crate) fn set(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    }
+}
+
+/// Whether a source setting's name is a credential's (a token, an API key),
+/// which never filters events. Narrower than [`sensitive`]: a `keyword` or a
+/// `query` setting is a filter.
+pub(crate) fn credential_setting(key: &str) -> bool {
+    let lowered = key.to_lowercase();
+    ["token", "auth", "password", "secret", "credential", "api_key", "apikey"].iter().any(|word| lowered.contains(word)) || lowered == "key"
+}
+
+/// The note for a trigger filter the draft cannot carry.
+pub(crate) fn wider(trigger: &str) -> String {
+    format!("\"{trigger}\" only started on some events, and Bridge couldn't carry that filter, so this draft's trigger is wider. Narrow it before you save.")
+}
+
+/// The words that make a condition operand off limits: a condition on a
+/// header, cookie, query string or credential would copy it into the
+/// instructions.
+const SENSITIVE_WORDS: &[&str] = &["header", "cookie", "query", "auth", "token", "password", "secret", "key", "signature", "credential"];
+
+/// Whether an operand (a field name or the raw expression) names something
+/// off limits. Case-insensitive, and any part of a word counts.
+pub(crate) fn sensitive(operand: &str) -> bool {
+    let lowered = operand.to_lowercase();
+    SENSITIVE_WORDS.iter().any(|word| lowered.contains(word))
+}
+
+/// `text` as one side of an "and": parenthesised when it holds an "or".
+fn grouped_for_and(text: &str) -> String {
+    if text.contains(" or ") {
+        format!("({text})")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Every path that reaches one step, as one condition: `None` when any path
+/// reaches it unconditionally, else the distinct conditions joined by "or".
+/// An empty list (a start) is unconditional.
+pub(crate) fn any_of(paths: &[Option<String>]) -> Option<String> {
+    let mut distinct: Vec<&str> = Vec::new();
+    for path in paths {
+        let text = path.as_deref()?;
+        if !distinct.contains(&text) {
+            distinct.push(text);
+        }
+    }
+    match distinct.as_slice() {
+        [] => None,
+        [only] => Some((*only).to_owned()),
+        many => Some(many.iter().map(|text| if text.contains(" and ") || text.contains(" or ") { format!("({text})") } else { (*text).to_owned() }).collect::<Vec<_>>().join(" or ")),
+    }
 }
 
 /// "Post message" from an operation and a resource.
@@ -125,7 +195,7 @@ pub(crate) fn phrase(operation: &str, resource: Option<&str>) -> String {
 /// `a and b`, when there is an `a`.
 pub(crate) fn and_also(outer: Option<&str>, inner: Option<String>) -> Option<String> {
     match (outer, inner) {
-        (Some(outer), Some(inner)) => Some(format!("{outer} and {inner}")),
+        (Some(outer), Some(inner)) => Some(format!("{} and {}", grouped_for_and(outer), grouped_for_and(&inner))),
         (Some(outer), None) => Some(outer.to_owned()),
         (None, inner) => inner,
     }
@@ -182,13 +252,97 @@ pub(crate) fn pack(count: usize, max: usize) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-fn instruction(action: &ActionPlan, source: &str) -> String {
-    let condition = action.condition.as_deref().map(|condition| format!("Only if {condition}: ")).unwrap_or_default();
+/// One action as a line; `condition_chars` caps its condition when set.
+fn instruction(action: &ActionPlan, source: &str, condition_chars: Option<usize>) -> String {
+    let condition = action
+        .condition
+        .as_deref()
+        .map(|condition| format!("Only if {}: ", condition_chars.map_or_else(|| condition.to_owned(), |max| secrets::cap(condition, max))))
+        .unwrap_or_default();
     let detail = action.detail.as_deref().unwrap_or_default();
     format!("{condition}{} in {}{detail}. (In {source} this was \"{}\".)", action.phrase, action.app.label, label(&action.node))
 }
 
-fn build(plan: ImportPlan, source: &str, project_id: Option<String>, context: &DraftContext) -> wire::ImportedWorkflowDraft {
+/// Scrub every string of a plan in place, before anything is cut or built
+/// from it; whether anything was hidden.
+fn scrub_plan(plan: &mut ImportPlan) -> bool {
+    let mut hidden = false;
+    // A repository with a secret in it is no repository: the person fills it
+    // in, as for one Bridge couldn't read.
+    if let TriggerPlan::Event { repo, .. } = &mut plan.trigger {
+        if repo.as_deref().is_some_and(|text| secrets::scrub(text).1) {
+            *repo = None;
+            hidden = true;
+            plan.notes.push("Fill in the repository to watch, as owner/name: the one in the export looked like a key.".into());
+        }
+    }
+    let mut clean = |text: &mut String| {
+        let (scrubbed, found) = secrets::scrub(text);
+        if found {
+            *text = scrubbed;
+            hidden = true;
+        }
+    };
+    clean(&mut plan.source_name);
+    for action in &mut plan.actions {
+        clean(&mut action.node);
+        for field in [&mut action.detail, &mut action.condition].into_iter().flatten() {
+            clean(field);
+        }
+    }
+    for note in &mut plan.notes {
+        clean(note);
+    }
+    match &mut plan.trigger {
+        TriggerPlan::Event { channel, from, .. } => {
+            for field in [channel, from].into_iter().flatten() {
+                clean(field);
+            }
+        }
+        TriggerPlan::Schedule { timezone: Some(zone), .. } => clean(zone),
+        _ => {}
+    }
+    hidden
+}
+
+/// Whether a draft fits what `workflows::validate` lets a workflow save, as
+/// far as the import decides: a name, one to five steps of non-empty
+/// instructions within the limit, an expected result and event filters
+/// within theirs.
+pub fn within_save_limits(definition: &wire::WorkflowDefinition) -> Result<(), String> {
+    use crate::workflows::{MAX_EXPECTED_RESULT_CHARS, MAX_INSTRUCTIONS_CHARS, MAX_NAME_CHARS};
+    let name = definition.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!("the name has {} characters", name.chars().count()));
+    }
+    if definition.steps.is_empty() || definition.steps.len() > MAX_STEPS {
+        return Err(format!("{} steps", definition.steps.len()));
+    }
+    for (index, step) in definition.steps.iter().enumerate() {
+        let length = step.instructions.trim().chars().count();
+        if length == 0 || length > MAX_INSTRUCTIONS_CHARS {
+            return Err(format!("step {} has {length} characters of instructions", index + 1));
+        }
+    }
+    if definition.expected_result.chars().count() > MAX_EXPECTED_RESULT_CHARS {
+        return Err("the expected result is too long".into());
+    }
+    if let wire::WorkflowTrigger::Event { repo, channel, from, .. } = &definition.trigger {
+        for filter in [channel, from].into_iter().flatten() {
+            if filter.trim().is_empty() || filter.chars().count() > crate::workflow_events::MAX_FILTER_CHARS {
+                return Err("an event filter is empty or too long".into());
+            }
+        }
+        if repo.as_deref().is_some_and(|repo| !crate::workflow_events::valid_repo(repo)) {
+            return Err("the repository is not owner/name".into());
+        }
+    }
+    Ok(())
+}
+
+fn build(mut plan: ImportPlan, source: &str, project_id: Option<String>, context: &DraftContext) -> wire::ImportedWorkflowDraft {
+    // Scrub first: every cut below works on text that is already clean.
+    let mut hidden = scrub_plan(&mut plan);
     let source_label = label(&plan.source_name);
     let mut notes = vec![format!("Imported from {source} \"{source_label}\". Read each step before you save; nothing runs until you approve it.")];
     let trigger = wire_trigger(plan.trigger, source, context, &mut notes);
@@ -206,11 +360,15 @@ fn build(plan: ImportPlan, source: &str, project_id: Option<String>, context: &D
         .collect();
 
     let mut draft = wire::WorkflowDraft { definition: draft_definition, notes };
-    let mut source_name = secrets::cap(&plan.source_name, MAX_SOURCE_NAME_CHARS);
-    let mut hidden = scrub_draft(&mut draft);
-    let (scrubbed, source_hidden) = secrets::scrub(&source_name);
-    source_name = scrubbed;
-    hidden |= source_hidden;
+    // `plan.source_name` is already scrubbed whole; the last pass over the
+    // draft catches anything a parser built after the plan was made.
+    let source_name = secrets::cap(&plan.source_name, MAX_SOURCE_NAME_CHARS);
+    hidden |= scrub_draft(&mut draft);
+    // A label scrubbed inside a parser left only its marker behind.
+    hidden |= source_name.contains(secrets::HIDDEN)
+        || draft.definition.name.contains(secrets::HIDDEN)
+        || draft.definition.steps.iter().any(|step| step.instructions.contains(secrets::HIDDEN))
+        || draft.notes.iter().any(|note| note.contains(secrets::HIDDEN));
     if hidden {
         draft.notes.push("Bridge hid something in this workflow that looked like a password or key. Check the steps, and never paste a secret into instructions.".into());
     }
@@ -295,21 +453,36 @@ fn grants_of(actions: &[ActionPlan], context: &DraftContext, notes: &mut Vec<Str
 /// The actions as at most [`MAX_STEPS`] steps, each with the servers it uses.
 /// Never empty: with no action, one step asks the person to write it.
 fn steps_of(actions: &[ActionPlan], servers_of: &[Option<String>], source: &str, source_label: &str, notes: &mut Vec<String>) -> Vec<(String, Vec<String>)> {
-    let lines: Vec<String> = actions.iter().map(|action| instruction(action, source)).collect();
-    if lines.len() > MAX_STEPS {
+    use crate::workflows::MAX_INSTRUCTIONS_CHARS;
+    if actions.len() > MAX_STEPS {
         notes.push(format!(
             "The {source} workflow has {} actions and a Bridge workflow has at most {MAX_STEPS} steps, so some steps do several, in order.",
-            lines.len()
+            actions.len()
         ));
     }
-    let mut steps: Vec<(String, Vec<String>)> = pack(lines.len(), MAX_STEPS)
+    let text_of = |range: std::ops::Range<usize>, condition_chars: Option<usize>| {
+        let lines = actions[range].iter().map(|action| instruction(action, source, condition_chars));
+        if lines.len() == 1 {
+            lines.collect::<String>()
+        } else {
+            lines.enumerate().map(|(index, line)| format!("{}. {line}", index + 1)).collect::<Vec<_>>().join("\n")
+        }
+    };
+    let mut steps: Vec<(String, Vec<String>)> = pack(actions.len(), MAX_STEPS)
         .into_iter()
-        .map(|range| {
-            let text = if range.len() == 1 {
-                lines[range.start].clone()
-            } else {
-                lines[range.clone()].iter().enumerate().map(|(index, line)| format!("{}. {line}", index + 1)).collect::<Vec<_>>().join("\n")
-            };
+        .enumerate()
+        .map(|(number, range)| {
+            // Too long to save: shorten the conditions first, then cut.
+            let mut text = text_of(range.clone(), None);
+            if text.chars().count() > MAX_INSTRUCTIONS_CHARS {
+                text = text_of(range.clone(), Some(SHORT_CONDITION_CHARS));
+                if text.chars().count() > MAX_INSTRUCTIONS_CHARS {
+                    text = secrets::cap(&text, MAX_INSTRUCTIONS_CHARS);
+                    notes.push(format!("Step {} was longer than a workflow step may be, so Bridge shortened its conditions and cut it short. Finish it before you save.", number + 1));
+                } else {
+                    notes.push(format!("Step {} was longer than a workflow step may be, so Bridge shortened its conditions. Check when each part applies.", number + 1));
+                }
+            }
             let mut servers: Vec<String> = Vec::new();
             for server in servers_of[range].iter().flatten() {
                 if !servers.contains(server) {

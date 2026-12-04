@@ -98,6 +98,19 @@ pub(crate) fn scrub(text: &str) -> (String, bool) {
     let mut gap_is_space = false;
     let mut rest = text;
     while !rest.is_empty() {
+        // `Bearer x` and `Basic x` carry a credential whatever its length:
+        // everything up to the next space or quote goes.
+        if gap_is_space && (previous_word.eq_ignore_ascii_case("bearer") || previous_word.eq_ignore_ascii_case("basic")) {
+            let credential_len = rest.char_indices().find(|(_, c)| c.is_whitespace() || matches!(c, '"' | '\'' | '`')).map_or(rest.len(), |(index, _)| index);
+            if credential_len > 0 {
+                out.push_str(HIDDEN);
+                hidden = true;
+                previous_word.clear();
+                gap_is_space = false;
+                rest = &rest[credential_len..];
+                continue;
+            }
+        }
         let token_len = rest.char_indices().find(|(_, c)| !token_char(*c)).map_or(rest.len(), |(index, _)| index);
         if token_len == 0 {
             let Some(c) = rest.chars().next() else { break };
@@ -110,9 +123,7 @@ pub(crate) fn scrub(text: &str) -> (String, bool) {
             continue;
         }
         let token = &rest[..token_len];
-        let after_bearer = gap_is_space && previous_word.eq_ignore_ascii_case("bearer") && token.len() >= 8;
-        let start = if after_bearer { Some(0) } else { secret_start(token) };
-        match start {
+        match secret_start(token) {
             Some(index) => {
                 out.push_str(&token[..index]);
                 out.push_str(HIDDEN);
@@ -167,7 +178,13 @@ mod tests {
     fn a_bearer_token_and_an_embedded_prefix_are_hidden() {
         assert_eq!(scrub("Authorization: Bearer abcdefgh12345").0, format!("Authorization: Bearer {HIDDEN}"));
         assert_eq!(scrub("Bearer   abcdefgh12345").0, format!("Bearer   {HIDDEN}"));
-        assert_eq!(scrub("Bearer short").0, "Bearer short", "too short to be a token");
+        assert_eq!(scrub("Bearer short").0, format!("Bearer {HIDDEN}"), "any length after Bearer");
+        assert_eq!(scrub("Bearer demo").0, format!("Bearer {HIDDEN}"));
+        assert_eq!(scrub("is \"Bearer x\"").0, format!("is \"Bearer {HIDDEN}\""));
+        assert_eq!(scrub("Basic dXNlcjpw").0, format!("Basic {HIDDEN}"));
+        assert_eq!(scrub("basic a!b:c next").0, format!("basic {HIDDEN} next"), "up to the next space, punctuation and all");
+        assert_eq!(scrub("Bearer").0, "Bearer");
+        assert_eq!(scrub("Bearer ").0, "Bearer ");
         assert_eq!(scrub("key=xoxb-1234567890-abc").0, format!("key={HIDDEN}"));
         assert_eq!(scrub("url/ghp_abcdefghijklmnopqrstuv").0, format!("url/{HIDDEN}"));
     }

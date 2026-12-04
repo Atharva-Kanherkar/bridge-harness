@@ -1,0 +1,52 @@
+{
+  "name": "Two ways in",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "days", "triggerAtHour": 7 }] } },
+      "id": "t1",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": { "httpMethod": "POST", "path": "CANARY-two-triggers-path" },
+      "id": "t2",
+      "name": "Incoming hook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300]
+    },
+    {
+      "parameters": { "resource": "message", "operation": "getAll" },
+      "id": "t3",
+      "name": "Read the channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [220, 0],
+      "credentials": { "slackApi": { "id": "CANARY-cred-two-triggers", "name": "Slack" } }
+    },
+    {
+      "parameters": { "resource": "issue", "operation": "create" },
+      "id": "t4",
+      "name": "File from the hook",
+      "type": "n8n-nodes-base.linear",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": { "owner": "acme", "repository": "api", "resource": "issue" },
+      "id": "t5",
+      "name": "Open a GitHub issue",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [440, 300]
+    }
+  ],
+  "connections": {
+    "Every morning": { "main": [[{ "node": "Read the channel", "type": "main", "index": 0 }]] },
+    "Incoming hook": { "main": [[{ "node": "File from the hook", "type": "main", "index": 0 }]] },
+    "File from the hook": { "main": [[{ "node": "Open a GitHub issue", "type": "main", "index": 0 }]] }
+  },
+  "settings": {}
+}

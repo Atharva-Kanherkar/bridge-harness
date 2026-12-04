@@ -15,7 +15,7 @@ use bridge_protocol::messages as wire;
 use serde_json::Value;
 
 use super::catalog::{self, Access};
-use super::{and_also, label, phrase, plain_text, ActionPlan, ImportPlan, TriggerPlan, MAX_NODES, MAX_WORKFLOWS, NOT_AN_EXPORT};
+use super::{and_also, credential_setting, label, phrase, plain_text, sensitive, set, wider, ActionPlan, ImportPlan, TriggerPlan, MAX_CONDITION_CHARS, MAX_NODES, MAX_WORKFLOWS, NOT_AN_EXPORT};
 
 /// `{ zaps: [ {..}, .. ] }`.
 pub(crate) fn is_export(value: &Value) -> bool {
@@ -30,12 +30,14 @@ pub(crate) fn parse(value: &Value) -> Result<Vec<ImportPlan>, String> {
     if zaps.len() > MAX_WORKFLOWS {
         return Err(format!("This file holds {} Zaps; Bridge imports at most {MAX_WORKFLOWS} at a time.", zaps.len()));
     }
-    zaps.iter().map(parse_zap).collect()
+    zaps.iter().enumerate().map(|(index, zap)| parse_zap(zap, index + 1)).collect()
 }
 
 struct Step<'a> {
     id: String,
     parent: Option<String>,
+    /// A `parent_id` that is there but is no step id.
+    bad_parent: bool,
     api: String,
     action: String,
     type_of: String,
@@ -83,12 +85,15 @@ impl Step<'_> {
 }
 
 fn read_step<'a>(value: &'a Value, fallback_id: String) -> Step<'a> {
-    let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+    // Scrubbed whole before anything is cut: a cut token no longer looks like one.
+    let text = |key: &str| super::secrets::scrub(value.get(key).and_then(Value::as_str).unwrap_or_default().trim()).0;
     let api: String = text("selected_api").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-')).take(80).collect();
     let action: String = text("action").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();
+    let parent = value.get("parent_id").filter(|parent| !parent.is_null());
     Step {
         id: id_of(value.get("id")).unwrap_or(fallback_id),
-        parent: id_of(value.get("parent_id")),
+        parent: id_of(parent),
+        bad_parent: parent.is_some() && id_of(parent).is_none(),
         api,
         action,
         type_of: text("type_of"),
@@ -98,28 +103,13 @@ fn read_step<'a>(value: &'a Value, fallback_id: String) -> Step<'a> {
     }
 }
 
-fn parse_zap(zap: &Value) -> Result<ImportPlan, String> {
-    let source_name = plain_text(zap.get("title")).or_else(|| plain_text(zap.get("name"))).unwrap_or_else(|| "Untitled Zap".to_owned());
-    let quoted = label(&source_name);
-    let mut steps: Vec<Step> = match zap.get("nodes") {
-        Some(Value::Object(nodes)) => nodes.iter().map(|(key, node)| read_step(node, key.clone())).collect(),
-        Some(Value::Array(nodes)) => nodes.iter().enumerate().map(|(index, node)| read_step(node, (index + 1).to_string())).collect(),
-        _ => Vec::new(),
-    };
-    if steps.is_empty() {
-        return Err(format!("The Zap \"{quoted}\" has no steps, so there is nothing to import."));
-    }
-    if steps.len() > MAX_NODES {
-        return Err(format!("The Zap \"{quoted}\" has {} steps; Bridge imports Zaps of at most {MAX_NODES}.", steps.len()));
-    }
-    if !steps.iter().any(|step| !step.api.is_empty()) {
-        return Err(NOT_AN_EXPORT.into());
-    }
-    steps.sort_by_key(|step| sort_key(&step.id));
+/// Each step's children and the roots, from `parent_id`. A parent that isn't
+/// a step, a repeated id or a loop refuses the Zap.
+fn link(steps: &[Step], number: usize) -> Result<(Vec<Vec<usize>>, Vec<usize>), String> {
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     for (index, step) in steps.iter().enumerate() {
         if by_id.insert(step.id.as_str(), index).is_some() {
-            return Err(format!("The Zap \"{quoted}\" has two steps with the same id."));
+            return Err(format!("Zap {number} in this file has two steps with the same id."));
         }
     }
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); steps.len()];
@@ -129,27 +119,72 @@ fn parse_zap(zap: &Value) -> Result<ImportPlan, String> {
             None => roots.push(index),
             Some(parent) => {
                 let Some(&parent) = by_id.get(parent.as_str()) else {
-                    return Err(format!("The Zap \"{quoted}\" has a step, \"{}\", whose parent step isn't in it.", label(&step.name())));
+                    return Err(format!("Zap {number} in this file has a step whose parent step isn't in it."));
                 };
                 children[parent].push(index);
             }
         }
     }
     // Every chain of parents must end at a root within `steps.len()` hops.
-    for (index, step) in steps.iter().enumerate() {
+    for index in 0..steps.len() {
         let mut at = index;
         let mut hops = 0;
         while let Some(parent) = steps[at].parent.as_deref() {
             at = by_id[parent];
             hops += 1;
             if hops > steps.len() {
-                return Err(format!(
-                    "The Zap \"{quoted}\" loops back to \"{}\". Bridge workflows run straight through, so it can't be imported.",
-                    label(&step.name())
-                ));
+                return Err(format!("Zap {number} in this file loops back on itself. Bridge workflows run straight through, so it can't be imported."));
             }
         }
     }
+    Ok((children, roots))
+}
+
+/// The condition the steps under a Filter or a path carry, with a note when
+/// it couldn't be written out.
+fn filter_below(step: &Step, condition: Option<&str>, notes: &mut Vec<String>) -> Option<String> {
+    let name = label(&step.name());
+    let read = filter_criteria(step.param("filter_criteria"));
+    match &read {
+        Ok(_) => {}
+        Err(Unwritten::Sensitive) => notes.push(format!(
+            "\"{name}\" checks a header, cookie, query string or credential, so Bridge left that condition out; check the steps under it say when they apply."
+        )),
+        Err(Unwritten::TooLong) => notes.push(format!("The condition of \"{name}\" is too long to write out; check the steps under it say when they apply.")),
+        Err(Unwritten::Unreadable) => notes.push(format!("Bridge couldn't read the condition of \"{name}\"; check the steps under it say when they apply.")),
+    }
+    let inner = read.unwrap_or_else(|_| format!("the \"{name}\" condition holds"));
+    let below = and_also(condition, Some(inner));
+    if below.as_ref().is_some_and(|text| text.chars().count() > MAX_CONDITION_CHARS) {
+        notes.push(format!("The conditions that lead to \"{name}\" are too long to write out, so the steps under it only say they hold. Check when they apply."));
+        return Some(format!("the conditions up to \"{name}\" hold"));
+    }
+    below
+}
+
+/// `number` is the Zap's 1-based place in the file. A refusal names the Zap
+/// and its steps only by number: it never quotes the export.
+fn parse_zap(zap: &Value, number: usize) -> Result<ImportPlan, String> {
+    let source_name = plain_text(zap.get("title")).or_else(|| plain_text(zap.get("name"))).unwrap_or_else(|| "Untitled Zap".to_owned());
+    let mut steps: Vec<Step> = match zap.get("nodes") {
+        Some(Value::Object(nodes)) => nodes.iter().map(|(key, node)| read_step(node, key.clone())).collect(),
+        Some(Value::Array(nodes)) => nodes.iter().enumerate().map(|(index, node)| read_step(node, (index + 1).to_string())).collect(),
+        _ => Vec::new(),
+    };
+    if steps.is_empty() {
+        return Err(format!("Zap {number} in this file has no steps, so there is nothing to import."));
+    }
+    if steps.len() > MAX_NODES {
+        return Err(format!("Zap {number} in this file has {} steps; Bridge imports Zaps of at most {MAX_NODES}.", steps.len()));
+    }
+    if !steps.iter().any(|step| !step.api.is_empty()) {
+        return Err(NOT_AN_EXPORT.into());
+    }
+    if steps.iter().any(|step| step.bad_parent) {
+        return Err(format!("Zap {number} in this file has a step whose parent isn't a step id."));
+    }
+    steps.sort_by_key(|step| sort_key(&step.id));
+    let (children, roots) = link(&steps, number)?;
 
     let mut notes = Vec::new();
     let first = roots[0];
@@ -170,9 +205,24 @@ fn parse_zap(zap: &Value) -> Result<ImportPlan, String> {
             notes.push(format!("A Bridge workflow starts from one trigger, so \"{}\" was left out.", label(&steps[other].name())));
         }
     }
+    // With a trigger, the walk starts at it alone: steps under another root
+    // are left out and named. With none, every root is a first step.
+    let starts: Vec<usize> = match trigger_step {
+        Some(index) => vec![index],
+        None => roots.clone(),
+    };
+    for &root in roots.iter().filter(|root| !starts.contains(root)) {
+        let other_trigger = steps[root].type_of != "write";
+        let mut below = if other_trigger { children[root].clone() } else { vec![root] };
+        while let Some(index) = below.pop() {
+            let why = if other_trigger { "starts from another trigger" } else { "isn't connected to the trigger" };
+            notes.push(format!("\"{}\" {why}, so it was left out.", label(&steps[index].name())));
+            below.extend(children[index].iter().rev());
+        }
+    }
 
     let mut actions = Vec::new();
-    let mut stack: Vec<(usize, Option<String>)> = roots.iter().rev().map(|&index| (index, None)).collect();
+    let mut stack: Vec<(usize, Option<String>)> = starts.iter().rev().map(|&index| (index, None)).collect();
     while let Some((index, condition)) = stack.pop() {
         let step = &steps[index];
         let api = catalog::zapier_api_name(&step.api);
@@ -183,12 +233,7 @@ fn parse_zap(zap: &Value) -> Result<ImportPlan, String> {
         } else if step.paused {
             notes.push(format!("\"{}\" is turned off in Zapier, so it was left out.", label(&step.name())));
         } else if matches!(api, "FilterAPI" | "FilterCLIAPI") || (matches!(api, "BranchingAPI" | "BranchingCLIAPI") && step.action == "path") {
-            let read = filter_criteria(step.param("filter_criteria"));
-            if read.is_none() {
-                notes.push(format!("Bridge couldn't read the condition of \"{}\"; check the steps under it say when they apply.", label(&step.name())));
-            }
-            let inner = read.unwrap_or_else(|| format!("the \"{}\" condition holds", label(&step.name())));
-            below = and_also(condition.as_deref(), Some(inner));
+            below = filter_below(step, condition.as_deref(), &mut notes);
         } else if matches!(api, "BranchingAPI" | "BranchingCLIAPI") {
             // Paths: each child path carries its own condition.
         } else if let Some(action) = action_of(step, condition.clone()) {
@@ -286,25 +331,51 @@ fn filter_value(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// Why a filter's condition wasn't written out, least to worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unwritten {
+    TooLong,
+    Unreadable,
+    /// A key names a header, cookie, query string or credential.
+    Sensitive,
+}
+
+/// One filter condition. A key, or a `{{..}}` value, that names anything off
+/// limits is never written: it would copy a header or credential into the steps.
+fn filter_condition(condition: &Value) -> Result<String, Unwritten> {
+    let key = condition.get("key").and_then(Value::as_str);
+    let value_reference = condition.get("value").and_then(Value::as_str).filter(|text| text.contains("{{"));
+    if [key, value_reference].into_iter().flatten().any(sensitive) {
+        return Err(Unwritten::Sensitive);
+    }
+    let field = filter_field(condition.get("key")).ok_or(Unwritten::Unreadable)?;
+    let (words, unary) = condition.get("match").and_then(Value::as_str).and_then(match_words).ok_or(Unwritten::Unreadable)?;
+    Ok(if unary { format!("{field} {words}") } else { format!("{field} {words} {}", filter_value(condition.get("value")).ok_or(Unwritten::Unreadable)?) })
+}
+
 /// `filter_criteria`: groups joined by "or", each a list of conditions joined
-/// by "and". `None` unless every part is readable.
-fn filter_criteria(value: Option<&Value>) -> Option<String> {
-    let groups = value?.as_array()?;
+/// by "and". Written only when every part is readable, none is sensitive,
+/// and the whole fits [`MAX_CONDITION_CHARS`].
+fn filter_criteria(value: Option<&Value>) -> Result<String, Unwritten> {
+    let groups = value.and_then(Value::as_array).ok_or(Unwritten::Unreadable)?;
+    let mut worst: Option<Unwritten> = None;
     let mut read = Vec::new();
     for group in groups {
-        let parts = group
-            .as_array()?
-            .iter()
-            .map(|condition| {
-                let field = filter_field(condition.get("key"))?;
-                let (words, unary) = match_words(condition.get("match")?.as_str()?)?;
-                Some(if unary { format!("{field} {words}") } else { format!("{field} {words} {}", filter_value(condition.get("value"))?) })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        if parts.is_empty() {
-            return None;
+        let Some(conditions) = group.as_array().filter(|conditions| !conditions.is_empty()) else {
+            worst = worst.max(Some(Unwritten::Unreadable));
+            continue;
+        };
+        let mut parts = Vec::new();
+        for condition in conditions {
+            match filter_condition(condition) {
+                Ok(part) => parts.push(part),
+                Err(why) => worst = worst.max(Some(why)),
+            }
         }
         read.push(parts);
+    }
+    if let Some(why) = worst {
+        return Err(why);
     }
     let many = read.len() > 1;
     let text = read
@@ -312,7 +383,13 @@ fn filter_criteria(value: Option<&Value>) -> Option<String> {
         .map(|parts| if many && parts.len() > 1 { format!("({})", parts.join(" and ")) } else { parts.join(" and ") })
         .collect::<Vec<_>>()
         .join(" or ");
-    (!text.is_empty()).then_some(text)
+    if text.is_empty() {
+        return Err(Unwritten::Unreadable);
+    }
+    if text.chars().count() > MAX_CONDITION_CHARS {
+        return Err(Unwritten::TooLong);
+    }
+    Ok(text)
 }
 
 // --- triggers --------------------------------------------------------------------------
@@ -427,9 +504,13 @@ fn trigger_of(step: &Step) -> (TriggerPlan, Vec<String>) {
     let Some(app) = catalog::zapier_app(&step.api) else { return unmapped("") };
     let action = step.action.as_str();
     let event = |event: wire::WorkflowEventKind, repo: Option<String>, channel: Option<String>, from: Option<String>| TriggerPlan::Event { event, repo, channel, from };
-    match (app.family, action) {
-        ("slack", "new_mention" | "mention") => (event(wire::WorkflowEventKind::SlackMention, None, None, None), Vec::new()),
-        ("slack", "new_direct_message" | "direct_message") => (event(wire::WorkflowEventKind::SlackDirectMessage, None, None, None), Vec::new()),
+    let (plan, mut notes, carried, unread): (TriggerPlan, Vec<String>, &[&str], Vec<&str>) = match (app.family, action) {
+        ("slack", "new_mention" | "mention" | "new_direct_message" | "direct_message") => {
+            let kind = if action.contains("mention") { wire::WorkflowEventKind::SlackMention } else { wire::WorkflowEventKind::SlackDirectMessage };
+            let channel = slack_channel(step).map(|channel| channel.trim_start_matches('#').to_owned());
+            let unread = if channel.is_none() { vec!["channel"] } else { Vec::new() };
+            (event(kind, None, channel, None), Vec::new(), &["channel"], unread)
+        }
         ("github", "new_pull_request" | "new_issue" | "new_review_request") => {
             let kind = match action {
                 "new_pull_request" => wire::WorkflowEventKind::GithubPullRequestOpened,
@@ -437,19 +518,34 @@ fn trigger_of(step: &Step) -> (TriggerPlan, Vec<String>) {
                 _ => wire::WorkflowEventKind::GithubReviewRequested,
             };
             let repo = github_repo(step);
-            let notes = if repo.is_none() && kind != wire::WorkflowEventKind::GithubReviewRequested {
-                vec![format!("Fill in the repository to watch, as owner/name: \"{name}\" didn't name one Bridge can read.")]
-            } else {
-                Vec::new()
+            // A repository the person must fill in is asked for, not widened.
+            let (notes, unread) = match (&repo, kind) {
+                (Some(_), _) => (Vec::new(), Vec::new()),
+                (None, wire::WorkflowEventKind::GithubReviewRequested) => (Vec::new(), vec!["repo"]),
+                (None, _) => (vec![format!("Fill in the repository to watch, as owner/name: \"{name}\" didn't name one Bridge can read.")], Vec::new()),
             };
-            (event(kind, repo, None, None), notes)
+            (event(kind, repo, None, None), notes, &["repo"], unread)
         }
-        ("gmail", "new_email" | "new_inbox_email") => (event(wire::WorkflowEventKind::GmailMessageReceived, None, None, plain_text(step.param("from"))), Vec::new()),
+        ("gmail", "new_email" | "new_inbox_email") => {
+            let from = plain_text(step.param("from"));
+            let unread = if from.is_none() { vec!["from"] } else { Vec::new() };
+            (event(wire::WorkflowEventKind::GmailMessageReceived, None, None, from), Vec::new(), &["from"], unread)
+        }
         ("notion", "new_database_item") => {
             let channel = plain_text(step.param("database_name"));
             let notes = if channel.is_none() { vec![format!("Choose the Notion database to watch: \"{name}\" didn't name one Bridge can read.")] } else { Vec::new() };
-            (event(wire::WorkflowEventKind::NotionPageCreated, None, channel, None), notes)
+            (event(wire::WorkflowEventKind::NotionPageCreated, None, channel, None), notes, &["database_name"], Vec::new())
         }
-        _ => unmapped(""),
+        _ => return unmapped(""),
+    };
+    // Any other setting (or a carried one Bridge couldn't read) narrowed which
+    // events started the Zap; the draft's trigger is wider. Credentials are
+    // not filters.
+    let lost = step.params.as_object().is_some_and(|params| {
+        params.iter().any(|(key, value)| set(value) && !credential_setting(key) && (!carried.contains(&key.as_str()) || unread.contains(&key.as_str())))
+    });
+    if lost {
+        notes.push(wider(&name));
     }
+    (plan, notes)
 }

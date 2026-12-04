@@ -36,7 +36,7 @@
       "drafts": [
         {
           "sourceName": "Slack mentions to Notion",
-          "trigger": { "kind": "event", "event": "slack_mention" },
+          "trigger": { "kind": "event", "event": "slack_mention", "channel": "eng" },
           "grants": [
             { "server": "claude.ai GitHub", "read": true, "write": "never" },
             { "server": "claude.ai Notion", "read": false, "write": "ask" },
@@ -44,6 +44,7 @@
           ],
           "steps": 3,
           "notes": ["\"Tidy the title\" (Formatter by Zapier) has no Bridge equivalent"],
+          "absent": ["trigger is wider"],
           "instructions": ["Find issue in GitHub acme/api.", "Create database item in Notion Inbox.", "Send channel message in Slack #eng."]
         }
       ]
@@ -136,7 +137,7 @@
           "trigger": { "kind": "event", "event": "gmail_message_received", "from": "billing@vendor.com" },
           "grants": [{ "server": "claude.ai Slack", "read": false, "write": "ask" }],
           "steps": 1,
-          "notes": [],
+          "notes": ["\"New invoice email\" only started on some events, and Bridge couldn't carry that filter, so this draft's trigger is wider."],
           "instructions": ["Post message in Slack #finance."]
         },
         {
@@ -200,16 +201,76 @@
           "fills": { "repo": "acme/api" }
         }
       ]
+    },
+    {
+      "file": "n8n-header-condition.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Signed alerts only",
+          "trigger": { "kind": "manual" },
+          "grants": [{ "server": "claude.ai Slack", "read": false, "write": "ask" }],
+          "steps": 1,
+          "notes": [
+            "\"Check auth\" checks a header, cookie, query string or credential, so Bridge left that condition out",
+            "\"Check key\" checks a header, cookie, query string or credential, so Bridge left that condition out"
+          ],
+          "instructions": ["Only if the \"Check auth\" condition holds and the \"Check key\" condition holds: Post message in Slack #alerts."],
+          "absent": ["authorization", "headers", "Bearer", "demo", "letmein", "api_key", "level"]
+        }
+      ]
+    },
+    {
+      "file": "n8n-two-triggers.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Two ways in",
+          "trigger": { "kind": "schedule", "cron": "0 7 * * *", "timezone": "Asia/Kolkata" },
+          "grants": [{ "server": "claude.ai Slack", "read": true, "write": "never" }],
+          "steps": 1,
+          "notes": [
+            "A Bridge workflow starts from one trigger, so \"Incoming hook\" (Webhook) was left out.",
+            "\"File from the hook\" starts from another trigger, so it was left out.",
+            "\"Open a GitHub issue\" starts from another trigger, so it was left out."
+          ],
+          "instructions": ["Get all message in Slack. (In n8n this was \"Read the channel\".)"],
+          "absent": ["Linear", "in GitHub", "isn't connected to the trigger"]
+        }
+      ]
+    },
+    {
+      "file": "n8n-shared-action.json",
+      "format": "n8n",
+      "drafts": [
+        {
+          "sourceName": "Escalate or page",
+          "trigger": { "kind": "manual" },
+          "grants": [
+            { "server": "claude.ai Slack", "read": false, "write": "ask" },
+            { "server": "claude.ai Linear", "read": true, "write": "ask" }
+          ],
+          "steps": 3,
+          "notes": [],
+          "instructions": [
+            "Only if priority is \"high\" or (not (priority is \"high\") and team is \"ops\"): Post message in Slack #oncall. (In n8n this was \"Page on-call\".)",
+            "Only if not (priority is \"high\") and not (team is \"ops\"): Create issue in Linear. (In n8n this was \"File it\".)",
+            "Only if (not (priority is \"high\") and not (team is \"ops\")) or (priority is \"high\" or (not (priority is \"high\") and team is \"ops\")): Get all issue in Linear."
+          ]
+        }
+      ]
     }
   ],
   "malformed": [
     { "file": "malformed/invalid.json", "reason": "This isn't valid JSON (line" },
     { "file": "malformed/not-an-export.json", "reason": "This isn't an n8n or Zapier export" },
-    { "file": "malformed/zero-nodes.json", "reason": "The n8n workflow \"Empty\" has no nodes" },
-    { "file": "malformed/cycle.json", "reason": "The n8n workflow \"Loop\" loops back to \"A\"" },
-    { "file": "malformed/unknown-node.json", "reason": "connects to a node \"Ghost\" that isn't in it" },
-    { "file": "malformed/unknown-parent.json", "reason": "whose parent step isn't in it" },
-    { "file": "malformed/zapier-cycle.json", "reason": "The Zap \"Zapier loop\" loops back" },
+    { "file": "malformed/zero-nodes.json", "reason": "Workflow 1 in this n8n file has no nodes, so there is nothing to import." },
+    { "file": "malformed/cycle.json", "reason": "Workflow 1 in this n8n file loops back to node 2." },
+    { "file": "malformed/unknown-node.json", "reason": "Workflow 1 in this n8n file connects node 1 to a node that isn't in it." },
+    { "file": "malformed/edge-without-node.json", "reason": "Workflow 1 in this n8n file has a connection from node 1 that doesn't name the node it goes to." },
+    { "file": "malformed/unknown-parent.json", "reason": "Zap 1 in this file has a step whose parent step isn't in it." },
+    { "file": "malformed/zapier-bad-parent.json", "reason": "Zap 1 in this file has a step whose parent isn't a step id." },
+    { "file": "malformed/zapier-cycle.json", "reason": "Zap 1 in this file loops back on itself." },
     { "file": "malformed/too-many.json", "reason": "This file holds 51 workflows; Bridge imports at most 50" }
   ]
 }

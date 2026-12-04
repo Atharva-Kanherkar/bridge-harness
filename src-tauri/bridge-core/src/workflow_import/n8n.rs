@@ -14,7 +14,7 @@ use bridge_protocol::messages as wire;
 use serde_json::Value;
 
 use super::catalog::{self, Access};
-use super::{and_also, identifier, label, phrase, plain_text, ActionPlan, ImportPlan, TriggerPlan, MAX_NODES, MAX_WORKFLOWS, NOT_AN_EXPORT};
+use super::{and_also, any_of, identifier, label, phrase, plain_text, sensitive, set, wider, ActionPlan, ImportPlan, TriggerPlan, MAX_CONDITION_CHARS, MAX_NODES, MAX_WORKFLOWS, NOT_AN_EXPORT};
 
 const BASE: &str = "n8n-nodes-base.";
 const SCOPED: &str = "@n8n/";
@@ -40,7 +40,7 @@ pub(crate) fn parse(value: &Value) -> Result<Vec<ImportPlan>, String> {
     if workflows.len() > MAX_WORKFLOWS {
         return Err(format!("This file holds {} workflows; Bridge imports at most {MAX_WORKFLOWS} at a time.", workflows.len()));
     }
-    workflows.into_iter().map(parse_workflow).collect()
+    workflows.into_iter().enumerate().map(|(index, workflow)| parse_workflow(workflow, index + 1)).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,37 +110,39 @@ fn read_node(value: &Value, index: usize) -> Node<'_> {
 
 type Outputs = Vec<Vec<Vec<usize>>>;
 
-fn parse_workflow(workflow: &Value) -> Result<ImportPlan, String> {
+/// `number` is the workflow's 1-based place in the file. A refusal names the
+/// workflow and its nodes only by number: it never quotes the export.
+fn parse_workflow(workflow: &Value, number: usize) -> Result<ImportPlan, String> {
     let source_name = workflow.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).unwrap_or("Untitled n8n workflow").to_owned();
-    let quoted = label(&source_name);
     let raw_nodes = workflow.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     if raw_nodes.is_empty() {
-        return Err(format!("The n8n workflow \"{quoted}\" has no nodes, so there is nothing to import."));
+        return Err(format!("Workflow {number} in this n8n file has no nodes, so there is nothing to import."));
     }
     if raw_nodes.len() > MAX_NODES {
-        return Err(format!("The n8n workflow \"{quoted}\" has {} nodes; Bridge imports workflows of at most {MAX_NODES}.", raw_nodes.len()));
+        return Err(format!("Workflow {number} in this n8n file has {} nodes; Bridge imports workflows of at most {MAX_NODES}.", raw_nodes.len()));
     }
     let nodes: Vec<Node> = raw_nodes.iter().enumerate().map(|(index, node)| read_node(node, index)).collect();
     if !nodes.iter().any(|node| node.family != Family::Other) {
         return Err(NOT_AN_EXPORT.into());
     }
-    let (outputs, incoming) = connect(workflow, &nodes, &quoted)?;
+    let (outputs, incoming) = connect(workflow, &nodes, number)?;
     if let Some(node) = find_cycle(&outputs) {
         return Err(format!(
-            "The n8n workflow \"{quoted}\" loops back to \"{}\". Bridge workflows run straight through, so it can't be imported.",
-            label(&nodes[node].name)
+            "Workflow {number} in this n8n file loops back to node {}. Bridge workflows run straight through, so it can't be imported.",
+            node + 1
         ));
     }
     let timezone = plain_text(workflow.pointer("/settings/timezone")).filter(|zone| zone != "DEFAULT");
     let mut notes = Vec::new();
-    let (trigger, starts) = choose_trigger(&nodes, &incoming, timezone, &mut notes);
-    let actions = walk(&nodes, &outputs, &starts, &mut notes);
+    let (trigger, starts, others) = choose_trigger(&nodes, &incoming, timezone, &mut notes);
+    let actions = walk(&nodes, &outputs, &starts, &others, &mut notes);
     Ok(ImportPlan { source_name, trigger, actions, notes })
 }
 
 /// `outputs[node][output]` = targets, and how many links reach each node,
-/// from `connections[name].main`.
-fn connect(workflow: &Value, nodes: &[Node], quoted: &str) -> Result<(Outputs, Vec<usize>), String> {
+/// from `connections[name].main`. A link that names no node, or a node that
+/// isn't in the workflow, refuses the import: dropping it would hide a step.
+fn connect(workflow: &Value, nodes: &[Node], number: usize) -> Result<(Outputs, Vec<usize>), String> {
     let mut by_name: HashMap<&str, usize> = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
         by_name.entry(node.name.as_str()).or_insert(index);
@@ -154,15 +156,17 @@ fn connect(workflow: &Value, nodes: &[Node], quoted: &str) -> Result<(Outputs, V
     sources.sort_by_key(|name| by_name.get(name.as_str()).copied().unwrap_or(usize::MAX));
     for source in sources {
         let Some(&from) = by_name.get(source.as_str()) else {
-            return Err(format!("The n8n workflow \"{quoted}\" connects a node \"{}\" that isn't in it.", label(source)));
+            return Err(format!("Workflow {number} in this n8n file connects from a node that isn't in it."));
         };
         let main = connections[source].get("main").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         for port in main {
             let mut targets = Vec::new();
             for link in port.as_array().map(Vec::as_slice).unwrap_or_default() {
-                let Some(target) = link.get("node").and_then(Value::as_str) else { continue };
+                let Some(target) = link.get("node").and_then(Value::as_str) else {
+                    return Err(format!("Workflow {number} in this n8n file has a connection from node {} that doesn't name the node it goes to.", from + 1));
+                };
                 let Some(&to) = by_name.get(target) else {
-                    return Err(format!("The n8n workflow \"{quoted}\" connects to a node \"{}\" that isn't in it.", label(target)));
+                    return Err(format!("Workflow {number} in this n8n file connects node {} to a node that isn't in it.", from + 1));
                 };
                 if !targets.contains(&to) {
                     targets.push(to);
@@ -175,10 +179,14 @@ fn connect(workflow: &Value, nodes: &[Node], quoted: &str) -> Result<(Outputs, V
     Ok((outputs, incoming))
 }
 
-/// The one trigger the draft starts from (the first that maps exactly, else
-/// the first), and the nodes the walk starts at: every trigger, the chosen one
-/// first, or every unlinked node when there is no trigger.
-fn choose_trigger(nodes: &[Node], incoming: &[usize], timezone: Option<String>, notes: &mut Vec<String>) -> (TriggerPlan, Vec<usize>) {
+/// The one trigger the draft starts from, the nodes the walk starts at, and
+/// the triggers left out.
+///
+/// The chosen trigger is the first in the file's node order that maps exactly
+/// to a Bridge trigger; when none does, the first trigger. The walk starts at
+/// that trigger alone, so steps reached only from another trigger stay out.
+/// With no trigger at all, it starts at every unlinked node.
+fn choose_trigger(nodes: &[Node], incoming: &[usize], timezone: Option<String>, notes: &mut Vec<String>) -> (TriggerPlan, Vec<usize>, Vec<usize>) {
     let mapped: Vec<(usize, TriggerPlan, Vec<String>, bool)> = (0..nodes.len())
         .filter(|&index| nodes[index].is_trigger())
         .map(|index| {
@@ -189,43 +197,96 @@ fn choose_trigger(nodes: &[Node], incoming: &[usize], timezone: Option<String>, 
     let Some(position) = mapped.iter().position(|(_, _, _, exact)| *exact).or(if mapped.is_empty() { None } else { Some(0) }) else {
         notes.push("This workflow has no trigger, so it runs on Run now. Set a schedule or an event if it should start on its own.".into());
         let starts = (0..nodes.len()).filter(|&index| incoming[index] == 0 && !nodes[index].is_sticky()).collect();
-        return (TriggerPlan::Manual, starts);
+        return (TriggerPlan::Manual, starts, Vec::new());
     };
     let (chosen, plan, trigger_notes, _) = &mapped[position];
     notes.extend(trigger_notes.iter().cloned());
-    let mut starts = vec![*chosen];
+    let mut others = Vec::new();
     for (index, ..) in mapped.iter().filter(|(index, ..)| index != chosen) {
         notes.push(format!("A Bridge workflow starts from one trigger, so \"{}\" ({}) was left out.", label(&nodes[*index].name), nodes[*index].label()));
-        starts.push(*index);
+        others.push(*index);
     }
-    (plan.clone(), starts)
+    (plan.clone(), vec![*chosen], others)
 }
 
-/// Depth first from `starts`, in port order: every app node becomes an action
-/// under the conditions of the branches above it; the rest become notes.
-fn walk(nodes: &[Node], outputs: &Outputs, starts: &[usize], notes: &mut Vec<String>) -> Vec<ActionPlan> {
-    let mut actions = Vec::new();
-    let mut visited = vec![false; nodes.len()];
-    let mut stack: Vec<(usize, Option<String>)> = starts.iter().rev().map(|&index| (index, None)).collect();
-    while let Some((index, condition)) = stack.pop() {
-        if std::mem::replace(&mut visited[index], true) {
+/// The nodes reachable from `starts`, in depth-first preorder by port, and
+/// the same nodes in an order where every node comes after all the nodes
+/// that lead to it (the graph has no loop: `find_cycle` refused those).
+fn reach(outputs: &Outputs, starts: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let mut seen = vec![false; outputs.len()];
+    let mut preorder = Vec::new();
+    let mut postorder = Vec::new();
+    for &start in starts {
+        if std::mem::replace(&mut seen[start], true) {
             continue;
         }
-        let ports = &outputs[index];
-        let branches = visit(&nodes[index], ports.len(), condition, &mut actions, notes);
-        for (port, targets) in ports.iter().enumerate().rev() {
-            for &target in targets.iter().rev() {
-                if !visited[target] {
-                    stack.push((target, branches.get(port).cloned().flatten()));
+        preorder.push(start);
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        while let Some(&(node, next)) = stack.last() {
+            if let Some(&child) = outputs[node].iter().flatten().nth(next) {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
                 }
+                if !std::mem::replace(&mut seen[child], true) {
+                    preorder.push(child);
+                    stack.push((child, 0));
+                }
+            } else {
+                postorder.push(node);
+                stack.pop();
             }
         }
     }
+    postorder.reverse();
+    (preorder, postorder)
+}
+
+/// From `starts`, in depth-first order by port: every app node becomes one
+/// action under the conditions of every path that reaches it, joined by "or"
+/// (none when any path reaches it unconditionally); the rest become notes.
+/// Nodes reached only from the triggers in `others` are left out and named.
+fn walk(nodes: &[Node], outputs: &Outputs, starts: &[usize], others: &[usize], notes: &mut Vec<String>) -> Vec<ActionPlan> {
+    let (preorder, topological) = reach(outputs, starts);
+    // Every path's condition into each node, then each node's own.
+    let mut paths: Vec<Vec<Option<String>>> = vec![Vec::new(); nodes.len()];
+    let mut condition_of: Vec<Option<String>> = vec![None; nodes.len()];
+    let mut too_long = vec![false; nodes.len()];
+    for &index in &topological {
+        let mut condition = any_of(&paths[index]);
+        if condition.as_ref().is_some_and(|text| text.chars().count() > MAX_CONDITION_CHARS) {
+            condition = Some(format!("the conditions that lead to \"{}\" hold", label(&nodes[index].name)));
+            too_long[index] = true;
+        }
+        let ports = port_conditions(&nodes[index], outputs[index].len(), condition.as_deref()).0;
+        for (port, targets) in outputs[index].iter().enumerate() {
+            for &target in targets {
+                paths[target].push(ports.get(port).cloned().flatten());
+            }
+        }
+        condition_of[index] = condition;
+    }
+    let mut actions = Vec::new();
+    for &index in &preorder {
+        let node = &nodes[index];
+        if too_long[index] {
+            notes.push(format!("The conditions that lead to \"{}\" are too long to write out, so its steps only say they hold. Check when they apply.", label(&node.name)));
+        }
+        visit(node, outputs[index].len(), condition_of[index].clone(), &mut actions, notes);
+    }
+
+    let mut reached = vec![false; nodes.len()];
+    preorder.iter().for_each(|&index| reached[index] = true);
+    let mut from_others = vec![false; nodes.len()];
+    reach(outputs, others).0.into_iter().for_each(|index| from_others[index] = true);
     let mut stickies = 0;
     for (index, node) in nodes.iter().enumerate() {
         if node.is_sticky() {
             stickies += 1;
-        } else if !visited[index] {
+        } else if reached[index] || others.contains(&index) {
+            // Translated above, or named by `choose_trigger`.
+        } else if from_others[index] {
+            notes.push(format!("\"{}\" starts from another trigger, so it was left out.", label(&node.name)));
+        } else {
             notes.push(format!("\"{}\" isn't connected to the trigger, so it was left out.", label(&node.name)));
         }
     }
@@ -235,25 +296,42 @@ fn walk(nodes: &[Node], outputs: &Outputs, starts: &[usize], notes: &mut Vec<Str
     actions
 }
 
-/// One node of the walk: record its action or note, and return the condition
-/// each of its output ports carries.
-fn visit(node: &Node, ports: usize, condition: Option<String>, actions: &mut Vec<ActionPlan>, notes: &mut Vec<String>) -> Vec<Option<String>> {
+/// Whether a node is a branch: IF, Filter or Switch.
+fn is_branch(node: &Node) -> bool {
+    node.family == Family::Base && !node.disabled && matches!(node.base.as_str(), "if" | "filter" | "switch")
+}
+
+/// The condition each output port of a node carries, given the node's own,
+/// and what kept a branch's condition from being written out.
+fn port_conditions(node: &Node, ports: usize, condition: Option<&str>) -> (Vec<Option<String>>, Unwritten) {
+    if node.is_trigger() || !is_branch(node) {
+        return (vec![condition.map(str::to_owned); ports], Unwritten::No);
+    }
+    let (conditions, unwritten) = branch_conditions(node, ports);
+    (conditions.into_iter().map(|inner| and_also(condition, Some(inner))).collect(), unwritten)
+}
+
+/// One node of the walk, with its final condition: record its action or note.
+fn visit(node: &Node, ports: usize, condition: Option<String>, actions: &mut Vec<ActionPlan>, notes: &mut Vec<String>) {
     if node.is_trigger() {
         // Already accounted for by `choose_trigger`.
     } else if node.disabled {
         notes.push(format!("\"{}\" is turned off in n8n, so it was left out.", label(&node.name)));
-    } else if node.family == Family::Base && matches!(node.base.as_str(), "if" | "filter" | "switch") {
-        let (conditions, readable) = branch_conditions(node, ports);
-        if !readable {
-            notes.push(format!("Bridge couldn't read the condition of \"{}\"; check the steps under it say when they apply.", label(&node.name)));
+    } else if is_branch(node) {
+        let name = label(&node.name);
+        match port_conditions(node, ports, None).1 {
+            Unwritten::No => {}
+            Unwritten::Unreadable => notes.push(format!("Bridge couldn't read the condition of \"{name}\"; check the steps under it say when they apply.")),
+            Unwritten::Sensitive => notes.push(format!(
+                "\"{name}\" checks a header, cookie, query string or credential, so Bridge left that condition out; check the steps under it say when they apply."
+            )),
+            Unwritten::TooLong => notes.push(format!("The condition of \"{name}\" is too long to write out; check the steps under it say when they apply.")),
         }
-        return conditions.into_iter().map(|inner| and_also(condition.as_deref(), Some(inner))).collect();
-    } else if let Some(action) = (node.family == Family::Base).then(|| action_of(node, condition.clone())).flatten() {
+    } else if let Some(action) = (node.family == Family::Base).then(|| action_of(node, condition)).flatten() {
         actions.push(action);
     } else {
         notes.push(format!("\"{}\" ({}) has no Bridge equivalent, so it was left out.", label(&node.name), node.label()));
     }
-    vec![condition; ports]
 }
 
 /// A node on a loop of `outputs`, if any.
@@ -321,18 +399,21 @@ fn github_repo(node: &Node) -> Option<String> {
 
 fn action_of(node: &Node, condition: Option<String>) -> Option<ActionPlan> {
     let app = catalog::n8n_app(&node.base)?;
-    let (default_resource, default_operation) = app.n8n_default;
     let resource = identifier(node.param("resource"));
     let operation = identifier(node.param("operation"));
     let (resource, operation, access) = match (resource, operation) {
         (resource, Some(operation)) => {
             let access = catalog::classify(&operation);
-            (resource.unwrap_or_else(|| default_resource.to_owned()), operation, access)
+            (resource.unwrap_or_else(|| app.n8n_resource.to_owned()), operation, access)
         }
-        (None, None) => (default_resource.to_owned(), default_operation.to_owned(), catalog::classify(default_operation)),
-        (Some(resource), None) if resource == default_resource => (resource, default_operation.to_owned(), catalog::classify(default_operation)),
-        // Another resource's default operation is not in this table.
-        (Some(resource), None) => (resource, "use".to_owned(), Access::Unknown),
+        // The default resource's default operation, only where Bridge is
+        // certain of it for this node's version.
+        (resource, None) if resource.as_deref().is_none_or(|resource| resource == app.n8n_resource) => match app.n8n_default_operation(node.version) {
+            Some(default) => (app.n8n_resource.to_owned(), default.to_owned(), catalog::classify(default)),
+            None => (app.n8n_resource.to_owned(), "use".to_owned(), Access::Unknown),
+        },
+        // Another resource's default operation is not in the table.
+        (resource, None) => (resource.unwrap_or_default(), "use".to_owned(), Access::Unknown),
     };
     let detail = match app.family {
         "slack" => slack_channel(node),
@@ -411,66 +492,101 @@ fn condition_text(field: String, operation: &str, right: Option<&Value>) -> Opti
     Some(format!("{field} {words} {}", literal(right)?))
 }
 
-fn join(parts: Vec<String>, any: bool) -> Option<String> {
-    (!parts.is_empty()).then(|| parts.join(if any { " or " } else { " and " }))
+/// What kept a branch's condition from being written out, least to worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unwritten {
+    No,
+    TooLong,
+    Unreadable,
+    /// An operand names a header, cookie, query string or credential.
+    Sensitive,
+}
+
+/// A condition read from the export, or why it can't be written out.
+type Read = Result<String, Unwritten>;
+
+/// Comparisons joined by "and" (or "or" when `any`). A sensitive operand
+/// anywhere wins over an unreadable one; an overlong result is not written.
+fn join(parts: Vec<Read>, any: bool) -> Read {
+    if parts.contains(&Err(Unwritten::Sensitive)) {
+        return Err(Unwritten::Sensitive);
+    }
+    let parts = parts.into_iter().collect::<Result<Vec<_>, _>>()?;
+    if parts.is_empty() {
+        return Err(Unwritten::Unreadable);
+    }
+    let text = parts.join(if any { " or " } else { " and " });
+    if text.chars().count() > MAX_CONDITION_CHARS {
+        return Err(Unwritten::TooLong);
+    }
+    Ok(text)
+}
+
+/// One comparison. No operand that references data (the left side, or an
+/// expression on the right) may name anything off limits: the condition
+/// would copy a header or a credential into the steps.
+fn comparison(left: Option<&Value>, operation: Option<&str>, right: Option<&Value>) -> Read {
+    let left_text = left.and_then(Value::as_str);
+    let right_reference = right.and_then(Value::as_str).filter(|text| text.trim_start().starts_with('=') || text.contains("{{"));
+    if [left_text, right_reference].into_iter().flatten().any(sensitive) {
+        return Err(Unwritten::Sensitive);
+    }
+    let field = field_reference(left).ok_or(Unwritten::Unreadable)?;
+    condition_text(field, operation.ok_or(Unwritten::Unreadable)?, right).ok_or(Unwritten::Unreadable)
 }
 
 /// The filter format of IF 2+, Filter 2+ and Switch 3+:
 /// `{ conditions: [{ leftValue, rightValue, operator: { operation } }], combinator }`.
-fn conditions_v2(value: Option<&Value>) -> Option<String> {
-    let value = value?;
+fn conditions_v2(value: Option<&Value>) -> Read {
+    let value = value.ok_or(Unwritten::Unreadable)?;
     let parts = value
-        .get("conditions")?
-        .as_array()?
+        .get("conditions")
+        .and_then(Value::as_array)
+        .ok_or(Unwritten::Unreadable)?
         .iter()
-        .map(|condition| {
-            let field = field_reference(condition.get("leftValue"))?;
-            let operation = condition.pointer("/operator/operation")?.as_str()?;
-            condition_text(field, operation, condition.get("rightValue"))
-        })
-        .collect::<Option<Vec<_>>>()?;
+        .map(|condition| comparison(condition.get("leftValue"), condition.pointer("/operator/operation").and_then(Value::as_str), condition.get("rightValue")))
+        .collect();
     join(parts, value.get("combinator").and_then(Value::as_str) == Some("or"))
 }
 
 /// The IF 1 format: `conditions: { string: [{ value1, operation, value2 }], number: [..] }`.
-fn conditions_v1(node: &Node) -> Option<String> {
-    let groups = node.param("conditions")?.as_object()?;
+fn conditions_v1(node: &Node) -> Read {
+    let groups = node.param("conditions").and_then(Value::as_object).ok_or(Unwritten::Unreadable)?;
     let mut parts = Vec::new();
     for kind in ["boolean", "dateTime", "number", "string"] {
         for condition in groups.get(kind).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
-            let field = field_reference(condition.get("value1"))?;
             let operation = condition.get("operation").and_then(Value::as_str).unwrap_or("equal");
-            parts.push(condition_text(field, operation, condition.get("value2"))?);
+            parts.push(comparison(condition.get("value1"), Some(operation), condition.get("value2")));
         }
     }
     join(parts, node.param("combineOperation").and_then(Value::as_str) == Some("any"))
 }
 
-/// One condition per output port, and whether all were readable.
-fn branch_conditions(node: &Node, ports: usize) -> (Vec<String>, bool) {
+/// One condition per output port, and the worst reason one wasn't written.
+fn branch_conditions(node: &Node, ports: usize) -> (Vec<String>, Unwritten) {
     let name = label(&node.name);
     match node.base.as_str() {
         "if" | "filter" => {
             let read = if node.version >= 2.0 { conditions_v2(node.param("conditions")) } else { conditions_v1(node) };
             match read {
-                Some(condition) => (vec![condition.clone(), format!("not ({condition})")], true),
-                None => (vec![format!("the \"{name}\" condition holds"), format!("the \"{name}\" condition does not hold")], false),
+                Ok(condition) => (vec![condition.clone(), format!("not ({condition})")], Unwritten::No),
+                Err(why) => (vec![format!("the \"{name}\" condition holds"), format!("the \"{name}\" condition does not hold")], why),
             }
         }
         _ => {
             let rules = node.pointer_rules();
-            let mut readable = node.param("mode").and_then(Value::as_str).unwrap_or("rules") == "rules" && !rules.is_empty();
+            let mut worst = if node.param("mode").and_then(Value::as_str).unwrap_or("rules") == "rules" && !rules.is_empty() { Unwritten::No } else { Unwritten::Unreadable };
             let conditions = (0..ports.max(rules.len()))
                 .map(|port| match rules.get(port) {
-                    Some(rule) => conditions_v2(rule.get("conditions")).unwrap_or_else(|| {
-                        readable = false;
+                    Some(rule) => conditions_v2(rule.get("conditions")).unwrap_or_else(|why| {
+                        worst = worst.max(why);
                         format!("case {} of \"{name}\" applies", port + 1)
                     }),
                     None if !rules.is_empty() => format!("none of the cases of \"{name}\" apply"),
                     None => format!("case {} of \"{name}\" applies", port + 1),
                 })
                 .collect();
-            (conditions, readable)
+            (conditions, worst)
         }
     }
 }
@@ -615,11 +731,15 @@ fn trigger_of(node: &Node, timezone: Option<String>) -> (TriggerPlan, Vec<String
             }
             let watches_all = node.param("watchWorkspace").and_then(Value::as_bool).unwrap_or(false);
             let channel = if watches_all { None } else { slack_channel(node).map(|channel| channel.trim_start_matches('#').to_owned()) };
-            (
-                TriggerPlan::Event { event: wire::WorkflowEventKind::SlackMention, repo: None, channel, from: None },
-                vec![format!("\"{name}\" fired when your Slack app was mentioned; in Bridge it starts when you are mentioned.")],
-                true,
-            )
+            let mut notes = vec![format!("\"{name}\" fired when your Slack app was mentioned; in Bridge it starts when you are mentioned.")];
+            // A channel Bridge can't read (an id, an expression), or a filter
+            // in the options (a list of users), is a filter the draft drops.
+            let lost_channel = !watches_all && channel.is_none() && node.param("channelId").is_some_and(set);
+            let lost_option = node.param("options").and_then(Value::as_object).is_some_and(|options| options.iter().any(|(key, value)| key != "resolveIds" && set(value)));
+            if lost_channel || lost_option {
+                notes.push(wider(&name));
+            }
+            (TriggerPlan::Event { event: wire::WorkflowEventKind::SlackMention, repo: None, channel, from: None }, notes, true)
         }
         "githubTrigger" => {
             let events: Vec<&str> = node.param("events").and_then(Value::as_array).map(|events| events.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -637,7 +757,12 @@ fn trigger_of(node: &Node, timezone: Option<String>) -> (TriggerPlan, Vec<String
         }
         "gmailTrigger" => {
             let from = plain_text(node.parameters.pointer("/filters/sender"));
-            (TriggerPlan::Event { event: wire::WorkflowEventKind::GmailMessageReceived, repo: None, channel: None, from }, Vec::new(), true)
+            // Every other filter (a search, labels, read status) is one the
+            // draft drops, and so is a sender Bridge can't read.
+            let filters = node.param("filters").and_then(Value::as_object);
+            let lost = filters.is_some_and(|filters| filters.iter().any(|(key, value)| set(value) && (key != "sender" || from.is_none())));
+            let notes = if lost { vec![wider(&name)] } else { Vec::new() };
+            (TriggerPlan::Event { event: wire::WorkflowEventKind::GmailMessageReceived, repo: None, channel: None, from }, notes, true)
         }
         "notionTrigger" => {
             if node.param("event").and_then(Value::as_str).unwrap_or("pageAddedToDatabase") != "pageAddedToDatabase" {

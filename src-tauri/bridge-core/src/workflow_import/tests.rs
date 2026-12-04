@@ -48,6 +48,9 @@ struct ExpectedDraft {
     steps: usize,
     notes: Vec<String>,
     instructions: Vec<String>,
+    /// Text that must appear in no note, instruction or grant.
+    #[serde(default)]
+    absent: Vec<String>,
     #[serde(default)]
     fills: Fills,
 }
@@ -159,6 +162,11 @@ fn check_recorded(got: &wire::ImportedWorkflowDraft, expected: &ExpectedDraft, a
     for line in &expected.instructions {
         assert!(all_instructions.contains(line), "{at}: no instruction containing {line:?} in\n{all_instructions}");
     }
+    let servers: Vec<&str> = draft.definition.grants.iter().map(|grant| grant.server.as_str()).collect();
+    let everything = format!("{all_notes}\n{all_instructions}\n{}", servers.join("\n"));
+    for text in &expected.absent {
+        assert!(!everything.contains(text), "{at}: {text:?} must not appear in\n{everything}");
+    }
     check_steps(draft, at);
     assert_eq!(draft.definition.files, wire::WorkflowFiles::None);
     assert!(draft.definition.always_allow.is_empty());
@@ -268,6 +276,7 @@ fn malformed_exports_are_refused_with_a_reason() {
         let reason = import(&read(&case.file)).expect_err(&case.file);
         assert!(reason.contains(&case.reason), "{}: {reason}", case.file);
         assert!(!reason.contains("CANARY"), "{}: {reason}", case.file);
+        assert!(!reason.contains('"'), "{}: a refusal quotes nothing from the export: {reason}", case.file);
     }
 }
 
@@ -298,9 +307,9 @@ fn reading_the_file_refuses_what_it_cannot_read() {
     let zapless = json!({ "zaps": [{ "title": "No apps", "nodes": { "1": { "id": 1 } } }] });
     assert_eq!(import(&zapless.to_string()).unwrap_err(), NOT_AN_EXPORT);
     let empty_zap = json!({ "zaps": [{ "title": "Empty", "nodes": {} }] });
-    assert_eq!(import(&empty_zap.to_string()).unwrap_err(), "The Zap \"Empty\" has no steps, so there is nothing to import.");
+    assert_eq!(import(&empty_zap.to_string()).unwrap_err(), "Zap 1 in this file has no steps, so there is nothing to import.");
     let unnamed_zap = json!({ "zaps": [{ "nodes": [] }] });
-    assert!(import(&unnamed_zap.to_string()).unwrap_err().contains("\"Untitled Zap\""));
+    assert_eq!(import(&unnamed_zap.to_string()).unwrap_err(), "Zap 1 in this file has no steps, so there is nothing to import.", "a refusal never quotes a name");
 }
 
 #[test]
@@ -319,10 +328,10 @@ fn a_workflow_has_at_most_a_thousand_nodes() {
     let ok = json!({ "name": "Big", "nodes": nodes(MAX_NODES), "connections": {} });
     assert!(import(&ok.to_string()).is_ok());
     let big = json!({ "name": "Big", "nodes": nodes(MAX_NODES + 1), "connections": {} });
-    assert_eq!(import(&big.to_string()).unwrap_err(), "The n8n workflow \"Big\" has 1001 nodes; Bridge imports workflows of at most 1000.");
+    assert_eq!(import(&big.to_string()).unwrap_err(), "Workflow 1 in this n8n file has 1001 nodes; Bridge imports workflows of at most 1000.");
     let steps = |count: usize| (1..=count).map(|id| (id.to_string(), json!({ "id": id, "parent_id": if id == 1 { Value::Null } else { json!(id - 1) }, "type_of": "write", "selected_api": "SlackCLIAPI@1", "action": "send_channel_message" }))).collect::<serde_json::Map<_, _>>();
     let zap = json!({ "zaps": [{ "title": "Long", "nodes": steps(MAX_NODES + 1) }] });
-    assert_eq!(import(&zap.to_string()).unwrap_err(), "The Zap \"Long\" has 1001 steps; Bridge imports Zaps of at most 1000.");
+    assert_eq!(import(&zap.to_string()).unwrap_err(), "Zap 1 in this file has 1001 steps; Bridge imports Zaps of at most 1000.");
     let zap = json!({ "zaps": [{ "title": "Long", "nodes": steps(MAX_NODES) }] });
     let draft = import(&zap.to_string()).unwrap().drafts.remove(0).draft;
     assert_eq!(draft.definition.steps.len(), MAX_STEPS, "a long chain packs into five steps without recursing");
@@ -474,7 +483,7 @@ fn a_secret_in_a_name_is_hidden_from_the_draft_and_the_refusal() {
     assert_eq!(result.drafts[0].source_name, "Digest [hidden]");
     assert!(notes(&result.drafts[0].draft).contains("looked like a password or key"), "a secret only in the source name is noted too");
     let refused = import(&json!({ "name": format!("Loop {token}"), "nodes": [{ "name": "A", "type": "n8n-nodes-base.noOp" }], "connections": { "A": { "main": [[{ "node": "A" }]] } } }).to_string()).unwrap_err();
-    assert!(!refused.contains(token) && refused.contains("[hidden]"), "{refused}");
+    assert!(!refused.contains(token) && !refused.contains("Loop"), "a refusal quotes nothing from the export: {refused}");
     let clean = only(&json!({ "name": "Digest", "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }], "connections": {} }));
     assert!(!notes(&clean).contains("looked like a password"));
 }
@@ -709,8 +718,10 @@ fn one_trigger_is_kept_and_the_others_are_named() {
     assert_eq!(cron_of(&draft), Some("0 7 * * *".into()), "the first trigger that maps exactly wins");
     assert!(notes(&draft).contains("A Bridge workflow starts from one trigger, so \"Hook\" (Webhook) was left out."));
     assert!(!notes(&draft).contains("Bridge can't start from"), "the left-out trigger's own reason is not repeated");
-    assert_eq!(draft.definition.steps.len(), 2, "steps under every trigger are still translated, the kept trigger's first");
+    assert_eq!(draft.definition.steps.len(), 1, "only the kept trigger's steps are translated");
     assert!(draft.definition.steps[0].instructions.starts_with("Post message"));
+    assert!(notes(&draft).contains("\"Read\" starts from another trigger, so it was left out."));
+    assert_eq!(draft.definition.grants, vec![wire::WorkflowGrant { server: "claude.ai Slack".into(), read: false, write: wire::WorkflowWriteAccess::Ask }], "the other trigger's read grants nothing");
     let fallback = only(&json!({
         "name": "Hooks",
         "nodes": [
@@ -802,7 +813,7 @@ fn operations_decide_read_and_write() {
 #[test]
 fn an_app_without_a_connected_server_is_a_note_not_a_grant() {
     let draft = only(&chain(vec![
-        json!({ "name": "Mail", "type": "n8n-nodes-base.gmail", "parameters": {} }),
+        json!({ "name": "Mail", "type": "n8n-nodes-base.gmail", "typeVersion": 2.1, "parameters": {} }),
         json!({ "name": "Mail again", "type": "n8n-nodes-base.gmail", "parameters": {} }),
         json!({ "name": "Sheet", "type": "n8n-nodes-base.googleSheets", "parameters": { "operation": "append" } }),
         json!({ "name": "Drive", "type": "n8n-nodes-base.googleDrive", "parameters": {} }),
@@ -1007,14 +1018,25 @@ fn connections_only_follow_main_and_must_name_real_nodes() {
     assert!(notes(&ai).contains("\"Agent\" (agent) has no Bridge equivalent"));
     assert!(notes(&ai).contains("\"Model\" isn't connected to the trigger"));
     let unknown_source = json!({ "name": "S", "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }], "connections": { "Ghost": { "main": [] } } });
-    assert_eq!(import(&unknown_source.to_string()).unwrap_err(), "The n8n workflow \"S\" connects a node \"Ghost\" that isn't in it.");
+    assert_eq!(import(&unknown_source.to_string()).unwrap_err(), "Workflow 1 in this n8n file connects from a node that isn't in it.");
     let odd = only(&json!({
         "nodes": [{ "type": "n8n-nodes-base.manualTrigger" }, { "name": "  ", "type": "n8n-nodes-base.slack" }, { "name": "Skip", "type": "n8n-nodes-base.slack" }],
-        "connections": { "node 1": { "main": [[{ "node": "node 2" }, { "nope": 1 }], null] } }
+        "connections": { "node 1": { "main": [[{ "node": "node 2" }], null] } }
     }));
     assert_eq!(odd.definition.name, "Untitled n8n workflow");
     assert!(instructions(&odd).contains("(In n8n this was \"node 2\".)"), "{}", instructions(&odd));
     assert!(notes(&odd).contains("\"Skip\" isn't connected to the trigger"));
+    // A link that names no node is refused, never dropped: the step it led to
+    // would silently vanish.
+    for link in [json!({ "nope": 1 }), json!({ "node": 5 }), json!({ "node": null }), json!("Post")] {
+        let file = json!({ "name": "Secret xoxb", "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }, { "name": "Post", "type": "n8n-nodes-base.slack" }], "connections": { "Start": { "main": [[{ "node": "Post" }, link]] } } });
+        assert_eq!(import(&file.to_string()).unwrap_err(), "Workflow 1 in this n8n file has a connection from node 1 that doesn't name the node it goes to.", "{link}");
+    }
+    let second = json!([
+        { "name": "Fine", "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }], "connections": {} },
+        { "name": "Broken Ghostly", "nodes": [{ "name": "A", "type": "n8n-nodes-base.manualTrigger" }, { "name": "B", "type": "n8n-nodes-base.noOp" }], "connections": { "B": { "main": [[{ "node": "Ghost" }]] } } }
+    ]);
+    assert_eq!(import(&second.to_string()).unwrap_err(), "Workflow 2 in this n8n file connects node 2 to a node that isn't in it.", "numbered, 1-based, never named");
 }
 
 // --- Zapier -----------------------------------------------------------------------------
@@ -1141,7 +1163,7 @@ fn zapier_oddities_are_named_or_refused() {
     assert!(notes(&unknown).contains("\"step 2 (Airtable)\" (Airtable) has no Bridge equivalent"), "{}", notes(&unknown));
     assert!(notes(&unknown).contains("\"step 3 (an unknown app)\" (an unknown app)"), "{}", notes(&unknown));
     let duplicate = json!({ "zaps": [{ "title": "Dup", "nodes": [step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({})), step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({}))] }] });
-    assert_eq!(import(&duplicate.to_string()).unwrap_err(), "The Zap \"Dup\" has two steps with the same id.");
+    assert_eq!(import(&duplicate.to_string()).unwrap_err(), "Zap 1 in this file has two steps with the same id.");
     let string_ids = zap(json!([{ "id": "b", "parent_id": "a", "selected_api": "SlackCLIAPI@1", "action": "send_channel_message", "type_of": "write" }, { "id": "a", "selected_api": "SlackCLIAPI@1", "action": "new_mention", "type_of": "read" }]));
     assert_eq!(string_ids.definition.steps.len(), 1);
     let fallback_ids = zap(json!([{ "selected_api": "SlackCLIAPI@1", "action": "new_mention", "type_of": "read" }, { "parent_id": 1, "selected_api": "SlackCLIAPI@1", "action": "send_channel_message", "type_of": "write" }]));
@@ -1208,4 +1230,329 @@ fn helpers_accept_only_plain_values() {
     assert_eq!(and_also(Some("a"), None), Some("a".into()));
     assert_eq!(and_also(None, Some("b".into())), Some("b".into()));
     assert_eq!(and_also(Some("a"), Some("b".into())), Some("a and b".into()));
+}
+
+#[test]
+fn condition_and_setting_helpers_group_and_classify() {
+    assert_eq!(and_also(Some("a or b"), Some("c".into())), Some("(a or b) and c".into()), "an or inside an and is grouped");
+    assert_eq!(and_also(Some("a"), Some("b or c".into())), Some("a and (b or c)".into()));
+    assert_eq!(any_of(&[]), None, "a start is unconditional");
+    assert_eq!(any_of(&[Some("a".into()), None]), None, "one unconditional path wins");
+    assert_eq!(any_of(&[Some("a".into()), Some("a".into())]), Some("a".into()));
+    assert_eq!(any_of(&[Some("a".into()), Some("b and c".into()), Some("d or e".into())]), Some("a or (b and c) or (d or e)".into()));
+    assert!(set(&json!("x")) && set(&json!(0)) && set(&json!(true)) && set(&json!([1])) && set(&json!({ "a": 1 })));
+    assert!(!set(&json!(null)) && !set(&json!(false)) && !set(&json!("  ")) && !set(&json!([])) && !set(&json!({})));
+    for operand in ["={{ $json.headers.x }}", "Cookie", "QUERY", "authorization", "x_token", "Password", "client_secret", "apiKey", "signature", "credentials"] {
+        assert!(sensitive(operand), "{operand}");
+    }
+    assert!(!sensitive("={{ $json.priority }}"));
+    for key in ["token", "auth_header", "Password", "client_secret", "credentials", "api_key", "apiKey", "key"] {
+        assert!(credential_setting(key), "{key}");
+    }
+    for key in ["keyword", "query", "channel", "label", "monkey"] {
+        assert!(!credential_setting(key), "{key}");
+    }
+}
+
+// --- review fixes -----------------------------------------------------------------------
+
+/// The access an n8n node's first action plans to, by version and parameters.
+fn n8n_access(kind: &str, version: f64, parameters: Value) -> (Access, String) {
+    let file = chain(vec![json!({ "name": "N", "type": format!("n8n-nodes-base.{kind}"), "typeVersion": version, "parameters": parameters })]);
+    let (_, plans) = plan_import(&file.to_string()).unwrap();
+    let action = &plans[0].actions[0];
+    (action.access, action.phrase.clone())
+}
+
+#[test]
+fn a_default_operation_never_writes_unless_bridge_is_sure_of_it() {
+    // Google Sheets 4.x reads by default: a sheet with no operation reads.
+    assert_eq!(n8n_access("googleSheets", 4.5, json!({ "resource": "sheet" })), (Access::Read, "Read sheet".into()));
+    assert_eq!(n8n_access("googleSheets", 4.0, json!({})).0, Access::Read);
+    assert_eq!(n8n_access("googleSheets", 4.7, json!({})).0, Access::Read);
+    // Outside the versions checked, or with no certain default, it can't be told.
+    for (kind, version) in [("googleSheets", 3.0), ("googleSheets", 4.8), ("googleSheets", 2.0), ("notion", 2.2), ("googleDrive", 3.0), ("gmail", 1.0), ("gmail", 2.2), ("slack", 2.4), ("slack", 0.9), ("github", 1.2), ("linear", 1.2), ("jira", 1.1), ("googleCalendar", 1.4)] {
+        assert_eq!(n8n_access(kind, version, json!({})).0, Access::Unknown, "{kind} {version}");
+    }
+    let slack = catalog::n8n_app("slack").unwrap();
+    for version in [f64::NAN, f64::INFINITY, -1.0, 1e9] {
+        assert_eq!(slack.n8n_default_operation(version), None, "{version}");
+    }
+    assert_eq!(slack.n8n_default_operation(2.2999999), Some("post"), "rounded to hundredths");
+    // Within them, n8n's own defaults.
+    for (kind, version, phrase) in [("slack", 1.0, "Post message"), ("slack", 2.3, "Post message"), ("github", 1.1, "Create issue"), ("gmail", 2.0, "Send message"), ("gmail", 2.1, "Send message"), ("linear", 1.1, "Create issue"), ("jira", 1.0, "Create issue"), ("googleCalendar", 1.3, "Create event")] {
+        assert_eq!(n8n_access(kind, version, json!({})), (Access::Write, phrase.into()), "{kind} {version}");
+    }
+    // Another resource with no operation is never a write either.
+    assert_eq!(n8n_access("googleSheets", 4.5, json!({ "resource": "spreadsheet" })).0, Access::Unknown);
+    // With Google Sheets connected, the sheet node is a read grant, never Ask.
+    let mut context = context();
+    context.servers.push(wire::WorkflowServerOption { id: "claude.ai Google Sheets".into(), family: "google sheets".into(), connected: Some(true) });
+    let file = chain(vec![json!({ "name": "Rows", "type": "n8n-nodes-base.googleSheets", "typeVersion": 4.5, "parameters": { "resource": "sheet" } })]);
+    let draft = draft_from_import(&file.to_string(), None, &context).unwrap().drafts.remove(0).draft;
+    assert_eq!(draft.definition.grants, vec![wire::WorkflowGrant { server: "claude.ai Google Sheets".into(), read: true, write: wire::WorkflowWriteAccess::Never }]);
+    let notion = only(&chain(vec![json!({ "name": "Page", "type": "n8n-nodes-base.notion", "typeVersion": 2.2, "parameters": {} })]));
+    assert_eq!(notion.definition.grants, vec![wire::WorkflowGrant { server: "claude.ai Notion".into(), read: true, write: wire::WorkflowWriteAccess::Never }]);
+    assert!(notes(&notion).contains("couldn't tell whether \"Page\" changes anything"));
+}
+
+#[test]
+fn a_condition_on_a_header_or_credential_is_left_out_and_named() {
+    let header = branch("if", 2.0, v2(json!([{ "leftValue": "={{ $json.headers.authorization }}", "rightValue": "Bearer demo", "operator": { "operation": "equals" } }]), "and"), 2);
+    let text = format!("{}\n{}", instructions(&header), notes(&header));
+    assert!(!text.contains("demo") && !text.contains("authorization") && !text.contains("Bearer"), "{text}");
+    assert!(instructions(&header).contains("Only if the \"Gate\" condition holds:"));
+    assert!(instructions(&header).contains("Only if the \"Gate\" condition does not hold:"));
+    assert!(notes(&header).contains("\"Gate\" checks a header, cookie, query string or credential, so Bridge left that condition out"));
+    assert!(!notes(&header).contains("couldn't read"), "the specific reason, not the generic one");
+    // A sensitive operand beats an unreadable one in the same node.
+    let mixed = branch("if", 2.0, v2(json!([{ "leftValue": "={{ $json.items.length > 2 }}", "rightValue": 1, "operator": { "operation": "equals" } }, { "leftValue": "={{ $json.cookie }}", "rightValue": "x", "operator": { "operation": "equals" } }]), "or"), 1);
+    assert!(notes(&mixed).contains("checks a header"));
+    let right = branch("if", 2.0, v2(json!([{ "leftValue": "={{ $json.user }}", "rightValue": "={{ $json.query.token }}", "operator": { "operation": "equals" } }]), "and"), 1);
+    assert!(notes(&right).contains("checks a header"), "an expression on the right is an operand too");
+    let literal = branch("if", 2.0, v2(json!([{ "leftValue": "={{ $json.kind }}", "rightValue": "keyboard", "operator": { "operation": "equals" } }]), "and"), 1);
+    assert!(instructions(&literal).contains("Only if kind is \"keyboard\":"), "a plain literal references nothing");
+    let v1 = branch("if", 1.0, json!({ "conditions": { "string": [{ "value1": "={{ $json.password }}", "value2": "hunter2" }] } }), 1);
+    assert!(!instructions(&v1).contains("hunter2") && notes(&v1).contains("checks a header"));
+    let rule = json!({ "conditions": { "conditions": [{ "leftValue": "={{ $json.signature }}", "rightValue": "abc", "operator": { "operation": "equals" } }] } });
+    let switch = branch("switch", 3.0, json!({ "rules": { "values": [rule] } }), 2);
+    assert!(!instructions(&switch).contains("abc") && instructions(&switch).contains("case 1 of \"Gate\" applies") && notes(&switch).contains("checks a header"));
+    let filter = |key: &str, value: Value| zap(json!([step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({})), step(2, Some(1), "FilterCLIAPI@1", "filter", "filter", json!({ "filter_criteria": [[{ "key": key, "match": "text_exact", "value": value }]] })), step(3, Some(2), "SlackCLIAPI@1", "send_channel_message", "write", json!({}))]));
+    for (key, value) in [("{{1__headers__authorization}}", json!("Bearer demo")), ("api_key", json!("letmein")), ("text", json!("{{1__token}}"))] {
+        let draft = filter(key, value.clone());
+        let text = format!("{}\n{}", instructions(&draft), notes(&draft));
+        assert!(!text.contains("demo") && !text.contains("letmein") && !text.contains("api_key") && !text.contains("token}}"), "{key}: {text}");
+        assert!(notes(&draft).contains("checks a header, cookie, query string or credential"), "{key}");
+        assert!(instructions(&draft).contains("Only if the \"Filter by Zapier: filter\" condition holds:"), "{key}");
+    }
+}
+
+#[test]
+fn every_cut_comes_after_the_scrub() {
+    // A 40-character key that the 60-character label cut would split, leaving
+    // a fragment too short to look like a key.
+    let key = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5kL7";
+    assert!(secrets::scrub(key).1);
+    let fragment = &key[..12];
+    let name = format!("{} {key}", "w".repeat(40));
+    let draft = only(&json!({
+        "name": format!("{} {key}", "t".repeat(100)),
+        "nodes": [
+            { "name": "Start", "type": "n8n-nodes-base.manualTrigger" },
+            { "name": name.clone(), "type": "n8n-nodes-base.slack" },
+            { "name": format!("{name} code"), "type": "n8n-nodes-base.code" }
+        ],
+        "connections": { "Start": { "main": [[{ "node": name.clone() }]] }, (name.clone()): { "main": [[{ "node": format!("{name} code") }]] } }
+    }));
+    let all = serde_json::to_string(&draft).unwrap();
+    assert!(!all.contains(fragment), "{all}");
+    assert!(notes(&draft).contains("looked like a password or key"), "a hidden label is still noted");
+    let result = import(&json!({ "name": format!("{} {key}", "s".repeat(100)), "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }], "connections": {} }).to_string()).unwrap();
+    assert!(!result.drafts[0].source_name.contains(fragment), "{}", result.drafts[0].source_name);
+    let named = import(&json!({ "name": format!("{} {key}", "n".repeat(60)), "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }], "connections": {} }).to_string()).unwrap();
+    assert!(!named.drafts[0].draft.definition.name.contains(fragment), "the 80-character name: {}", named.drafts[0].draft.definition.name);
+    let titled = zap(json!([step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({})), { "id": 2, "parent_id": 1, "selected_api": "AirtableCLIAPI@1", "type_of": "write", "title": format!("{} {key}", "z".repeat(30)) }]));
+    assert!(!serde_json::to_string(&titled).unwrap().contains(fragment), "a Zapier step title is scrubbed before it is cut");
+}
+
+#[test]
+fn only_the_chosen_trigger_is_walked_in_a_zap() {
+    let draft = zap(json!([
+        step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({})),
+        step(2, Some(1), "SlackCLIAPI@1", "send_channel_message", "write", json!({})),
+        step(3, None, "GitHubCLIAPI@1", "new_issue", "read", json!({ "repo": "a/b" })),
+        { "id": 4, "parent_id": 3, "selected_api": "LinearCLIAPI@1", "action": "create_issue", "type_of": "write", "title": "File it" },
+        { "id": 5, "parent_id": 4, "selected_api": "GitHubCLIAPI@1", "action": "find_issue", "type_of": "search", "title": "Look it up" },
+        { "id": 6, "selected_api": "NotionCLIAPI@1", "action": "create_page", "type_of": "write", "title": "Loose page" }
+    ]));
+    assert_eq!(draft.definition.steps.len(), 1);
+    assert_eq!(draft.definition.grants, vec![wire::WorkflowGrant { server: "claude.ai Slack".into(), read: false, write: wire::WorkflowWriteAccess::Ask }]);
+    let text = notes(&draft);
+    assert!(text.contains("\"File it\" starts from another trigger, so it was left out."), "{text}");
+    assert!(text.contains("\"Look it up\" starts from another trigger, so it was left out."), "{text}");
+    assert!(text.contains("\"Loose page\" isn't connected to the trigger, so it was left out."), "{text}");
+}
+
+#[test]
+fn nested_zapier_filters_stay_bounded() {
+    let mut nodes = vec![step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({}))];
+    for id in 2..=12 {
+        nodes.push(step(id, Some(id - 1), "FilterCLIAPI@1", "filter", "filter", json!({ "filter_criteria": [[{ "key": format!("field{id}"), "match": "text_exact", "value": "x".repeat(40) }]] })));
+    }
+    nodes.push(step(13, Some(12), "SlackCLIAPI@1", "send_channel_message", "write", json!({})));
+    let draft = zap(Value::Array(nodes));
+    assert!(instructions(&draft).starts_with("Only if the conditions up to \"Filter by Zapier: filter\" hold and "), "{}", instructions(&draft));
+    assert!(instructions(&draft).chars().count() < 1_000);
+    assert!(notes(&draft).contains("are too long to write out, so the steps under it only say they hold"));
+    let huge = zap(json!([step(1, None, "SlackCLIAPI@1", "new_mention", "read", json!({})), step(2, Some(1), "FilterCLIAPI@1", "filter", "filter", json!({ "filter_criteria": (0..20).map(|index| json!([{ "key": format!("f{index}"), "match": "text_exact", "value": "y".repeat(40) }])).collect::<Vec<_>>() })), step(3, Some(2), "SlackCLIAPI@1", "send_channel_message", "write", json!({}))]));
+    assert!(notes(&huge).contains("The condition of \"Filter by Zapier: filter\" is too long to write out"), "{}", notes(&huge));
+}
+
+#[test]
+fn a_step_reached_unconditionally_on_any_path_has_no_condition() {
+    let draft = only(&json!({
+        "name": "Either way",
+        "nodes": [
+            { "name": "Start", "type": "n8n-nodes-base.manualTrigger" },
+            { "name": "Gate", "type": "n8n-nodes-base.if", "typeVersion": 2, "parameters": v2(json!([{ "leftValue": "={{ $json.x }}", "rightValue": 1, "operator": { "operation": "equals" } }]), "and") },
+            { "name": "Post", "type": "n8n-nodes-base.slack" }
+        ],
+        "connections": { "Start": { "main": [[{ "node": "Gate" }, { "node": "Post" }]] }, "Gate": { "main": [[{ "node": "Post" }]] } }
+    }));
+    assert_eq!(draft.definition.steps[0].instructions, "Post message in Slack. (In n8n this was \"Post\".)");
+    // A lattice of branches stays bounded: past the limit, a placeholder.
+    let mut nodes = vec![json!({ "name": "Start", "type": "n8n-nodes-base.manualTrigger" })];
+    let mut connections = serde_json::Map::new();
+    let mut previous = "Start".to_owned();
+    for index in 0..30 {
+        let name = format!("Gate {index}");
+        nodes.push(json!({ "name": name, "type": "n8n-nodes-base.if", "typeVersion": 2, "parameters": v2(json!([{ "leftValue": format!("={{{{ $json.f{index} }}}}"), "rightValue": index, "operator": { "operation": "equals" } }]), "and") }));
+        let ports = if previous == "Start" { json!([[{ "node": name }]]) } else { json!([[{ "node": name }], [{ "node": name }]]) };
+        connections.insert(previous.clone(), json!({ "main": ports }));
+        previous = name;
+    }
+    nodes.push(json!({ "name": "Post", "type": "n8n-nodes-base.slack" }));
+    connections.insert(previous, json!({ "main": [[{ "node": "Post" }], [{ "node": "Post" }]] }));
+    let lattice = only(&json!({ "name": "Lattice", "nodes": nodes, "connections": connections }));
+    assert!(lattice.definition.steps[0].instructions.chars().count() < 1_000, "{}", lattice.definition.steps[0].instructions);
+    assert!(lattice.definition.steps[0].instructions.contains("the conditions that lead to"));
+    assert!(notes(&lattice).contains("are too long to write out"));
+}
+
+#[test]
+fn trigger_filters_carry_or_say_the_trigger_is_wider() {
+    let zap_trigger = |api: &str, action: &str, params: Value| zap(json!([step(1, None, api, action, "read", params), step(2, Some(1), "SlackCLIAPI@1", "send_channel_message", "write", json!({}))]));
+    let mention = zap_trigger("SlackCLIAPI@1", "new_mention", json!({ "channel": "#eng" }));
+    assert_eq!(mention.definition.trigger, wire::WorkflowTrigger::Event { event: wire::WorkflowEventKind::SlackMention, repo: None, channel: Some("eng".into()), from: None, batch: None });
+    assert!(!notes(&mention).contains("trigger is wider"));
+    let dm = zap_trigger("SlackCLIAPI@1", "new_direct_message", json!({ "channel": "ops", "token": "xoxb-1" }));
+    assert!(matches!(&dm.definition.trigger, wire::WorkflowTrigger::Event { channel: Some(channel), .. } if channel == "ops"));
+    assert!(!notes(&dm).contains("trigger is wider"), "a credential is not a filter");
+    for (api, action, params) in [
+        ("SlackCLIAPI@1", "new_mention", json!({ "channel": "C0123ABCDE" })),
+        ("SlackCLIAPI@1", "new_mention", json!({ "keyword": "deploy" })),
+        ("GoogleMailV2CLIAPI@1", "new_email", json!({ "from": "a@b.c", "label": "Invoices" })),
+        ("GoogleMailV2CLIAPI@1", "new_email", json!({ "from": "{{x}}" })),
+        ("GitHubCLIAPI@1", "new_review_request", json!({ "repo": "not a repo" })),
+        ("NotionCLIAPI@1", "new_database_item", json!({ "database_name": "Ideas", "status": "Open" })),
+    ] {
+        let draft = zap_trigger(api, action, params.clone());
+        assert!(notes(&draft).contains("only started on some events, and Bridge couldn't carry that filter, so this draft's trigger is wider."), "{api} {params}: {}", notes(&draft));
+    }
+    let pr = zap_trigger("GitHubCLIAPI@1", "new_pull_request", json!({ "repo": "nope" }));
+    assert!(notes(&pr).contains("Fill in the repository") && !notes(&pr).contains("trigger is wider"), "asked for, not widened");
+    for parameters in [
+        json!({ "trigger": ["app_mention"], "channelId": { "__rl": true, "value": "C0ENG00001", "mode": "id" } }),
+        json!({ "trigger": ["app_mention"], "channelId": "={{ $json.channel }}" }),
+        json!({ "trigger": ["app_mention"], "options": { "userIds": ["U1"] } }),
+    ] {
+        assert!(notes(&n8n_trigger("slackTrigger", parameters.clone())).contains("trigger is wider"), "{parameters}");
+    }
+    for parameters in [json!({ "trigger": ["app_mention"], "watchWorkspace": true, "channelId": "C0ENG00001" }), json!({ "trigger": ["app_mention"], "options": { "resolveIds": true } }), json!({ "trigger": ["app_mention"], "channelId": { "value": "eng", "mode": "name" } })] {
+        assert!(!notes(&n8n_trigger("slackTrigger", parameters.clone())).contains("trigger is wider"), "{parameters}");
+    }
+    assert!(notes(&n8n_trigger("gmailTrigger", json!({ "filters": { "labelIds": ["INBOX"] } }))).contains("trigger is wider"));
+    assert!(notes(&n8n_trigger("gmailTrigger", json!({ "filters": { "sender": "={{ $json.x }}" } }))).contains("trigger is wider"));
+    assert!(!notes(&n8n_trigger("gmailTrigger", json!({ "filters": { "sender": "a@b.c", "q": "" } }))).contains("trigger is wider"));
+}
+
+/// A 500-comparison IF, and 1,000 actions under long conditions and names.
+fn oversized_exports() -> Vec<Value> {
+    let comparisons: Vec<Value> = (0..500).map(|index| json!({ "leftValue": format!("={{{{ $json.field{index} }}}}"), "rightValue": format!("value number {index}"), "operator": { "operation": "equals" } })).collect();
+    let wide_if = json!({
+        "name": "Huge condition",
+        "nodes": [
+            { "name": "Start", "type": "n8n-nodes-base.manualTrigger" },
+            { "name": "Gate", "type": "n8n-nodes-base.if", "typeVersion": 2, "parameters": { "conditions": { "conditions": comparisons, "combinator": "and" } } },
+            { "name": "Post", "type": "n8n-nodes-base.slack" }
+        ],
+        "connections": { "Start": { "main": [[{ "node": "Gate" }]] }, "Gate": { "main": [[{ "node": "Post" }], [{ "node": "Post" }]] } }
+    });
+    vec![wide_if, long_chain(MAX_NODES - 2, 8), long_chain(200, 7)]
+}
+
+/// `actions` Slack posts with long names and channels, in a chain under an
+/// IF of `comparisons` 40-character comparisons joined by "or".
+fn long_chain(actions: usize, comparisons: usize) -> Value {
+    let rule = |index: usize| json!({ "leftValue": format!("={{{{ $json.f{index} }}}}"), "rightValue": "x".repeat(40), "operator": { "operation": "equals" } });
+    let mut nodes = vec![json!({ "name": "Start", "type": "n8n-nodes-base.manualTrigger" })];
+    let mut connections = serde_json::Map::new();
+    nodes.push(json!({ "name": "Gate", "type": "n8n-nodes-base.if", "typeVersion": 2, "parameters": { "conditions": { "conditions": (0..comparisons).map(rule).collect::<Vec<_>>(), "combinator": "or" } } }));
+    connections.insert("Start".into(), json!({ "main": [[{ "node": "Gate" }]] }));
+    let mut previous = "Gate".to_owned();
+    for index in 0..actions {
+        let name = format!("{index:04} {}", "p".repeat(200));
+        nodes.push(json!({ "name": name, "type": "n8n-nodes-base.slack", "parameters": { "channel": "c".repeat(79) } }));
+        connections.insert(previous.clone(), json!({ "main": [[{ "node": name }]] }));
+        previous = name;
+    }
+    json!({ "name": "w".repeat(500), "nodes": nodes, "connections": connections })
+}
+
+#[test]
+fn every_draft_fits_what_a_workflow_may_save() {
+    let file = cases();
+    for case in &file.cases {
+        for draft in import(&read(&case.file)).unwrap().drafts {
+            assert_eq!(within_save_limits(&draft.draft.definition), Ok(()), "{}", case.file);
+        }
+    }
+    let [wide_if, many, medium] = <[Value; 3]>::try_from(oversized_exports()).unwrap();
+    let shortened = only(&medium);
+    assert_eq!(within_save_limits(&shortened.definition), Ok(()));
+    assert!(notes(&shortened).contains("so Bridge shortened its conditions. Check when each part applies."), "{}", notes(&shortened));
+    assert!(!notes(&shortened).contains("cut it short"));
+    assert!(instructions(&shortened).contains("Only if f0 is"), "the condition is shortened, not dropped");
+    let wide = only(&wide_if);
+    assert_eq!(within_save_limits(&wide.definition), Ok(()));
+    assert!(notes(&wide).contains("The condition of \"Gate\" is too long to write out"), "{}", notes(&wide));
+    assert!(instructions(&wide).contains("Only if the \"Gate\" condition holds or the \"Gate\" condition does not hold:"), "{}", instructions(&wide));
+    assert_eq!(workflows::validate(&wide.definition, &validation(&context())), Ok(()));
+    let long = only(&many);
+    assert_eq!(within_save_limits(&long.definition), Ok(()));
+    assert_eq!(workflows::validate(&long.definition, &validation(&context())), Ok(()), "the oversized draft saves as it is");
+    assert!(notes(&long).contains("so Bridge shortened its conditions and cut it short. Finish it before you save."), "{}", notes(&long));
+    assert!(long.definition.steps.iter().all(|step| step.instructions.chars().count() <= workflows::MAX_INSTRUCTIONS_CHARS));
+}
+
+#[test]
+fn the_limits_check_refuses_what_validate_refuses() {
+    let long = only(&long_chain(3, 1));
+    assert_eq!(within_save_limits(&long.definition), Ok(()));
+    let mut broken = long.definition.clone();
+    broken.steps[0].instructions = "x".repeat(workflows::MAX_INSTRUCTIONS_CHARS + 1);
+    assert!(within_save_limits(&broken).is_err() && workflows::validate(&broken, &validation(&context())).is_err());
+    broken.steps[0].instructions = "  ".into();
+    assert!(within_save_limits(&broken).is_err());
+    let mut named = long.definition.clone();
+    named.name = "n".repeat(workflows::MAX_NAME_CHARS + 1);
+    assert!(within_save_limits(&named).is_err());
+    named.name = " ".into();
+    assert!(within_save_limits(&named).is_err());
+    let mut result = long.definition.clone();
+    result.expected_result = "r".repeat(workflows::MAX_EXPECTED_RESULT_CHARS + 1);
+    assert!(within_save_limits(&result).is_err());
+    let mut empty = long.definition.clone();
+    empty.steps.clear();
+    assert!(within_save_limits(&empty).is_err());
+    let mut six = long.definition.clone();
+    while six.steps.len() <= MAX_STEPS {
+        six.steps.push(six.steps[0].clone());
+    }
+    assert!(within_save_limits(&six).is_err());
+    let mut filtered = long.definition.clone();
+    filtered.trigger = wire::WorkflowTrigger::Event { event: wire::WorkflowEventKind::SlackMention, repo: None, channel: Some("c".repeat(201)), from: None, batch: None };
+    assert!(within_save_limits(&filtered).is_err());
+    filtered.trigger = wire::WorkflowTrigger::Event { event: wire::WorkflowEventKind::SlackMention, repo: None, channel: None, from: Some(" ".into()), batch: None };
+    assert!(within_save_limits(&filtered).is_err());
+    filtered.trigger = wire::WorkflowTrigger::Event { event: wire::WorkflowEventKind::GithubIssueOpened, repo: Some("acme/[hidden]".into()), channel: None, from: None, batch: None };
+    assert!(within_save_limits(&filtered).is_err());
+}
+
+#[test]
+fn a_repository_holding_a_secret_is_left_for_the_person() {
+    let draft = n8n_trigger("githubTrigger", json!({ "events": ["issues"], "owner": "acme", "repository": "ghp_abcdefghijklmnopqrstuvwxyz0123" }));
+    assert!(matches!(&draft.definition.trigger, wire::WorkflowTrigger::Event { repo: None, .. }), "{:?}", draft.definition.trigger);
+    assert!(notes(&draft).contains("looked like a password or key"));
+    assert_eq!(within_save_limits(&draft.definition), Ok(()));
 }
