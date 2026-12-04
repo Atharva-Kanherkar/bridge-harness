@@ -81,15 +81,28 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
 /// `sync/acknowledge_managed_notice`: the person read what their company's
 /// management means. Sync runs again at once.
 pub fn acknowledge_managed_notice(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
-    {
-        let db = core.try_db()?;
-        let Some(person) = crate::bridge_account::stored_user(&db)? else {
-            return Err(BridgeError::Invalid(SIGNED_OUT.into()));
-        };
-        store::acknowledge_managed(&db, &person.id, chrono::Utc::now())?;
+    let account_available = crate::bridge_account::status(core)?.available;
+    acknowledge_managed_notice_with(core, Config::resolve().as_ref(), account_available)
+}
+
+pub(crate) fn acknowledge_managed_notice_with(
+    core: &BridgeCore,
+    config: Option<&Config>,
+    account_available: bool,
+) -> Result<SyncStatus, BridgeError> {
+    if let Some(reason) = status_with(core, config, account_available)?.reason {
+        return Err(BridgeError::Invalid(reason));
     }
-    wake(core);
-    status(core)
+    let acknowledged = {
+        let db = core.try_db()?;
+        let person = crate::bridge_account::stored_user(&db)?.ok_or_else(|| BridgeError::Invalid(SIGNED_OUT.into()))?;
+        store::acknowledge_managed(&db, &person.id, chrono::Utc::now())?
+    };
+    if acknowledged {
+        wake(core);
+        super::announce(core);
+    }
+    status_with(core, config, account_available)
 }
 
 fn held_summary(collection: &str, held: u32) -> String {

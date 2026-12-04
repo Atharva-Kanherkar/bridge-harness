@@ -486,6 +486,7 @@ typed_methods![
     (SyncStatus, _, SyncStatus),
     (SetSyncCollection, SetSyncCollectionParams, SyncStatus),
     (RunSyncNow, _, SyncStatus),
+    (AcknowledgeManagedNotice, _, SyncStatus),
     (ListSyncDevices, _, SyncDevices),
     (RevokeSyncDevice, RevokeSyncDeviceParams, SyncDevices),
     (DeleteCloudData, _, SyncStatus),

@@ -11559,6 +11559,10 @@ pub fn set_sync_collection(core: &Arc<BridgeCore>, params: &wire::SetSyncCollect
 pub fn run_sync_now(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::run_now(core)
 }
+/// The person read that their company manages their cloud copy; sync resumes.
+pub fn acknowledge_managed_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::acknowledge_managed_notice(core)
+}
 /// The device and delete methods talk to Bridge Cloud directly and block until
 /// it answers. None takes or returns a token or an owner id.
 pub fn list_sync_devices(core: &Arc<BridgeCore>) -> Result<wire::SyncDevices, BridgeError> {

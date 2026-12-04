@@ -629,7 +629,8 @@ fn a_managed_person_hears_once_before_anything_syncs() {
     assert_eq!(ben.sync(&cloud), Ok(Outcome::Held), "held until read");
     assert_eq!(cloud.requests_matching("/records"), 0);
 
-    assert!(store::acknowledge_managed(&ben.core.db.lock().unwrap(), "ben", chrono::Utc::now()).unwrap());
+    let read = super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
+    assert_eq!(read.managed, Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: true }));
     synced(ben.sync(&cloud));
     assert!(!ben.shared().is_empty(), "after reading it, team and organization records arrive");
     assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: true }));

@@ -381,9 +381,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `cloudOwnerName`, `locked`, and `readOnly` markers on `MemoryRecord`.
 /// Additive: a 1.80 client still pairs and ignores the optional fields; a 1.80
 /// daemon refuses a 1.81 client, which needs the new methods.
+///
+/// **1.82 tells a person their company manages their cloud copy**:
+/// `sync/acknowledge_managed_notice`, plus an optional `managed` notice on
+/// `SyncStatus`. Additive: a 1.81 client still pairs and ignores the field; a
+/// 1.81 daemon refuses a 1.82 client, which needs the new method.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 81,
+    minor: 82,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -1325,7 +1330,6 @@ mod tests {
     fn orgs_teams_and_sharing_are_additive_over_1_80() {
         let before = ProtocolVersion { major: 1, minor: 80 };
         let orgs = ProtocolVersion { major: 1, minor: 81 };
-        assert_eq!(PROTOCOL_VERSION, orgs);
         assert!(orgs.accepts(before), "a 1.80 client ignores optional shared markers and never calls org/share methods");
         assert!(!before.accepts(orgs), "a 1.81 client needs sync/list_cloud_owners, sync/leave_cloud_owner, and sync/share_taste_rule");
         assert!(orgs.accepts(orgs));
@@ -1336,5 +1340,15 @@ mod tests {
         ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn the_managed_notice_is_additive_over_1_81() {
+        let before = ProtocolVersion { major: 1, minor: 81 };
+        let managed = ProtocolVersion { major: 1, minor: 82 };
+        assert_eq!(PROTOCOL_VERSION, managed);
+        assert!(managed.accepts(before), "a 1.81 client ignores the optional managed notice");
+        assert!(!before.accepts(managed), "a 1.82 client needs sync/acknowledge_managed_notice");
+        assert!(MethodName::parse("sync/acknowledge_managed_notice").is_some());
     }
 }

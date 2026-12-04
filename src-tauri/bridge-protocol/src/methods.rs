@@ -387,6 +387,7 @@ methods![
     (SyncStatus, "sync", "sync_status"),
     (SetSyncCollection, "sync", "set_sync_collection"),
     (RunSyncNow, "sync", "run_sync_now"),
+    (AcknowledgeManagedNotice, "sync", "acknowledge_managed_notice"),
     (ListSyncDevices, "sync", "list_sync_devices"),
     (RevokeSyncDevice, "sync", "revoke_sync_device"),
     (DeleteCloudData, "sync", "delete_cloud_data"),

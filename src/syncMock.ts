@@ -2,7 +2,7 @@
 // four collections, three devices, and switches that stick. Sync is available
 // only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
-import type { CloudOwner, CloudOwners, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus } from "./protocol/generated/protocol";
 
 const signedOut = () => mockAccountStatus().state !== "signed_in";
 const UNAVAILABLE = "Sign in to Bridge to sync.";
@@ -29,6 +29,8 @@ function freshOwners(): CloudOwner[] {
 let enabled = new Set<string>();
 let devices = freshDevices();
 let owners = freshOwners();
+// No company manages the mock account unless a test or demo says so.
+let managed: SyncManagedNotice | undefined;
 const listeners = new Set<() => void>();
 
 function changed() {
@@ -42,6 +44,7 @@ export function mockSyncStatus(): SyncStatus {
   return {
     available: true,
     syncing: false,
+    ...(managed ? { managed: { ...managed } } : {}),
     collections: COLLECTIONS.map(collection => ({
       collection,
       enabled: enabled.has(collection),
@@ -55,6 +58,21 @@ export function mockSetSyncCollection(collection: string, on: boolean): SyncStat
   if (signedOut()) throw UNAVAILABLE;
   if (on) enabled.add(collection); else enabled.delete(collection);
   changed();
+  return mockSyncStatus();
+}
+
+/** Mark the mock account as managed by `organizationName`, or not. */
+export function mockSetManaged(organizationName: string | null): void {
+  managed = organizationName ? { organizationName, acknowledged: false } : undefined;
+  changed();
+}
+
+export function mockAcknowledgeManagedNotice(): SyncStatus {
+  if (signedOut()) throw UNAVAILABLE;
+  if (managed && !managed.acknowledged) {
+    managed = { ...managed, acknowledged: true };
+    changed();
+  }
   return mockSyncStatus();
 }
 

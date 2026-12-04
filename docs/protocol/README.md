@@ -159,9 +159,10 @@ cloud address, or with every collection off it makes no request at all.
 
 | Method | Answers |
 | --- | --- |
-| `sync/sync_status` | `{ available, reason?, syncing, lastError?, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError? }] }` |
+| `sync/sync_status` | `{ available, reason?, syncing, lastError?, managed?: { organizationName, acknowledged }, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError? }] }`; `managed` is present while a company manages the signed-in person, and sync holds before any owner until it is acknowledged |
 | `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing |
 | `sync/run_sync_now` | wakes the worker and answers the status without waiting for it |
+| `sync/acknowledge_managed_notice` | no params; records that the person read the managed notice, wakes the worker, and answers the status |
 | `sync/list_sync_devices` | `{ devices: [{ id, name, platform, lastSeenAt?, current }] }`: the person's devices, this one first, revoked ones left out |
 | `sync/revoke_sync_device` | `{ deviceId }` removes another device from sync and answers the fresh list; the current device is refused |
 | `sync/delete_cloud_data` | deletes what Bridge Cloud holds under the person's personal owner, turns every collection off here, empties the outbox and resets the cursors, and answers the status; local settings and taste rules are not changed |
