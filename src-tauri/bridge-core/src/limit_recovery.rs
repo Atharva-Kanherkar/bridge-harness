@@ -1788,7 +1788,7 @@ pub struct TickReport {
     pub acted: Vec<String>,
     pub cancelled: Vec<(String, &'static str)>,
     pub failed: Vec<(String, String)>,
-    /// Back to pending because the store was busy: the next pass tries again.
+    /// Back to pending after temporary store or session contention.
     pub retrying: Vec<String>,
 }
 
@@ -1867,8 +1867,11 @@ fn settle_tick_result(
             ledger(db, "limit_recovery", "limit_recovery.acted", &row.session_id, &outcome);
             report.acted.push(row.session_id.clone());
         }
-        Err(error) if store_busy(&error) && now - row.due_at < TRANSIENT_RETRY_WINDOW => {
-            // A busy store says nothing about the chat: try again on the
+        Err(error)
+            if (store_busy(&error) || matches!(error, BridgeError::SessionLifecycleBusy(_)))
+                && now - row.due_at < TRANSIENT_RETRY_WINDOW =>
+        {
+            // Temporary contention says nothing about the chat: try again on the
             // next pass. The guard runs first then, so a continue that did
             // start finds the chat running and is never sent twice.
             let outcome = format!("Retrying after: {error}");
@@ -2114,6 +2117,7 @@ mod tests {
         fail_send: bool,
         busy_sends: std::sync::atomic::AtomicU32,
         busy_switches: std::sync::atomic::AtomicU32,
+        held_session: std::sync::atomic::AtomicU32,
     }
 
     /// What a write returns while another connection holds the store.
@@ -2127,6 +2131,9 @@ mod tests {
 
     impl Actions for Recorder {
         fn switch_model(&self, session_id: &str, target: &Selection) -> Result<(), BridgeError> {
+            if take_one(&self.held_session) {
+                return Err(BridgeError::SessionLifecycleBusy("queued input delivery"));
+            }
             if take_one(&self.busy_switches) {
                 return Err(busy());
             }
@@ -2492,6 +2499,25 @@ mod tests {
         assert_eq!(
             *actions.calls.lock().unwrap(),
             vec!["switch chat codex:gpt-5.5".to_owned(), "send chat continue-on-backup".to_owned()]
+        );
+    }
+
+    #[test]
+    fn queued_input_delivery_defers_a_backup_switch() {
+        let db = db();
+        set(&db, &backup("codex", "gpt-5.5"));
+        let due = now();
+        observe(&db, "chat", LimitKind::Usage, "usage limit", None, due).unwrap();
+        let db = crate::runtime::DbLock::new(db);
+        let actions = Recorder { held_session: 1.into(), ..Recorder::default() };
+
+        assert_eq!(tick(&db, &actions, due).unwrap().retrying, ["chat"]);
+        assert!(actions.calls.lock().unwrap().is_empty());
+
+        assert_eq!(tick(&db, &actions, due + Duration::seconds(20)).unwrap().acted, ["chat"]);
+        assert_eq!(
+            *actions.calls.lock().unwrap(),
+            ["switch chat codex:gpt-5.5", "send chat continue-on-backup"]
         );
     }
 
