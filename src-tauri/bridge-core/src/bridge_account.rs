@@ -138,6 +138,32 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// Migration 124: who last signed in to Bridge on this Mac. One row, an id
+/// and nothing else; signing out never clears it. Workflow approvals and
+/// grants belong to a person, and a signed-out Mac acts as the last person
+/// who signed in on it (see [`acting_person_id`]).
+pub fn install_last_person(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bridge_last_person (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            user_id TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO bridge_last_person(id, user_id) SELECT 1, user_id FROM bridge_account WHERE id = 1;",
+    )?;
+    Ok(())
+}
+
+/// The person acting on this Mac: whoever is signed in, else whoever last
+/// signed in here, else `None` (nobody ever has).
+pub fn acting_person_id(db: &Connection) -> Result<Option<String>, BridgeError> {
+    if let Some(user) = stored_user(db)? {
+        return Ok(Some(user.id));
+    }
+    Ok(db
+        .query_row("SELECT user_id FROM bridge_last_person WHERE id = 1", [], |row| row.get(0))
+        .optional()?)
+}
+
 pub fn stored_user(db: &Connection) -> Result<Option<AccountUser>, BridgeError> {
     Ok(db
         .query_row(
@@ -157,7 +183,7 @@ pub fn stored_user(db: &Connection) -> Result<Option<AccountUser>, BridgeError> 
 }
 
 /// Record who is signed in. A refresh keeps the original sign-in time.
-fn store_user(db: &Connection, user: &AccountUser) -> Result<(), BridgeError> {
+pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), BridgeError> {
     db.execute(
         "INSERT INTO bridge_account(id, user_id, email, name, avatar_url, organization_id, signed_in_at)
          VALUES(1, ?1, ?2, ?3, ?4, ?5, ?6)
@@ -167,13 +193,17 @@ fn store_user(db: &Connection, user: &AccountUser) -> Result<(), BridgeError> {
             avatar_url = excluded.avatar_url, organization_id = excluded.organization_id",
         params![user.id, user.email, user.name, user.avatar_url, user.organization_id, chrono::Utc::now().to_rfc3339()],
     )?;
+    db.execute(
+        "INSERT INTO bridge_last_person(id, user_id) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id",
+        params![user.id],
+    )?;
     // Workflow approvals and grants given while signed out on this Mac
     // become this person's, so signing in does not ask for them again.
     crate::workflows::claim_local(db, &user.id)?;
     Ok(())
 }
 
-fn clear_user(db: &Connection) -> Result<(), BridgeError> {
+pub(crate) fn clear_user(db: &Connection) -> Result<(), BridgeError> {
     db.execute("DELETE FROM bridge_account", [])?;
     Ok(())
 }

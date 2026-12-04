@@ -1005,6 +1005,7 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // person's (or `local`'s), then logs later grant changes for
             // personal sync. See `workflows::install_people`.
             124 => {
+                crate::bridge_account::install_last_person(&transaction)?;
                 crate::workflows::install_people(&transaction)?;
                 crate::cloud_sync::store::install_workflow_grant_sync(&transaction)?;
             }

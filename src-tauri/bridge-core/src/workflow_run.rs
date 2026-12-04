@@ -1429,6 +1429,42 @@ mod tests {
         assert_eq!(permission_decision(&db, "run-session", &ask(read_only, "x")).unwrap(), None);
     }
 
+    fn account(person: &str) -> wire::AccountUser {
+        wire::AccountUser { id: person.into(), email: format!("{person}@example.com"), name: person.into(), avatar_url: None, organization_id: None }
+    }
+
+    /// Signing out keeps the last person's approvals and grants in force on
+    /// this Mac; another person signing in has neither.
+    #[test]
+    fn signing_out_keeps_the_last_persons_approvals_and_grants() {
+        let (dir, core) = test_support::core();
+        {
+            let db = core.db.lock().unwrap();
+            crate::bridge_account::store_user(&db, &account("person-a")).unwrap();
+        }
+        // Approved and always-allowed by person A, signed in.
+        let run = bound_run(&core, dir.path(), &writable(), false);
+        let db = core.db.lock().unwrap();
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        assert_eq!(workflows::grants_of(&db, &run.run.workflow_id, "person-a").unwrap(), [send]);
+
+        crate::bridge_account::clear_user(&db).unwrap();
+        assert_eq!(workflows::current_person(&db).unwrap(), "person-a", "signed out, the Mac still acts as A");
+        let workflow = workflows::require(&db, &run.run.workflow_id).unwrap();
+        assert!(workflow.approved && workflow.approved_by_me == Some(true), "still approved after sign-out");
+        assert_eq!(workflow.my_always_allow, Some(vec![send.to_owned()]));
+        assert!(matches!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), Some(PermissionDecision::Accept(_))));
+        assert_eq!(effect_people(&db, &run.run.id).unwrap()[0].3.as_deref(), Some("person-a"));
+
+        crate::bridge_account::store_user(&db, &account("person-b")).unwrap();
+        let workflow = workflows::require(&db, &run.run.workflow_id).unwrap();
+        assert!(!workflow.approved, "A's approval is not B's");
+        assert_eq!(workflow.my_always_allow, Some(vec![]));
+        assert_eq!(permission_decision(&db, "run-session", &ask(send, "bye")).unwrap(), None, "B answers B's card");
+        crate::bridge_account::clear_user(&db).unwrap();
+        assert_eq!(workflows::current_person(&db).unwrap(), "person-b", "the last person is now B");
+    }
+
     /// Contract test 6: every effect names the person whose grant accepted it
     /// or who answered its card; a signed-out Mac names `local`.
     #[test]

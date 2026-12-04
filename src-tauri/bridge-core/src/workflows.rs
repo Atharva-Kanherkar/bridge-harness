@@ -70,9 +70,10 @@ impl CreatedBy {
 }
 
 /// The person approving, allowing and answering on this Mac: the signed-in
-/// Bridge account's WorkOS id, or [`LOCAL_PERSON`] when signed out.
+/// Bridge account's WorkOS id; when signed out, the last person who signed in
+/// here (signing out loses nothing); [`LOCAL_PERSON`] if nobody ever has.
 pub fn current_person(db: &Connection) -> Result<String, BridgeError> {
-    Ok(crate::bridge_account::stored_user(db)?.map_or_else(|| LOCAL_PERSON.to_owned(), |user| user.id))
+    Ok(crate::bridge_account::acting_person_id(db)?.unwrap_or_else(|| LOCAL_PERSON.to_owned()))
 }
 
 /// Migration 124: approvals per `(revision, person)`, "always allow" grants
@@ -192,9 +193,9 @@ pub(crate) fn replace_grants(db: &Connection, workflow_id: &str, person: &str, i
     Ok(true)
 }
 
-/// A signed-out person's approvals and grants become the account's that
-/// signs in on this Mac: they were given on this Mac, by whoever used it
-/// signed out, and that person is now signing in. Never the reverse.
+/// `local`'s approvals and grants, given before anyone ever signed in on this
+/// Mac, become the account's that signs in. Another person's rows are never
+/// claimed: a second person signing in starts with none of their own.
 pub fn claim_local(db: &Connection, person: &str) -> Result<(), BridgeError> {
     if person == LOCAL_PERSON {
         return Ok(());
@@ -1731,7 +1732,8 @@ mod tests {
             let mut legacy = writable.clone();
             legacy.always_allow = vec!["mcp__claude_ai_Slack__slack_send_message".into()];
             db.execute_batch(
-                "DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
+                "DROP TABLE IF EXISTS bridge_last_person;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
                  DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
                  DROP TABLE workflow_approvals;
                  DROP TABLE workflow_grants;
