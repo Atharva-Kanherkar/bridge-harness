@@ -145,6 +145,34 @@ jobs:
       - name: cargo test (workspace)
         run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
 
+  # A short run of the clone guard's scrubber fuzz target, from its seeds.
+  # The fuzz crate is its own workspace, so no other job compiles it.
+  fuzz-clone-guard:
+    name: Fuzz (clone guard scrubber)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Cache fuzz build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri/bridge-core/fuzz
+          key: fuzz-clone-guard
+
+      - name: Fuzz clone_guard_scrub for two minutes
+        working-directory: src-tauri/bridge-core/fuzz
+        run: |
+          mkdir -p corpus/clone_guard_scrub
+          cargo +nightly fuzz run clone_guard_scrub corpus/clone_guard_scrub seeds/clone_guard_scrub -- -max_total_time=120
+
   macos-package-smoke:
     name: macOS packaged app smoke
     runs-on: macos-15
