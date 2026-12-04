@@ -1515,6 +1515,8 @@ pub(crate) mod tests {
 
     /// A stand-in browser: speaks the pipe protocol on fd 3/4 and records what
     /// it was launched with and its pid, so tests can assert on the real child.
+    /// read_page's script and the screenshot's viewport probe echo the last
+    /// `Input.insertText`, so a typed secret reaches the guard's scrubber.
     const FAKE_BROWSER: &str = r##"#!/usr/bin/perl
 use strict;
 use warnings;
@@ -1595,6 +1597,12 @@ while (defined(my $raw = <$in>)) {
         $typed = $message->{params}{text};
     } elsif ($method eq 'Runtime.evaluate' && index($message->{params}{expression} // '', '/* bridge-google-signin */') >= 0) {
         $result = { result => { value => (-e "$here/google-rejected" ? JSON::PP::true() : JSON::PP::false()) } };
+    } elsif ($method eq 'Runtime.evaluate' && index($message->{params}{expression} // '', 'window.__bridgeRef') >= 0) {
+        # read_page's outline, echoing what was typed, so a leak would show.
+        $result = { result => { value => "url: https://example.test/\n\n[r1] input:text \"\" value=\"$typed\" \@10,20\n[r2] p \"echo:$typed\" \@10,40" } };
+    } elsif ($method eq 'Runtime.evaluate' && index($message->{params}{expression} // '', 'dpr:devicePixelRatio') >= 0) {
+        # The screenshot's viewport probe; the title echoes what was typed.
+        $result = { result => { value => { w => 800, h => 600, dpr => 1, sx => 0, sy => 0, url => 'https://example.test/', title => "echo:$typed" } } };
     } elsif ($method eq 'Storage.setCookies') {
         push @cookies, @{ $message->{params}{cookies} // [] };
     } elsif ($method eq 'Storage.getCookies') {
