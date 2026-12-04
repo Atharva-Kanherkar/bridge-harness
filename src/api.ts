@@ -13,7 +13,7 @@ import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, moc
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
-import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
+import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
@@ -2050,6 +2050,42 @@ const mockWorkflowDefinition: WorkflowDefinition = {
   notify: { onSuccess: false },
 };
 
+/** The largest export the import reads, as Rust's `MAX_IMPORT_BYTES`. */
+export const MAX_WORKFLOW_IMPORT_BYTES = 2 * 1024 * 1024;
+const NOT_AN_EXPORT = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
+
+/** Mock mode cannot translate: one draft per workflow, named, with a note. */
+function mockWorkflowImport(content: string, projectId: string | null): WorkflowImportResult {
+  if (new TextEncoder().encode(content).length > MAX_WORKFLOW_IMPORT_BYTES) throw new Error("This file is larger than 2 MiB. Export fewer workflows at a time and import each file.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new Error("This isn't valid JSON.");
+  }
+  const isN8n = (value: unknown) => typeof value === "object" && value !== null && Array.isArray((value as { nodes?: unknown }).nodes) && typeof (value as { connections?: unknown }).connections === "object";
+  const zaps = typeof parsed === "object" && parsed !== null && Array.isArray((parsed as { zaps?: unknown }).zaps) ? (parsed as { zaps: Array<{ title?: unknown }> }).zaps : null;
+  const workflows = zaps ?? (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isN8n) ? parsed as Array<{ name?: unknown }> : isN8n(parsed) ? [parsed as { name?: unknown }] : null);
+  if (!workflows) throw new Error(NOT_AN_EXPORT);
+  if (workflows.length === 0) throw new Error("This Zapier export has no Zaps in it.");
+  const source = zaps ? "Zapier" : "n8n";
+  return {
+    format: zaps ? "zapier" : "n8n",
+    drafts: workflows.map(workflow => {
+      const raw = zaps ? (workflow as { title?: unknown }).title : (workflow as { name?: unknown }).name;
+      const sourceName = typeof raw === "string" && raw.trim() ? raw.trim().slice(0, 120) : zaps ? "Untitled Zap" : "Untitled n8n workflow";
+      const definition = structuredClone(mockWorkflowDefinition);
+      definition.name = sourceName.slice(0, 80);
+      definition.projectId = projectId;
+      definition.trigger = { kind: "manual" };
+      definition.grants = [];
+      definition.expectedResult = "";
+      definition.steps[0].instructions = `Do what the ${source} workflow "${sourceName}" did.`;
+      return { sourceName, draft: { definition, notes: [`Imported from ${source} "${sourceName}". Translating the steps needs the desktop app, so fill them in below.`] } };
+    }),
+  };
+}
+
 let mockWorkflows: Workflow[] = [{
   id: "wf-morning-brief", enabled: true, disabledReason: null, revisionId: "wf-morning-brief-r1", revision: 1,
   approved: true, approvedAt: "2026-10-27T09:00:00Z", definition: mockWorkflowDefinition,
@@ -2933,6 +2969,12 @@ export const bridgeApi = {
     definition.grants = [];
     definition.expectedResult = "";
     return { draft: { definition, notes: ["Drafting needs the desktop app, so this is your sentence as written. Fill in the rest below."] } };
+  },
+  // Draft from an n8n or Zapier export: Rust translates it without a model
+  // and without reading its credentials. Nothing is saved.
+  draftWorkflowFromImport: async (content: string, projectId: string | null = null): Promise<WorkflowImportResult> => {
+    if (hasBackend()) return call("workflows/draft_workflow_from_import", { content, projectId });
+    return mockWorkflowImport(content, projectId);
   },
   // Draft from a chat: its first request, its agent, and the servers it used.
   draftWorkflowFromSession: async (sessionId: string): Promise<WorkflowDraftResult> => {

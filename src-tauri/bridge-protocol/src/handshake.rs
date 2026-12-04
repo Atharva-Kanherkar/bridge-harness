@@ -391,10 +391,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `policyReason` on each `SyncCollectionStatus`. Additive: a 1.82 client
 /// still pairs and ignores the field; a 1.82 daemon refuses a 1.83 client,
 /// which reads it to disable the switch.
+///
+/// **1.84 imports an n8n or Zapier export as drafts**:
+/// `workflows/draft_workflow_from_import { content, projectId? }` returns one
+/// unsaved draft per workflow in the file. Additive: a 1.83 client still pairs
+/// and never calls it; a 1.83 daemon refuses a 1.84 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 83,
+    minor: WORKFLOW_IMPORT_MINOR,
 };
+
+/// The first minor with `workflows/draft_workflow_from_import`.
+pub const WORKFLOW_IMPORT_MINOR: u32 = 84;
 
 /// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
@@ -999,6 +1007,17 @@ mod tests {
     }
 
     #[test]
+    fn workflow_import_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        for minor in [78, 79, 80, 81, 82, 83] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1360,7 +1379,7 @@ mod tests {
     fn the_policy_reason_is_additive_over_1_82() {
         let before = ProtocolVersion { major: 1, minor: 82 };
         let policy = ProtocolVersion { major: 1, minor: 83 };
-        assert_eq!(PROTOCOL_VERSION, policy);
+        assert!(PROTOCOL_VERSION.accepts(policy));
         assert!(policy.accepts(before), "a 1.82 client ignores the optional policyReason");
         assert!(!before.accepts(policy), "a 1.83 client reads policyReason to disable a switch");
         let status: crate::messages::SyncCollectionStatus =

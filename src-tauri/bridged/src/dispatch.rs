@@ -1600,6 +1600,10 @@ pub fn dispatch(
             let p: wire::DraftWorkflowFromSessionParams = decode(method, params)?;
             reply(api::draft_workflow_from_session(core, &p))
         }
+        MethodName::DraftWorkflowFromImport => {
+            let p: wire::DraftWorkflowFromImportParams = decode(method, params)?;
+            reply(api::draft_workflow_from_import(core, &p))
+        }
         MethodName::MarkWorkflowRunsRead => {
             let p: wire::MarkWorkflowRunsReadParams = decode(method, params)?;
             reply(api::mark_workflow_runs_read(core, &p))
