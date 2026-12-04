@@ -76,10 +76,14 @@ fn owner_team_depth(owner_id: &str, owners: &HashMap<String, CloudOwnerRow>) -> 
     let Some(parent_id) = owner.parent_owner_id.as_deref() else {
         return 0;
     };
-    match owners.get(parent_id) {
-        Some(parent) if parent.kind == "team" => 1,
-        _ => 0,
+    if let Some(parent) = owners.get(parent_id) {
+        return u8::from(parent.kind == "team");
     }
+    // A member can belong directly to a child while its parent is absent
+    // from /me. Their organization is always present for a live membership.
+    u8::from(owner.org_id.is_some() && owners.values().any(|org| {
+        org.kind == "org" && org.org_id == owner.org_id && org.owner_id != parent_id
+    }))
 }
 
 /// The records that apply, organization first, then parent team, then child

@@ -383,6 +383,19 @@ fn effective_rules_inject_into_chat_review_and_memory_packet() {
 }
 
 #[test]
+fn a_child_keeps_its_priority_without_membership_in_its_parent() {
+    let install = Install::new(Some("ana"), "tok_direct_child");
+    let db = install.core.db.lock().unwrap();
+    seed_org_hierarchy_and_records(&db);
+    db.execute(
+        "UPDATE sync_owners SET parent_owner_id = 'own_other_parent' WHERE owner_id = 'own_child'",
+        [],
+    ).unwrap();
+    let rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    assert_eq!(rules.iter().find(|rule| rule.id == "tr_nested").unwrap().body, "Child platform style");
+}
+
+#[test]
 fn local_read_only_enforcement_respects_roles_and_locks() {
     let install = Install::new(Some("ana"), "tok_ro");
     let db = install.core.db.lock().unwrap();

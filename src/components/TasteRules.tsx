@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { Radio } from "@base-ui/react/radio";
 import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Pin, PinOff, Play, Plus, Share2, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RadioGroup } from "@/components/ui/radio-group";
 import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
@@ -444,28 +446,30 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
         </DialogHeader>
         <div className="flex flex-col gap-3 px-6 pb-2">
           {sharingRule && <p className="rounded-md border border-border bg-background px-3 py-2 text-caption text-foreground">{sharingRule.body}</p>}
-          <div role="radiogroup" aria-label="Choose a team" className="grid gap-1.5">
+          <RadioGroup
+            aria-label="Choose a team"
+            value={selectedTeamId}
+            onValueChange={setSelectedTeamId}
+            disabled={sharing}
+            className="grid gap-1.5"
+          >
             {teams.map(team => {
               const parent = team.parentOwnerId ? owners.find(owner => owner.id === team.parentOwnerId) : undefined;
               const selected = selectedTeamId === team.id;
-              return <Button
+              return <Radio.Root
                 key={team.id}
-                variant={selected ? "secondary" : "outline"}
-                size="lg"
-                role="radio"
-                aria-checked={selected}
-                disabled={sharing}
-                onClick={() => setSelectedTeamId(team.id)}
-                className="w-full justify-between text-left"
+                value={team.id}
+                nativeButton
+                render={<Button variant={selected ? "secondary" : "outline"} size="lg" className="w-full justify-between text-left" />}
               >
                 <span className="flex min-w-0 flex-1 items-baseline gap-2">
                   <span className="truncate font-medium">{team.name}</span>
                   {parent && <span className="truncate text-caption text-muted-foreground">{parent.name}</span>}
                 </span>
                 {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
-              </Button>;
+              </Radio.Root>;
             })}
-          </div>
+          </RadioGroup>
           {shareFailure && <p role="alert" className="text-caption text-destructive">{shareFailure}</p>}
         </div>
         <DialogFooter variant="bare" className="items-center">
