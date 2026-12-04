@@ -581,4 +581,3 @@ fn list_share_and_leave_cloud_owners_end_to_end() {
     assert!(!after.iter().any(|r| r.owner_id == "own_team_eng"));
     assert!(after.iter().any(|r| r.owner_id == "own_org_acme"));
 }
-

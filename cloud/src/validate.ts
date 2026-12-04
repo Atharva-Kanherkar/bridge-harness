@@ -464,4 +464,3 @@ export function parseCascadeQuery(raw: string | undefined): boolean {
   if (raw === "true" || raw === "1") return true;
   throw badRequest("cascade: expected true or false");
 }
-
