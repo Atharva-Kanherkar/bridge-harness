@@ -657,6 +657,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_plan_of_a_partly_read_file_is_redone_under_the_lock() {
+        // A file read in budget-sized steps keeps its size, mtime and
+        // `complete = false` between steps; only its cursor moves. A plan
+        // must be checked against the cursor too, not the stat alone.
+        let t = twin();
+        let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");
+        write_lines(&a, &claude_lines("a", 10, 0));
+        assert_eq!(scan_both(&t, "claude", 3).coverage, CoverageState::Partial);
+
+        let request = request_for(&t.planned.env, "claude", 3);
+        let listing = list_source_files(&request.source);
+        let stale = plan_listed(&t.reader, &request, listing.as_deref());
+        let first = scan_listed(&t.planned.db, &request, &t.planned.env, listing.clone()).unwrap();
+        let second = scan_planned(&t.planned.db, &request, &t.planned.env, listing, stale).unwrap();
+        let control_first = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
+        let control_second = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
+        assert_eq!((first, second), (control_first, control_second));
+        assert_eq!(imported(&t.planned.db), imported(&t.locked.db));
+        assert_eq!(count(&t.planned.db, "SELECT COUNT(*) FROM agent_usage_observations"), 9);
+    }
+
+    #[test]
     fn an_importer_reset_after_the_plan_is_redone_under_the_lock() {
         let t = twin();
         let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");

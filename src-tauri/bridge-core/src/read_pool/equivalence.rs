@@ -44,11 +44,13 @@ impl Pair {
         assert_eq!(pooled, writer, "{what}: the pool and the writer disagree");
     }
 
-    /// The same read on the pooled core's reader and on its writer.
-    fn agree_on_connection<T: Debug>(&self, what: &str, read: impl Fn(&Connection) -> T) {
+    /// The same read on the pooled core's reader and on its writer. Returns
+    /// what both answered.
+    fn agree_on_connection<T: Debug>(&self, what: &str, read: impl Fn(&Connection) -> T) -> String {
         let pooled = self.pooled.with_read(|db| format!("{:?}", read(db)));
         let writer = format!("{:?}", read(&self.pooled.db.lock().unwrap()));
         assert_eq!(pooled, writer, "{what}: the pool and the writer disagree");
+        pooled
     }
 }
 
@@ -202,26 +204,23 @@ fn queued_input_and_terminal_queue_reads_agree() {
     let deliverable = |what: &str| {
         pair.agree_on_connection(what, |db| crate::live_turn::deliverable_queued_input(db, &chat).map(|row| row.id))
     };
-    deliverable("nothing queued");
-    {
+    assert_eq!(deliverable("nothing queued"), "None");
+    let queued = {
         let db = pair.pooled.db.lock().unwrap();
-        crate::session_input::enqueue(&db, &chat, "provider text", "display text").unwrap();
-    }
-    deliverable("queued and idle");
-    pair.pooled
-        .db
-        .lock()
-        .unwrap()
-        .execute("UPDATE sessions SET status='working' WHERE id=?1", [&chat])
-        .unwrap();
-    deliverable("mid-turn");
-    pair.pooled
-        .db
-        .lock()
-        .unwrap()
-        .execute("UPDATE sessions SET status='idle', archived_at='2026-01-01T00:00:00Z' WHERE id=?1", [&chat])
-        .unwrap();
-    deliverable("archived");
+        crate::session_input::enqueue(&db, &chat, "provider text", "display text").unwrap().id
+    };
+    assert_eq!(deliverable("queued and idle"), format!("Some({queued:?})"));
+    let set = |sql: &str| pair.pooled.db.lock().unwrap().execute(sql, [&chat]).unwrap();
+    set("UPDATE sessions SET status='working' WHERE id=?1");
+    assert_eq!(deliverable("mid-turn"), "None");
+    set("UPDATE sessions SET status='checkpointing' WHERE id=?1");
+    assert_eq!(deliverable("checkpointing"), "None");
+    set("UPDATE sessions SET status='idle', active_turn_id='turn-1' WHERE id=?1");
+    assert_eq!(deliverable("a turn still active"), "None");
+    set("UPDATE sessions SET active_turn_id=NULL WHERE id=?1");
+    assert_eq!(deliverable("between turns again"), format!("Some({queued:?})"));
+    set("UPDATE sessions SET archived_at='2026-01-01T00:00:00Z' WHERE id=?1");
+    assert_eq!(deliverable("archived"), "None");
     pair.agree_on_connection("deliverable_queued_input of an unknown chat", |db| {
         crate::live_turn::deliverable_queued_input(db, "no-such-chat").map(|row| row.id)
     });
