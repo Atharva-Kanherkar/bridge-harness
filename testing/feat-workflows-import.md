@@ -79,7 +79,10 @@ grants and note substrings, plus the fills the notes ask for.
 - **Acceptance:** after applying the scripted fills each recorded fixture asks
   for, every draft passes `workflows::validate`.
 - **Over-grant gate (like C14):** across all fixtures, zero grants for a server
-  the source did not use, and zero `Ask` writes where the source only read.
+  the source did not use, and zero `Ask` writes unless some source step on that server is classified as a write.
+  An operation Bridge cannot classify gets read on, write `never` and a note
+  ("couldn't tell whether ... changes anything, so writes are off for it"); only
+  a recognised write verb yields `Ask`.
 - **Secret canary:** canaries planted in every credentials, parameter, header,
   `pinData` and `staticData` field never appear in a serialized result, a
   refusal reason, or the import module's own output (it has no logging).

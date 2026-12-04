@@ -191,11 +191,11 @@
           "sourceName": "Review new pull requests",
           "trigger": { "kind": "event", "event": "github_pull_request_opened" },
           "grants": [
-            { "server": "claude.ai GitHub", "read": false, "write": "ask" },
+            { "server": "claude.ai GitHub", "read": true, "write": "never" },
             { "server": "claude.ai Slack", "read": false, "write": "ask" }
           ],
           "steps": 2,
-          "notes": ["fired on every pull request change", "Fill in the repository to watch", "couldn't tell whether \"Leave a first review\" only reads"],
+          "notes": ["fired on every pull request change", "Fill in the repository to watch", "couldn't tell whether \"Leave a first review\" changes anything, so writes are off for it"],
           "instructions": ["Use review in GitHub.", "Post message in Slack #reviews."],
           "fills": { "repo": "acme/api" }
         }

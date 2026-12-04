@@ -246,7 +246,7 @@ fn wire_trigger(trigger: TriggerPlan, source: &str, context: &DraftContext, note
 }
 
 /// One grant per connected server the actions use (read when an action reads,
-/// write Ask when one may change something), and each action's server.
+/// write Ask only when the source step changes something), and each action's server.
 fn grants_of(actions: &[ActionPlan], context: &DraftContext, notes: &mut Vec<String>) -> (Vec<wire::WorkflowGrant>, Vec<Option<String>>) {
     let mut grants: Vec<wire::WorkflowGrant> = Vec::new();
     let mut servers_of: Vec<Option<String>> = Vec::new();
@@ -268,11 +268,11 @@ fn grants_of(actions: &[ActionPlan], context: &DraftContext, notes: &mut Vec<Str
             Some(server) => Some(server.id.clone()),
         };
         if action.access == Access::Unknown {
-            notes.push(format!("Bridge couldn't tell whether \"{}\" only reads, so its writes ask you first.", label(&action.node)));
+            notes.push(format!("Bridge couldn't tell whether \"{}\" changes anything, so writes are off for it. Turn them on below if it should.", label(&action.node)));
         }
         if let Some(server) = &server {
-            let read = action.access == Access::Read;
-            let write = action.access != Access::Read;
+            let read = action.access != Access::Write;
+            let write = action.access == Access::Write;
             match grants.iter_mut().find(|grant| &grant.server == server) {
                 Some(grant) => {
                     grant.read |= read;

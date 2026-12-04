@@ -224,9 +224,18 @@ fn imports_never_over_grant() {
     let context = context_of(&file);
     let (mut over, mut under, mut misses) = (0, 0, Vec::new());
     for case in &file.cases {
-        let result = draft_from_import(&read(&case.file), None, &context).unwrap();
-        for (got, expected) in result.drafts.iter().zip(&case.drafts) {
+        let content = read(&case.file);
+        let result = draft_from_import(&content, None, &context).unwrap();
+        let (_, plans) = plan_import(&content).unwrap();
+        for ((got, expected), plan) in result.drafts.iter().zip(&case.drafts).zip(&plans) {
             for grant in &got.draft.definition.grants {
+                let writes_here = plan.actions.iter().any(|action| {
+                    action.access == Access::Write && resolve_server(action.app.family, &context.servers).is_some_and(|server| server.id == grant.server)
+                });
+                if grant.write == wire::WorkflowWriteAccess::Ask && !writes_here {
+                    over += 1;
+                    misses.push(format!("over: {} asks to write with no write action in {}", grant.server, expected.source_name));
+                }
                 let source = expected.grants.iter().find(|wanted| wanted.server == grant.server);
                 let wrote = grant.write == wire::WorkflowWriteAccess::Ask;
                 match source {
@@ -766,11 +775,14 @@ fn operations_decide_read_and_write() {
     assert_eq!(grant(json!({ "resource": "channel", "operation": "history" })), slack(true, false));
     assert_eq!(grant(json!({ "resource": "message", "operation": "update" })), slack(false, true));
     assert_eq!(grant(json!({ "operation": "={{ $json.op }}" })), slack(false, true), "an expression is not an operation; the default stands");
-    let unknown = only(&chain(vec![json!({ "name": "React", "type": "n8n-nodes-base.slack", "parameters": { "resource": "reaction", "operation": "upsert" } })]));
-    assert_eq!(unknown.definition.grants, slack(false, true));
-    assert!(notes(&unknown).contains("Bridge couldn't tell whether \"React\" only reads, so its writes ask you first."));
+    let unknown = only(&chain(vec![json!({ "name": "React", "type": "n8n-nodes-base.slack", "parameters": { "resource": "reaction", "operation": "frobnicate" } })]));
+    assert_eq!(unknown.definition.grants, slack(true, false), "unknown: read on, writes off");
+    assert!(notes(&unknown).contains("Bridge couldn't tell whether \"React\" changes anything, so writes are off for it. Turn them on below if it should."));
+    let upsert = only(&chain(vec![json!({ "name": "React", "type": "n8n-nodes-base.slack", "parameters": { "resource": "reaction", "operation": "upsert" } })]));
+    assert_eq!(upsert.definition.grants, slack(false, true), "upsert is a write verb");
+    assert!(!notes(&upsert).contains("couldn't tell"));
     let other_resource = only(&chain(vec![json!({ "name": "Star", "type": "n8n-nodes-base.slack", "parameters": { "resource": "star" } })]));
-    assert_eq!(other_resource.definition.grants, slack(false, true));
+    assert_eq!(other_resource.definition.grants, slack(true, false));
     assert!(notes(&other_resource).contains("couldn't tell whether \"Star\""));
     assert_eq!(other_resource.definition.steps[0].instructions, "Use star in Slack. (In n8n this was \"Star\".)");
     let both = only(&chain(vec![

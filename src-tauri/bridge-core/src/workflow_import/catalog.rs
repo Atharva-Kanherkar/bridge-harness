@@ -58,12 +58,18 @@ const READ_VERBS: &[&str] = &[
     "get", "getall", "getmany", "list", "search", "read", "find", "lookup", "download", "fetch", "history", "info", "query", "retrieve", "export",
 ];
 
+/// Write verbs `asks_to_write` misses. Any word of an operation may match.
+const EXTRA_WRITE_VERBS: &[&str] = &[
+    "upsert", "insert", "set", "remove", "patch", "edit", "append", "upload", "share", "invite", "rename", "star", "react", "transfer", "kick", "unarchive",
+    "lock", "unlock", "approve", "reject", "submit", "schedule", "cancel", "mark",
+];
+
 /// Whether an operation reads, changes something, or cannot be told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
     Read,
     Write,
-    /// Bridge cannot tell: treated as a write that asks first, with a note.
+    /// Bridge cannot tell: read only, writes off, with a note.
     Unknown,
 }
 
@@ -100,7 +106,7 @@ pub(crate) fn classify(operation: &str) -> Access {
     if READ_VERBS.contains(&first.as_str()) {
         return Access::Read;
     }
-    if asks_to_write(&words.join(" ")) {
+    if asks_to_write(&words.join(" ")) || words.iter().any(|word| EXTRA_WRITE_VERBS.contains(&word.as_str())) {
         return Access::Write;
     }
     Access::Unknown
@@ -194,7 +200,9 @@ mod tests {
         assert_eq!(classify("post"), Access::Write);
         assert_eq!(classify("appendOrUpdate"), Access::Write);
         assert_eq!(classify("send_channel_message"), Access::Write);
-        assert_eq!(classify("upsert"), Access::Unknown);
+        assert_eq!(classify("upsert"), Access::Write);
+        assert_eq!(classify("markAsRead"), Access::Write);
+        assert_eq!(classify("frobnicate"), Access::Unknown);
         assert_eq!(classify(""), Access::Unknown);
         assert_eq!(classify("get_create"), Access::Read, "the first word decides");
     }
