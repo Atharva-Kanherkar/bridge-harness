@@ -32,7 +32,7 @@ interface Person extends SignedIn {
 interface FakeWorkosState {
   orgs: Map<string, { id: string; name: string }>;
   memberships: Map<string, { id: string; user_id: string; organization_id: string; status: string }>;
-  invitations: Map<string, { id: string; email: string; organization_id: string; state: string }>;
+  invitations: Map<string, { id: string; email: string; organization_id: string; state: string; accepted_user_id?: string }>;
   deletedMemberships: string[];
   failNext: boolean;
 }
@@ -120,10 +120,23 @@ function installWorkosMock(workos: FakeWorkOS): FakeWorkosState {
       );
     }
 
+    const invitationMatch = /^\/user_management\/invitations\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && invitationMatch?.[1]) {
+      const invitation = state.invitations.get(decodeURIComponent(invitationMatch[1]));
+      return Response.json(invitation ?? {}, { status: invitation ? 200 : 404 });
+    }
+
     return null;
   };
 
   return state;
+}
+
+function acceptInvitation(invitationId: string, personId: string) {
+  const invitation = workosState.invitations.get(invitationId);
+  if (!invitation) throw new Error("WorkOS did not record the invitation");
+  invitation.state = "accepted";
+  invitation.accepted_user_id = personId;
 }
 
 async function person(name: string): Promise<Person> {
@@ -430,6 +443,15 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     });
 
     // Next /v1/me reconciles and grants both org and team memberships.
+    const invitation = workosState.invitations.get(invited.body.invitation.id);
+    if (!invitation) throw new Error("WorkOS did not record the invitation");
+    const pending = await callJson<MeBody>("/v1/me", { token: invitee.token, device: invitee.device });
+    expect(pending.body.owners.map((o) => o.id)).toEqual([invitee.ownerId]);
+    invitation.state = "accepted";
+    invitation.accepted_user_id = "another-workos-user";
+    const otherRecipient = await callJson<MeBody>("/v1/me", { token: invitee.token, device: invitee.device });
+    expect(otherRecipient.body.owners.map((o) => o.id)).toEqual([invitee.ownerId]);
+    invitation.accepted_user_id = invitee.sub;
     const meAfter = await callJson<MeBody>("/v1/me", { token: invitee.token, device: invitee.device });
     expect(meAfter.status).toBe(200);
     expect(meAfter.body.owners.map((o) => o.id)).toEqual(
@@ -486,7 +508,7 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       { person: lead, email: "lead@t.test", role: "member", team_owner_id: team.id, team_role: "team_admin" },
       { person: member, email: "member@t.test", role: "member", team_owner_id: team.id, team_role: "member" },
     ]) {
-      const inv = await callJson(`/v1/organizations/${organization.id}/invitations`, {
+      const inv = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${organization.id}/invitations`, {
         method: "POST",
         token: founder.token,
         device: founder.device,
@@ -497,6 +519,7 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
         },
       });
       expect(inv.status).toBe(201);
+      acceptInvitation(inv.body.invitation.id, entry.person.sub);
       workosState.memberships.set(`om_${entry.person.sub}`, {
         id: `om_${entry.person.sub}`,
         user_id: entry.person.sub,
@@ -700,12 +723,14 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       })
     ).body.team;
 
-    await callJson(`/v1/organizations/${organization.id}/invitations`, {
+    const invited = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${organization.id}/invitations`, {
       method: "POST",
       token: founder.token,
       device: founder.device,
       body: { email: "share-member@t.test", role: "member", team_owner_id: team.id, team_role: "member" },
     });
+    expect(invited.status).toBe(201);
+    acceptInvitation(invited.body.invitation.id, member.sub);
     workosState.memberships.set("om_share_member", {
       id: "om_share_member",
       user_id: member.sub,
@@ -725,6 +750,17 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     ]);
 
     // By default share_requires_approval is false -> member can share directly.
+    const stale = await callJson(
+      "/v1/owners/" + team.id + "/records:share", {
+        method: "POST",
+        token: member.token,
+        device: member.device,
+        body: { collection: "taste_rule", record_id: "tr_local_1", source_rev: 2 },
+      },
+    );
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toBe("source_changed");
+
     const shared = await callJson<{
       record: { owner_id: string; collection: string; id: string; rev: number };
     }>(`/v1/owners/${team.id}/records:share`, {

@@ -1,5 +1,5 @@
 import {
-  addMembership,
+  acceptPendingInvite,
   changeMembershipRole,
   countMembers,
   countOrgOwners,
@@ -10,9 +10,7 @@ import {
   getOrgAccess,
   getOrgPolicy,
   getOrgWorkosId,
-  getPerson,
   getPersonalOwnerId,
-  leaveOwnerMembership,
   listChildTeams,
   listOrgTeams,
   listOrgsWithPendingInvites,
@@ -20,9 +18,7 @@ import {
   markTeamsDeleted,
   ownerAccess,
   recordPendingInvite,
-  recordShareAudit,
   removeMembership,
-  removePendingInvites,
   updateTeam,
   type Actor,
   type OrgAccess,
@@ -52,6 +48,7 @@ import {
   listWorkosOrgMemberships,
   sendWorkosInvitation,
   workosConfigured,
+  workosInvitationAcceptedBy,
 } from "./workos";
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -116,72 +113,32 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
   if (!workosConfigured(ctx.env)) return;
   const orgs = await listOrgsWithPendingInvites(ctx.env.DB);
   if (orgs.length === 0) return;
-  const person = await getPerson(ctx.env.DB, ctx.caller.personId);
-  const callerEmail = person?.email?.trim().toLowerCase() ?? null;
+  const personId = ctx.caller.personId;
   const now = iso(ctx.now);
 
   for (const org of orgs) {
     const invites = org.policy.pending_invites ?? [];
     if (invites.length === 0) continue;
-    // Narrow by email when known; if the person hasn't sent display hints yet,
-    // still verify against WorkOS because WorkOS user_id + org_id is authoritative.
-    const matching = callerEmail
-      ? invites.filter((inv) => inv.email === callerEmail)
-      : invites;
-    if (matching.length === 0) continue;
-
-    let active = false;
+    let memberships;
     try {
-      const memberships = await listWorkosOrgMemberships(
-        ctx.env,
-        ctx.caller.personId,
-        org.workosOrganizationId,
-      );
-      active = memberships.some(
-        (m) =>
-          m.user_id === ctx.caller.personId &&
-          m.organization_id === org.workosOrganizationId &&
-          m.status === "active",
-      );
+      memberships = await listWorkosOrgMemberships(ctx.env, personId, org.workosOrganizationId);
     } catch {
       continue;
     }
-    if (!active) continue;
+    if (!memberships.some((m) =>
+      m.user_id === personId && m.organization_id === org.workosOrganizationId && m.status === "active"
+    )) continue;
 
-    // Apply all matching invites (if email wasn't known, only apply if a single
-    // pending invite exists for this org so we don't consume someone else's).
-    const toApply = callerEmail ? matching : matching.length === 1 ? matching : [];
-    const consumedIds: string[] = [];
-    for (const invite of toApply) {
-      const actor: Actor = { personId: invite.invited_by, deviceId: null };
-      await addMembership(
-        ctx.env.DB,
-        {
-          ownerId: org.orgOwnerId,
-          personId: ctx.caller.personId,
-          role: invite.role,
-          source: "manual",
-        },
-        actor,
-        now,
-      );
-      if (invite.team_owner_id) {
-        await addMembership(
-          ctx.env.DB,
-          {
-            ownerId: invite.team_owner_id,
-            personId: ctx.caller.personId,
-            role: invite.team_role,
-            source: "manual",
-          },
-          actor,
-          now,
+    for (const invite of invites) {
+      let accepted: boolean;
+      try {
+        accepted = await workosInvitationAcceptedBy(
+          ctx.env, invite.invitation_id, org.workosOrganizationId, personId,
         );
+      } catch {
+        continue;
       }
-      consumedIds.push(invite.invitation_id);
-    }
-    if (consumedIds.length > 0) {
-      await removePendingInvites(ctx.env.DB, org.orgId, consumedIds);
+      if (accepted) await acceptPendingInvite(ctx.env.DB, org, invite, personId, now);
     }
   }
 }
@@ -230,7 +187,6 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
       parentOwnerId,
       name: input.name,
       shareRequiresApproval: input.share_requires_approval,
-      currentPolicy: access.org.policy,
     },
     actorOf(ctx),
     iso(ctx.now),
@@ -320,7 +276,6 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
       teamOwnerId,
       deletedOwnerIds: allTeamIds,
       cascade,
-      currentPolicy: orgAccess.org.policy,
     },
     actorOf(ctx),
     now,
@@ -372,7 +327,6 @@ export async function inviteMemberHandler(ctx: Context): Promise<Response> {
         invited_by: ctx.caller.personId,
         created_at: now,
       },
-      currentPolicy: access.org.policy,
     },
     actorOf(ctx),
     now,
@@ -388,6 +342,15 @@ export async function inviteMemberHandler(ctx: Context): Promise<Response> {
       team_role: input.team_owner_id ? input.team_role : null,
     },
   });
+}
+
+async function handleMembershipConflict(ctx: Context, access: OwnerAccess, personId: string): Promise<never> {
+  const role = await getMemberRole(ctx.env.DB, access.owner.id, personId);
+  if (!role) throw notFound();
+  if (role === "org_owner" && (await countOrgOwners(ctx.env.DB, access.owner.id)) <= 1) {
+    throw new HttpError(409, "last_org_owner", "Transfer organization ownership first.");
+  }
+  throw new HttpError(409, "membership_changed", "The membership changed. Reload and try again.");
 }
 
 /** PATCH /v1/owners/:owner_id/members/:person_id */
@@ -423,12 +386,13 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
   }
 
   if (currentRole !== nextRole) {
-    await changeMembershipRole(
+    const changed = await changeMembershipRole(
       ctx.env.DB,
       { ownerId: access.owner.id, personId: targetPersonId, fromRole: currentRole, toRole: nextRole },
       actorOf(ctx),
       iso(ctx.now),
     );
+    if (!changed) await handleMembershipConflict(ctx, access, targetPersonId);
   }
   return json(200, { member: { owner_id: access.owner.id, person_id: targetPersonId, role: nextRole } });
 }
@@ -456,11 +420,11 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
 
   const removed = await removeMembership(
     ctx.env.DB,
-    { ownerId: access.owner.id, personId: targetPersonId },
+    { ownerId: access.owner.id, personId: targetPersonId, expectedRole: currentRole },
     actorOf(ctx),
     iso(ctx.now),
   );
-  if (!removed) throw notFound();
+  if (!removed) await handleMembershipConflict(ctx, access, targetPersonId);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, targetPersonId);
   }
@@ -486,13 +450,13 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
     );
   }
 
-  const left = await leaveOwnerMembership(
+  const left = await removeMembership(
     ctx.env.DB,
-    { ownerId: access.owner.id, personId: ctx.caller.personId },
+    { ownerId: access.owner.id, personId: ctx.caller.personId, expectedRole: access.role, leave: true },
     actorOf(ctx),
     iso(ctx.now),
   );
-  if (!left) throw notFound();
+  if (!left) await handleMembershipConflict(ctx, access, ctx.caller.personId);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, ctx.caller.personId);
   }
@@ -539,6 +503,10 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
     throw new HttpError(404, "record_not_found");
   }
 
+  if (input.source_rev !== null && sourceRecord.rev !== input.source_rev) {
+    throw new HttpError(409, "source_changed", "The source record changed before it could be shared.");
+  }
+
   let parsedPayload: unknown;
   try {
     parsedPayload = JSON.parse(sourceRecord.payload_json);
@@ -561,7 +529,15 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
 
   const now = iso(ctx.now);
   const results = await storeFor(ctx.env, target.owner.id).push(
-    { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: null },
+    {
+      personId: ctx.caller.personId,
+      deviceId: ctx.deviceId,
+      audit: {
+        orgId: target.owner.org_id,
+        ownerId: target.owner.id,
+        share: { sourceOwnerId, sourceRecordId: sourceRecord.id },
+      },
+    },
     [
       {
         collection: sourceRecord.collection,
@@ -581,20 +557,6 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
     const reason = applied && "reason" in applied ? applied.reason : "share_failed";
     throw new HttpError(400, reason);
   }
-
-  await recordShareAudit(
-    ctx.env.DB,
-    {
-      orgId: target.owner.org_id,
-      teamOwnerId: target.owner.id,
-      collection: sourceRecord.collection,
-      recordId: sharedId,
-      sourceOwnerId,
-      sourceRecordId: sourceRecord.id,
-    },
-    actorOf(ctx),
-    now,
-  );
 
   return json(201, {
     record: {

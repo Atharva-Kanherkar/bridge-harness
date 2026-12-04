@@ -118,6 +118,22 @@ export async function sendWorkosInvitation(
   };
 }
 
+export async function workosInvitationAcceptedBy(
+  env: Env,
+  invitationId: string,
+  organizationId: string,
+  userId: string,
+): Promise<boolean> {
+  const response = await workosRequest(
+    env,
+    "GET",
+    `/user_management/invitations/${encodeURIComponent(invitationId)}`,
+  );
+  const data = (await response.json()) as Record<string, unknown>;
+  return data.id === invitationId && data.organization_id === organizationId &&
+    data.state === "accepted" && data.accepted_user_id === userId;
+}
+
 export async function listWorkosOrgMemberships(
   env: Env,
   userId: string,

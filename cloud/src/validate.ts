@@ -433,13 +433,14 @@ export function parseChangeRoleInput(body: unknown): { role: RoleInput } {
 }
 
 export interface ShareRecordInput {
+  source_rev: number | null;
   source_owner_id: string | null;
   collection: string;
   record_id: string;
 }
 
 export function parseShareRecordInput(body: unknown): ShareRecordInput {
-  const obj = strictObject(body, ["source_owner_id", "collection", "record_id"], "body");
+  const obj = strictObject(body, ["source_owner_id", "source_rev", "collection", "record_id"], "body");
   requireKeys(obj, ["collection", "record_id"], "body");
   let sourceOwnerId: string | null = null;
   if ("source_owner_id" in obj && obj.source_owner_id !== null && obj.source_owner_id !== undefined) {
@@ -451,7 +452,11 @@ export function parseShareRecordInput(body: unknown): ShareRecordInput {
   const recordId = string(obj.record_id, "body.record_id");
   if (!COLLECTION.test(collection)) throw badRequest("body.collection: malformed");
   if (!RECORD_ID.test(recordId)) throw badRequest("body.record_id: malformed");
-  return { source_owner_id: sourceOwnerId, collection, record_id: recordId };
+  const sourceRev = obj.source_rev;
+  if (sourceRev !== undefined && (typeof sourceRev !== "number" || !Number.isSafeInteger(sourceRev) || sourceRev < 1)) {
+    throw badRequest("body.source_rev: expected a positive integer");
+  }
+  return { source_owner_id: sourceOwnerId, source_rev: sourceRev ?? null, collection, record_id: recordId };
 }
 
 export function parseCascadeQuery(raw: string | undefined): boolean {

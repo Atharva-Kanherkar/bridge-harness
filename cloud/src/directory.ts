@@ -287,7 +287,7 @@ function auditStatement(
  */
 export async function createTeam(
   db: D1Database,
-  input: { orgId: string; parentOwnerId: string; name: string; directoryGroupId?: string | null },
+  input: { orgId: string; parentOwnerId: string; name: string; directoryGroupId?: string | null; shareRequiresApproval?: boolean },
   actor: Actor,
   now: string,
 ): Promise<string | null> {
@@ -307,8 +307,9 @@ export async function createTeam(
       { action: "team.create", targetId: id, detail: { parent_owner_id: input.parentOwnerId } },
       actor,
       now,
-      "1 = 1",
+      "changes() = 1",
     ),
+    ...(input.shareRequiresApproval ? [patchTeamApproval(db, input.orgId, id, true)] : []),
   ]);
   return inserted?.meta.changes === 1 ? id : null;
 }
@@ -330,7 +331,18 @@ export async function addMembership(
   actor: Actor,
   now: string,
 ): Promise<boolean> {
-  const [inserted] = await db.batch([
+  const [inserted] = await db.batch(addMembershipStatements(db, input, actor, now));
+  return inserted?.meta.changes === 1;
+}
+
+function addMembershipStatements(
+  db: D1Database,
+  input: { ownerId: string; personId: string; role: Role; source: "manual" | "directory" },
+  actor: Actor,
+  now: string,
+  invitationId?: string,
+): D1PreparedStatement[] {
+  return [
     db
       .prepare(
         `INSERT INTO memberships (owner_id, person_id, role, source, created_at)
@@ -338,6 +350,9 @@ export async function addMembership(
          FROM owners o JOIN organizations org ON org.id = o.org_id
          WHERE o.id = ?1 AND o.deleted_at IS NULL AND org.deleted_at IS NULL
            AND EXISTS (SELECT 1 FROM persons WHERE id = ?2)
+           AND (?6 IS NULL OR EXISTS (
+             SELECT 1 FROM json_each(org.policy, '$.pending_invites')
+             WHERE json_extract(value, '$.invitation_id') = ?6))
            AND (
              (o.kind = 'org' AND ?3 IN (${ROLES_FOR.org.map((r) => `'${r}'`).join(", ")}))
              OR (o.kind = 'team' AND ?3 IN (${ROLES_FOR.team.map((r) => `'${r}'`).join(", ")})
@@ -348,7 +363,7 @@ export async function addMembership(
            )
          ON CONFLICT (owner_id, person_id) DO NOTHING`,
       )
-      .bind(input.ownerId, input.personId, input.role, input.source, now),
+      .bind(input.ownerId, input.personId, input.role, input.source, now, invitationId ?? null),
     auditStatement(
       db,
       {
@@ -360,8 +375,7 @@ export async function addMembership(
       now,
       "changes() = 1",
     ),
-  ]);
-  return inserted?.meta.changes === 1;
+  ];
 }
 
 /**
@@ -372,7 +386,7 @@ export async function addMembership(
  */
 export async function removeMembership(
   db: D1Database,
-  input: { ownerId: string; personId: string },
+  input: { ownerId: string; personId: string; expectedRole?: Role; leave?: boolean },
   actor: Actor,
   now: string,
 ): Promise<boolean> {
@@ -380,12 +394,16 @@ export async function removeMembership(
     db
       .prepare(
         `DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2
-           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team'))`,
+           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team') AND deleted_at IS NULL)
+           AND (?3 IS NULL OR role = ?3)
+           AND (role <> 'org_owner' OR EXISTS (
+             SELECT 1 FROM memberships WHERE owner_id = ?1 AND person_id <> ?2 AND role = 'org_owner'
+           ))`,
       )
-      .bind(input.ownerId, input.personId),
+      .bind(input.ownerId, input.personId, input.expectedRole ?? null),
     auditStatement(
       db,
-      { action: "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
+      { action: input.leave ? "membership.leave" : "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
       actor,
       now,
       "changes() = 1",
@@ -608,7 +626,6 @@ export async function createTeamChecked(
     parentOwnerId: string;
     name: string;
     shareRequiresApproval: boolean;
-    currentPolicy: OrgPolicy;
   },
   actor: Actor,
   now: string,
@@ -636,24 +653,14 @@ export async function createTeamChecked(
   }
   const teamId = await createTeam(
     db,
-    { orgId: input.orgId, parentOwnerId: input.parentOwnerId, name: input.name },
+    {
+      orgId: input.orgId, parentOwnerId: input.parentOwnerId, name: input.name,
+      shareRequiresApproval: input.shareRequiresApproval,
+    },
     actor,
     now,
   );
   if (!teamId) return { kind: "invalid_parent" };
-  if (input.shareRequiresApproval) {
-    const nextPolicy: OrgPolicy = {
-      ...input.currentPolicy,
-      team_share_approval: {
-        ...input.currentPolicy.team_share_approval,
-        [teamId]: true,
-      },
-    };
-    await db
-      .prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1 AND deleted_at IS NULL")
-      .bind(input.orgId, JSON.stringify(nextPolicy))
-      .run();
-  }
   return {
     kind: "created",
     team: {
@@ -665,6 +672,15 @@ export async function createTeamChecked(
       created_at: now,
     },
   };
+}
+
+function patchTeamApproval(db: D1Database, orgId: string, teamOwnerId: string, required: boolean): D1PreparedStatement {
+  return db.prepare(
+    `UPDATE organizations SET policy = json_set(policy, '$.team_share_approval',
+       json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?3))
+     WHERE id = ?1 AND deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM owners WHERE id = ?2 AND org_id = ?1 AND deleted_at IS NULL)`,
+  ).bind(orgId, teamOwnerId, JSON.stringify({ [teamOwnerId]: required ? true : null }));
 }
 
 export async function updateTeam(
@@ -696,14 +712,8 @@ export async function updateTeam(
   if (!existing) return null;
 
   const nextName = input.name ?? existing.name;
-  const approvals = { ...input.currentPolicy.team_share_approval };
-  const currentApproval = approvals[existing.id] === true;
+  const currentApproval = input.currentPolicy.team_share_approval?.[existing.id] === true;
   const nextApproval = input.shareRequiresApproval ?? currentApproval;
-  if (input.shareRequiresApproval !== undefined) {
-    if (nextApproval) approvals[existing.id] = true;
-    else delete approvals[existing.id];
-  }
-  const nextPolicy: OrgPolicy = { ...input.currentPolicy, team_share_approval: approvals };
 
   const statements: D1PreparedStatement[] = [];
   if (input.name !== undefined) {
@@ -714,11 +724,7 @@ export async function updateTeam(
     );
   }
   if (input.shareRequiresApproval !== undefined) {
-    statements.push(
-      db
-        .prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1 AND deleted_at IS NULL")
-        .bind(input.orgId, JSON.stringify(nextPolicy)),
-    );
+    statements.push(patchTeamApproval(db, input.orgId, existing.id, nextApproval));
   }
   statements.push(
     auditStatement(
@@ -772,21 +778,10 @@ export async function markTeamsDeleted(
     teamOwnerId: string;
     deletedOwnerIds: string[];
     cascade: boolean;
-    currentPolicy: OrgPolicy;
   },
   actor: Actor,
   now: string,
 ): Promise<void> {
-  const approvals = { ...input.currentPolicy.team_share_approval };
-  for (const id of input.deletedOwnerIds) delete approvals[id];
-  const pendingInvites = (input.currentPolicy.pending_invites ?? []).filter(
-    (inv) => !inv.team_owner_id || !input.deletedOwnerIds.includes(inv.team_owner_id),
-  );
-  const nextPolicy: OrgPolicy = {
-    ...input.currentPolicy,
-    team_share_approval: approvals,
-    pending_invites: pendingInvites,
-  };
   const statements: D1PreparedStatement[] = [];
   for (const ownerId of input.deletedOwnerIds) {
     statements.push(
@@ -798,8 +793,17 @@ export async function markTeamsDeleted(
   }
   statements.push(
     db
-      .prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1 AND deleted_at IS NULL")
-      .bind(input.orgId, JSON.stringify(nextPolicy)),
+      .prepare(
+        `UPDATE organizations SET policy = json_set(
+           policy,
+           '$.team_share_approval', json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?2),
+           '$.pending_invites', (
+             SELECT json_group_array(json(invites.value)) FROM json_each(policy, '$.pending_invites') invites
+             WHERE NOT EXISTS (SELECT 1 FROM json_each(?2) teams WHERE teams.key = json_extract(invites.value, '$.team_owner_id'))
+           )
+         ) WHERE id = ?1 AND deleted_at IS NULL`,
+      )
+      .bind(input.orgId, JSON.stringify(Object.fromEntries(input.deletedOwnerIds.map(id => [id, null])))),
     db
       .prepare(
         `INSERT INTO audit_events
@@ -873,10 +877,13 @@ export async function changeMembershipRole(
     db
       .prepare(
         `UPDATE memberships SET role = ?3
-         WHERE owner_id = ?1 AND person_id = ?2
+         WHERE owner_id = ?1 AND person_id = ?2 AND role = ?4
+           AND (role <> 'org_owner' OR EXISTS (
+             SELECT 1 FROM memberships WHERE owner_id = ?1 AND person_id <> ?2 AND role = 'org_owner'
+           ))
            AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team') AND deleted_at IS NULL)`,
       )
-      .bind(input.ownerId, input.personId, input.toRole),
+      .bind(input.ownerId, input.personId, input.toRole, input.fromRole),
     auditStatement(
       db,
       {
@@ -892,55 +899,24 @@ export async function changeMembershipRole(
   return updated?.meta.changes === 1;
 }
 
-export async function leaveOwnerMembership(
-  db: D1Database,
-  input: { ownerId: string; personId: string },
-  actor: Actor,
-  now: string,
-): Promise<boolean> {
-  const [removed] = await db.batch([
-    db
-      .prepare(
-        `DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2
-           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team'))`,
-      )
-      .bind(input.ownerId, input.personId),
-    auditStatement(
-      db,
-      { action: "membership.leave", targetId: input.ownerId, detail: { person_id: input.personId } },
-      actor,
-      now,
-      "changes() = 1",
-    ),
-    db
-      .prepare(
-        `DELETE FROM memberships WHERE person_id = ?2 AND owner_id IN (
-           SELECT t.id FROM owners t JOIN owners org ON org.org_id = t.org_id
-           WHERE org.id = ?1 AND org.kind = 'org' AND t.kind = 'team')
-         AND NOT EXISTS (SELECT 1 FROM memberships WHERE owner_id = ?1 AND person_id = ?2)`,
-      )
-      .bind(input.ownerId, input.personId),
-  ]);
-  return removed?.meta.changes === 1;
-}
-
 export async function recordPendingInvite(
   db: D1Database,
-  input: { orgId: string; invite: PendingInvite; currentPolicy: OrgPolicy },
+  input: { orgId: string; invite: PendingInvite },
   actor: Actor,
   now: string,
 ): Promise<void> {
-  const existing = (input.currentPolicy.pending_invites ?? []).filter(
-    (inv) => !(inv.email === input.invite.email && inv.team_owner_id === input.invite.team_owner_id),
-  );
-  const nextPolicy: OrgPolicy = {
-    ...input.currentPolicy,
-    pending_invites: [...existing, input.invite],
-  };
   await db.batch([
     db
-      .prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1 AND deleted_at IS NULL")
-      .bind(input.orgId, JSON.stringify(nextPolicy)),
+      .prepare(
+        `UPDATE organizations SET policy = json_insert(
+           json_set(policy, '$.pending_invites', (
+             SELECT json_group_array(json(value)) FROM json_each(policy, '$.pending_invites')
+             WHERE json_extract(value, '$.email') <> ?3 OR json_extract(value, '$.team_owner_id') IS NOT ?4
+           )),
+           '$.pending_invites[#]', json(?2)
+         ) WHERE id = ?1 AND deleted_at IS NULL`,
+      )
+      .bind(input.orgId, JSON.stringify(input.invite), input.invite.email, input.invite.team_owner_id),
     db
       .prepare(
         `INSERT INTO audit_events
@@ -994,26 +970,36 @@ export async function listOrgsWithPendingInvites(db: D1Database): Promise<OrgWit
   }));
 }
 
-export async function removePendingInvites(
+/** Apply and consume the exact verified invitation in one transaction. */
+export async function acceptPendingInvite(
   db: D1Database,
-  orgId: string,
-  invitationIds: readonly string[],
+  org: OrgWithPendingInvites,
+  invite: PendingInvite,
+  personId: string,
+  now: string,
 ): Promise<void> {
-  if (invitationIds.length === 0) return;
-  const row = await db
-    .prepare("SELECT policy FROM organizations WHERE id = ?1 AND deleted_at IS NULL")
-    .bind(orgId)
-    .first<{ policy: string }>();
-  if (!row) return;
-  const policy = parsePolicy(row.policy);
-  const nextInvites = (policy.pending_invites ?? []).filter(
-    (inv) => !invitationIds.includes(inv.invitation_id),
+  const actor: Actor = { personId: invite.invited_by, deviceId: null };
+  const statements = addMembershipStatements(
+    db,
+    { ownerId: org.orgOwnerId, personId, role: invite.role, source: "manual" },
+    actor, now, invite.invitation_id,
   );
-  const nextPolicy: OrgPolicy = { ...policy, pending_invites: nextInvites };
-  await db
-    .prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1 AND deleted_at IS NULL")
-    .bind(orgId, JSON.stringify(nextPolicy))
-    .run();
+  if (invite.team_owner_id) {
+    statements.push(...addMembershipStatements(
+      db,
+      { ownerId: invite.team_owner_id, personId, role: invite.team_role, source: "manual" },
+      actor, now, invite.invitation_id,
+    ));
+  }
+  statements.push(db.prepare(
+    `UPDATE organizations
+     SET policy = json_set(policy, '$.pending_invites', (
+       SELECT json_group_array(json(value)) FROM json_each(policy, '$.pending_invites')
+       WHERE json_extract(value, '$.invitation_id') <> ?2
+     ))
+     WHERE id = ?1 AND deleted_at IS NULL`,
+  ).bind(org.orgId, invite.invitation_id));
+  await db.batch(statements);
 }
 
 export async function getOrgWorkosId(db: D1Database, orgId: string): Promise<string | null> {
@@ -1042,42 +1028,6 @@ export async function getPersonalOwnerId(db: D1Database, personId: string): Prom
     .bind(personId)
     .first<{ id: string }>();
   return row?.id ?? null;
-}
-
-export async function recordShareAudit(
-  db: D1Database,
-  input: {
-    orgId: string;
-    teamOwnerId: string;
-    collection: string;
-    recordId: string;
-    sourceOwnerId: string;
-    sourceRecordId: string;
-  },
-  actor: Actor,
-  now: string,
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO audit_events
-         (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-       VALUES (?1, ?2, ?3, ?4, 'record.share', 'owner', ?5, ?6, ?7)`,
-    )
-    .bind(
-      newAuditId(),
-      input.orgId,
-      actor.personId,
-      actor.deviceId,
-      input.teamOwnerId,
-      JSON.stringify({
-        collection: input.collection,
-        record_id: input.recordId,
-        source_owner_id: input.sourceOwnerId,
-        source_record_id: input.sourceRecordId,
-      }),
-      now,
-    )
-    .run();
 }
 
 // ---------------------------------------------------------------- devices

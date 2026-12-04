@@ -55,7 +55,7 @@ export interface Writer {
    * Set for an owner inside an organization. A push that applies anything
    * then leaves one `audit_events` row (rule 12).
    */
-  audit: { orgId: string; ownerId: string } | null;
+  audit: { orgId: string; ownerId: string; share?: { sourceOwnerId: string; sourceRecordId: string } } | null;
 }
 
 /** One `audit_events` row, as it waits here for D1. */
@@ -222,16 +222,22 @@ export class OwnerStore extends DurableObject<Env> {
         ? [{ collection: result.collection, id: result.id, rev: result.rev, deleted: changes[index]?.deleted ?? false }]
         : [],
     );
-    if (applied.length === 0) return;
+    const first = applied[0];
+    if (!first) return;
     const event: PendingAudit = {
       id: newAuditId(),
       org_id: audit.orgId,
       actor_person_id: writer.personId,
       actor_device_id: writer.deviceId,
-      action: "records.push",
+      action: audit.share ? "record.share" : "records.push",
       target_kind: "owner",
       target_id: audit.ownerId,
-      detail: JSON.stringify({ changes: applied }),
+      detail: JSON.stringify(audit.share ? {
+        collection: first.collection,
+        record_id: first.id,
+        source_owner_id: audit.share.sourceOwnerId,
+        source_record_id: audit.share.sourceRecordId,
+      } : { changes: applied }),
       at: now,
     };
     this.ctx.storage.kv.put(`${AUDIT_PREFIX}${event.id}`, event);
