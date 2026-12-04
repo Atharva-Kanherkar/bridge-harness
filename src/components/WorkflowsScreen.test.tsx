@@ -120,6 +120,86 @@ describe("drafting", () => {
   });
 });
 
+describe("importing", () => {
+  const n8n = (name: string) => ({ name, nodes: [{ name: "Start", type: "n8n-nodes-base.manualTrigger", parameters: {} }], connections: {} });
+  const choose = async (content: string, name = "export.json") => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose an n8n or Zapier export"]')!;
+    expect(input.accept).toBe(".json,application/json");
+    const file = new File([content], name, { type: "application/json" });
+    // jsdom has no Blob.text(); the desktop webview does.
+    Object.defineProperty(file, "text", { value: async () => content });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+  };
+  const render = async () => {
+    await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={() => {}} />));
+    await settle();
+  };
+
+  it("opens one imported workflow in the editor and saves nothing", async () => {
+    const importer = vi.spyOn(bridgeApi, "draftWorkflowFromImport");
+    const save = vi.spyOn(bridgeApi, "saveWorkflow");
+    await render();
+    expect(button("Import")).toBeTruthy();
+    await choose(JSON.stringify(n8n("Standup digest")));
+    expect(importer).toHaveBeenCalledWith(JSON.stringify(n8n("Standup digest")));
+    expect(document.body.textContent).toContain("Drafted workflow");
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Workflow name"]')!.value).toBe("Standup digest");
+    expect(document.querySelector('[aria-label="Draft notes"]')?.textContent).toContain('Imported from n8n "Standup digest"');
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("lists several imported workflows and opens the one chosen", async () => {
+    const save = vi.spyOn(bridgeApi, "saveWorkflow");
+    await render();
+    await choose(JSON.stringify({ zaps: [{ title: "Mentions to Notion", nodes: {} }, { title: "Weekly report", nodes: {} }] }));
+    const list = document.querySelector('[aria-label="Imported workflows"]')!;
+    expect(list.textContent).toContain("2 workflows from Zapier");
+    expect(list.textContent).toContain("Mentions to Notion");
+    expect(list.textContent).toContain("Weekly report");
+    expect(document.body.textContent).not.toContain("Drafted workflow");
+    await act(async () => button("Weekly report")!.click());
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Workflow name"]')!.value).toBe("Weekly report");
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => button("Cancel")!.click());
+    await settle();
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeTruthy();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Dismiss imported workflows"]')!.click());
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("shows why a file is refused and opens nothing", async () => {
+    await render();
+    await choose("{ not json");
+    expect(container.textContent).toContain("This isn't valid JSON.");
+    expect(document.body.textContent).not.toContain("Drafted workflow");
+    await choose(JSON.stringify({ hello: "world" }));
+    expect(container.textContent).toContain("This isn't an n8n or Zapier export");
+  });
+
+  it("refuses a file over 2 MiB without sending it", async () => {
+    const importer = vi.spyOn(bridgeApi, "draftWorkflowFromImport");
+    await render();
+    await choose("x".repeat(2 * 1024 * 1024 + 1));
+    expect(container.textContent).toContain("larger than 2 MiB");
+    expect(importer).not.toHaveBeenCalled();
+  });
+
+  it("saves only when the person presses save", async () => {
+    const save = vi.spyOn(bridgeApi, "saveWorkflow");
+    await render();
+    await choose(JSON.stringify(n8n("Release notes")));
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => button("Approve and save")!.click());
+    await settle();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][1].name).toBe("Release notes");
+  });
+});
+
 describe("harnessRefusal", () => {
   const options: WorkflowOptions = {
     harnesses: [
