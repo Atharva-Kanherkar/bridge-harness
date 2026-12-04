@@ -125,6 +125,9 @@ pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 #[cfg(test)]
+mod equivalence;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
