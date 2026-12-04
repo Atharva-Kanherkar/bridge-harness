@@ -46,23 +46,34 @@ impl App {
 
 /// Defaults as n8n's node descriptions set them, for the versions checked.
 pub(crate) const APPS: &[App] = &[
-    // Slack 1-2.3: message, post.
-    App { label: "Slack", family: "slack", n8n: &["slack"], zapier: &["SlackCLIAPI", "SlackAPI"], n8n_resource: "message", n8n_operation: Some(("post", 100, 230)) },
-    // GitHub 1-1.1: issue, create.
+    // Slack 1-2.7: message, post. Source: Slack/Slack.node.ts (versions 1, 2-2.7),
+    // Slack/V1/SlackV1.node.ts and V1/MessageDescription.ts, Slack/V2/SlackV2.node.ts
+    // (resource default 'message') and V2/MessageDescription.ts (operation default 'post').
+    App { label: "Slack", family: "slack", n8n: &["slack"], zapier: &["SlackCLIAPI", "SlackAPI"], n8n_resource: "message", n8n_operation: Some(("post", 100, 270)) },
+    // GitHub 1-1.1: issue, create. Source: Github/Github.node.ts (version [1, 1.1];
+    // resource default 'issue'; the issue operation default is 'create').
     App { label: "GitHub", family: "github", n8n: &["github"], zapier: &["GitHubCLIAPI", "GitHubAPI"], n8n_resource: "issue", n8n_operation: Some(("create", 100, 110)) },
-    // Gmail 2-2.1: message, send. Gmail 1 defaulted otherwise: unknown.
-    App { label: "Gmail", family: "gmail", n8n: &["gmail"], zapier: &["GoogleMailV2CLIAPI", "GmailCLIAPI", "GmailAPI"], n8n_resource: "message", n8n_operation: Some(("send", 200, 210)) },
-    // Linear 1-1.1: issue, create.
+    // Gmail 2-2.2: message, send. Source: Google/Gmail/Gmail.node.ts (versions 1, 2-2.2),
+    // Google/Gmail/v2/GmailV2.node.ts (resource default 'message') and
+    // v2/MessageDescription.ts (operation default 'send'). Gmail 1 is v1: not checked, unknown.
+    App { label: "Gmail", family: "gmail", n8n: &["gmail"], zapier: &["GoogleMailV2CLIAPI", "GmailCLIAPI", "GmailAPI"], n8n_resource: "message", n8n_operation: Some(("send", 200, 220)) },
+    // Linear 1-1.1: issue, create. Source: Linear/Linear.node.ts (version [1, 1.1];
+    // resource default 'issue') and Linear/IssueDescription.ts (operation default 'create').
     App { label: "Linear", family: "linear", n8n: &["linear"], zapier: &["LinearCLIAPI", "LinearAPI"], n8n_resource: "issue", n8n_operation: Some(("create", 100, 110)) },
     // Notion's default operation differs across versions: never assumed.
     App { label: "Notion", family: "notion", n8n: &["notion"], zapier: &["NotionCLIAPI", "NotionAPI"], n8n_resource: "page", n8n_operation: None },
-    // Google Calendar 1-1.3: event, create.
-    App { label: "Google Calendar", family: "google calendar", n8n: &["googleCalendar"], zapier: &["GoogleCalendarCLIAPI", "GoogleCalendarAPI"], n8n_resource: "event", n8n_operation: Some(("create", 100, 130)) },
+    // Google Calendar 1-1.4: event, create. Source: Google/Calendar/GoogleCalendar.node.ts
+    // (version [1 .. 1.4]; resource default 'event') and Google/Calendar/EventDescription.ts
+    // (operation default 'create').
+    App { label: "Google Calendar", family: "google calendar", n8n: &["googleCalendar"], zapier: &["GoogleCalendarCLIAPI", "GoogleCalendarAPI"], n8n_resource: "event", n8n_operation: Some(("create", 100, 140)) },
     // Google Drive's default operation differs across versions: never assumed.
     App { label: "Google Drive", family: "google drive", n8n: &["googleDrive"], zapier: &["GoogleDriveCLIAPI", "GoogleDriveAPI"], n8n_resource: "file", n8n_operation: None },
-    // Google Sheets 4-4.7: sheet, read. Earlier versions: unknown.
-    App { label: "Google Sheets", family: "google sheets", n8n: &["googleSheets"], zapier: &["GoogleSheetsV2CLIAPI", "GoogleSheetsCLIAPI", "GoogleSheetsAPI"], n8n_resource: "sheet", n8n_operation: Some(("read", 400, 470)) },
-    // Jira 1: issue, create.
+    // Google Sheets 3-4.7: sheet, read. Source: Google/Sheet/GoogleSheets.node.ts (3-4.7 are
+    // GoogleSheetsV2; 1-2 are V1, not checked: unknown), Google/Sheet/v2/actions/versionDescription.ts
+    // (resource default 'sheet') and v2/actions/sheet/Sheet.resource.ts (operation default 'read').
+    App { label: "Google Sheets", family: "google sheets", n8n: &["googleSheets"], zapier: &["GoogleSheetsV2CLIAPI", "GoogleSheetsCLIAPI", "GoogleSheetsAPI"], n8n_resource: "sheet", n8n_operation: Some(("read", 300, 470)) },
+    // Jira 1: issue, create. Source: Jira/Jira.node.ts (version 1; resource default 'issue')
+    // and Jira/IssueDescription.ts (operation default 'create').
     App { label: "Jira", family: "jira", n8n: &["jira"], zapier: &["JiraSoftwareCloudCLIAPI", "JiraCLIAPI"], n8n_resource: "issue", n8n_operation: Some(("create", 100, 100)) },
 ];
 

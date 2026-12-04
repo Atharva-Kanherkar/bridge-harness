@@ -1269,9 +1269,10 @@ fn a_default_operation_never_writes_unless_bridge_is_sure_of_it() {
     // Google Sheets 4.x reads by default: a sheet with no operation reads.
     assert_eq!(n8n_access("googleSheets", 4.5, json!({ "resource": "sheet" })), (Access::Read, "Read sheet".into()));
     assert_eq!(n8n_access("googleSheets", 4.0, json!({})).0, Access::Read);
+    assert_eq!(n8n_access("googleSheets", 3.0, json!({})).0, Access::Read);
     assert_eq!(n8n_access("googleSheets", 4.7, json!({})).0, Access::Read);
     // Outside the versions checked, or with no certain default, it can't be told.
-    for (kind, version) in [("googleSheets", 3.0), ("googleSheets", 4.8), ("googleSheets", 2.0), ("notion", 2.2), ("googleDrive", 3.0), ("gmail", 1.0), ("gmail", 2.2), ("slack", 2.4), ("slack", 0.9), ("github", 1.2), ("linear", 1.2), ("jira", 1.1), ("googleCalendar", 1.4)] {
+    for (kind, version) in [("googleSheets", 2.9), ("googleSheets", 4.8), ("googleSheets", 2.0), ("notion", 2.2), ("googleDrive", 3.0), ("gmail", 1.0), ("gmail", 2.3), ("slack", 2.8), ("slack", 0.9), ("github", 1.2), ("linear", 1.2), ("jira", 1.1), ("googleCalendar", 1.5)] {
         assert_eq!(n8n_access(kind, version, json!({})).0, Access::Unknown, "{kind} {version}");
     }
     let slack = catalog::n8n_app("slack").unwrap();
@@ -1280,7 +1281,7 @@ fn a_default_operation_never_writes_unless_bridge_is_sure_of_it() {
     }
     assert_eq!(slack.n8n_default_operation(2.2999999), Some("post"), "rounded to hundredths");
     // Within them, n8n's own defaults.
-    for (kind, version, phrase) in [("slack", 1.0, "Post message"), ("slack", 2.3, "Post message"), ("github", 1.1, "Create issue"), ("gmail", 2.0, "Send message"), ("gmail", 2.1, "Send message"), ("linear", 1.1, "Create issue"), ("jira", 1.0, "Create issue"), ("googleCalendar", 1.3, "Create event")] {
+    for (kind, version, phrase) in [("slack", 1.0, "Post message"), ("slack", 2.3, "Post message"), ("github", 1.1, "Create issue"), ("gmail", 2.0, "Send message"), ("gmail", 2.1, "Send message"), ("linear", 1.1, "Create issue"), ("jira", 1.0, "Create issue"), ("googleCalendar", 1.3, "Create event"), ("slack", 2.7, "Post message"), ("gmail", 2.2, "Send message"), ("googleCalendar", 1.4, "Create event")] {
         assert_eq!(n8n_access(kind, version, json!({})), (Access::Write, phrase.into()), "{kind} {version}");
     }
     // Another resource with no operation is never a write either.
