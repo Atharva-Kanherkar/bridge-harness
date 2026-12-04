@@ -221,6 +221,67 @@ describe("importing", () => {
     expect(value).toBe("");
   });
 
+  it("drops an import that answers after the person opened another editor", async () => {
+    const { draft } = await bridgeApi.draftWorkflowFromText("Post release notes to #releases");
+    const late = (count: number) => ({
+      format: "n8n" as const,
+      drafts: Array.from({ length: count }, (_, index) => ({ sourceName: `Late ${index}`, draft: { ...draft, definition: { ...draft.definition, name: `Late import ${index}` } } })),
+    });
+    let answer: (result: ReturnType<typeof late>) => void = () => {};
+    vi.spyOn(bridgeApi, "draftWorkflowFromImport").mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    await render();
+    await choose("{}");
+    expect(button("Import")!.getAttribute("aria-busy")).toBe("true");
+    await act(async () => button("New workflow")!.click());
+    await settle();
+    const name = () => document.querySelector<HTMLInputElement>('[aria-label="Workflow name"]')!.value;
+    expect(name()).toBe("");
+    await act(async () => answer(late(1)));
+    await settle();
+    expect(name(), "the late draft does not replace the open editor").toBe("");
+    expect(document.querySelector('[aria-label="Draft notes"]')).toBeNull();
+    await act(async () => button("Cancel")!.click());
+    await settle();
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
+    expect(button("Import")!.getAttribute("aria-busy")).toBeNull();
+
+    // A late list is dropped too, and so is a late refusal.
+    await choose("{}");
+    await act(async () => button("New workflow")!.click());
+    await settle();
+    await act(async () => answer(late(2)));
+    await settle();
+    await act(async () => button("Cancel")!.click());
+    await settle();
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
+
+    // A newer import wins over an older one that answers later.
+    await choose("{}");
+    const first = answer;
+    await choose("{}");
+    const second = answer;
+    await act(async () => second(late(1)));
+    await settle();
+    expect(name()).toBe("Late import 0");
+    await act(async () => button("Cancel")!.click());
+    await settle();
+    await act(async () => first(late(2)));
+    await settle();
+    expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Workflow name"]')).toBeNull();
+  });
+
+  it("still opens an import that answers while nothing else moved", async () => {
+    const { draft } = await bridgeApi.draftWorkflowFromText("Post release notes to #releases");
+    let answer: (result: { format: "n8n"; drafts: { sourceName: string; draft: typeof draft }[] }) => void = () => {};
+    vi.spyOn(bridgeApi, "draftWorkflowFromImport").mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    await render();
+    await choose("{}");
+    await act(async () => answer({ format: "n8n", drafts: [{ sourceName: "On time", draft: { ...draft, definition: { ...draft.definition, name: "On time" } } }] }));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Workflow name"]')!.value).toBe("On time");
+  });
+
   it("counts each listed workflow's notes", async () => {
     const { draft } = await bridgeApi.draftWorkflowFromText("Post release notes to #releases");
     vi.spyOn(bridgeApi, "draftWorkflowFromImport").mockResolvedValue({

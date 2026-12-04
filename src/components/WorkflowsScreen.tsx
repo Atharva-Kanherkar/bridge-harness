@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, FileUp, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon, X } from "lucide-react";
 import { MAX_WORKFLOW_IMPORT_BYTES, bridgeApi } from "../api";
 import { friendlyError } from "../errors";
@@ -79,6 +79,13 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<WorkflowImportResult | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const importToken = useRef(0);
+  const importRun = useRef(0);
+  // A layout effect runs in the same commit as the change, before an import
+  // that was waiting can resolve and read the token.
+  useLayoutEffect(() => {
+    importToken.current += 1;
+  }, [editing, selected?.id, tab]);
   const [refreshing, setRefreshing] = useState(false);
   const selectedId = useLatest(selected?.id ?? null);
   const now = useNow(60_000);
@@ -160,8 +167,14 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   };
 
   // An n8n or Zapier export becomes drafts; nothing is saved until Save.
+  // `importToken` moves on whenever the screen does (an editor opens, a
+  // workflow or tab is chosen) and when another import starts, so a result
+  // that arrives late is dropped instead of replacing what the person opened.
   const importFile = async (file: File | undefined) => {
     if (!file) return;
+    const token = ++importToken.current;
+    const run = ++importRun.current;
+    const current = () => importToken.current === token;
     setError(null);
     setImported(null);
     if (file.size > MAX_WORKFLOW_IMPORT_BYTES) {
@@ -171,12 +184,13 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     setImporting(true);
     try {
       const result = await bridgeApi.draftWorkflowFromImport(await file.text());
+      if (!current()) return;
       if (result.drafts.length === 1) openDraft(result.drafts[0].draft);
       else setImported(result);
     } catch (reason) {
-      setError(friendlyError(reason, "Couldn't import that file."));
+      if (current()) setError(friendlyError(reason, "Couldn't import that file."));
     } finally {
-      setImporting(false);
+      if (importRun.current === run) setImporting(false);
     }
   };
 
