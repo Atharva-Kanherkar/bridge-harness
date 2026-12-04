@@ -551,7 +551,34 @@ fn list_share_and_leave_cloud_owners_end_to_end() {
         let before = store::shared_records(&db, "ana", "taste_rule").unwrap();
         assert!(before.iter().any(|r| r.owner_id == "own_team_eng"));
     }
+    let after_leave = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        "own_team_eng",
+    )
+    .unwrap();
+    assert!(!after_leave.owners.iter().any(|o| o.id == "own_team_eng"));
+    let db = install.core.db.lock().unwrap();
+    let after = store::shared_records(&db, "ana", "taste_rule").unwrap();
+    assert!(!after.iter().any(|r| r.owner_id == "own_team_eng"));
+    assert!(after.iter().any(|r| r.owner_id == "own_org_acme"));
+}
+
+#[test]
+fn shared_taste_edits_require_a_writer_and_the_current_revision() {
     use super::super::orgs::{edit_shared_taste_with, SharedTasteEdit};
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| state.team_owners.push("own_team_eng".into()));
+    cloud.seed("own_team_eng", "taste_rule", "tr_team",
+        json!({ "kind": "code_prefer", "body": "Prefer small PRs", "status": "active" }));
+    let install = Install::new(Some("ana"), "tok_ana");
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
+    let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    engine::run(&install.core, Some(&cloud.config), &install.auth, &[taste], chrono::Utc::now()).unwrap();
+
     let team_rule = {
         let db = install.core.db.lock().unwrap();
         store::shared_record_by_id(&db, "ana", "tr_team").unwrap().unwrap()
@@ -566,18 +593,4 @@ fn list_share_and_leave_cloud_owners_end_to_end() {
     assert_eq!(cloud.records("own_team_eng")["tr_team"].payload["status"], "paused");
     assert!(edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule, SharedTasteEdit::Delete).is_err(),
         "a stale desktop revision must not delete the updated rule");
-
-    let after_leave = super::super::orgs::leave_cloud_owner_with(
-        &install.core,
-        Some(&cloud.config),
-        true,
-        &install.auth,
-        "own_team_eng",
-    )
-    .unwrap();
-    assert!(!after_leave.owners.iter().any(|o| o.id == "own_team_eng"));
-    let db = install.core.db.lock().unwrap();
-    let after = store::shared_records(&db, "ana", "taste_rule").unwrap();
-    assert!(!after.iter().any(|r| r.owner_id == "own_team_eng"));
-    assert!(after.iter().any(|r| r.owner_id == "own_org_acme"));
 }
