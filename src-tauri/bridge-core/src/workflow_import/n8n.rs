@@ -108,6 +108,8 @@ fn read_node(value: &Value, index: usize) -> Node<'_> {
     }
 }
 
+type Outputs = Vec<Vec<Vec<usize>>>;
+
 fn parse_workflow(workflow: &Value) -> Result<ImportPlan, String> {
     let source_name = workflow.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).unwrap_or("Untitled n8n workflow").to_owned();
     let quoted = label(&source_name);
@@ -122,81 +124,86 @@ fn parse_workflow(workflow: &Value) -> Result<ImportPlan, String> {
     if !nodes.iter().any(|node| node.family != Family::Other) {
         return Err(NOT_AN_EXPORT.into());
     }
-    let mut by_name: HashMap<&str, usize> = HashMap::new();
-    for (index, node) in nodes.iter().enumerate() {
-        by_name.entry(node.name.as_str()).or_insert(index);
-    }
-
-    // outputs[node][output] = targets, from `connections[name].main`.
-    let mut outputs: Vec<Vec<Vec<usize>>> = vec![Vec::new(); nodes.len()];
-    let mut incoming = vec![0usize; nodes.len()];
-    if let Some(connections) = workflow.get("connections").and_then(Value::as_object) {
-        let mut sources: Vec<&String> = connections.keys().collect();
-        sources.sort_by_key(|name| by_name.get(name.as_str()).copied().unwrap_or(usize::MAX));
-        for source in sources {
-            let Some(&from) = by_name.get(source.as_str()) else {
-                return Err(format!("The n8n workflow \"{quoted}\" connects a node \"{}\" that isn't in it.", label(source)));
-            };
-            let main = connections[source].get("main").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-            for port in main {
-                let mut targets = Vec::new();
-                for link in port.as_array().map(Vec::as_slice).unwrap_or_default() {
-                    let Some(target) = link.get("node").and_then(Value::as_str) else { continue };
-                    let Some(&to) = by_name.get(target) else {
-                        return Err(format!("The n8n workflow \"{quoted}\" connects to a node \"{}\" that isn't in it.", label(target)));
-                    };
-                    if !targets.contains(&to) {
-                        targets.push(to);
-                        incoming[to] += 1;
-                    }
-                }
-                outputs[from].push(targets);
-            }
-        }
-    }
+    let (outputs, incoming) = connect(workflow, &nodes, &quoted)?;
     if let Some(node) = find_cycle(&outputs) {
         return Err(format!(
             "The n8n workflow \"{quoted}\" loops back to \"{}\". Bridge workflows run straight through, so it can't be imported.",
             label(&nodes[node].name)
         ));
     }
-
     let timezone = plain_text(workflow.pointer("/settings/timezone")).filter(|zone| zone != "DEFAULT");
     let mut notes = Vec::new();
-    let triggers: Vec<usize> = (0..nodes.len()).filter(|&index| nodes[index].is_trigger()).collect();
-    let mapped: Vec<(usize, TriggerPlan, Vec<String>, bool)> = triggers
-        .iter()
-        .map(|&index| {
+    let (trigger, starts) = choose_trigger(&nodes, &incoming, timezone, &mut notes);
+    let actions = walk(&nodes, &outputs, &starts, &mut notes);
+    Ok(ImportPlan { source_name, trigger, actions, notes })
+}
+
+/// `outputs[node][output]` = targets, and how many links reach each node,
+/// from `connections[name].main`.
+fn connect(workflow: &Value, nodes: &[Node], quoted: &str) -> Result<(Outputs, Vec<usize>), String> {
+    let mut by_name: HashMap<&str, usize> = HashMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        by_name.entry(node.name.as_str()).or_insert(index);
+    }
+    let mut outputs: Outputs = vec![Vec::new(); nodes.len()];
+    let mut incoming = vec![0usize; nodes.len()];
+    let Some(connections) = workflow.get("connections").and_then(Value::as_object) else {
+        return Ok((outputs, incoming));
+    };
+    let mut sources: Vec<&String> = connections.keys().collect();
+    sources.sort_by_key(|name| by_name.get(name.as_str()).copied().unwrap_or(usize::MAX));
+    for source in sources {
+        let Some(&from) = by_name.get(source.as_str()) else {
+            return Err(format!("The n8n workflow \"{quoted}\" connects a node \"{}\" that isn't in it.", label(source)));
+        };
+        let main = connections[source].get("main").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        for port in main {
+            let mut targets = Vec::new();
+            for link in port.as_array().map(Vec::as_slice).unwrap_or_default() {
+                let Some(target) = link.get("node").and_then(Value::as_str) else { continue };
+                let Some(&to) = by_name.get(target) else {
+                    return Err(format!("The n8n workflow \"{quoted}\" connects to a node \"{}\" that isn't in it.", label(target)));
+                };
+                if !targets.contains(&to) {
+                    targets.push(to);
+                    incoming[to] += 1;
+                }
+            }
+            outputs[from].push(targets);
+        }
+    }
+    Ok((outputs, incoming))
+}
+
+/// The one trigger the draft starts from (the first that maps exactly, else
+/// the first), and the nodes the walk starts at: every trigger, the chosen one
+/// first, or every unlinked node when there is no trigger.
+fn choose_trigger(nodes: &[Node], incoming: &[usize], timezone: Option<String>, notes: &mut Vec<String>) -> (TriggerPlan, Vec<usize>) {
+    let mapped: Vec<(usize, TriggerPlan, Vec<String>, bool)> = (0..nodes.len())
+        .filter(|&index| nodes[index].is_trigger())
+        .map(|index| {
             let (plan, notes, exact) = trigger_of(&nodes[index], timezone.clone());
             (index, plan, notes, exact)
         })
         .collect();
-    let chosen = mapped.iter().position(|(_, _, _, exact)| *exact).or(if mapped.is_empty() { None } else { Some(0) });
-    let trigger = match chosen {
-        Some(position) => {
-            let (_, plan, trigger_notes, _) = &mapped[position];
-            notes.extend(trigger_notes.iter().cloned());
-            for (other, (index, _, _, _)) in mapped.iter().enumerate() {
-                if other != position {
-                    notes.push(format!("A Bridge workflow starts from one trigger, so \"{}\" ({}) was left out.", label(&nodes[*index].name), nodes[*index].label()));
-                }
-            }
-            plan.clone()
-        }
-        None => {
-            notes.push("This workflow has no trigger, so it runs on Run now. Set a schedule or an event if it should start on its own.".into());
-            TriggerPlan::Manual
-        }
+    let Some(position) = mapped.iter().position(|(_, _, _, exact)| *exact).or(if mapped.is_empty() { None } else { Some(0) }) else {
+        notes.push("This workflow has no trigger, so it runs on Run now. Set a schedule or an event if it should start on its own.".into());
+        let starts = (0..nodes.len()).filter(|&index| incoming[index] == 0 && !nodes[index].is_sticky()).collect();
+        return (TriggerPlan::Manual, starts);
     };
-
-    let mut starts: Vec<usize> = Vec::new();
-    if let Some(position) = chosen {
-        starts.push(mapped[position].0);
-        starts.extend(mapped.iter().map(|(index, ..)| *index).filter(|index| *index != mapped[position].0));
-    } else {
-        starts.extend((0..nodes.len()).filter(|&index| incoming[index] == 0 && !nodes[index].is_sticky()));
+    let (chosen, plan, trigger_notes, _) = &mapped[position];
+    notes.extend(trigger_notes.iter().cloned());
+    let mut starts = vec![*chosen];
+    for (index, ..) in mapped.iter().filter(|(index, ..)| index != chosen) {
+        notes.push(format!("A Bridge workflow starts from one trigger, so \"{}\" ({}) was left out.", label(&nodes[*index].name), nodes[*index].label()));
+        starts.push(*index);
     }
+    (plan.clone(), starts)
+}
 
+/// Depth first from `starts`, in port order: every app node becomes an action
+/// under the conditions of the branches above it; the rest become notes.
+fn walk(nodes: &[Node], outputs: &Outputs, starts: &[usize], notes: &mut Vec<String>) -> Vec<ActionPlan> {
     let mut actions = Vec::new();
     let mut visited = vec![false; nodes.len()];
     let mut stack: Vec<(usize, Option<String>)> = starts.iter().rev().map(|&index| (index, None)).collect();
@@ -204,24 +211,8 @@ fn parse_workflow(workflow: &Value) -> Result<ImportPlan, String> {
         if std::mem::replace(&mut visited[index], true) {
             continue;
         }
-        let node = &nodes[index];
         let ports = &outputs[index];
-        let mut branches: Vec<Option<String>> = vec![condition.clone(); ports.len()];
-        if node.is_trigger() {
-            // Already accounted for above.
-        } else if node.disabled {
-            notes.push(format!("\"{}\" is turned off in n8n, so it was left out.", label(&node.name)));
-        } else if node.family == Family::Base && matches!(node.base.as_str(), "if" | "filter" | "switch") {
-            let (conditions, readable) = branch_conditions(node, ports.len());
-            if !readable {
-                notes.push(format!("Bridge couldn't read the condition of \"{}\"; check the steps under it say when they apply.", label(&node.name)));
-            }
-            branches = conditions.into_iter().map(|inner| and_also(condition.as_deref(), Some(inner))).collect();
-        } else if let Some(action) = (node.family == Family::Base).then(|| action_of(node, condition.clone())).flatten() {
-            actions.push(action);
-        } else {
-            notes.push(format!("\"{}\" ({}) has no Bridge equivalent, so it was left out.", label(&node.name), node.label()));
-        }
+        let branches = visit(&nodes[index], ports.len(), condition, &mut actions, notes);
         for (port, targets) in ports.iter().enumerate().rev() {
             for &target in targets.iter().rev() {
                 if !visited[target] {
@@ -241,7 +232,28 @@ fn parse_workflow(workflow: &Value) -> Result<ImportPlan, String> {
     if stickies > 0 {
         notes.push(format!("{stickies} sticky {} left out; they don't run.", if stickies == 1 { "note was" } else { "notes were" }));
     }
-    Ok(ImportPlan { source_name, trigger, actions, notes })
+    actions
+}
+
+/// One node of the walk: record its action or note, and return the condition
+/// each of its output ports carries.
+fn visit(node: &Node, ports: usize, condition: Option<String>, actions: &mut Vec<ActionPlan>, notes: &mut Vec<String>) -> Vec<Option<String>> {
+    if node.is_trigger() {
+        // Already accounted for by `choose_trigger`.
+    } else if node.disabled {
+        notes.push(format!("\"{}\" is turned off in n8n, so it was left out.", label(&node.name)));
+    } else if node.family == Family::Base && matches!(node.base.as_str(), "if" | "filter" | "switch") {
+        let (conditions, readable) = branch_conditions(node, ports);
+        if !readable {
+            notes.push(format!("Bridge couldn't read the condition of \"{}\"; check the steps under it say when they apply.", label(&node.name)));
+        }
+        return conditions.into_iter().map(|inner| and_also(condition.as_deref(), Some(inner))).collect();
+    } else if let Some(action) = (node.family == Family::Base).then(|| action_of(node, condition.clone())).flatten() {
+        actions.push(action);
+    } else {
+        notes.push(format!("\"{}\" ({}) has no Bridge equivalent, so it was left out.", label(&node.name), node.label()));
+    }
+    vec![condition; ports]
 }
 
 /// A node on a loop of `outputs`, if any.

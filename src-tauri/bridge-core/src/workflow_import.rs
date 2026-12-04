@@ -191,8 +191,37 @@ fn instruction(action: &ActionPlan, source: &str) -> String {
 fn build(plan: ImportPlan, source: &str, project_id: Option<String>, context: &DraftContext) -> wire::ImportedWorkflowDraft {
     let source_label = label(&plan.source_name);
     let mut notes = vec![format!("Imported from {source} \"{source_label}\". Read each step before you save; nothing runs until you approve it.")];
+    let trigger = wire_trigger(plan.trigger, source, context, &mut notes);
+    notes.extend(plan.notes);
+    let (grants, servers_of) = grants_of(&plan.actions, context, &mut notes);
+    let steps = steps_of(&plan.actions, &servers_of, source, &source_label, &mut notes);
 
-    let trigger = match plan.trigger {
+    let name = Some(trimmed_name(&plan.source_name)).filter(|name| !name.is_empty()).unwrap_or_else(|| "Imported workflow".to_owned());
+    let mut draft_definition = definition(&name, &steps[0].0, None, project_id, trigger, grants, String::new(), context);
+    let template = draft_definition.steps[0].clone();
+    let single = steps.len() == 1;
+    draft_definition.steps = steps
+        .into_iter()
+        .map(|(instructions, servers)| wire::WorkflowStep { instructions, servers: (!single).then_some(servers), ..template.clone() })
+        .collect();
+
+    let mut draft = wire::WorkflowDraft { definition: draft_definition, notes };
+    let mut source_name = secrets::cap(&plan.source_name, MAX_SOURCE_NAME_CHARS);
+    let mut hidden = scrub_draft(&mut draft);
+    let (scrubbed, source_hidden) = secrets::scrub(&source_name);
+    source_name = scrubbed;
+    hidden |= source_hidden;
+    if hidden {
+        draft.notes.push("Bridge hid something in this workflow that looked like a password or key. Check the steps, and never paste a secret into instructions.".into());
+    }
+    draft.notes = draft.notes.iter().map(|note| secrets::cap(note, MAX_NOTE_CHARS)).collect();
+    wire::ImportedWorkflowDraft { source_name, draft }
+}
+
+/// The wire trigger for a planned one. A schedule Bridge can't run, or an
+/// unknown timezone, falls back with a note.
+fn wire_trigger(trigger: TriggerPlan, source: &str, context: &DraftContext, notes: &mut Vec<String>) -> wire::WorkflowTrigger {
+    match trigger {
         TriggerPlan::Manual => wire::WorkflowTrigger::Manual,
         TriggerPlan::Schedule { cron, timezone } => {
             let timezone = match timezone {
@@ -213,13 +242,16 @@ fn build(plan: ImportPlan, source: &str, project_id: Option<String>, context: &D
             }
         }
         TriggerPlan::Event { event, repo, channel, from } => wire::WorkflowTrigger::Event { event, repo, channel, from, batch: None },
-    };
-    notes.extend(plan.notes);
+    }
+}
 
+/// One grant per connected server the actions use (read when an action reads,
+/// write Ask when one may change something), and each action's server.
+fn grants_of(actions: &[ActionPlan], context: &DraftContext, notes: &mut Vec<String>) -> (Vec<wire::WorkflowGrant>, Vec<Option<String>>) {
     let mut grants: Vec<wire::WorkflowGrant> = Vec::new();
     let mut servers_of: Vec<Option<String>> = Vec::new();
     let mut asked_to_connect: BTreeSet<String> = BTreeSet::new();
-    for action in &plan.actions {
+    for action in actions {
         let server = match resolve_server(action.app.family, &context.servers) {
             None => {
                 if asked_to_connect.insert(action.app.label.to_owned()) {
@@ -257,16 +289,20 @@ fn build(plan: ImportPlan, source: &str, project_id: Option<String>, context: &D
         }
         servers_of.push(server);
     }
+    (grants, servers_of)
+}
 
-    let lines: Vec<String> = plan.actions.iter().map(|action| instruction(action, source)).collect();
-    let ranges = pack(lines.len(), MAX_STEPS);
+/// The actions as at most [`MAX_STEPS`] steps, each with the servers it uses.
+/// Never empty: with no action, one step asks the person to write it.
+fn steps_of(actions: &[ActionPlan], servers_of: &[Option<String>], source: &str, source_label: &str, notes: &mut Vec<String>) -> Vec<(String, Vec<String>)> {
+    let lines: Vec<String> = actions.iter().map(|action| instruction(action, source)).collect();
     if lines.len() > MAX_STEPS {
         notes.push(format!(
             "The {source} workflow has {} actions and a Bridge workflow has at most {MAX_STEPS} steps, so some steps do several, in order.",
             lines.len()
         ));
     }
-    let mut steps: Vec<(String, Vec<String>)> = ranges
+    let mut steps: Vec<(String, Vec<String>)> = pack(lines.len(), MAX_STEPS)
         .into_iter()
         .map(|range| {
             let text = if range.len() == 1 {
@@ -287,27 +323,7 @@ fn build(plan: ImportPlan, source: &str, project_id: Option<String>, context: &D
         notes.push("Write the instructions: Bridge couldn't translate any step of this workflow.".into());
         steps.push((format!("Do what the {source} workflow \"{source_label}\" did. Nothing in it could be translated, so describe the job here."), Vec::new()));
     }
-
-    let name = Some(trimmed_name(&plan.source_name)).filter(|name| !name.is_empty()).unwrap_or_else(|| "Imported workflow".to_owned());
-    let mut draft_definition = definition(&name, &steps[0].0, None, project_id, trigger, grants, String::new(), context);
-    let template = draft_definition.steps[0].clone();
-    let single = steps.len() == 1;
-    draft_definition.steps = steps
-        .into_iter()
-        .map(|(instructions, servers)| wire::WorkflowStep { instructions, servers: (!single).then_some(servers), ..template.clone() })
-        .collect();
-
-    let mut draft = wire::WorkflowDraft { definition: draft_definition, notes };
-    let mut source_name = secrets::cap(&plan.source_name, MAX_SOURCE_NAME_CHARS);
-    let mut hidden = scrub_draft(&mut draft);
-    let (scrubbed, source_hidden) = secrets::scrub(&source_name);
-    source_name = scrubbed;
-    hidden |= source_hidden;
-    if hidden {
-        draft.notes.push("Bridge hid something in this workflow that looked like a password or key. Check the steps, and never paste a secret into instructions.".into());
-    }
-    draft.notes = draft.notes.iter().map(|note| secrets::cap(note, MAX_NOTE_CHARS)).collect();
-    wire::ImportedWorkflowDraft { source_name, draft }
+    steps
 }
 
 /// Scrub every string in a draft in place; whether anything was hidden.

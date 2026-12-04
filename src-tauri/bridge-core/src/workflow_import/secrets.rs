@@ -100,7 +100,7 @@ pub(crate) fn scrub(text: &str) -> (String, bool) {
     while !rest.is_empty() {
         let token_len = rest.char_indices().find(|(_, c)| !token_char(*c)).map_or(rest.len(), |(index, _)| index);
         if token_len == 0 {
-            let c = rest.chars().next().expect("rest is not empty");
+            let Some(c) = rest.chars().next() else { break };
             out.push(c);
             gap_is_space = c.is_whitespace() && (gap_is_space || !previous_word.is_empty());
             if !c.is_whitespace() {

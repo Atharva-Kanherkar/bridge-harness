@@ -138,37 +138,48 @@ fn every_fixture_translates_as_recorded() {
         assert_eq!(result.format, case.format, "{}", case.file);
         assert_eq!(result.drafts.len(), case.drafts.len(), "{}", case.file);
         for (got, expected) in result.drafts.iter().zip(&case.drafts) {
-            let draft = &got.draft;
-            let at = format!("{} / {}", case.file, expected.source_name);
-            assert_eq!(got.source_name, expected.source_name, "{at}");
-            assert_eq!(draft.definition.name, expected.source_name, "{at}");
-            assert_eq!(draft.definition.trigger, expected.trigger, "{at}");
-            assert_eq!(draft.definition.grants, expected.grants, "{at}");
-            assert_eq!(draft.definition.steps.len(), expected.steps, "{at}: {:#?}", draft.definition.steps);
-            assert!(draft.notes[0].starts_with("Imported from"), "{at}: the first note says where it came from");
-            for note in &expected.notes {
-                assert!(notes(draft).contains(note), "{at}: no note containing {note:?} in\n{}", notes(draft));
-            }
-            for line in &expected.instructions {
-                assert!(instructions(draft).contains(line), "{at}: no instruction containing {line:?} in\n{}", instructions(draft));
-            }
-            for step in &draft.definition.steps {
-                assert_eq!(step.harness.as_str(), "claude", "{at}");
-                assert_eq!(step.model, "haiku", "{at}");
-                assert_eq!(step.files, None, "{at}");
-            }
-            if draft.definition.steps.len() == 1 {
-                assert_eq!(draft.definition.steps[0].servers, None, "{at}: a single step uses every grant");
-            } else {
-                let granted: BTreeSet<&str> = draft.definition.grants.iter().map(|grant| grant.server.as_str()).collect();
-                let used: BTreeSet<&str> = draft.definition.steps.iter().flat_map(|step| step.servers.as_ref().expect("each step names its servers")).map(String::as_str).collect();
-                assert_eq!(used, granted, "{at}: every grant is used and no step reaches past them");
-            }
-            assert_eq!(draft.definition.files, wire::WorkflowFiles::None);
-            assert!(draft.definition.always_allow.is_empty());
-            assert_eq!(draft.definition.budget, crate::workflow_draft::default_budget());
+            check_recorded(got, expected, &format!("{} / {}", case.file, expected.source_name));
         }
     }
+}
+
+/// One imported draft against what `cases.json` records for it.
+fn check_recorded(got: &wire::ImportedWorkflowDraft, expected: &ExpectedDraft, at: &str) {
+    let draft = &got.draft;
+    assert_eq!(got.source_name, expected.source_name, "{at}");
+    assert_eq!(draft.definition.name, expected.source_name, "{at}");
+    assert_eq!(draft.definition.trigger, expected.trigger, "{at}");
+    assert_eq!(draft.definition.grants, expected.grants, "{at}");
+    assert_eq!(draft.definition.steps.len(), expected.steps, "{at}: {:#?}", draft.definition.steps);
+    assert!(draft.notes[0].starts_with("Imported from"), "{at}: the first note says where it came from");
+    let (all_notes, all_instructions) = (notes(draft), instructions(draft));
+    for note in &expected.notes {
+        assert!(all_notes.contains(note), "{at}: no note containing {note:?} in\n{all_notes}");
+    }
+    for line in &expected.instructions {
+        assert!(all_instructions.contains(line), "{at}: no instruction containing {line:?} in\n{all_instructions}");
+    }
+    check_steps(draft, at);
+    assert_eq!(draft.definition.files, wire::WorkflowFiles::None);
+    assert!(draft.definition.always_allow.is_empty());
+    assert_eq!(draft.definition.budget, crate::workflow_draft::default_budget());
+}
+
+/// Every step runs Claude on haiku with no files, and the steps reach exactly
+/// the granted servers.
+fn check_steps(draft: &wire::WorkflowDraft, at: &str) {
+    for step in &draft.definition.steps {
+        assert_eq!(step.harness.as_str(), "claude", "{at}");
+        assert_eq!(step.model, "haiku", "{at}");
+        assert_eq!(step.files, None, "{at}");
+    }
+    if draft.definition.steps.len() == 1 {
+        assert_eq!(draft.definition.steps[0].servers, None, "{at}: a single step uses every grant");
+        return;
+    }
+    let granted: BTreeSet<&str> = draft.definition.grants.iter().map(|grant| grant.server.as_str()).collect();
+    let used: BTreeSet<&str> = draft.definition.steps.iter().flat_map(|step| step.servers.as_ref().expect("each step names its servers")).map(String::as_str).collect();
+    assert_eq!(used, granted, "{at}: every grant is used and no step reaches past them");
 }
 
 #[test]
@@ -611,7 +622,7 @@ fn the_schedule_timezone_comes_from_the_workflow_or_the_person() {
 }
 
 #[test]
-fn app_triggers_map_only_to_exact_events() {
+fn slack_and_github_triggers_map_only_to_exact_events() {
     let event = |kind: &str, parameters: Value| n8n_trigger(kind, parameters).definition.trigger;
     assert_eq!(
         event("slackTrigger", json!({ "trigger": ["app_mention"], "channelId": { "__rl": true, "value": "C0ENG00001", "mode": "list", "cachedResultName": "eng" } })),
@@ -643,6 +654,11 @@ fn app_triggers_map_only_to_exact_events() {
         assert_eq!(draft.definition.trigger, wire::WorkflowTrigger::Manual);
         assert!(notes(&draft).contains("with those GitHub events"));
     }
+}
+
+#[test]
+fn other_app_triggers_map_only_to_exact_events() {
+    let event = |kind: &str, parameters: Value| n8n_trigger(kind, parameters).definition.trigger;
     assert_eq!(
         event("gmailTrigger", json!({ "filters": { "sender": "={{ $vars.boss }}" } })),
         wire::WorkflowTrigger::Event { event: wire::WorkflowEventKind::GmailMessageReceived, repo: None, channel: None, from: None, batch: None }
@@ -845,7 +861,7 @@ fn details_come_only_from_readable_fields() {
     assert!(detail("slack", json!({ "channelId": { "value": "dev", "mode": "list" } })).contains("in Slack #dev."));
     assert!(detail("slack", json!({ "channelId": { "value": "dev", "mode": "url" } })).contains("in Slack."));
     assert!(detail("slack", json!({ "channelId": "={{ $json.channel }}" })).contains("in Slack."));
-    assert!(detail("slack", json!({ "channelId": format!("{}", "x".repeat(81)) })).contains("in Slack."));
+    assert!(detail("slack", json!({ "channelId": "x".repeat(81) })).contains("in Slack."));
     assert!(detail("github", json!({ "owner": "acme", "repository": "api" })).contains("in GitHub acme/api."));
     assert!(detail("github", json!({ "owner": { "value": "https://github.com/acme", "mode": "url" }, "repository": { "value": "api", "mode": "name" } })).contains("in GitHub."));
     assert!(detail("github", json!({ "owner": "acme" })).contains("in GitHub."));
