@@ -2,7 +2,7 @@
 // four collections, three devices, and switches that stick. Sync is available
 // only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
-import type { SyncDevice, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 
 const signedOut = () => mockAccountStatus().state !== "signed_in";
 const UNAVAILABLE = "Sign in to Bridge to sync.";
@@ -18,8 +18,17 @@ function freshDevices(): SyncDevice[] {
   ];
 }
 
+function freshOwners(): CloudOwner[] {
+  return [
+    { id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "org_admin" },
+    { id: "own_team_eng", kind: "team", name: "Engineering", orgId: "org_acme", parentOwnerId: "own_org_acme", role: "team_admin" },
+    { id: "own_team_platform", kind: "team", name: "Platform", orgId: "org_acme", parentOwnerId: "own_team_eng", role: "member" },
+  ];
+}
+
 let enabled = new Set<string>();
 let devices = freshDevices();
+let owners = freshOwners();
 const listeners = new Set<() => void>();
 
 function changed() {
@@ -69,6 +78,32 @@ export function mockDeleteCloudData(): SyncStatus {
   enabled = new Set();
   changed();
   return mockSyncStatus();
+}
+
+export function mockListCloudOwners(): CloudOwners {
+  if (signedOut()) throw UNAVAILABLE;
+  return { owners: owners.map(owner => ({ ...owner })) };
+}
+
+export function mockLeaveCloudOwner(ownerId: string): CloudOwners {
+  if (signedOut()) throw UNAVAILABLE;
+  const target = owners.find(owner => owner.id === ownerId);
+  if (!target) throw "You are not a member of that organization or team.";
+  if (target.kind === "org") {
+    owners = owners.filter(owner => owner.id !== ownerId && owner.orgId !== target.orgId);
+  } else {
+    owners = owners.filter(owner => owner.id !== ownerId);
+  }
+  changed();
+  return mockListCloudOwners();
+}
+
+export function mockShareTasteRule(recordId: string, teamOwnerId: string): ShareTasteRuleResult {
+  if (signedOut()) throw UNAVAILABLE;
+  const team = owners.find(owner => owner.id === teamOwnerId && owner.kind === "team");
+  if (!team) throw "Choose a team you belong to before sharing.";
+  changed();
+  return { recordId: `shared_${recordId}`, teamOwnerId: team.id, teamName: team.name };
 }
 
 export function onMockSyncChanged(handler: () => void): () => void {

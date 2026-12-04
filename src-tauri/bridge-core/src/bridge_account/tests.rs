@@ -446,9 +446,9 @@ fn the_session_id_is_read_from_the_access_token_and_nothing_odd_is_trusted() {
 #[test]
 fn a_session_with_no_usable_tokens_is_not_adopted() {
     let (config, _seen) = fake_workos(|_| (200, serde_json::json!({ "user": { "id": "user_1", "email": "ada@example.com" }, "access_token": "", "refresh_token": "" })));
-    assert!(matches!(exchange_refresh(&config, REFRESH_1), Err(AuthError::Unreachable)));
+    assert!(matches!(exchange_refresh(&config, REFRESH_1, None), Err(AuthError::Unreachable)));
     let (config, _seen) = fake_workos(|_| (200, serde_json::json!({ "user": { "id": "user_1", "email": "ada@example.com" }, "access_token": "a.b.c", "refresh_token": "rt_ok_1234567890" })));
-    let session = exchange_refresh(&config, REFRESH_1).ok().unwrap();
+    let session = exchange_refresh(&config, REFRESH_1, None).ok().unwrap();
     assert_eq!(session.user.name, "ada@example.com", "no name falls back to the email");
 }
 
@@ -567,4 +567,42 @@ fn a_cloud_refresh_is_unreachable_offline_and_never_hands_over_another_persons_t
     assert!(access_token_for_person(&core, "user_1").is_some());
     assert!(access_token_for_person(&core, "user_2").is_none(), "a token is only for the person it belongs to");
     assert!(matches!(refresh_for_cloud_with(&core, &config, "user_2", None), CloudToken::SignedOut));
+}
+
+#[test]
+fn org_scoped_refresh_sends_organization_id_and_falls_back_when_refused() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+
+    // 1. When organization_id is provided, it is included in the refresh grant.
+    let (config, seen) = fake_workos(|req| {
+        if req.body.get("organization_id").and_then(|v| v.as_str()) == Some("org_workos_123") {
+            let mut body = session_body(REFRESH_2);
+            body["organization_id"] = serde_json::json!("org_workos_123");
+            (200, body)
+        } else {
+            (400, serde_json::json!({ "error": "unexpected_grant" }))
+        }
+    });
+    assert!(matches!(refresh_with_org(&core, &config, Some("org_workos_123")), Refresh::Refreshed));
+    let first = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(first.body.get("organization_id").and_then(|v| v.as_str()), Some("org_workos_123"));
+    assert_eq!(stored_user(&core.db.lock().unwrap()).unwrap().unwrap().organization_id.as_deref(), Some("org_workos_123"));
+
+    // 2. If WorkOS refuses the org-scoped refresh, fall back once to unscoped refresh.
+    keychain::save(REFRESH_2).unwrap();
+    let (fallback_cfg, seen_fb) = fake_workos(|req| {
+        if req.body.get("organization_id").is_some() {
+            (400, serde_json::json!({ "error": "organization_not_found" }))
+        } else {
+            (200, session_body("rt_after_fallback"))
+        }
+    });
+    assert!(matches!(refresh_with_org(&core, &fallback_cfg, Some("org_gone")), Refresh::Refreshed));
+    let req1 = seen_fb.recv_timeout(Duration::from_secs(5)).unwrap();
+    let req2 = seen_fb.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(req1.body.get("organization_id").and_then(|v| v.as_str()), Some("org_gone"));
+    assert!(req2.body.get("organization_id").is_none());
+    assert_eq!(status(&core).unwrap().state, AccountState::SignedIn);
 }

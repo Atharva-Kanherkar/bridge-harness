@@ -57,10 +57,15 @@ pub struct State {
     pub refuse_marker: Option<String>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
+    pub team_admin_owners: HashSet<String>,
     /// Organization owners every person belongs to, listed first.
     pub org_owners: Vec<String>,
     /// Records an organization locked, by owner and record id.
     pub locked: HashSet<(String, String)>,
+    /// Team owners that reject `records:share` with `403 approval_required`.
+    pub approval_required_teams: HashSet<String>,
+    /// Org owners that reject `/leave` with `409 last_org_owner`.
+    pub sole_org_owners: HashSet<String>,
     /// Owners `/v1/me` still lists but whose routes answer 404, as when a
     /// membership ends between the two requests.
     pub gone_owners: HashSet<String>,
@@ -313,7 +318,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                     "owners": state.org_owners.iter()
                         .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member" }))
                         .chain(state.team_owners.iter()
-                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1", "role": "member" })))
+                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
+                                "role": if state.team_admin_owners.contains(team) { "team_admin" } else { "member" } })))
                         .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
                         .collect::<Vec<_>>(),
                     "devices": devices,
@@ -391,6 +397,8 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
             (200, json!({ "deleted": true, "owner_id": owner }))
         }
         ("POST", "records:push") => push(state, owner, call),
+        ("POST", "leave") => leave_owner(state, owner, &personal),
+        ("POST", "records:share") => share_record(state, owner, &personal, person, call),
         ("GET", "records") => {
             let param = |name: &str| {
                 query.split('&').find_map(|pair| pair.strip_prefix(&format!("{name}="))).and_then(|value| value.parse::<u64>().ok())
@@ -466,4 +474,70 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
         return (500, json!({ "error": "internal" }));
     }
     (200, json!({ "results": results }))
+}
+
+fn leave_owner(state: &mut State, owner: &str, personal: &str) -> (u16, Value) {
+    if owner == personal {
+        return (403, json!({ "error": "not_leavable" }));
+    }
+    if state.sole_org_owners.contains(owner) {
+        return (409, json!({ "error": "last_org_owner" }));
+    }
+    if state.org_owners.iter().any(|id| id == owner) {
+        state.org_owners.retain(|id| id != owner);
+        state.team_owners.clear();
+    } else {
+        state.team_owners.retain(|id| id != owner);
+    }
+    (200, json!({ "left": true, "owner_id": owner }))
+}
+
+fn share_record(state: &mut State, owner: &str, personal: &str, person: &str, call: &Call) -> (u16, Value) {
+    if !state.team_owners.iter().any(|id| id == owner) {
+        return (403, json!({ "error": "not_a_team" }));
+    }
+    if state.approval_required_teams.contains(owner) {
+        return (403, json!({ "error": "approval_required" }));
+    }
+    let Some(collection) = call.body["collection"].as_str() else {
+        return (400, json!({ "error": "bad_request" }));
+    };
+    let Some(record_id) = call.body["record_id"].as_str() else {
+        return (400, json!({ "error": "bad_request" }));
+    };
+    let source_owner = call.body["source_owner_id"].as_str().unwrap_or(personal).to_owned();
+    let Some(source) = state
+        .records
+        .get(&source_owner)
+        .and_then(|recs| recs.get(&(collection.to_owned(), record_id.to_owned())))
+        .filter(|rec| !rec.deleted)
+        .cloned()
+    else {
+        return (404, json!({ "error": "not_found" }));
+    };
+    let new_id = format!("shared_{record_id}");
+    let mut payload = source.payload;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("shared_from".into(), json!({ "owner_id": source_owner, "record_id": record_id, "person_id": person }));
+    }
+    let seq = {
+        let counter = state.seq.entry(owner.to_owned()).or_default();
+        *counter += 1;
+        *counter
+    };
+    let copied = Rec { rev: 1, seq, payload, deleted: false, scope_key: source.scope_key.clone(), schema_version: source.schema_version };
+    state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), new_id.clone()), copied);
+    (
+        201,
+        json!({
+            "record": {
+                "owner_id": owner,
+                "collection": collection,
+                "id": new_id,
+                "scope_key": source.scope_key,
+                "rev": 1,
+                "seq": seq,
+            }
+        }),
+    )
 }

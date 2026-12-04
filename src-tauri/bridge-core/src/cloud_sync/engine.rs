@@ -219,6 +219,10 @@ impl<'a> Session<'a> {
     pub fn same_person(&self) -> Result<(), PassError> {
         self.pass.same_person()
     }
+
+    pub fn sync_owners(&mut self, me: &Me) -> Result<(), PassError> {
+        self.pass.drop_departed(me)
+    }
 }
 
 impl<'a> Pass<'a> {
@@ -346,19 +350,42 @@ impl Pass<'_> {
     /// Offboarding (rule 11): a team or organization owner this person
     /// synced here that `/me` no longer lists has ended for them. Its records
     /// and bookkeeping go now; their own owner and the collections' own data
-    /// stay.
+    /// stay. Also refreshes the local `sync_owners` cache from `/me`.
     fn drop_departed(&mut self, me: &Me) -> Result<(), PassError> {
         self.same_person()?;
         let listed: BTreeSet<&str> = me.owners.iter().map(|owner| owner.id.as_str()).collect();
-        let mut db = self.core.try_db()?;
-        let tx = db.transaction()?;
-        for owner_id in store::shared_owners(&tx, &self.person.id)? {
-            if !listed.contains(owner_id.as_str()) {
-                store::forget_owner(&tx, &owner_id)?;
-                self.changed = true;
+        let owner_rows: Vec<store::CloudOwnerRow> = me
+            .owners
+            .iter()
+            .map(|owner| store::CloudOwnerRow {
+                owner_id: owner.id.clone(),
+                kind: owner.kind.clone(),
+                name: if owner.name.is_empty() { owner.id.clone() } else { owner.name.clone() },
+                org_id: owner.org_id.clone(),
+                parent_owner_id: owner.parent_owner_id.clone(),
+                role: if owner.role.is_empty() { "member".to_string() } else { owner.role.clone() },
+                workos_organization_id: owner.workos_organization_id.clone(),
+            })
+            .collect();
+        let mut dropped_any = false;
+        {
+            let mut db = self.core.try_db()?;
+            let tx = db.transaction()?;
+            for owner_id in store::shared_owners(&tx, &self.person.id)? {
+                if !listed.contains(owner_id.as_str()) {
+                    store::forget_owner(&tx, &owner_id)?;
+                    self.changed = true;
+                    dropped_any = true;
+                }
             }
+            store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
+            tx.commit()?;
         }
-        tx.commit()?;
+        if dropped_any {
+            self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
+                scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
+            });
+        }
         Ok(())
     }
 
@@ -424,11 +451,16 @@ impl Pass<'_> {
         if !active.is_empty() && self.pull(&owner.id, &active)?.is_none() {
             // The membership ended between `/me` and this pull.
             self.same_person()?;
-            let mut db = self.core.try_db()?;
-            let tx = db.transaction()?;
-            store::forget_owner(&tx, &owner.id)?;
-            tx.commit()?;
+            {
+                let mut db = self.core.try_db()?;
+                let tx = db.transaction()?;
+                store::forget_owner(&tx, &owner.id)?;
+                tx.commit()?;
+            }
             self.changed = true;
+            self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
+                scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
+            });
         }
         self.shared = None;
         Ok(())
@@ -558,8 +590,15 @@ impl Pass<'_> {
         let mut db = self.core.try_db()?;
         let tx = db.transaction()?;
         if let Some(kind) = self.shared.clone() {
-            self.changed |= apply_shared(&tx, owner_id, &kind, active, page)?;
+            let shared_wrote = apply_shared(&tx, owner_id, &kind, active, page)?;
             tx.commit()?;
+            drop(db);
+            if shared_wrote {
+                self.changed = true;
+                self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
+                    scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
+                });
+            }
             return Ok(BTreeSet::new());
         }
         if self.personal {

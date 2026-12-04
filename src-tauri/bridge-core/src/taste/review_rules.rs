@@ -38,7 +38,8 @@ fn matches_any(globs: &[String], changed: &[String]) -> bool {
 /// The active rules a review of `scope` with these changed paths is given.
 pub fn for_review(db: &Connection, scope: &str, changed: &[String]) -> Result<Vec<MemoryRecord>, BridgeError> {
     let account = crate::memory_ledger::account_memory_scope();
-    let mut eligible: Vec<(bool, MemoryRecord)> = crate::memory_ledger::list_taste(db, None)?
+    let personal = crate::memory_ledger::list_taste(db, None)?;
+    let mut eligible: Vec<(bool, MemoryRecord)> = crate::cloud_sync::effective::effective_taste_rules(db, personal, None)?
         .into_iter()
         .filter(|rule| rule.scope_key == scope || rule.scope_key == account)
         .filter_map(|rule| match &rule.path_globs {

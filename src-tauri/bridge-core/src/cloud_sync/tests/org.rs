@@ -44,6 +44,7 @@ impl Install {
             .into_iter()
             .map(|(record_id, payload)| LayeredRecord {
                 level: Level::Person,
+                team_depth: 0,
                 owner_id: owner_of(person),
                 collection: ITEMS.into(),
                 record_id,
@@ -109,6 +110,7 @@ fn effective_rules_resolve_org_then_team_then_personal_with_the_lock_holding() {
 fn two_teams_on_one_record_resolve_by_time_then_owner_and_input_order_does_not_matter() {
     let record = |level, owner: &str, id: &str, at: &str, locked| LayeredRecord {
         level,
+        team_depth: 0,
         owner_id: owner.into(),
         collection: ITEMS.into(),
         record_id: id.into(),
@@ -208,4 +210,400 @@ fn shared_owners_are_pulled_but_never_pushed_or_written_into_a_collection() {
     assert!(matches!(mac1.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn))));
     assert_eq!(cloud.request_count(), before);
     assert!(mac1.shared().is_empty());
+}
+
+#[test]
+fn migration_123_expands_visibility_and_filters_sync_triggers() {
+    let install = Install::new(Some("ana"), "tok_m123");
+    let db = install.core.db.lock().unwrap();
+
+    // Private row works and logs to sync_local_changes.
+    let saved = crate::memory_ledger::save(&db, "Private preference", Some("preference"), None).unwrap();
+    let logged_private: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sync_local_changes WHERE collection = 'memory' AND record_id = ?1",
+            [&saved.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(logged_private, 1);
+
+    // Team and org visibility + cloud_owner_id are accepted and do NOT trigger sync_local_changes.
+    let now = chrono::Utc::now().to_rfc3339();
+    for (id, vis, owner) in [("r_team_vis", "team", "own_team_1"), ("r_org_vis", "org", "own_org_1")] {
+        db.execute(
+            "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, created_at, updated_at, valid_from, layer, visibility, cloud_owner_id)
+             VALUES(?1, 'account:local', 'code_prefer', 'Shared rule', 'team_rule', 'active', ?2, ?2, ?2, 'taste', ?3, ?4)",
+            rusqlite::params![id, now, vis, owner],
+        )
+        .unwrap();
+        let logged_shared: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sync_local_changes WHERE record_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged_shared, 0, "shared {vis} row must not enter sync_local_changes");
+    }
+
+    // Invalid visibility is rejected by CHECK constraint.
+    let bad = db.execute(
+        "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, created_at, updated_at, valid_from, layer, visibility)
+         VALUES('r_bad_vis', 'account:local', 'fact', 'Bad', 'user_explicit', 'active', ?1, ?1, ?1, 'memory', 'public')",
+        [&now],
+    );
+    assert!(bad.is_err(), "invalid visibility must fail CHECK constraint");
+}
+
+#[test]
+fn nested_team_resolution_respects_depth_and_locks() {
+    let rec = |level, team_depth, owner: &str, id: &str, text: &str, locked| LayeredRecord {
+        level,
+        team_depth,
+        owner_id: owner.into(),
+        collection: "taste_rule".into(),
+        record_id: id.into(),
+        scope_key: "account".into(),
+        locked,
+        payload: json!({ "body": text }),
+        updated_at: "2026-12-01T00:00:00Z".into(),
+    };
+
+    // Child team (depth 1) overrides parent team (depth 0) and org unless higher level is locked.
+    let resolved = effective::resolve(vec![
+        rec(Level::Org, 0, "own_org", "r1", "org", false),
+        rec(Level::Team, 0, "own_parent", "r1", "parent", false),
+        rec(Level::Team, 1, "own_child", "r1", "child", false),
+        // Locked org rule beats parent, child, and personal.
+        rec(Level::Org, 0, "own_org", "r_lock_org", "org_locked", true),
+        rec(Level::Team, 1, "own_child", "r_lock_org", "child_try", false),
+        rec(Level::Person, 0, "own_me", "r_lock_org", "me_try", false),
+        // Locked parent team beats child team and personal.
+        rec(Level::Team, 0, "own_parent", "r_lock_parent", "parent_locked", true),
+        rec(Level::Team, 1, "own_child", "r_lock_parent", "child_try", false),
+        rec(Level::Person, 0, "own_me", "r_lock_parent", "me_try", false),
+    ]);
+    let by_id: std::collections::BTreeMap<_, _> = resolved
+        .into_iter()
+        .map(|r| (r.record_id, r.payload["body"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(by_id["r1"], "child");
+    assert_eq!(by_id["r_lock_org"], "org_locked");
+    assert_eq!(by_id["r_lock_parent"], "parent_locked");
+}
+
+fn seed_org_hierarchy_and_records(db: &rusqlite::Connection) {
+    let now = chrono::Utc::now();
+    let now_iso = now.to_rfc3339();
+    let tx = db.unchecked_transaction().unwrap();
+    let owner = |id: &str, kind: &str, name: &str, parent: Option<&str>, workos: Option<&str>| store::CloudOwnerRow {
+        owner_id: id.into(),
+        kind: kind.into(),
+        name: name.into(),
+        org_id: Some("org_1".into()),
+        parent_owner_id: parent.map(str::to_owned),
+        role: "member".into(),
+        workos_organization_id: workos.map(str::to_owned),
+    };
+    store::replace_owners(
+        &tx,
+        "ana",
+        &[
+            owner("own_org", "org", "Acme", None, Some("org_w_1")),
+            owner("own_parent", "team", "Engineering", Some("own_org"), None),
+            owner("own_child", "team", "Platform", Some("own_parent"), None),
+        ],
+        now,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    store::set_enabled(db, "ana", "taste_rule", true).unwrap();
+    store::set_enabled(db, "ana", "memory", true).unwrap();
+    for owner_id in ["own_org", "own_parent", "own_child"] {
+        let kind = if owner_id == "own_org" { "org" } else { "team" };
+        store::track(db, owner_id, kind, "taste_rule", "ana").unwrap();
+        store::track(db, owner_id, kind, "memory", "ana").unwrap();
+    }
+
+    let put = |owner_id: &str, owner_kind: &str, collection: &str, record_id: &str, locked: bool, payload: Value| {
+        store::put_shared(
+            db,
+            &store::SharedRecord {
+                owner_id: owner_id.into(),
+                owner_kind: owner_kind.into(),
+                collection: collection.into(),
+                record_id: record_id.into(),
+                scope_key: "account".into(),
+                schema_version: 1,
+                rev: 1,
+                locked,
+                payload,
+                updated_at: now_iso.clone(),
+            },
+        )
+        .unwrap();
+    };
+    put("own_org", "org", "taste_rule", "tr_locked", true, json!({ "kind": "code_prefer", "body": "Org locked: never log secrets", "status": "active" }));
+    put("own_parent", "team", "taste_rule", "tr_nested", false, json!({ "kind": "code_prefer", "body": "Parent style", "status": "active" }));
+    put("own_child", "team", "taste_rule", "tr_nested", false, json!({ "kind": "code_prefer", "body": "Child platform style", "status": "active" }));
+    put("own_org", "org", "memory", "mem_org_1", true, json!({ "kind": "constraint", "body": "All PRs target release branches only after QA", "status": "active" }));
+}
+
+#[test]
+fn effective_rules_inject_into_chat_review_and_memory_packet() {
+    let install = Install::new(Some("ana"), "tok_inj");
+    let db = install.core.db.lock().unwrap();
+    seed_org_hierarchy_and_records(&db);
+
+    // 1. Chat rules resolve org locked + child team winner.
+    let chat_rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    let chat_bodies: Vec<&str> = chat_rules.iter().map(|r| r.body.as_str()).collect();
+    assert!(chat_bodies.contains(&"Org locked: never log secrets"));
+    assert!(chat_bodies.contains(&"Child platform style"));
+    assert!(!chat_bodies.contains(&"Parent style"));
+
+    // 2. Review rules resolve the same effective taste rules.
+    let review_rules = crate::taste::review_rules::for_review(&db, "project:acme/app", &["src/lib.rs".into()]).unwrap();
+    let review_bodies: Vec<&str> = review_rules.iter().map(|r| r.body.as_str()).collect();
+    assert!(review_bodies.contains(&"Org locked: never log secrets"));
+    assert!(review_bodies.contains(&"Child platform style"));
+
+    // 3. Memory packet for account:local includes the shared org memory.
+    let packet = crate::memory_packet::for_session(
+        &db,
+        bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE,
+        "sess_org_packet",
+        crate::memory_packet::Retrieval::PacketOnly,
+    )
+    .unwrap()
+    .expect("packet should include org memory");
+    assert!(packet.text.contains("All PRs target release branches only after QA"));
+}
+
+#[test]
+fn a_child_keeps_its_priority_without_membership_in_its_parent() {
+    let install = Install::new(Some("ana"), "tok_direct_child");
+    let db = install.core.db.lock().unwrap();
+    seed_org_hierarchy_and_records(&db);
+    db.execute(
+        "UPDATE sync_owners SET parent_owner_id = 'own_other_parent' WHERE owner_id = 'own_child'",
+        [],
+    ).unwrap();
+    let rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    assert_eq!(rules.iter().find(|rule| rule.id == "tr_nested").unwrap().body, "Child platform style");
+}
+
+#[test]
+fn local_read_only_enforcement_respects_roles_and_locks() {
+    let install = Install::new(Some("ana"), "tok_ro");
+    let db = install.core.db.lock().unwrap();
+    let now = chrono::Utc::now();
+    let now_iso = now.to_rfc3339();
+
+    let set_role = |db: &rusqlite::Connection, team_role: &str| {
+        let tx = db.unchecked_transaction().unwrap();
+        store::replace_owners(
+            &tx,
+            "ana",
+            &[store::CloudOwnerRow {
+                owner_id: "own_team".into(),
+                kind: "team".into(),
+                name: "Core".into(),
+                org_id: Some("org_1".into()),
+                parent_owner_id: Some("own_org".into()),
+                role: team_role.into(),
+                workos_organization_id: None,
+            }],
+            now,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    };
+
+    // Insert a team-owned row in memory_records.
+    db.execute(
+        "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, created_at, updated_at, valid_from, layer, visibility, cloud_owner_id)
+         VALUES('tr_team_ro', 'account:local', 'code_prefer', 'Team rule', 'team_rule', 'active', ?1, ?1, ?1, 'taste', 'team', 'own_team')",
+        [&now_iso],
+    )
+    .unwrap();
+
+    // Plain member cannot forget, supersede, or pause it.
+    set_role(&db, "member");
+    assert!(crate::memory_ledger::forget(&db, "tr_team_ro").is_err());
+    assert!(crate::memory_ledger::supersede(&db, "tr_team_ro", "Edited", None).is_err());
+    assert!(crate::taste::score::set_state(&db, "tr_team_ro", Some("paused"), None).is_err());
+
+    // Even a team_admin cannot mutate a locked rule.
+    set_role(&db, "team_admin");
+    store::track(&db, "own_team", "team", "taste_rule", "ana").unwrap();
+    store::put_shared(
+        &db,
+        &store::SharedRecord {
+            owner_id: "own_team".into(),
+            owner_kind: "team".into(),
+            collection: "taste_rule".into(),
+            record_id: "tr_team_ro".into(),
+            scope_key: "account".into(),
+            schema_version: 1,
+            rev: 1,
+            locked: true,
+            payload: json!({ "kind": "code_prefer", "body": "Team rule", "status": "active" }),
+            updated_at: now_iso.clone(),
+        },
+    )
+    .unwrap();
+    assert!(crate::taste::score::set_state(&db, "tr_team_ro", Some("paused"), None).is_err());
+
+    // Unlocking lets team_admin pause the rule locally.
+    store::drop_shared(&db, "own_team", "taste_rule", "tr_team_ro").unwrap();
+    assert!(crate::taste::score::set_state(&db, "tr_team_ro", Some("paused"), None).is_ok());
+
+    // Offboarding forget_owner drops sync_owners, sync_shared_records, and cloud_owner_id rows.
+    let tx = db.unchecked_transaction().unwrap();
+    store::forget_owner(&tx, "own_team").unwrap();
+    tx.commit().unwrap();
+    assert!(store::list_owners(&db, "ana").unwrap().is_empty());
+    let remaining: i64 = db
+        .query_row("SELECT COUNT(*) FROM memory_records WHERE cloud_owner_id = 'own_team'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn list_share_and_leave_cloud_owners_end_to_end() {
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| {
+        state.org_owners.push("own_org_acme".into());
+        state.team_owners.push("own_team_eng".into());
+        state.team_owners.push("own_team_sec".into());
+        state.approval_required_teams.insert("own_team_sec".into());
+        state.sole_org_owners.insert("own_org_acme".into());
+    });
+    cloud.seed("own_org_acme", "taste_rule", "tr_org", json!({ "kind": "code_prefer", "body": "Never log tokens", "status": "active" }));
+    cloud.seed("own_team_eng", "taste_rule", "tr_team", json!({ "kind": "code_prefer", "body": "Prefer small PRs", "status": "active" }));
+
+    let install = Install::new(Some("ana"), "tok_ana");
+    // 1. Listing owners returns org + teams (never personal) and populates sync_owners.
+    let listed = super::super::orgs::list_cloud_owners_with(&install.core, Some(&cloud.config), true, &install.auth).unwrap();
+    let ids: Vec<&str> = listed.owners.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, vec!["own_org_acme", "own_team_eng", "own_team_sec"]);
+    assert!(listed.owners.iter().all(|o| o.kind != "person"));
+
+    // 2. Create a local personal taste rule and share it with Engineering (uploads personal copy first).
+    let personal_rule = {
+        let db = install.core.db.lock().unwrap();
+        crate::memory_ledger::save_taste_rule(
+            &db,
+            bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE,
+            "code_prefer",
+            "Always run clippy before pushing",
+            None,
+        )
+        .unwrap()
+    };
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
+    let shared = super::super::orgs::share_taste_rule_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        &personal_rule.id,
+        "own_team_eng",
+    )
+    .unwrap();
+    assert_eq!(shared.team_owner_id, "own_team_eng");
+    assert_eq!(shared.record_id, format!("shared_{}", personal_rule.id));
+    // Original personal rule stays intact locally and in personal owner; team owner holds the copy with shared_from.
+    let team_records = cloud.records("own_team_eng");
+    let copied = team_records.get(&shared.record_id).expect("shared copy exists on team owner");
+    assert_eq!(copied.payload["body"], "Always run clippy before pushing");
+    assert_eq!(copied.payload["shared_from"]["record_id"], personal_rule.id);
+
+    // 3. Team requiring approval refuses plain member cleanly.
+    let denied = super::super::orgs::share_taste_rule_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        &personal_rule.id,
+        "own_team_sec",
+    )
+    .unwrap_err();
+    assert!(denied.to_string().contains("team admin"), "got: {denied}");
+
+    // 4. Leaving personal owner is refused before touching the cloud; sole org owner gets a clear error.
+    let personal_err = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        &owner_of("ana"),
+    )
+    .unwrap_err();
+    assert!(personal_err.to_string().contains("organization or team"), "got: {personal_err}");
+    let sole_err = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        "own_org_acme",
+    )
+    .unwrap_err();
+    assert!(sole_err.to_string().contains("only owner"), "got: {sole_err}");
+
+    // 5. Pull shared records, then leave Engineering and verify its records are dropped locally.
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
+    let taste_collection: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    engine::run(&install.core, Some(&cloud.config), &install.auth, &[taste_collection], chrono::Utc::now()).unwrap();
+    {
+        let db = install.core.db.lock().unwrap();
+        let before = store::shared_records(&db, "ana", "taste_rule").unwrap();
+        assert!(before.iter().any(|r| r.owner_id == "own_team_eng"));
+    }
+    let after_leave = super::super::orgs::leave_cloud_owner_with(
+        &install.core,
+        Some(&cloud.config),
+        true,
+        &install.auth,
+        "own_team_eng",
+    )
+    .unwrap();
+    assert!(!after_leave.owners.iter().any(|o| o.id == "own_team_eng"));
+    let db = install.core.db.lock().unwrap();
+    let after = store::shared_records(&db, "ana", "taste_rule").unwrap();
+    assert!(!after.iter().any(|r| r.owner_id == "own_team_eng"));
+    assert!(after.iter().any(|r| r.owner_id == "own_org_acme"));
+}
+
+#[test]
+fn shared_taste_edits_require_a_writer_and_the_current_revision() {
+    use super::super::orgs::{edit_shared_taste_with, SharedTasteEdit};
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| state.team_owners.push("own_team_eng".into()));
+    cloud.seed("own_team_eng", "taste_rule", "tr_team",
+        json!({ "kind": "code_prefer", "body": "Prefer small PRs", "status": "active" }));
+    let install = Install::new(Some("ana"), "tok_ana");
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
+    let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    engine::run(&install.core, Some(&cloud.config), &install.auth, &[taste], chrono::Utc::now()).unwrap();
+
+    let team_rule = {
+        let db = install.core.db.lock().unwrap();
+        store::shared_record_by_id(&db, "ana", "tr_team").unwrap().unwrap()
+    };
+    let pause = || SharedTasteEdit::State { status: Some("paused"), pinned: None };
+    let denied = edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule.clone(), pause()).unwrap_err();
+    assert!(denied.to_string().contains("read-only"));
+
+    cloud.with(|state| { state.team_admin_owners.insert("own_team_eng".into()); });
+    let paused = edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule.clone(), pause()).unwrap();
+    assert_eq!(paused.status, "paused");
+    assert_eq!(cloud.records("own_team_eng")["tr_team"].payload["status"], "paused");
+    assert!(edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule, SharedTasteEdit::Delete).is_err(),
+        "a stale desktop revision must not delete the updated rule");
 }

@@ -5,6 +5,20 @@
     "body": {
       "type": "string"
     },
+    "cloudOwnerId": {
+      "description": "The cloud team or organization owner that holds this record, when shared.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cloudOwnerName": {
+      "description": "Display name of the team or organization owner, when shared.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "confidenceBps": {
       "description": "Written only by producers that can mean it (the extractor). An explicit save keeps it NULL, and surfaces render unknown — never a fake number.",
       "format": "uint32",
@@ -47,6 +61,10 @@
       "description": "`memory` or `taste`. Absent on the wire means `memory`, so a memory reads exactly as it did before layers existed.",
       "type": "string"
     },
+    "locked": {
+      "description": "True when an organization locked this rule so lower levels cannot override it.",
+      "type": "boolean"
+    },
     "outcomeScore": {
       "description": "Taste rules only: how well the rule has held up. It rises when what it shaped is kept and falls when it is dropped. Absent means 0.",
       "format": "double",
@@ -82,6 +100,10 @@
         "null"
       ]
     },
+    "readOnly": {
+      "description": "True when the signed-in person cannot edit, pause, or delete this record locally.",
+      "type": "boolean"
+    },
     "scopeKey": {
       "type": "string"
     },
@@ -114,6 +136,10 @@
         "string",
         "null"
       ]
+    },
+    "visibility": {
+      "description": "`private` (default), `team`, or `org`. Absent on the wire means `private`.",
+      "type": "string"
     }
   },
   "required": [

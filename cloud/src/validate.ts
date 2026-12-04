@@ -317,3 +317,150 @@ export function refusalFor(change: Change): Refusal | null {
   }
   return null;
 }
+
+// ---------------------------------------------------------------- orgs & teams
+
+export const ORG_ID = /^org_[0-9a-f]{32}$/;
+const EMAIL = /^[^\s@]{1,128}@[^\s@]{1,190}\.[^\s@]{1,63}$/;
+const ALL_ROLES = ["org_owner", "org_admin", "team_admin", "member"] as const;
+export type RoleInput = (typeof ALL_ROLES)[number];
+
+function trimmedName(value: unknown, where: string, max = 100): string {
+  const raw = string(value, where).trim();
+  if (!displayText(raw, max)) throw badRequest(`${where}: 1 to ${max} printable characters`);
+  return raw;
+}
+
+export function parseCreateOrgInput(body: unknown): { name: string } {
+  const obj = strictObject(body, ["name"], "body");
+  requireKeys(obj, ["name"], "body");
+  return { name: trimmedName(obj.name, "body.name") };
+}
+
+export interface CreateTeamInput {
+  name: string;
+  parent_owner_id: string | null;
+  share_requires_approval: boolean;
+}
+
+export function parseCreateTeamInput(body: unknown): CreateTeamInput {
+  const obj = strictObject(body, ["name", "parent_owner_id", "share_requires_approval"], "body");
+  requireKeys(obj, ["name"], "body");
+  const name = trimmedName(obj.name, "body.name");
+  let parentOwnerId: string | null = null;
+  if ("parent_owner_id" in obj && obj.parent_owner_id !== null && obj.parent_owner_id !== undefined) {
+    const raw = string(obj.parent_owner_id, "body.parent_owner_id");
+    if (!OWNER_ID.test(raw)) throw badRequest("body.parent_owner_id: malformed");
+    parentOwnerId = raw;
+  }
+  const shareRequiresApproval =
+    "share_requires_approval" in obj && obj.share_requires_approval !== undefined
+      ? boolean(obj.share_requires_approval, "body.share_requires_approval")
+      : false;
+  return { name, parent_owner_id: parentOwnerId, share_requires_approval: shareRequiresApproval };
+}
+
+export interface UpdateTeamInput {
+  name?: string;
+  share_requires_approval?: boolean;
+}
+
+export function parseUpdateTeamInput(body: unknown): UpdateTeamInput {
+  const obj = strictObject(body, ["name", "share_requires_approval"], "body");
+  const out: UpdateTeamInput = {};
+  if ("name" in obj && obj.name !== undefined) {
+    out.name = trimmedName(obj.name, "body.name");
+  }
+  if ("share_requires_approval" in obj && obj.share_requires_approval !== undefined) {
+    out.share_requires_approval = boolean(obj.share_requires_approval, "body.share_requires_approval");
+  }
+  if (out.name === undefined && out.share_requires_approval === undefined) {
+    throw badRequest("body: provide name or share_requires_approval");
+  }
+  return out;
+}
+
+export interface InviteInput {
+  email: string;
+  role: "org_admin" | "member";
+  team_owner_id: string | null;
+  team_role: "team_admin" | "member";
+}
+
+export function parseInviteInput(body: unknown): InviteInput {
+  const obj = strictObject(body, ["email", "role", "team_owner_id", "team_role"], "body");
+  requireKeys(obj, ["email"], "body");
+  const email = string(obj.email, "body.email").trim().toLowerCase();
+  if (!displayText(email, 320) || !EMAIL.test(email)) {
+    throw badRequest("body.email: invalid email");
+  }
+  let role: "org_admin" | "member" = "member";
+  if ("role" in obj && obj.role !== undefined) {
+    const raw = string(obj.role, "body.role");
+    if (raw !== "org_admin" && raw !== "member") {
+      throw badRequest("body.role: expected org_admin or member");
+    }
+    role = raw;
+  }
+  let teamOwnerId: string | null = null;
+  if ("team_owner_id" in obj && obj.team_owner_id !== null && obj.team_owner_id !== undefined) {
+    const raw = string(obj.team_owner_id, "body.team_owner_id");
+    if (!OWNER_ID.test(raw)) throw badRequest("body.team_owner_id: malformed");
+    teamOwnerId = raw;
+  }
+  let teamRole: "team_admin" | "member" = "member";
+  if ("team_role" in obj && obj.team_role !== undefined) {
+    if (teamOwnerId === null) {
+      throw badRequest("body.team_role: requires team_owner_id");
+    }
+    const raw = string(obj.team_role, "body.team_role");
+    if (raw !== "team_admin" && raw !== "member") {
+      throw badRequest("body.team_role: expected team_admin or member");
+    }
+    teamRole = raw;
+  }
+  return { email, role, team_owner_id: teamOwnerId, team_role: teamRole };
+}
+
+export function parseChangeRoleInput(body: unknown): { role: RoleInput } {
+  const obj = strictObject(body, ["role"], "body");
+  requireKeys(obj, ["role"], "body");
+  const raw = string(obj.role, "body.role");
+  if (!ALL_ROLES.includes(raw as RoleInput)) {
+    throw badRequest(`body.role: expected one of ${ALL_ROLES.join(", ")}`);
+  }
+  return { role: raw as RoleInput };
+}
+
+export interface ShareRecordInput {
+  source_rev: number | null;
+  source_owner_id: string | null;
+  collection: string;
+  record_id: string;
+}
+
+export function parseShareRecordInput(body: unknown): ShareRecordInput {
+  const obj = strictObject(body, ["source_owner_id", "source_rev", "collection", "record_id"], "body");
+  requireKeys(obj, ["collection", "record_id"], "body");
+  let sourceOwnerId: string | null = null;
+  if ("source_owner_id" in obj && obj.source_owner_id !== null && obj.source_owner_id !== undefined) {
+    const raw = string(obj.source_owner_id, "body.source_owner_id");
+    if (!OWNER_ID.test(raw)) throw badRequest("body.source_owner_id: malformed");
+    sourceOwnerId = raw;
+  }
+  const collection = string(obj.collection, "body.collection");
+  const recordId = string(obj.record_id, "body.record_id");
+  if (!COLLECTION.test(collection)) throw badRequest("body.collection: malformed");
+  if (!RECORD_ID.test(recordId)) throw badRequest("body.record_id: malformed");
+  const sourceRev = obj.source_rev;
+  if (sourceRev !== undefined && (typeof sourceRev !== "number" || !Number.isSafeInteger(sourceRev) || sourceRev < 1)) {
+    throw badRequest("body.source_rev: expected a positive integer");
+  }
+  return { source_owner_id: sourceOwnerId, source_rev: sourceRev ?? null, collection, record_id: recordId };
+}
+
+export function parseCascadeQuery(raw: string | undefined): boolean {
+  if (raw === undefined || raw === "false" || raw === "0") return false;
+  if (raw === "true" || raw === "1") return true;
+  throw badRequest("cascade: expected true or false");
+}

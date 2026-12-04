@@ -779,9 +779,7 @@ impl BridgeCore {
     ) -> Result<SessionLifecycleClaim<'_>, BridgeError> {
         let mut claims = self.lifecycle_claims.lock().unwrap();
         if let Some(in_flight) = claims.get(session_id) {
-            return Err(BridgeError::Invalid(format!(
-                "Another operation ({in_flight}) is already in progress for this session; try again once it finishes"
-            )));
+            return Err(BridgeError::SessionLifecycleBusy(in_flight));
         }
         claims.insert(session_id.to_owned(), operation);
         Ok(SessionLifecycleClaim {

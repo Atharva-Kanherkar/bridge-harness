@@ -10,11 +10,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
-import type { SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
 
-export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "onSyncChanged" | "onAccountChanged">;
+export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "listCloudOwners" | "leaveCloudOwner" | "onSyncChanged" | "onAccountChanged">;
 
 function markPending(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string, active: boolean) {
   setter(current => {
@@ -33,7 +33,22 @@ const COLLECTION_COPY: Record<string, { label: string; description: string }> = 
 
 const PLATFORM_LABEL: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
 
+const ROLE_LABEL: Record<string, string> = {
+  org_owner: "Owner",
+  org_admin: "Admin",
+  team_admin: "Team admin",
+  member: "Member",
+};
+
 const CONFIRM_WORD = "delete";
+
+function ownerDescription(owner: CloudOwner, all: CloudOwner[]): string {
+  const role = ROLE_LABEL[owner.role] ?? owner.role;
+  if (owner.kind === "org") return `Organization · ${role}`;
+  const parent = owner.parentOwnerId ? all.find(candidate => candidate.id === owner.parentOwnerId) : undefined;
+  const scope = parent ? `Team in ${parent.name}` : "Team";
+  return `${scope} · ${role}`;
+}
 
 function seen(iso: string | null | undefined): string {
   const ago = relativeTime(iso, Date.now());
@@ -51,6 +66,13 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [devicesShown, setDevicesShown] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [devicesFailure, setDevicesFailure] = useState<string>();
+  const [owners, setOwners] = useState<CloudOwners>();
+  const [ownersShown, setOwnersShown] = useState(false);
+  const [ownersLoading, setOwnersLoading] = useState(false);
+  const [ownersFailure, setOwnersFailure] = useState<string>();
+  const [leavingOwner, setLeavingOwner] = useState<CloudOwner>();
+  const [leaving, setLeaving] = useState(false);
+  const [leaveFailure, setLeaveFailure] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [readFailure, setReadFailure] = useState<string>();
   const [retryingStatus, setRetryingStatus] = useState(false);
@@ -63,15 +85,18 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [deleteFailure, setDeleteFailure] = useState<string>();
   const alive = useRef(true);
 
-  // Status and devices each have a ticket, taken when an operation starts:
-  // an answer is kept only if nothing newer of the same kind started since.
-  // A status answer never supersedes a devices read, nor the reverse.
+  // Status, devices, and owners each have a ticket, taken when an operation
+  // starts: an answer is kept only if nothing newer of the same kind started
+  // since.
   const statusTicket = useRef(0);
   const devicesTicket = useRef(0);
-  // Devices contact Bridge Cloud (and register this Mac if unseen), so they
-  // stay unread while every collection is off until the person asks to see them.
+  const ownersTicket = useRef(0);
+  // Devices and owners contact Bridge Cloud (and register this Mac if unseen),
+  // so they stay unread while every collection is off until the person asks.
   const devicesRequested = useRef(false);
   const shouldReadDevices = useRef(false);
+  const ownersRequested = useRef(false);
+  const shouldReadOwners = useRef(false);
 
   const readDevices = useCallback(() => {
     const mine = ++devicesTicket.current;
@@ -83,7 +108,17 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     );
   }, [api]);
 
-  const readStatus = useCallback((alsoReadDevices = true) => {
+  const readOwners = useCallback(() => {
+    const mine = ++ownersTicket.current;
+    const current = () => alive.current && mine === ownersTicket.current;
+    setOwnersLoading(true);
+    api.listCloudOwners().then(
+      next => { if (current()) { setOwners(next); setOwnersFailure(undefined); setOwnersLoading(false); } },
+      error => { if (current()) { setOwnersFailure(friendlyError(error, "Couldn't read your organizations and teams.")); setOwnersLoading(false); } },
+    );
+  }, [api]);
+
+  const readStatus = useCallback((alsoReadRemote = true) => {
     const mine = ++statusTicket.current;
     const current = () => alive.current && mine === statusTicket.current;
     api.syncStatus().then(
@@ -92,9 +127,13 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
         setStatus(next);
         setReadFailure(undefined);
         setRetryingStatus(false);
-        const want = next.available && (next.collections.some(item => item.enabled) || devicesRequested.current);
-        shouldReadDevices.current = want;
-        if (alsoReadDevices && want) readDevices();
+        const anyOn = next.collections.some(item => item.enabled);
+        const wantDevices = next.available && (anyOn || devicesRequested.current);
+        const wantOwners = next.available && (anyOn || ownersRequested.current);
+        shouldReadDevices.current = wantDevices;
+        shouldReadOwners.current = wantOwners;
+        if (alsoReadRemote && wantDevices) readDevices();
+        if (alsoReadRemote && wantOwners) readOwners();
       },
       error => {
         if (!current()) return;
@@ -102,7 +141,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
         setRetryingStatus(false);
       },
     );
-  }, [api, readDevices]);
+  }, [api, readDevices, readOwners]);
 
   const read = useCallback(() => { readStatus(true); }, [readStatus]);
 
@@ -131,6 +170,14 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     readDevices();
   }
 
+  function showOwners() {
+    ownersRequested.current = true;
+    shouldReadOwners.current = true;
+    setOwnersShown(true);
+    setOwnersFailure(undefined);
+    readOwners();
+  }
+
   async function toggle(collection: string, enabled: boolean) {
     const mine = ++statusTicket.current;
     markPending(setPendingCollections, collection, true);
@@ -139,10 +186,15 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       const next = await api.setSyncCollection(collection, enabled);
       if (alive.current && mine === statusTicket.current) {
         setStatus(next);
-        const want = next.available && (next.collections.some(item => item.enabled) || devicesRequested.current);
-        const wasWanting = shouldReadDevices.current;
-        shouldReadDevices.current = want;
-        if (want && !wasWanting) readDevices();
+        const anyOn = next.collections.some(item => item.enabled);
+        const wantDevices = next.available && (anyOn || devicesRequested.current);
+        const wantOwners = next.available && (anyOn || ownersRequested.current);
+        const wasWantingDevices = shouldReadDevices.current;
+        const wasWantingOwners = shouldReadOwners.current;
+        shouldReadDevices.current = wantDevices;
+        shouldReadOwners.current = wantOwners;
+        if (wantDevices && !wasWantingDevices) readDevices();
+        if (wantOwners && !wasWantingOwners) readOwners();
       }
     } catch (error) {
       if (alive.current) { setFailure(friendlyError(error, "Couldn't change sync.")); readStatus(false); }
@@ -165,6 +217,35 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     }
   }
 
+  async function confirmLeaveOwner() {
+    if (!leavingOwner) return;
+    const mine = ++ownersTicket.current;
+    const target = leavingOwner;
+    setLeaving(true);
+    setLeaveFailure(undefined);
+    try {
+      const next = await api.leaveCloudOwner(target.id);
+      if (!alive.current) return;
+      if (mine === ownersTicket.current) {
+        setOwners(next);
+        setOwnersFailure(undefined);
+      }
+      setLeavingOwner(undefined);
+      setNotice(`Left ${target.name}. Shared rules from ${target.name} were removed from this Mac.`);
+    } catch (error) {
+      if (alive.current) {
+        setLeaveFailure(friendlyError(error, `Couldn't leave ${target.name}.`));
+      }
+    } finally {
+      if (alive.current) setLeaving(false);
+    }
+  }
+
+  function closeLeaveDialog() {
+    setLeavingOwner(undefined);
+    setLeaveFailure(undefined);
+  }
+
   async function deleteData() {
     const mine = ++statusTicket.current;
     setDeleting(true);
@@ -175,7 +256,9 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       if (mine === statusTicket.current) {
         setStatus(next);
         setFailure(undefined);
-        shouldReadDevices.current = next.available && (next.collections.some(item => item.enabled) || devicesRequested.current);
+        const anyOn = next.collections.some(item => item.enabled);
+        shouldReadDevices.current = next.available && (anyOn || devicesRequested.current);
+        shouldReadOwners.current = next.available && (anyOn || ownersRequested.current);
       }
       setNotice("Your cloud data was deleted. This Mac was not changed.");
       setConfirming(false);
@@ -209,6 +292,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const confirmed = typed.trim() === CONFIRM_WORD;
   const anyEnabled = status.collections.some(item => item.enabled);
   const showingDevices = anyEnabled || devicesShown || Boolean(devices || devicesFailure);
+  const showingOwners = anyEnabled || ownersShown || Boolean(owners || ownersFailure);
 
   return <>
     <SettingsGroup anchor="account-sync" label="Sync" note="Optional. Each collection is off until you turn it on.">
@@ -233,6 +317,36 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       })}
       {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
       {notice && <p role="status" className="px-3 py-2 text-caption text-muted-foreground">{notice}</p>}
+    </SettingsGroup>
+
+    <SettingsGroup anchor="account-organizations" label="Organizations & teams" note="Organizations and teams you belong to in Bridge Cloud.">
+      {!showingOwners && <SettingsRow
+        label="Shared spaces"
+        description="Bridge does not contact Bridge Cloud while every collection is off."
+        control={<GhostButton onClick={showOwners}>Show organizations</GhostButton>}
+      />}
+      {showingOwners && !owners && !ownersFailure && <SkeletonRows label="Loading your organizations and teams" rows={2} trailing framed={false} />}
+      {showingOwners && !owners && ownersFailure && <SettingsRow
+        label="Organizations unavailable"
+        description={<span role="alert" className="text-destructive">{ownersFailure}</span>}
+        control={<GhostButton busy={ownersLoading} disabled={ownersLoading} onClick={showOwners}>Retry</GhostButton>}
+      />}
+      {owners && owners.owners.length === 0 && <SettingsRow
+        label="No organizations or teams"
+        description="Accept an invitation or join a team to receive shared rules here."
+      />}
+      {owners?.owners.map(owner => <SettingsRow
+        key={owner.id}
+        label={owner.name}
+        description={ownerDescription(owner, owners.owners)}
+        control={<TextButton
+          tone="destructive"
+          disabled={leaving && leavingOwner?.id === owner.id}
+          ariaLabel={`Leave ${owner.name}`}
+          onClick={() => { setNotice(undefined); setLeaveFailure(undefined); setLeavingOwner(owner); }}
+        >Leave</TextButton>}
+      />)}
+      {owners && ownersFailure && <p role="alert" className="px-3 py-2 text-caption text-destructive">{ownersFailure}</p>}
     </SettingsGroup>
 
     <SettingsGroup anchor="account-devices" label="Devices" note="The Macs signed in to your Bridge account.">
@@ -265,6 +379,24 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
         control={<Button size="xs" variant="destructive-outline" onClick={() => { setNotice(undefined); setConfirming(true); }}>Delete cloud data</Button>}
       />
     </SettingsGroup>
+
+    <Dialog open={Boolean(leavingOwner)} onOpenChange={open => { if (!open && !leaving) closeLeaveDialog(); }}>
+      <DialogContent aria-label={leavingOwner ? `Leave ${leavingOwner.name}` : "Leave organization or team"} className="max-w-md" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>Leave {leavingOwner?.name}?</DialogTitle>
+          <DialogDescription>
+            {leavingOwner?.kind === "org"
+              ? "You will leave this organization and all of its teams. Shared rules from this organization will be removed from this Mac. Your personal rules and chats are unchanged."
+              : "Shared rules from this team will be removed from this Mac. Your personal rules and chats are unchanged."}
+          </DialogDescription>
+        </DialogHeader>
+        {leaveFailure && <p role="alert" className="px-6 text-caption text-destructive">{leaveFailure}</p>}
+        <DialogFooter variant="bare" className="items-center">
+          <Button variant="ghost" disabled={leaving} onClick={closeLeaveDialog}>Cancel</Button>
+          <Button variant="destructive" loading={leaving} onClick={() => void confirmLeaveOwner()}>Leave {leavingOwner?.kind === "org" ? "organization" : "team"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog open={confirming} onOpenChange={open => { if (!open && !deleting) closeDialog(); }}>
       <DialogContent aria-label="Delete my cloud data" className="max-w-md" showCloseButton={false}>

@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 122;
+const LATEST_SCHEMA_VERSION: i64 = 123;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -989,6 +989,16 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             121 => crate::workflow_repo_file::install_store(&transaction)?,
             // A proof superseded by a changed checkout is re-verified once.
             122 => add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?,
+            // Bridge Cloud organizations and teams: expand memory_records visibility
+            // to ('private', 'team', 'org'), add cloud_owner_id, filter sync triggers
+            // to private rows, and add sync_owners cache.
+            123 => {
+                // Org previews used slot 122 before the proof flag landed.
+                add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?;
+                if !column_exists(&transaction, "memory_records", "cloud_owner_id")? {
+                    crate::cloud_sync::store::install_org_teams(&transaction)?;
+                }
+            }
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

@@ -1241,6 +1241,9 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         ("sync/list_sync_devices", None),
         ("sync/revoke_sync_device", Some(json!({"deviceId": "dev_other"}))),
         ("sync/delete_cloud_data", None),
+        ("sync/list_cloud_owners", None),
+        ("sync/leave_cloud_owner", Some(json!({"ownerId": "own_team"}))),
+        ("sync/share_taste_rule", Some(json!({"recordId": "mem_1", "teamOwnerId": "own_team"}))),
     ];
     for (offset, (method, params)) in calls.into_iter().enumerate() {
         let (answer, _) = client.call(9 + offset as i64, method, params);
@@ -1253,6 +1256,11 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         ("sync/delete_cloud_data", json!({"ownerId": "own_x"})),
         ("sync/revoke_sync_device", json!({"deviceId": "dev_other", "ownerId": "own_x"})),
         ("sync/revoke_sync_device", json!({})),
+        ("sync/list_cloud_owners", json!({"ownerId": "own_x"})),
+        ("sync/leave_cloud_owner", json!({"ownerId": "own_team", "extra": true})),
+        ("sync/leave_cloud_owner", json!({})),
+        ("sync/share_taste_rule", json!({"recordId": "mem_1", "teamOwnerId": "own_team", "extra": true})),
+        ("sync/share_taste_rule", json!({"recordId": "mem_1"})),
     ];
     for (offset, (method, params)) in refused.into_iter().enumerate() {
         let (answer, _) = client.call(20 + offset as i64, method, Some(params.clone()));

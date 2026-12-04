@@ -4,11 +4,11 @@ import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, Upd
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, CloudOwners, ShareTasteRuleResult, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
-import { mockDeleteCloudData, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockSyncStatus, onMockSyncChanged } from "./syncMock";
+import { mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
@@ -2321,6 +2321,10 @@ export const bridgeApi = {
   revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
   /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */
   deleteCloudData: async (): Promise<SyncStatus> => hasBackend() ? call("sync/delete_cloud_data") : mockDeleteCloudData(),
+  /** Organizations and teams the signed-in person belongs to. */
+  listCloudOwners: async (): Promise<CloudOwners> => hasBackend() ? call("sync/list_cloud_owners") : mockListCloudOwners(),
+  leaveCloudOwner: async (ownerId: string): Promise<CloudOwners> => hasBackend() ? call("sync/leave_cloud_owner", { ownerId }) : mockLeaveCloudOwner(ownerId),
+  shareTasteRule: async (recordId: string, teamOwnerId: string): Promise<ShareTasteRuleResult> => hasBackend() ? call("sync/share_taste_rule", { recordId, teamOwnerId }) : mockShareTasteRule(recordId, teamOwnerId),
   /** The person's paired iPhones and this Mac's forwarding switches. Asks Bridge Cloud; signed out it answers at once. */
   listCompanions: async (): Promise<CompanionList> => hasBackend() ? call("companion/list_companions") : mockListCompanions(),
   /** A single-use pairing link (valid ten minutes) and its QR code. */

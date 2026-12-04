@@ -2172,6 +2172,27 @@
       "resultSchema": "sync-status.json"
     },
     {
+      "command": "list_cloud_owners",
+      "domain": "sync",
+      "method": "sync/list_cloud_owners",
+      "paramsSchema": null,
+      "resultSchema": "cloud-owners.json"
+    },
+    {
+      "command": "leave_cloud_owner",
+      "domain": "sync",
+      "method": "sync/leave_cloud_owner",
+      "paramsSchema": "leave-cloud-owner-params.json",
+      "resultSchema": "cloud-owners.json"
+    },
+    {
+      "command": "share_taste_rule",
+      "domain": "sync",
+      "method": "sync/share_taste_rule",
+      "paramsSchema": "share-taste-rule-params.json",
+      "resultSchema": "share-taste-rule-result.json"
+    },
+    {
       "command": "list_companions",
       "domain": "companion",
       "method": "companion/list_companions",
@@ -2993,7 +3014,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 80
+    "minor": 81
   },
   "reserved": {
     "cancel": "$/cancel",

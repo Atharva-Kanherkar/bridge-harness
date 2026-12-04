@@ -281,7 +281,7 @@ pub fn for_session(
     // then confidence; newest first breaks ties. It is total, so the packet is
     // reproducible from the ledger.
     let mut statement = db.prepare(
-        "SELECT id, body, kind, provenance, confidence_bps, conflict_group
+        "SELECT id, body, kind, provenance, confidence_bps, conflict_group, updated_at
          FROM memory_records
          WHERE scope_key=?1 AND layer='memory' AND status='active'
          ORDER BY provenance='user_explicit' DESC,
@@ -298,6 +298,7 @@ pub fn for_session(
         provenance: String,
         confidence_bps: Option<i64>,
         conflict_group: Option<String>,
+        updated_at: String,
     }
     let mut rows: Vec<Row> = statement
         .query_map(
@@ -310,10 +311,52 @@ pub fn for_session(
                     provenance: row.get(3)?,
                     confidence_bps: row.get(4)?,
                     conflict_group: row.get(5)?,
+                    updated_at: row.get(6)?,
                 })
             },
         )?
         .collect::<Result<Vec<_>, _>>()?;
+    if scope_key == memory_ledger::account_memory_scope() {
+        let personal = rows
+            .into_iter()
+            .map(|r| crate::cloud_sync::effective::EffectiveMemory {
+                id: r.id,
+                body: r.body,
+                kind: r.kind,
+                provenance: r.provenance,
+                confidence_bps: r.confidence_bps,
+                conflict_group: r.conflict_group,
+                updated_at: r.updated_at,
+            })
+            .collect();
+        rows = crate::cloud_sync::effective::effective_account_memories(db, personal)?
+            .into_iter()
+            .map(|r| Row {
+                id: r.id,
+                body: r.body,
+                kind: r.kind,
+                provenance: r.provenance,
+                confidence_bps: r.confidence_bps,
+                conflict_group: r.conflict_group,
+                updated_at: r.updated_at,
+            })
+            .collect();
+        let kind_rank = |k: &str| match k {
+            "constraint" => 0u8,
+            "preference" => 1,
+            "decision" => 2,
+            "fact" => 3,
+            _ => 4,
+        };
+        rows.sort_by(|a, b| {
+            (b.provenance == "user_explicit")
+                .cmp(&(a.provenance == "user_explicit"))
+                .then(kind_rank(&a.kind).cmp(&kind_rank(&b.kind)))
+                .then(b.confidence_bps.unwrap_or(-1).cmp(&a.confidence_bps.unwrap_or(-1)))
+                .then(b.updated_at.cmp(&a.updated_at))
+                .then(b.id.cmp(&a.id))
+        });
+    }
     let truncated = rows.len() > ACTIVE_CANDIDATE_CAP;
     rows.truncate(ACTIVE_CANDIDATE_CAP);
 

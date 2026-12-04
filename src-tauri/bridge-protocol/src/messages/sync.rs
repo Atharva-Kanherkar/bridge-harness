@@ -75,6 +75,55 @@ pub struct RevokeSyncDeviceParams {
     pub device_id: String,
 }
 
+/// The organizations and teams the signed-in person belongs to. Personal
+/// owners are left out; no tokens or provider ids cross this boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudOwners {
+    pub owners: Vec<CloudOwner>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudOwner {
+    pub id: String,
+    /// `"org"` or `"team"`.
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_owner_id: Option<String>,
+    /// `"org_owner"`, `"org_admin"`, `"team_admin"`, or `"member"`.
+    pub role: String,
+}
+
+/// Leave an organization or team owner. Leaving an organization drops its
+/// teams too; personal owners and sole `org_owner` memberships are refused.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaveCloudOwnerParams {
+    pub owner_id: String,
+}
+
+/// Share one of the person's personal taste rules with a team they belong to.
+/// Leaves the personal rule untouched and creates a team-owned copy.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareTasteRuleParams {
+    pub record_id: String,
+    pub team_owner_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareTasteRuleResult {
+    /// The new record id created under the team owner.
+    pub record_id: String,
+    pub team_owner_id: String,
+    pub team_name: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +181,33 @@ mod tests {
             serde_json::to_value(&devices).unwrap(),
             json!({ "devices": [{ "id": "dev_a", "name": "Mac", "platform": "macos", "current": true }] })
         );
+    }
+
+    #[test]
+    fn cloud_owner_and_share_params_are_strict_and_camel_case() {
+        let owners = CloudOwners {
+            owners: vec![CloudOwner {
+                id: "own_org".into(),
+                kind: "org".into(),
+                name: "Acme".into(),
+                org_id: Some("org_1".into()),
+                parent_owner_id: None,
+                role: "org_owner".into(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&owners).unwrap(),
+            json!({ "owners": [{ "id": "own_org", "kind": "org", "name": "Acme", "orgId": "org_1", "role": "org_owner" }] })
+        );
+        let leave: LeaveCloudOwnerParams = serde_json::from_value(json!({ "ownerId": "own_team" })).unwrap();
+        assert_eq!(leave.owner_id, "own_team");
+        assert!(serde_json::from_value::<LeaveCloudOwnerParams>(json!({ "ownerId": "own_team", "extra": true })).is_err());
+        assert!(serde_json::from_value::<LeaveCloudOwnerParams>(json!({})).is_err());
+
+        let share: ShareTasteRuleParams =
+            serde_json::from_value(json!({ "recordId": "mem_1", "teamOwnerId": "own_team" })).unwrap();
+        assert_eq!((share.record_id.as_str(), share.team_owner_id.as_str()), ("mem_1", "own_team"));
+        assert!(serde_json::from_value::<ShareTasteRuleParams>(json!({ "recordId": "mem_1", "teamOwnerId": "own_team", "locked": true })).is_err());
+        assert!(serde_json::from_value::<ShareTasteRuleParams>(json!({ "recordId": "mem_1" })).is_err());
     }
 }

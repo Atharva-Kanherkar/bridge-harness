@@ -947,7 +947,12 @@ pub fn kept_thread_error(tools: Option<&ToolLaunch>, last_all_on: bool, error: B
         BridgeError::Pty(detail) => BridgeError::Pty(with_cause(detail)),
         BridgeError::CredentialPolicy(detail) => BridgeError::CredentialPolicy(with_cause(detail)),
         BridgeError::Io(error) => BridgeError::Io(std::io::Error::new(error.kind(), with_cause(error.to_string()))),
-        error @ (BridgeError::Db(_) | BridgeError::DatabaseDamaged(_) | BridgeError::WorktreeMissing(_)) => error,
+        error @ (
+            BridgeError::Db(_)
+            | BridgeError::DatabaseDamaged(_)
+            | BridgeError::WorktreeMissing(_)
+            | BridgeError::SessionLifecycleBusy(_)
+        ) => error,
     }
 }
 

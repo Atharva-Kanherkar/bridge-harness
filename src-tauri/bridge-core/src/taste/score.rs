@@ -311,6 +311,7 @@ pub fn never_used(db: &Connection) -> Result<HashSet<String>, BridgeError> {
 /// Pause, resume or pin a rule by hand. Resuming clears the reason; pinning
 /// keeps a learned rule from pausing or expiring on its own.
 pub fn set_state(db: &Connection, record_id: &str, state: Option<&str>, pinned: Option<bool>) -> Result<(), BridgeError> {
+    crate::memory_ledger::require_writable_record(db, record_id)?;
     let status: Option<String> = db
         .query_row("SELECT status FROM memory_records WHERE id=?1 AND layer='taste'", params![record_id], |row| row.get(0))
         .ok();

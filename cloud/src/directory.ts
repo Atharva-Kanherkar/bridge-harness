@@ -21,6 +21,8 @@ export interface OwnerView {
   name: string;
   org_id: string | null;
   role: "org_owner" | "org_admin" | "team_admin" | "member";
+  parent_owner_id?: string;
+  workos_organization_id?: string;
 }
 
 export interface Device {
@@ -58,6 +60,10 @@ const VISIBLE_OWNER = `
 
 export function newOwnerId(): string {
   return `own_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+export function newOrgId(): string {
+  return `org_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
 /**
@@ -131,14 +137,34 @@ export async function getPerson(db: D1Database, personId: string): Promise<Perso
 export async function listOwners(db: D1Database, personId: string): Promise<OwnerView[]> {
   const { results } = await db
     .prepare(
-      `SELECT o.id, o.kind, o.name, o.org_id, m.role
-       FROM memberships m JOIN owners o ON o.id = m.owner_id
+      `SELECT o.id, o.kind, o.name, o.org_id, m.role, o.parent_owner_id, org.workos_organization_id
+       FROM memberships m
+       JOIN owners o ON o.id = m.owner_id
+       LEFT JOIN organizations org ON org.id = o.org_id
        WHERE m.person_id = ?1 AND ${VISIBLE_OWNER}
        ORDER BY o.created_at, o.id`,
     )
     .bind(personId)
-    .all<OwnerView>();
-  return results;
+    .all<
+      Omit<OwnerView, "parent_owner_id" | "workos_organization_id"> & {
+        parent_owner_id: string | null;
+        workos_organization_id: string | null;
+      }
+    >();
+  return results.map((row) => {
+    const view: OwnerView = {
+      id: row.id,
+      kind: row.kind,
+      name: row.name,
+      org_id: row.org_id,
+      role: row.role,
+    };
+    if (row.parent_owner_id) view.parent_owner_id = row.parent_owner_id;
+    if (row.kind === "org" && row.workos_organization_id) {
+      view.workos_organization_id = row.workos_organization_id;
+    }
+    return view;
+  });
 }
 
 export type Role = OwnerView["role"];
@@ -146,9 +172,17 @@ const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 
 /** What a person may do with one owner. */
 export interface OwnerAccess {
-  owner: Omit<OwnerView, "role">;
+  owner: {
+    id: string;
+    kind: "person" | "team" | "org";
+    name: string;
+    org_id: string | null;
+    parent_owner_id: string | null;
+  };
   /** Their own membership in this owner; null when they reach it as an org admin. */
   role: Role | null;
+  /** Their membership role in the owner's organization, if any. */
+  orgRole: Role | null;
   /** May push to it. Reading is implied: no access at all is null. */
   canWrite: boolean;
 }
@@ -172,7 +206,7 @@ export async function ownerAccess(
 ): Promise<OwnerAccess | null> {
   const row = await db
     .prepare(
-      `SELECT o.id, o.kind, o.name, o.org_id,
+      `SELECT o.id, o.kind, o.name, o.org_id, o.parent_owner_id,
          (SELECT m.role FROM memberships m WHERE m.owner_id = o.id AND m.person_id = ?1) AS role,
          (SELECT om.role FROM memberships om JOIN owners oo ON oo.id = om.owner_id
           WHERE om.person_id = ?1 AND oo.kind = 'org' AND oo.org_id = o.org_id
@@ -181,7 +215,15 @@ export async function ownerAccess(
        WHERE o.id = ?2 AND ${VISIBLE_OWNER}`,
     )
     .bind(personId, ownerId)
-    .first<Omit<OwnerView, "role"> & { role: Role | null; org_role: Role | null }>();
+    .first<{
+      id: string;
+      kind: "person" | "team" | "org";
+      name: string;
+      org_id: string | null;
+      parent_owner_id: string | null;
+      role: Role | null;
+      org_role: Role | null;
+    }>();
   if (!row) return null;
   const { role, org_role: orgRole, ...owner } = row;
   const orgAdmin = orgRole !== null && ORG_ADMIN_ROLES.includes(orgRole) && owner.kind !== "person";
@@ -192,7 +234,7 @@ export async function ownerAccess(
       : owner.kind === "org"
         ? orgAdmin
         : role === "team_admin" || orgAdmin;
-  return { owner, role, canWrite };
+  return { owner, role, orgRole, canWrite };
 }
 
 // ---------------------------------------------------------------- org mode
@@ -245,7 +287,7 @@ function auditStatement(
  */
 export async function createTeam(
   db: D1Database,
-  input: { orgId: string; parentOwnerId: string; name: string; directoryGroupId?: string | null },
+  input: { orgId: string; parentOwnerId: string; name: string; directoryGroupId?: string | null; shareRequiresApproval?: boolean },
   actor: Actor,
   now: string,
 ): Promise<string | null> {
@@ -265,8 +307,9 @@ export async function createTeam(
       { action: "team.create", targetId: id, detail: { parent_owner_id: input.parentOwnerId } },
       actor,
       now,
-      "1 = 1",
+      "changes() = 1",
     ),
+    ...(input.shareRequiresApproval ? [patchTeamApproval(db, input.orgId, id, true)] : []),
   ]);
   return inserted?.meta.changes === 1 ? id : null;
 }
@@ -288,7 +331,18 @@ export async function addMembership(
   actor: Actor,
   now: string,
 ): Promise<boolean> {
-  const [inserted] = await db.batch([
+  const [inserted] = await db.batch(addMembershipStatements(db, input, actor, now));
+  return inserted?.meta.changes === 1;
+}
+
+function addMembershipStatements(
+  db: D1Database,
+  input: { ownerId: string; personId: string; role: Role; source: "manual" | "directory" },
+  actor: Actor,
+  now: string,
+  invitationId?: string,
+): D1PreparedStatement[] {
+  return [
     db
       .prepare(
         `INSERT INTO memberships (owner_id, person_id, role, source, created_at)
@@ -296,6 +350,9 @@ export async function addMembership(
          FROM owners o JOIN organizations org ON org.id = o.org_id
          WHERE o.id = ?1 AND o.deleted_at IS NULL AND org.deleted_at IS NULL
            AND EXISTS (SELECT 1 FROM persons WHERE id = ?2)
+           AND (?6 IS NULL OR EXISTS (
+             SELECT 1 FROM json_each(org.policy, '$.pending_invites')
+             WHERE json_extract(value, '$.invitation_id') = ?6))
            AND (
              (o.kind = 'org' AND ?3 IN (${ROLES_FOR.org.map((r) => `'${r}'`).join(", ")}))
              OR (o.kind = 'team' AND ?3 IN (${ROLES_FOR.team.map((r) => `'${r}'`).join(", ")})
@@ -306,7 +363,7 @@ export async function addMembership(
            )
          ON CONFLICT (owner_id, person_id) DO NOTHING`,
       )
-      .bind(input.ownerId, input.personId, input.role, input.source, now),
+      .bind(input.ownerId, input.personId, input.role, input.source, now, invitationId ?? null),
     auditStatement(
       db,
       {
@@ -318,8 +375,7 @@ export async function addMembership(
       now,
       "changes() = 1",
     ),
-  ]);
-  return inserted?.meta.changes === 1;
+  ];
 }
 
 /**
@@ -330,7 +386,7 @@ export async function addMembership(
  */
 export async function removeMembership(
   db: D1Database,
-  input: { ownerId: string; personId: string },
+  input: { ownerId: string; personId: string; expectedRole?: Role; leave?: boolean },
   actor: Actor,
   now: string,
 ): Promise<boolean> {
@@ -338,12 +394,16 @@ export async function removeMembership(
     db
       .prepare(
         `DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2
-           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team'))`,
+           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team') AND deleted_at IS NULL)
+           AND (?3 IS NULL OR role = ?3)
+           AND (role <> 'org_owner' OR EXISTS (
+             SELECT 1 FROM memberships WHERE owner_id = ?1 AND person_id <> ?2 AND role = 'org_owner'
+           ))`,
       )
-      .bind(input.ownerId, input.personId),
+      .bind(input.ownerId, input.personId, input.expectedRole ?? null),
     auditStatement(
       db,
-      { action: "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
+      { action: input.leave ? "membership.leave" : "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
       actor,
       now,
       "changes() = 1",
@@ -377,6 +437,597 @@ export async function markOwnerDeleted(db: D1Database, ownerId: string, now: str
     db.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(ownerId, now),
     db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
   ]);
+}
+
+export interface PendingInvite {
+  invitation_id: string;
+  email: string;
+  role: "org_admin" | "member";
+  team_owner_id: string | null;
+  team_role: "team_admin" | "member";
+  invited_by: string;
+  created_at: string;
+}
+
+export interface OrgPolicy {
+  pending_invites?: PendingInvite[];
+  team_share_approval?: Record<string, boolean>;
+  [key: string]: unknown;
+}
+
+export function parsePolicy(raw: string | null | undefined): OrgPolicy {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as OrgPolicy;
+    }
+  } catch {
+    // Fall back to empty policy.
+  }
+  return {};
+}
+
+export interface OrganizationView {
+  id: string;
+  name: string;
+  workos_organization_id: string | null;
+  created_at: string;
+}
+
+export interface OrgAccess {
+  org: OrganizationView & { policy: OrgPolicy };
+  orgOwnerId: string;
+  role: Role;
+}
+
+export async function getOrgAccess(
+  db: D1Database,
+  personId: string,
+  orgId: string,
+): Promise<OrgAccess | null> {
+  const row = await db
+    .prepare(
+      `SELECT org.id, org.name, org.workos_organization_id, org.policy, org.created_at,
+              oo.id AS org_owner_id, m.role
+       FROM organizations org
+       JOIN owners oo ON oo.org_id = org.id AND oo.kind = 'org' AND oo.deleted_at IS NULL
+       JOIN memberships m ON m.owner_id = oo.id AND m.person_id = ?1
+       WHERE org.id = ?2 AND org.deleted_at IS NULL`,
+    )
+    .bind(personId, orgId)
+    .first<{
+      id: string;
+      name: string;
+      workos_organization_id: string | null;
+      policy: string;
+      created_at: string;
+      org_owner_id: string;
+      role: Role;
+    }>();
+  if (!row) return null;
+  return {
+    org: {
+      id: row.id,
+      name: row.name,
+      workos_organization_id: row.workos_organization_id,
+      policy: parsePolicy(row.policy),
+      created_at: row.created_at,
+    },
+    orgOwnerId: row.org_owner_id,
+    role: row.role,
+  };
+}
+
+export async function createOrganization(
+  db: D1Database,
+  input: { name: string; workosOrganizationId: string },
+  actor: Actor,
+  now: string,
+): Promise<{ organization: OrganizationView; owner: OwnerView }> {
+  const orgId = newOrgId();
+  const orgOwnerId = newOwnerId();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO organizations (id, name, workos_organization_id, created_at)
+         VALUES (?1, ?2, ?3, ?4)`,
+      )
+      .bind(orgId, input.name, input.workosOrganizationId, now),
+    db
+      .prepare(
+        `INSERT INTO owners (id, kind, name, org_id, created_at)
+         VALUES (?1, 'org', ?2, ?3, ?4)`,
+      )
+      .bind(orgOwnerId, input.name, orgId, now),
+    db
+      .prepare(
+        `INSERT INTO memberships (owner_id, person_id, role, source, created_at)
+         VALUES (?1, ?2, 'org_owner', 'manual', ?3)`,
+      )
+      .bind(orgOwnerId, actor.personId, now),
+    db
+      .prepare(
+        `INSERT INTO audit_events
+           (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         VALUES (?1, ?2, ?3, ?4, 'organization.create', 'organization', ?2, ?5, ?6)`,
+      )
+      .bind(
+        newAuditId(),
+        orgId,
+        actor.personId,
+        actor.deviceId,
+        JSON.stringify({ owner_id: orgOwnerId }),
+        now,
+      ),
+  ]);
+  return {
+    organization: {
+      id: orgId,
+      name: input.name,
+      workos_organization_id: input.workosOrganizationId,
+      created_at: now,
+    },
+    owner: {
+      id: orgOwnerId,
+      kind: "org",
+      name: input.name,
+      org_id: orgId,
+      role: "org_owner",
+      workos_organization_id: input.workosOrganizationId,
+    },
+  };
+}
+
+export interface TeamView {
+  id: string;
+  name: string;
+  org_id: string;
+  parent_owner_id: string;
+  share_requires_approval: boolean;
+  created_at: string;
+}
+
+export async function listOrgTeams(db: D1Database, orgId: string, policy: OrgPolicy): Promise<TeamView[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, name, org_id, parent_owner_id, created_at
+       FROM owners
+       WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL
+       ORDER BY created_at, id`,
+    )
+    .bind(orgId)
+    .all<{
+      id: string;
+      name: string;
+      org_id: string;
+      parent_owner_id: string;
+      created_at: string;
+    }>();
+  const approvals = policy.team_share_approval ?? {};
+  return results.map((row) => ({
+    ...row,
+    share_requires_approval: approvals[row.id] === true,
+  }));
+}
+
+export type CreateTeamResult =
+  | { kind: "created"; team: TeamView }
+  | { kind: "invalid_parent" | "nesting_limit" };
+
+/**
+ * Create a team with the 1-level nesting limit enforced: parent must be the
+ * organization owner, or a team whose own parent is the organization owner.
+ */
+export async function createTeamChecked(
+  db: D1Database,
+  input: {
+    orgId: string;
+    parentOwnerId: string;
+    name: string;
+    shareRequiresApproval: boolean;
+  },
+  actor: Actor,
+  now: string,
+): Promise<CreateTeamResult> {
+  const parent = await db
+    .prepare(
+      `SELECT o.id, o.kind, o.org_id, o.parent_owner_id,
+              (SELECT gp.kind FROM owners gp WHERE gp.id = o.parent_owner_id AND gp.deleted_at IS NULL) AS grandparent_kind
+       FROM owners o
+       WHERE o.id = ?1 AND o.org_id = ?2 AND o.deleted_at IS NULL`,
+    )
+    .bind(input.parentOwnerId, input.orgId)
+    .first<{
+      id: string;
+      kind: string;
+      org_id: string;
+      parent_owner_id: string | null;
+      grandparent_kind: string | null;
+    }>();
+  if (!parent || (parent.kind !== "org" && parent.kind !== "team")) {
+    return { kind: "invalid_parent" };
+  }
+  if (parent.kind === "team" && parent.grandparent_kind !== "org") {
+    return { kind: "nesting_limit" };
+  }
+  const teamId = await createTeam(
+    db,
+    {
+      orgId: input.orgId, parentOwnerId: input.parentOwnerId, name: input.name,
+      shareRequiresApproval: input.shareRequiresApproval,
+    },
+    actor,
+    now,
+  );
+  if (!teamId) return { kind: "invalid_parent" };
+  return {
+    kind: "created",
+    team: {
+      id: teamId,
+      name: input.name,
+      org_id: input.orgId,
+      parent_owner_id: input.parentOwnerId,
+      share_requires_approval: input.shareRequiresApproval,
+      created_at: now,
+    },
+  };
+}
+
+function patchTeamApproval(db: D1Database, orgId: string, teamOwnerId: string, required: boolean): D1PreparedStatement {
+  return db.prepare(
+    `UPDATE organizations SET policy = json_set(policy, '$.team_share_approval',
+       json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?3))
+     WHERE id = ?1 AND deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM owners WHERE id = ?2 AND org_id = ?1 AND deleted_at IS NULL)`,
+  ).bind(orgId, teamOwnerId, JSON.stringify({ [teamOwnerId]: required ? true : null }));
+}
+
+export async function updateTeam(
+  db: D1Database,
+  input: {
+    orgId: string;
+    teamOwnerId: string;
+    name?: string;
+    shareRequiresApproval?: boolean;
+    currentPolicy: OrgPolicy;
+  },
+  actor: Actor,
+  now: string,
+): Promise<TeamView | null> {
+  const existing = await db
+    .prepare(
+      `SELECT id, name, org_id, parent_owner_id, created_at
+       FROM owners
+       WHERE id = ?1 AND org_id = ?2 AND kind = 'team' AND deleted_at IS NULL`,
+    )
+    .bind(input.teamOwnerId, input.orgId)
+    .first<{
+      id: string;
+      name: string;
+      org_id: string;
+      parent_owner_id: string;
+      created_at: string;
+    }>();
+  if (!existing) return null;
+
+  const nextName = input.name ?? existing.name;
+  const currentApproval = input.currentPolicy.team_share_approval?.[existing.id] === true;
+  const nextApproval = input.shareRequiresApproval ?? currentApproval;
+
+  const statements: D1PreparedStatement[] = [];
+  if (input.name !== undefined) {
+    statements.push(
+      db
+        .prepare("UPDATE owners SET name = ?2 WHERE id = ?1 AND deleted_at IS NULL")
+        .bind(existing.id, nextName),
+    );
+  }
+  if (input.shareRequiresApproval !== undefined) {
+    statements.push(patchTeamApproval(db, input.orgId, existing.id, nextApproval));
+  }
+  statements.push(
+    auditStatement(
+      db,
+      {
+        action: input.name !== undefined && input.shareRequiresApproval === undefined ? "team.rename" : "team.update",
+        targetId: existing.id,
+        detail: {
+          ...(input.name !== undefined ? { renamed: true } : {}),
+          ...(input.shareRequiresApproval !== undefined
+            ? { share_requires_approval: nextApproval }
+            : {}),
+        },
+      },
+      actor,
+      now,
+      "1 = 1",
+    ),
+  );
+  await db.batch(statements);
+  return {
+    id: existing.id,
+    name: nextName,
+    org_id: existing.org_id,
+    parent_owner_id: existing.parent_owner_id,
+    share_requires_approval: nextApproval,
+    created_at: existing.created_at,
+  };
+}
+
+export async function listChildTeams(
+  db: D1Database,
+  orgId: string,
+  parentOwnerId: string,
+): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM owners
+       WHERE org_id = ?1 AND parent_owner_id = ?2 AND kind = 'team' AND deleted_at IS NULL
+       ORDER BY id`,
+    )
+    .bind(orgId, parentOwnerId)
+    .all<{ id: string }>();
+  return results.map((row) => row.id);
+}
+
+export async function markTeamsDeleted(
+  db: D1Database,
+  input: {
+    orgId: string;
+    teamOwnerId: string;
+    deletedOwnerIds: string[];
+    cascade: boolean;
+  },
+  actor: Actor,
+  now: string,
+): Promise<void> {
+  const statements: D1PreparedStatement[] = [];
+  for (const ownerId of input.deletedOwnerIds) {
+    statements.push(
+      db
+        .prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL")
+        .bind(ownerId, now),
+      db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
+    );
+  }
+  statements.push(
+    db
+      .prepare(
+        `UPDATE organizations SET policy = json_set(
+           policy,
+           '$.team_share_approval', json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?2),
+           '$.pending_invites', (
+             SELECT json_group_array(json(invites.value)) FROM json_each(policy, '$.pending_invites') invites
+             WHERE NOT EXISTS (SELECT 1 FROM json_each(?2) teams WHERE teams.key = json_extract(invites.value, '$.team_owner_id'))
+           )
+         ) WHERE id = ?1 AND deleted_at IS NULL`,
+      )
+      .bind(input.orgId, JSON.stringify(Object.fromEntries(input.deletedOwnerIds.map(id => [id, null])))),
+    db
+      .prepare(
+        `INSERT INTO audit_events
+           (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         VALUES (?1, ?2, ?3, ?4, 'team.delete', 'owner', ?5, ?6, ?7)`,
+      )
+      .bind(
+        newAuditId(),
+        input.orgId,
+        actor.personId,
+        actor.deviceId,
+        input.teamOwnerId,
+        JSON.stringify({ cascade: input.cascade, deleted_owner_ids: input.deletedOwnerIds }),
+        now,
+      ),
+  );
+  await db.batch(statements);
+}
+
+export interface MemberView {
+  person_id: string;
+  email: string | null;
+  name: string | null;
+  avatar_url: string | null;
+  role: Role;
+  source: string;
+  created_at: string;
+}
+
+export async function listOwnerMembers(db: D1Database, ownerId: string): Promise<MemberView[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT m.person_id, p.email, p.name, p.avatar_url, m.role, m.source, m.created_at
+       FROM memberships m
+       JOIN persons p ON p.id = m.person_id
+       WHERE m.owner_id = ?1
+       ORDER BY m.created_at, m.person_id`,
+    )
+    .bind(ownerId)
+    .all<MemberView>();
+  return results;
+}
+
+export async function getMemberRole(
+  db: D1Database,
+  ownerId: string,
+  personId: string,
+): Promise<Role | null> {
+  const row = await db
+    .prepare("SELECT role FROM memberships WHERE owner_id = ?1 AND person_id = ?2")
+    .bind(ownerId, personId)
+    .first<{ role: Role }>();
+  return row?.role ?? null;
+}
+
+export async function countOrgOwners(db: D1Database, orgOwnerId: string): Promise<number> {
+  const row = await db
+    .prepare("SELECT count(*) AS n FROM memberships WHERE owner_id = ?1 AND role = 'org_owner'")
+    .bind(orgOwnerId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export async function changeMembershipRole(
+  db: D1Database,
+  input: { ownerId: string; personId: string; fromRole: Role; toRole: Role },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const [updated] = await db.batch([
+    db
+      .prepare(
+        `UPDATE memberships SET role = ?3
+         WHERE owner_id = ?1 AND person_id = ?2 AND role = ?4
+           AND (role <> 'org_owner' OR EXISTS (
+             SELECT 1 FROM memberships WHERE owner_id = ?1 AND person_id <> ?2 AND role = 'org_owner'
+           ))
+           AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team') AND deleted_at IS NULL)`,
+      )
+      .bind(input.ownerId, input.personId, input.toRole, input.fromRole),
+    auditStatement(
+      db,
+      {
+        action: "membership.role_change",
+        targetId: input.ownerId,
+        detail: { person_id: input.personId, from_role: input.fromRole, to_role: input.toRole },
+      },
+      actor,
+      now,
+      "changes() = 1",
+    ),
+  ]);
+  return updated?.meta.changes === 1;
+}
+
+export async function recordPendingInvite(
+  db: D1Database,
+  input: { orgId: string; invite: PendingInvite },
+  actor: Actor,
+  now: string,
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE organizations SET policy = json_insert(
+           json_set(policy, '$.pending_invites', (
+             SELECT json_group_array(json(value)) FROM json_each(policy, '$.pending_invites')
+             WHERE json_extract(value, '$.email') <> ?3 OR json_extract(value, '$.team_owner_id') IS NOT ?4
+           )),
+           '$.pending_invites[#]', json(?2)
+         ) WHERE id = ?1 AND deleted_at IS NULL`,
+      )
+      .bind(input.orgId, JSON.stringify(input.invite), input.invite.email, input.invite.team_owner_id),
+    db
+      .prepare(
+        `INSERT INTO audit_events
+           (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         VALUES (?1, ?2, ?3, ?4, 'invitation.create', 'organization', ?2, ?5, ?6)`,
+      )
+      .bind(
+        newAuditId(),
+        input.orgId,
+        actor.personId,
+        actor.deviceId,
+        JSON.stringify({
+          invitation_id: input.invite.invitation_id,
+          role: input.invite.role,
+          team_owner_id: input.invite.team_owner_id,
+          team_role: input.invite.team_owner_id ? input.invite.team_role : null,
+        }),
+        now,
+      ),
+  ]);
+}
+
+export interface OrgWithPendingInvites {
+  orgId: string;
+  orgOwnerId: string;
+  workosOrganizationId: string;
+  policy: OrgPolicy;
+}
+
+export async function listOrgsWithPendingInvites(db: D1Database): Promise<OrgWithPendingInvites[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT org.id AS org_id, oo.id AS org_owner_id, org.workos_organization_id, org.policy
+       FROM organizations org
+       JOIN owners oo ON oo.org_id = org.id AND oo.kind = 'org' AND oo.deleted_at IS NULL
+       WHERE org.deleted_at IS NULL
+         AND org.workos_organization_id IS NOT NULL
+         AND json_array_length(org.policy, '$.pending_invites') > 0`,
+    )
+    .all<{
+      org_id: string;
+      org_owner_id: string;
+      workos_organization_id: string;
+      policy: string;
+    }>();
+  return results.map((row) => ({
+    orgId: row.org_id,
+    orgOwnerId: row.org_owner_id,
+    workosOrganizationId: row.workos_organization_id,
+    policy: parsePolicy(row.policy),
+  }));
+}
+
+/** Apply and consume the exact verified invitation in one transaction. */
+export async function acceptPendingInvite(
+  db: D1Database,
+  org: OrgWithPendingInvites,
+  invite: PendingInvite,
+  personId: string,
+  now: string,
+): Promise<void> {
+  const actor: Actor = { personId: invite.invited_by, deviceId: null };
+  const statements = addMembershipStatements(
+    db,
+    { ownerId: org.orgOwnerId, personId, role: invite.role, source: "manual" },
+    actor, now, invite.invitation_id,
+  );
+  if (invite.team_owner_id) {
+    statements.push(...addMembershipStatements(
+      db,
+      { ownerId: invite.team_owner_id, personId, role: invite.team_role, source: "manual" },
+      actor, now, invite.invitation_id,
+    ));
+  }
+  statements.push(db.prepare(
+    `UPDATE organizations
+     SET policy = json_set(policy, '$.pending_invites', (
+       SELECT json_group_array(json(value)) FROM json_each(policy, '$.pending_invites')
+       WHERE json_extract(value, '$.invitation_id') <> ?2
+     ))
+     WHERE id = ?1 AND deleted_at IS NULL`,
+  ).bind(org.orgId, invite.invitation_id));
+  await db.batch(statements);
+}
+
+export async function getOrgWorkosId(db: D1Database, orgId: string): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT workos_organization_id FROM organizations WHERE id = ?1 AND deleted_at IS NULL")
+    .bind(orgId)
+    .first<{ workos_organization_id: string | null }>();
+  return row?.workos_organization_id ?? null;
+}
+
+export async function getOrgPolicy(db: D1Database, orgId: string): Promise<OrgPolicy> {
+  const row = await db
+    .prepare("SELECT policy FROM organizations WHERE id = ?1 AND deleted_at IS NULL")
+    .bind(orgId)
+    .first<{ policy: string }>();
+  return parsePolicy(row?.policy);
+}
+
+export async function getPersonalOwnerId(db: D1Database, personId: string): Promise<string | null> {
+  const row = await db
+    .prepare(
+      `SELECT o.id FROM memberships m JOIN owners o ON o.id = m.owner_id
+       WHERE m.person_id = ?1 AND o.kind = 'person' AND o.deleted_at IS NULL
+       ORDER BY o.created_at, o.id LIMIT 1`,
+    )
+    .bind(personId)
+    .first<{ id: string }>();
+  return row?.id ?? null;
 }
 
 // ---------------------------------------------------------------- devices

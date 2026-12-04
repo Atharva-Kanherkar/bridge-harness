@@ -55,7 +55,7 @@ export interface Writer {
    * Set for an owner inside an organization. A push that applies anything
    * then leaves one `audit_events` row (rule 12).
    */
-  audit: { orgId: string; ownerId: string } | null;
+  audit: { orgId: string; ownerId: string; share?: { sourceOwnerId: string; sourceRecordId: string } } | null;
 }
 
 /** One `audit_events` row, as it waits here for D1. */
@@ -222,16 +222,22 @@ export class OwnerStore extends DurableObject<Env> {
         ? [{ collection: result.collection, id: result.id, rev: result.rev, deleted: changes[index]?.deleted ?? false }]
         : [],
     );
-    if (applied.length === 0) return;
+    const first = applied[0];
+    if (!first) return;
     const event: PendingAudit = {
       id: newAuditId(),
       org_id: audit.orgId,
       actor_person_id: writer.personId,
       actor_device_id: writer.deviceId,
-      action: "records.push",
+      action: audit.share ? "record.share" : "records.push",
       target_kind: "owner",
       target_id: audit.ownerId,
-      detail: JSON.stringify({ changes: applied }),
+      detail: JSON.stringify(audit.share ? {
+        collection: first.collection,
+        record_id: first.id,
+        source_owner_id: audit.share.sourceOwnerId,
+        source_record_id: audit.share.sourceRecordId,
+      } : { changes: applied }),
       at: now,
     };
     this.ctx.storage.kv.put(`${AUDIT_PREFIX}${event.id}`, event);
@@ -331,6 +337,73 @@ export class OwnerStore extends DurableObject<Env> {
       }),
     );
     return { records, next_after: records.at(-1)?.seq ?? after, has_more: hasMore };
+  }
+
+  /**
+   * Read one live (non-deleted) record by collection and id, for sharing a
+   * copy to a team. Returns null when absent or already tombstoned.
+   */
+  get(collection: string, id: string): StoredRecord | null | Gone {
+    if (this.wiped()) return { gone: true };
+    const row = this.ctx.storage.sql
+      .exec<RecordRow>(
+        `SELECT collection, id, scope_key, schema_version, payload, rev, seq, locked,
+                updated_at, updated_by_person, updated_by_device, deleted_at
+         FROM records WHERE collection = ? AND id = ? AND deleted_at IS NULL`,
+        collection,
+        id,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      collection: row.collection,
+      id: row.id,
+      scope_key: row.scope_key,
+      schema_version: row.schema_version,
+      payload_json: row.payload,
+      rev: row.rev,
+      seq: row.seq,
+      locked: row.locked !== 0,
+      deleted: false,
+      deleted_at: null,
+      updated_at: row.updated_at,
+      updated_by_person: row.updated_by_person,
+      updated_by_device: row.updated_by_device,
+    };
+  }
+
+  /**
+   * Tombstone every live record in this store (used by cascading team delete),
+   * dropping payloads while preserving tombstones and advancing rev/seq.
+   */
+  tombstoneAll(writer: Writer, now = new Date().toISOString()): number | Gone {
+    if (this.wiped()) return { gone: true };
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const live = sql
+        .exec<{ collection: string; id: string; rev: number }>(
+          "SELECT collection, id, rev FROM records WHERE deleted_at IS NULL ORDER BY seq",
+        )
+        .toArray();
+      for (const row of live) {
+        const seq = this.nextSeq();
+        sql.exec(
+          `UPDATE records
+           SET payload = NULL, rev = ?, seq = ?, updated_at = ?,
+               updated_by_person = ?, updated_by_device = ?, deleted_at = ?
+           WHERE collection = ? AND id = ?`,
+          row.rev + 1,
+          seq,
+          now,
+          writer.personId,
+          writer.deviceId,
+          now,
+          row.collection,
+          row.id,
+        );
+      }
+      return live.length;
+    });
   }
 
   /**

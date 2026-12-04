@@ -305,6 +305,8 @@ use thiserror::Error;
 pub enum BridgeError {
     #[error("{0}")]
     Invalid(String),
+    #[error("Another operation ({0}) is already in progress for this session; try again once it finishes")]
+    SessionLifecycleBusy(&'static str),
     #[error("Git: {0}")]
     Git(String),
     #[error("Database: {0}")]
@@ -367,7 +369,7 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
     /// compile here until the protocol contract assigns it a stable code.
     fn from(error: &BridgeError) -> Self {
         match error {
-            BridgeError::Invalid(_) => bridge_protocol::ErrorCode::Invalid,
+            BridgeError::Invalid(_) | BridgeError::SessionLifecycleBusy(_) => bridge_protocol::ErrorCode::Invalid,
             BridgeError::Git(_) => bridge_protocol::ErrorCode::Git,
             BridgeError::Db(_) | BridgeError::DatabaseDamaged(_) => {
                 bridge_protocol::ErrorCode::Database

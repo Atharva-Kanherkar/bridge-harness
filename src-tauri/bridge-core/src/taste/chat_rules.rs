@@ -21,7 +21,8 @@ pub const CODE_KIND: &str = "code_prefer";
 pub fn for_chat(db: &Connection, session_id: &str) -> Result<Vec<MemoryRecord>, BridgeError> {
     let repository = super::repository::scope_of_session(db, session_id)?;
     let account = crate::memory_ledger::account_memory_scope();
-    let mut rules: Vec<MemoryRecord> = crate::memory_ledger::list_taste(db, None)?
+    let personal = crate::memory_ledger::list_taste(db, None)?;
+    let mut rules: Vec<MemoryRecord> = crate::cloud_sync::effective::effective_taste_rules(db, personal, None)?
         .into_iter()
         .filter(|rule| rule.kind == CODE_KIND)
         .filter(|rule| rule.scope_key == account || Some(&rule.scope_key) == repository.as_ref())

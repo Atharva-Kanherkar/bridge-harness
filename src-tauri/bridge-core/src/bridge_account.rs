@@ -399,12 +399,27 @@ fn exchange_code(config: &Config, code: &str, verifier: &str) -> Result<Session,
     }))
 }
 
-fn exchange_refresh(config: &Config, refresh_token: &str) -> Result<Session, AuthError> {
-    authenticate(config, serde_json::json!({
+fn exchange_refresh(config: &Config, refresh_token: &str, organization_id: Option<&str>) -> Result<Session, AuthError> {
+    let mut grant = serde_json::json!({
         "client_id": config.client_id,
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
-    }))
+    });
+    if let Some(org_id) = organization_id.map(str::trim).filter(|id| !id.is_empty()) {
+        grant["organization_id"] = serde_json::Value::String(org_id.to_owned());
+    }
+    authenticate(config, grant)
+}
+
+/// Refresh with `organization_id` when known; if WorkOS refuses the
+/// org-scoped grant (for example, the user left that organization), fall back
+/// once to an unscoped refresh so the personal session survives.
+fn exchange_refresh_with_fallback(config: &Config, refresh_token: &str, organization_id: Option<&str>) -> Result<Session, AuthError> {
+    let scoped = organization_id.map(str::trim).filter(|id| !id.is_empty());
+    match exchange_refresh(config, refresh_token, scoped) {
+        Err(AuthError::Rejected) if scoped.is_some() => exchange_refresh(config, refresh_token, None),
+        other => other,
+    }
 }
 
 /// The WorkOS session id (`sid`) inside an access token, for sign-out. Read
@@ -710,14 +725,32 @@ fn refresh_for_cloud_with(core: &BridgeCore, config: &Config, person_id: &str, r
     }
 }
 
+/// Trade the stored refresh token for a fresh access token scoped to
+/// `organization_id` (falling back to an unscoped refresh if WorkOS refuses
+/// the org scope).
+pub fn refresh_for_org(core: &BridgeCore, organization_id: Option<&str>) {
+    if let Some(config) = Config::resolve() {
+        let _turn = core.account.refresh_turn();
+        drop(refresh_with_org(core, &config, organization_id));
+    }
+}
+
 fn refresh_with(core: &BridgeCore, config: &Config) -> Refresh {
-    let Ok(Some(_)) = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) else {
+    refresh_with_org(core, config, None)
+}
+
+fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<&str>) -> Refresh {
+    let Ok(Some(user)) = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) else {
         return Refresh::Superseded;
     };
+    let effective_org = organization_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .or(user.organization_id.as_deref());
     let epoch = core.account.lock().epoch;
     // The keychain read and the request both run without the runtime lock.
     let outcome = match keychain::read() {
-        Some(token) => exchange_refresh(config, &token),
+        Some(token) => exchange_refresh_with_fallback(config, &token, effective_org),
         // The profile outlived its token: another build's keychain item, or
         // one the person removed. Nothing to refresh with.
         None => Err(AuthError::Rejected),

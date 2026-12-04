@@ -51,6 +51,16 @@ pub(crate) struct MePerson {
 pub(crate) struct Owner {
     pub id: String,
     pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub org_id: Option<String>,
+    #[serde(default)]
+    pub parent_owner_id: Option<String>,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub workos_organization_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -268,6 +278,49 @@ impl Client {
         let url = format!("{}/v1/owners/{}/records?after={after}&limit={PULL_PAGE}", self.base, path_segment(owner_id)?);
         Self::parse(self.send(self.http.get(url), token, device_id)?)
     }
+
+    /// Leave an organization or team owner. Returns `Ok(Err(Refusal))` for
+    /// 4xx refusals like `last_org_owner` or `not_leavable`.
+    pub fn leave_owner(&self, token: &str, device_id: &str, owner_id: &str) -> Result<Result<(), Refusal>, CallError> {
+        let path = format!("/v1/owners/{}/leave", path_segment(owner_id)?);
+        match self.json_call(reqwest::Method::POST, &path, token, device_id, None)? {
+            Ok(_) => Ok(Ok(())),
+            Err(refusal) => Ok(Err(refusal)),
+        }
+    }
+
+    /// Share one personal record to a team owner. Returns the new shared record
+    /// metadata or a structured `Refusal` (e.g. `approval_required`).
+    pub fn share_record(
+        &self,
+        token: &str,
+        device_id: &str,
+        team_owner_id: &str,
+        record_id: &str,
+        source_owner_id: &str,
+        source_rev: u64,
+    ) -> Result<Result<SharedRecordAnswer, Refusal>, CallError> {
+        let path = format!("/v1/owners/{}/records:share", path_segment(team_owner_id)?);
+        let body = serde_json::json!({
+            "collection": super::taste_rules::NAME,
+            "record_id": record_id,
+            "source_owner_id": source_owner_id,
+            "source_rev": source_rev,
+        });
+        match self.json_call(reqwest::Method::POST, &path, token, device_id, Some(&body))? {
+            Ok(value) => {
+                let record = value.get("record").cloned().ok_or(CallError::Malformed)?;
+                serde_json::from_value(record).map(Ok).map_err(|_| CallError::Malformed)
+            }
+            Err(refusal) => Ok(Err(refusal)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SharedRecordAnswer {
+    pub owner_id: String,
+    pub id: String,
 }
 
 /// An owner or device id goes into a path only if it is plainly an id.

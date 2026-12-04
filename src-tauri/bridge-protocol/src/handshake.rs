@@ -374,9 +374,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `completion/reverify_superseded { attemptId }` opens one fresh attempt of
 /// the stored plan against the current checkout. Additive: a 1.79 client
 /// still pairs and never calls it; a 1.79 daemon refuses a 1.80 client.
+///
+/// **1.81 adds organizations, teams, and record sharing**:
+/// `sync/list_cloud_owners`, `sync/leave_cloud_owner`, and
+/// `sync/share_taste_rule`, plus optional `visibility`, `cloudOwnerId`,
+/// `cloudOwnerName`, `locked`, and `readOnly` markers on `MemoryRecord`.
+/// Additive: a 1.80 client still pairs and ignores the optional fields; a 1.80
+/// daemon refuses a 1.81 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: REVERIFY_SUPERSEDED_MINOR,
+    minor: 81,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -1312,5 +1319,22 @@ mod tests {
         assert!(!serde_json::to_string(&response)
             .unwrap()
             .contains("secret-token"));
+    }
+
+    #[test]
+    fn orgs_teams_and_sharing_are_additive_over_1_80() {
+        let before = ProtocolVersion { major: 1, minor: 80 };
+        let orgs = ProtocolVersion { major: 1, minor: 81 };
+        assert_eq!(PROTOCOL_VERSION, orgs);
+        assert!(orgs.accepts(before), "a 1.80 client ignores optional shared markers and never calls org/share methods");
+        assert!(!before.accepts(orgs), "a 1.81 client needs sync/list_cloud_owners, sync/leave_cloud_owner, and sync/share_taste_rule");
+        assert!(orgs.accepts(orgs));
+        for method in [
+            "sync/list_cloud_owners",
+            "sync/leave_cloud_owner",
+            "sync/share_taste_rule",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

@@ -3733,7 +3733,9 @@ pub fn list_taste_rules(
     let db = core.db.lock().unwrap();
     let mut never_used: Vec<String> = crate::taste::score::never_used(&db)?.into_iter().collect();
     never_used.sort();
-    Ok(bridge_protocol::messages::ListTasteRulesResult { rules: memory_ledger::list_taste(&db, status)?, never_used })
+    let personal = memory_ledger::list_taste(&db, status)?;
+    let rules = crate::cloud_sync::effective::effective_taste_rules(&db, personal, status)?;
+    Ok(bridge_protocol::messages::ListTasteRulesResult { rules, never_used })
 }
 
 /// The checkouts of a repository Bridge knows, and the one to use.
@@ -3845,6 +3847,11 @@ pub fn set_taste_rule_state(
     core: &Arc<BridgeCore>,
     params: &bridge_protocol::messages::SetTasteRuleStateParams,
 ) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    if let Some(record) = crate::cloud_sync::orgs::edit_shared_taste(
+        core, &params.record_id, crate::cloud_sync::orgs::SharedTasteEdit::State { status: params.state.as_deref(), pinned: params.pinned },
+    )? {
+        return Ok(record);
+    }
     let record = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::taste::score::set_state(&db, params.record_id.trim(), params.state.as_deref(), params.pinned)?;
@@ -3881,6 +3888,11 @@ pub fn delete_memory_record(
     core: &Arc<BridgeCore>,
     record_id: &str,
 ) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    if let Some(record) = crate::cloud_sync::orgs::edit_shared_taste(
+        core, record_id, crate::cloud_sync::orgs::SharedTasteEdit::Delete,
+    )? {
+        return Ok(record);
+    }
     let record = {
         let db = core.db.lock().unwrap();
         memory_ledger::forget(&db, record_id)?
@@ -3898,6 +3910,11 @@ pub fn supersede_memory_record(
     body: &str,
     kind: Option<&str>,
 ) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    if let Some(record) = crate::cloud_sync::orgs::edit_shared_taste(
+        core, record_id, crate::cloud_sync::orgs::SharedTasteEdit::Body { body, kind },
+    )? {
+        return Ok(record);
+    }
     let record = {
         let db = core.db.lock().unwrap();
         memory_ledger::supersede(&db, record_id, body, kind)?
@@ -11555,6 +11572,15 @@ pub fn revoke_sync_device(core: &Arc<BridgeCore>, params: &wire::RevokeSyncDevic
 pub fn delete_cloud_data(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::delete_cloud_data(core)
 }
+pub fn list_cloud_owners(core: &Arc<BridgeCore>) -> Result<wire::CloudOwners, BridgeError> {
+    crate::cloud_sync::list_cloud_owners(core)
+}
+pub fn leave_cloud_owner(core: &Arc<BridgeCore>, params: &wire::LeaveCloudOwnerParams) -> Result<wire::CloudOwners, BridgeError> {
+    crate::cloud_sync::leave_cloud_owner(core, &params.owner_id)
+}
+pub fn share_taste_rule(core: &Arc<BridgeCore>, params: &wire::ShareTasteRuleParams) -> Result<wire::ShareTasteRuleResult, BridgeError> {
+    crate::cloud_sync::share_taste_rule(core, &params.record_id, &params.team_owner_id)
+}
 /// The person's paired iPhones and this Mac's forwarding switches. Talks to
 /// Bridge Cloud while the caller waits; signed out it answers at once.
 pub fn list_companions(core: &Arc<BridgeCore>) -> Result<wire::CompanionList, BridgeError> {
@@ -12271,7 +12297,7 @@ case "$1 $2" in
   "pr create")
     for arg in "$@"; do printf '%s\n' "$arg"; done > "$root/create.args"
     cat > "$root/create.body"
-    if [ -f "$root/create.hang" ]; then sleep 10; exit 1; fi
+    if [ -f "$root/create.hang" ]; then sleep 30; exit 1; fi
     if [ -f "$root/create.fail" ]; then
       if [ -f "$root/open.after" ]; then mv "$root/open.after" "$root/open.json"; fi
       cat "$root/create.fail" >&2; exit 1
@@ -12350,6 +12376,10 @@ exec git "${verb#git-}" "$root/hosts/$path"
     /// [`fixture`] with a fake `gh`, and `origin` at `git@github.com:o/r.git`
     /// served by [`FAKE_SSH`] from the fixture's own bare remote.
     fn pr_fixture() -> PrFixture {
+        pr_fixture_with_timeout(crate::github_surface::GH_COMMAND_TIMEOUT)
+    }
+
+    fn pr_fixture_with_timeout(timeout: std::time::Duration) -> PrFixture {
         use std::os::unix::fs::PermissionsExt;
         let mut gh = PathBuf::new();
         let f = fixture_with(|core, scratch| {
@@ -12360,7 +12390,7 @@ exec git "${verb#git-}" "$root/hosts/$path"
                 std::fs::set_permissions(gh.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh)
-                .with_command_timeout(std::time::Duration::from_secs(2));
+                .with_command_timeout(timeout);
         });
         let gh = std::fs::canonicalize(&gh).unwrap();
         std::fs::create_dir_all(gh.join("hosts/o")).unwrap();
@@ -12606,7 +12636,8 @@ exec git "${verb#git-}" "$root/hosts/$path"
         let core = &p.f.core;
         push_feature(&p.f);
         let reason = |base: &str| refusal_reason(&prepare_pr(core, "chat", "T", "", false, Some(base)));
-        assert!(matches!(prepare_pr(core, "chat", "T", "", false, Some("main")), wire::GithubPrepareOpenPullRequestResult::Prepared { .. }));
+        let prepared = prepare_pr(core, "chat", "T", "", false, Some("main"));
+        assert!(matches!(prepared, wire::GithubPrepareOpenPullRequestResult::Prepared { .. }), "{prepared:?}");
         // A push address that names no GitHub repository is refused before the
         // remote is read: a missing folder would otherwise be unreachable.
         let nowhere = p.f.repo.with_file_name("nowhere.git");
@@ -12875,7 +12906,7 @@ exec git "${verb#git-}" "$root/hosts/$path"
 
     #[test]
     fn a_timed_out_create_says_preparing_again_is_safe_and_the_retry_links_what_it_made() {
-        let p = pr_fixture();
+        let p = pr_fixture_with_timeout(std::time::Duration::from_secs(8));
         push_feature(&p.f);
         p.write("create.hang", "");
         let approval_id = approved_pr(&p.f.core, "T", "B", false);
