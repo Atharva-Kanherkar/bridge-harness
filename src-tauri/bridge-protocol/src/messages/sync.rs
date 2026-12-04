@@ -20,6 +20,21 @@ pub struct SyncStatus {
     pub last_error: Option<String>,
     /// Every collection this build can sync, on or off.
     pub collections: Vec<SyncCollectionStatus>,
+    /// The company that manages the signed-in person's cloud copy, once
+    /// Bridge Cloud says one does. Absent for everyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<SyncManagedNotice>,
+}
+
+/// A company manages this account: people who sign in with a company
+/// identity, or whom its directory provisioned. Until `acknowledged`, sync
+/// holds and the Account page explains what that means.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncManagedNotice {
+    pub organization_name: String,
+    /// The person read the notice; sync runs again.
+    pub acknowledged: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -153,6 +168,12 @@ mod tests {
         );
         let unavailable = SyncStatus { reason: Some("Sign in to Bridge to sync.".into()), ..Default::default() };
         assert_eq!(serde_json::to_value(&unavailable).unwrap()["reason"], "Sign in to Bridge to sync.");
+        let managed = SyncStatus {
+            available: true,
+            managed: Some(SyncManagedNotice { organization_name: "Acme".into(), acknowledged: false }),
+            ..Default::default()
+        };
+        assert_eq!(serde_json::to_value(&managed).unwrap()["managed"], json!({ "organizationName": "Acme", "acknowledged": false }));
     }
 
     #[test]

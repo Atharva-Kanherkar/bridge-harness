@@ -606,3 +606,58 @@ fn org_scoped_refresh_sends_organization_id_and_falls_back_when_refused() {
     assert!(req2.body.get("organization_id").is_none());
     assert_eq!(status(&core).unwrap().state, AccountState::SignedIn);
 }
+
+#[test]
+fn selecting_a_managing_organization_scopes_the_session_without_any_fallback() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    let (config, seen) = fake_workos(|req| {
+        let mut body = session_body(REFRESH_2);
+        body["organization_id"] = req.body["organization_id"].clone();
+        (200, body)
+    });
+
+    assert!(matches!(select_organization_with(&core, &config, "user_1", "org_workos_9"), OrgSession::Token(_)));
+    let sent = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(sent.body["grant_type"], "refresh_token");
+    assert_eq!(sent.body["organization_id"], "org_workos_9");
+    assert_eq!(stored_user(&core.db.lock().unwrap()).unwrap().unwrap().organization_id.as_deref(), Some("org_workos_9"));
+    assert_eq!(keychain::read().as_deref().map(String::as_str), Some(REFRESH_2));
+
+    // Already scoped: WorkOS is not asked again.
+    assert!(matches!(select_organization_with(&core, &config, "user_1", "org_workos_9"), OrgSession::Token(_)));
+    assert!(seen.try_recv().is_err());
+
+    // Someone else signed in: nothing is asked.
+    assert!(matches!(select_organization_with(&core, &config, "user_other", "org_workos_1"), OrgSession::SignedOut));
+    assert!(seen.try_recv().is_err());
+}
+
+#[test]
+fn a_company_that_refuses_the_account_signs_it_out_and_says_why() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    let (config, seen) = fake_workos(|_| (400, serde_json::json!({ "error": "invalid_grant" })));
+
+    assert!(matches!(select_organization_with(&core, &config, "user_1", "org_workos_9"), OrgSession::Refused));
+    assert_eq!(seen.iter().take(1).count(), 1, "one request, with no unscoped retry");
+    assert!(seen.try_recv().is_err());
+    let account = status_with(&core, Some(&config)).unwrap();
+    assert_eq!(account.state, AccountState::SignedOut);
+    assert_eq!(account.error.as_deref(), Some(ORG_REFUSED));
+    assert!(keychain::read().is_none());
+}
+
+#[test]
+fn an_unreachable_workos_leaves_the_session_as_it_was() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    let config = dead_endpoint();
+    assert!(matches!(select_organization_with(&core, &config, "user_1", "org_workos_9"), OrgSession::Unreachable));
+    assert_eq!(status_with(&core, Some(&config)).unwrap().state, AccountState::SignedIn);
+    assert_eq!(keychain::read().as_deref().map(String::as_str), Some(REFRESH_1));
+    assert!(stored_user(&core.db.lock().unwrap()).unwrap().unwrap().organization_id.is_none());
+}

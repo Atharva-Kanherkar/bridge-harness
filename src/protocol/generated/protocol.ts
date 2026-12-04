@@ -4242,6 +4242,11 @@ export interface SyncDevice {
   platform: string;
 }
 
+export interface SyncManagedNotice {
+  acknowledged: boolean;
+  organizationName: string;
+}
+
 export interface TasteCheckout {
   path: string;
   title: string;
@@ -7226,6 +7231,7 @@ export interface SyncStatus {
   available: boolean;
   collections: SyncCollectionStatus[];
   lastError?: string | null;
+  managed?: SyncManagedNotice | null;
   reason?: string | null;
   syncing: boolean;
 }

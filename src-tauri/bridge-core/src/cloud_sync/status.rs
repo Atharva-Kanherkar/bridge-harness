@@ -6,7 +6,7 @@ use super::store;
 use super::worker::wake;
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
-use bridge_protocol::messages::{SetSyncCollectionParams, SyncCollectionStatus, SyncStatus};
+use bridge_protocol::messages::{SetSyncCollectionParams, SyncCollectionStatus, SyncManagedNotice, SyncStatus};
 
 const NO_ADDRESS: &str = "This build of Bridge has no Bridge Cloud address, so it does not sync.";
 const NO_ACCOUNT: &str = "Sync needs a Bridge sign-in, which this build of Bridge does not have.";
@@ -61,6 +61,11 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
             last_error,
         });
     }
+    let managed = match &person {
+        Some(person) if available => store::managed_notice(&db, &person.id)?
+            .map(|notice| SyncManagedNotice { organization_name: notice.org_name, acknowledged: notice.acknowledged }),
+        _ => None,
+    };
     drop(db);
     let worker = core.sync.state();
     Ok(SyncStatus {
@@ -69,7 +74,22 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
         syncing: available && worker.syncing,
         last_error: worker.last_error.filter(|_| available),
         collections: out,
+        managed,
     })
+}
+
+/// `sync/acknowledge_managed_notice`: the person read what their company's
+/// management means. Sync runs again at once.
+pub fn acknowledge_managed_notice(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
+    {
+        let db = core.try_db()?;
+        let Some(person) = crate::bridge_account::stored_user(&db)? else {
+            return Err(BridgeError::Invalid(SIGNED_OUT.into()));
+        };
+        store::acknowledge_managed(&db, &person.id, chrono::Utc::now())?;
+    }
+    wake(core);
+    status(core)
 }
 
 fn held_summary(collection: &str, held: u32) -> String {

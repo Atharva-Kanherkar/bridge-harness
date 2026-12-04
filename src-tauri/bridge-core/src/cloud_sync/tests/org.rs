@@ -607,3 +607,85 @@ fn shared_taste_edits_require_a_writer_and_the_current_revision() {
     assert!(edit_shared_taste_with(&install.core, &cloud.config, &install.auth, "ana", team_rule, SharedTasteEdit::Delete).is_err(),
         "a stale desktop revision must not delete the updated rule");
 }
+
+// ------------------------------------------------- enterprise sign-in (O2)
+
+fn managed_status(install: &Install, cloud: &FakeCloud) -> Option<bridge_protocol::messages::SyncManagedNotice> {
+    super::status::status_with(&install.core, Some(&cloud.config), true).unwrap().managed
+}
+
+#[test]
+fn a_managed_person_hears_once_before_anything_syncs() {
+    use bridge_protocol::messages::SyncManagedNotice;
+    let cloud = bens_cloud();
+    cloud.with(|state| state.managed_org = Some("org_1".into()));
+    let ben = bens_install();
+
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    assert_eq!(cloud.requests_matching("/records"), 0, "nothing pulled or pushed before the notice is read");
+    assert!(ben.shared().is_empty());
+    assert_eq!(*ben.auth.selected_orgs.lock().unwrap(), vec!["org_workos_1".to_owned()], "the session is the company's");
+    assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: false }));
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held), "held until read");
+    assert_eq!(cloud.requests_matching("/records"), 0);
+
+    assert!(store::acknowledge_managed(&ben.core.db.lock().unwrap(), "ben", chrono::Utc::now()).unwrap());
+    synced(ben.sync(&cloud));
+    assert!(!ben.shared().is_empty(), "after reading it, team and organization records arrive");
+    assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: true }));
+    synced(ben.sync(&cloud));
+
+    // Another company now manages them: read again before anything syncs.
+    cloud.with(|state| state.managed_org = Some("org_2".into()));
+    let pulls = cloud.requests_matching("/records");
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    assert_eq!(cloud.requests_matching("/records"), pulls);
+    assert_eq!(managed_status(&ben, &cloud).map(|notice| (notice.organization_name, notice.acknowledged)), Some(("your company".into(), false)));
+
+    // No longer managed: the notice goes and sync runs.
+    cloud.with(|state| state.managed_org = None);
+    synced(ben.sync(&cloud));
+    assert_eq!(managed_status(&ben, &cloud), None);
+}
+
+#[test]
+fn a_managed_session_is_scoped_to_the_company_and_a_refusal_ends_the_pass() {
+    let cloud = bens_cloud();
+    cloud.with(|state| state.managed_org = Some("org_1".into()));
+    let ben = bens_install();
+
+    *ben.auth.org_answer.lock().unwrap() = Some("unreachable");
+    assert_eq!(ben.sync(&cloud), Err(PassError::Unreachable));
+    assert!(store::managed_notice(&ben.core.db.lock().unwrap(), "ben").unwrap().is_none(), "nothing recorded without the company's session");
+
+    *ben.auth.org_answer.lock().unwrap() = Some("refused");
+    assert_eq!(ben.sync(&cloud), Err(PassError::SignInAgain));
+    assert_eq!(cloud.requests_matching("/records"), 0);
+
+    // A session already scoped to the company is not asked again.
+    *ben.auth.org_answer.lock().unwrap() = None;
+    ben.auth.selected_orgs.lock().unwrap().clear();
+    ben.core.db.lock().unwrap().execute("UPDATE bridge_account SET organization_id = 'org_workos_1'", []).unwrap();
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    assert!(ben.auth.selected_orgs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_revoked_device_drops_team_and_org_records_keeps_its_own_and_says_why() {
+    let cloud = bens_cloud();
+    let ben = bens_install();
+    synced(ben.sync(&cloud));
+    assert!(!ben.shared().is_empty());
+    let device = store::device(&ben.core.db.lock().unwrap(), "ben").unwrap().id;
+
+    cloud.revoke_device(&device);
+    assert_eq!(ben.sync(&cloud), Err(PassError::DeviceRevoked));
+    assert!(ben.shared().is_empty(), "no team or organization record stays on a revoked Mac");
+    assert_eq!(ben.tracked_owners(), vec![owner_of("ben")]);
+    assert_eq!(ben.items()["ben-rule"], json!({ "text": "ben's own" }), "the person's own records stay");
+    assert_eq!(
+        PassError::DeviceRevoked.message(),
+        "Bridge Cloud removed this Mac from your devices, so it stopped syncing. Sign in to Bridge again to sync."
+    );
+    assert!(!PassError::DeviceRevoked.transient(), "it waits for the person, not a timer");
+}

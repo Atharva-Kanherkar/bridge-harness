@@ -18,6 +18,9 @@ pub(crate) const PULL_PAGE: usize = 500;
 pub(crate) enum CallError {
     /// 401: the token, its session or this device id is not accepted.
     Unauthorized,
+    /// 401 `device_revoked`: this person's device, or the session it held,
+    /// was revoked (from another device, or by their company).
+    DeviceRevoked,
     /// 404 on an owner: not a member any more, or the owner is gone.
     NotFound,
     /// No answer: offline, a timeout, a refused connection.
@@ -45,6 +48,9 @@ pub(crate) struct Me {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct MePerson {
     pub id: String,
+    /// The Bridge organization that manages this person, if one does.
+    #[serde(default)]
+    pub managed_org_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -176,7 +182,7 @@ impl Client {
         let status = response.status().as_u16();
         match status {
             200..=299 => Ok(response),
-            401 => Err(CallError::Unauthorized),
+            401 => Err(unauthorized(response)),
             404 => Err(CallError::NotFound),
             429 | 500..=599 => Err(CallError::Server(status)),
             _ => Err(CallError::Rejected(status)),
@@ -203,7 +209,7 @@ impl Client {
         let status = response.status().as_u16();
         match status {
             200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
-            401 => Err(CallError::Unauthorized),
+            401 => Err(unauthorized(response)),
             _ => {
                 let code = response
                     .json::<serde_json::Value>()
@@ -321,6 +327,17 @@ impl Client {
 pub(crate) struct SharedRecordAnswer {
     pub owner_id: String,
     pub id: String,
+}
+
+/// A 401, told apart only by the API's fixed error code. The body is read
+/// for that code and dropped.
+fn unauthorized(response: reqwest::blocking::Response) -> CallError {
+    let code = response.json::<serde_json::Value>().ok().and_then(|body| body.get("error")?.as_str().map(str::to_owned));
+    if code.as_deref() == Some("device_revoked") {
+        CallError::DeviceRevoked
+    } else {
+        CallError::Unauthorized
+    }
 }
 
 /// An owner or device id goes into a path only if it is plainly an id.

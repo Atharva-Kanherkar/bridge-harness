@@ -255,6 +255,10 @@ impl crate::cloud_sync::engine::Auth for FakeAuth {
     fn refresh(&self, _person_id: &str, _rejected: Option<&str>) -> CloudToken {
         CloudToken::Token(zeroize::Zeroizing::new("token-1".into()))
     }
+
+    fn select_org(&self, _person_id: &str, _organization_id: &str) -> crate::cloud_sync::engine::OrgSession {
+        crate::cloud_sync::engine::OrgSession::Token(zeroize::Zeroizing::new("token-1".into()))
+    }
 }
 
 #[derive(Default)]

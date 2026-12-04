@@ -98,7 +98,8 @@ impl SyncRuntime {
     fn wait(&self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         let mut signal = self.signal();
-        let blocked = matches!(signal.last, Some(Err(PassError::SignInAgain)));
+        // Waiting on the person: a sign-in, or reading the managed notice.
+        let blocked = matches!(signal.last, Some(Err(PassError::SignInAgain | PassError::DeviceRevoked) | Ok(Outcome::Held)));
         while !(signal.woken || (signal.local_change && !blocked)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -116,7 +117,7 @@ impl SyncRuntime {
         match &signal.last {
             None => FIRST_PASS,
             Some(Ok(Outcome::Synced { .. })) => STEADY,
-            Some(Ok(Outcome::Idle(_))) => IDLE,
+            Some(Ok(Outcome::Idle(_) | Outcome::Held)) => IDLE,
             Some(Err(error)) if error.transient() => engine::backoff(signal.failures.saturating_sub(1), FAILURE_BASE, FAILURE_CAP, engine::jitter()),
             Some(Err(_)) => IDLE,
         }
@@ -160,6 +161,10 @@ impl Auth for AccountAuth {
 
     fn refresh(&self, person_id: &str, rejected: Option<&str>) -> super::engine::CloudToken {
         crate::bridge_account::refresh_for_cloud(&self.0, person_id, rejected)
+    }
+
+    fn select_org(&self, person_id: &str, organization_id: &str) -> super::engine::OrgSession {
+        crate::bridge_account::select_organization(&self.0, person_id, organization_id)
     }
 }
 
@@ -224,7 +229,8 @@ pub(crate) fn run_once(core: &BridgeCore, config: Option<&Config>, auth: &dyn Au
         signal.last = Some(result.clone());
         signal.passes += 1;
     }
-    let moved = matches!(result, Ok(Outcome::Synced { changed: true })) || core.sync.state() != before;
+    // A held pass has a notice for the Account page to show.
+    let moved = matches!(result, Ok(Outcome::Synced { changed: true } | Outcome::Held)) || core.sync.state() != before;
     if moved {
         super::announce(core);
     }
