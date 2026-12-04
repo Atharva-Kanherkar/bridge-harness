@@ -750,13 +750,19 @@ fn e9_two_steps_run_in_order_each_with_its_own_connector_and_the_first_one_hands
             { "server": "claude.ai Slack", "read": true, "write": "never" },
             { "server": "claude.ai Linear", "read": false, "write": "ask" },
         ],
-        "alwaysAllow": ["mcp__claude_ai_Linear__save_issue"],
         "budget": budget(),
     });
 
     let workflow_id = save_and_approve(&mut rpc, definition("E2E:step-read", "Bugs from Slack"));
     let started = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "two-steps" }));
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+    // A saved definition grants nothing: step 2's Linear write asks, and the
+    // person answers the card with "always allow", which is their own grant.
+    let waiting = rpc.wait_run(&workflow_id, &run_id, "step 2's write to ask", |run| run["status"] == json!("waiting_approval"));
+    let session_id = waiting["sessionId"].as_str().unwrap().to_owned();
+    let card = rpc.wait_card(&session_id, 0, "save_issue");
+    let allowed = rpc.call("workflows/always_allow_tool", json!({ "workflowId": workflow_id, "sessionId": session_id, "eventId": card, "toolIdentity": "mcp__claude_ai_Linear__save_issue" }));
+    assert_eq!(allowed["workflow"]["myAlwaysAllow"], json!(["mcp__claude_ai_Linear__save_issue"]), "{allowed}");
     let run = rpc.wait_run(&workflow_id, &run_id, "the two-step run to finish", |run| run["status"] == json!("succeeded") || run["status"] == json!("failed"));
     assert_eq!(run["status"], json!("succeeded"), "{run}");
     let steps = run["steps"].as_array().unwrap();
