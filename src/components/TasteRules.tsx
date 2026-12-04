@@ -451,24 +451,25 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
             value={selectedTeamId}
             onValueChange={setSelectedTeamId}
             disabled={sharing}
-            className="grid gap-1.5"
           >
-            {teams.map(team => {
-              const parent = team.parentOwnerId ? owners.find(owner => owner.id === team.parentOwnerId) : undefined;
-              const selected = selectedTeamId === team.id;
-              return <Radio.Root
-                key={team.id}
-                value={team.id}
-                nativeButton
-                render={<Button variant={selected ? "secondary" : "outline"} size="lg" className="w-full justify-between text-left" />}
-              >
-                <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                  <span className="truncate font-medium">{team.name}</span>
-                  {parent && <span className="truncate text-caption text-muted-foreground">{parent.name}</span>}
-                </span>
-                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
-              </Radio.Root>;
-            })}
+            <div className="grid gap-1.5">
+              {teams.map(team => {
+                const parent = team.parentOwnerId ? owners.find(owner => owner.id === team.parentOwnerId) : undefined;
+                const selected = selectedTeamId === team.id;
+                return <Radio.Root
+                  key={team.id}
+                  value={team.id}
+                  nativeButton
+                  render={<Button variant={selected ? "secondary" : "outline"} size="lg" className="w-full justify-between text-left" />}
+                >
+                  <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                    <span className="truncate font-medium">{team.name}</span>
+                    {parent && <span className="truncate text-caption text-muted-foreground">{parent.name}</span>}
+                  </span>
+                  {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                </Radio.Root>;
+              })}
+            </div>
           </RadioGroup>
           {shareFailure && <p role="alert" className="text-caption text-destructive">{shareFailure}</p>}
         </div>
