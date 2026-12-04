@@ -69,9 +69,11 @@ its own threads with no lock).
   cursors, counts, coverage and source row as a fully locked scan of the
   same files, and falls back to the locked scan when the stored cursors
   moved between plan and save (another scan, an importer version reset).
-  Tests: `usage_import::scan::tests::a_prepared_scan_saves_what_a_locked_scan_saves`,
-  `usage_import::scan::tests::a_plan_made_stale_by_another_scan_is_redone_under_the_lock`,
-  `usage_import::scan::tests::an_importer_reset_after_the_plan_is_redone_under_the_lock`.
+  Tests: `usage_import::tests::a_prepared_scan_saves_what_a_locked_scan_saves`,
+  `usage_import::tests::a_plan_made_stale_by_another_scan_is_redone_under_the_lock`,
+  `usage_import::tests::an_importer_reset_after_the_plan_is_redone_under_the_lock`,
+  `usage_import::tests::a_stale_plan_of_a_partly_read_file_is_redone_under_the_lock`,
+  `usage_import::tests::only_supported_jsonl_sources_plan`.
 - **Terminal queue reports.** Reported once, with the same forest entry,
   input and audit event, in queue order; nothing is announced twice. Tests:
   `worker_pool::tests` cases on `report_terminal_queue_outcomes` (unchanged)
@@ -81,8 +83,11 @@ its own threads with no lock).
   without a live adapter. Tests: `live_turn` queued input tests (unchanged)
   and `live_turn::tests::queued_input_reads_match_on_writer_and_pool`.
 - **Memory jobs.** Extraction and consolidation claim the same run on the
-  same resolved model. Tests: `memory_extraction_live::tests::*`,
-  `memory_consolidation_live::tests::*`.
+  same resolved model, or cancel it without one. Tests (each with the pool
+  on and off):
+  `memory_extraction_live::tests::a_due_run_is_leased_on_the_memory_model_or_cancelled_without_one`,
+  `memory_consolidation_live::tests::a_due_dream_is_leased_on_the_memory_model_or_cancelled_without_one`,
+  `memory_consolidation_live::tests::taste_learning_waits_for_dreaming_and_a_memory_model`.
 - **Chat settings.** `settings/resolve_chat_settings` answers the same,
   errors included. Tests: `chat_defaults::tests::*` (unchanged) and the
   equivalence case.
