@@ -12297,7 +12297,7 @@ case "$1 $2" in
   "pr create")
     for arg in "$@"; do printf '%s\n' "$arg"; done > "$root/create.args"
     cat > "$root/create.body"
-    if [ -f "$root/create.hang" ]; then sleep 10; exit 1; fi
+    if [ -f "$root/create.hang" ]; then sleep 30; exit 1; fi
     if [ -f "$root/create.fail" ]; then
       if [ -f "$root/open.after" ]; then mv "$root/open.after" "$root/open.json"; fi
       cat "$root/create.fail" >&2; exit 1
@@ -12376,6 +12376,10 @@ exec git "${verb#git-}" "$root/hosts/$path"
     /// [`fixture`] with a fake `gh`, and `origin` at `git@github.com:o/r.git`
     /// served by [`FAKE_SSH`] from the fixture's own bare remote.
     fn pr_fixture() -> PrFixture {
+        pr_fixture_with_timeout(crate::github_surface::GH_COMMAND_TIMEOUT)
+    }
+
+    fn pr_fixture_with_timeout(timeout: std::time::Duration) -> PrFixture {
         use std::os::unix::fs::PermissionsExt;
         let mut gh = PathBuf::new();
         let f = fixture_with(|core, scratch| {
@@ -12386,7 +12390,7 @@ exec git "${verb#git-}" "$root/hosts/$path"
                 std::fs::set_permissions(gh.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh)
-                .with_command_timeout(std::time::Duration::from_secs(2));
+                .with_command_timeout(timeout);
         });
         let gh = std::fs::canonicalize(&gh).unwrap();
         std::fs::create_dir_all(gh.join("hosts/o")).unwrap();
@@ -12632,7 +12636,8 @@ exec git "${verb#git-}" "$root/hosts/$path"
         let core = &p.f.core;
         push_feature(&p.f);
         let reason = |base: &str| refusal_reason(&prepare_pr(core, "chat", "T", "", false, Some(base)));
-        assert!(matches!(prepare_pr(core, "chat", "T", "", false, Some("main")), wire::GithubPrepareOpenPullRequestResult::Prepared { .. }));
+        let prepared = prepare_pr(core, "chat", "T", "", false, Some("main"));
+        assert!(matches!(prepared, wire::GithubPrepareOpenPullRequestResult::Prepared { .. }), "{prepared:?}");
         // A push address that names no GitHub repository is refused before the
         // remote is read: a missing folder would otherwise be unreachable.
         let nowhere = p.f.repo.with_file_name("nowhere.git");
@@ -12901,7 +12906,7 @@ exec git "${verb#git-}" "$root/hosts/$path"
 
     #[test]
     fn a_timed_out_create_says_preparing_again_is_safe_and_the_retry_links_what_it_made() {
-        let p = pr_fixture();
+        let p = pr_fixture_with_timeout(std::time::Duration::from_secs(8));
         push_feature(&p.f);
         p.write("create.hang", "");
         let approval_id = approved_pr(&p.f.core, "T", "B", false);
