@@ -31,9 +31,12 @@ equal. Test: `read_pool::equivalence::*`, one case per read:
 - `request_codex_usage`'s session scan
 - `usage_overview::snapshot`, `usage_overview::provider_snapshots`
 - `trails::auto::has_pending` and `trails::store::list`
-- the reads this change moves: `memory_model::resolve`,
-  `chat_defaults::resolve`, the queued-input drain's checks, the terminal
-  queue probe, the usage import's JSONL read plan.
+- the reads this change moves: `memory_model::resolve` and
+  `taste::learn::due_scope`, `chat_defaults::resolve` (answers and refusals),
+  the queued-input drain's checks (`live_turn::deliverable_queued_input`, also
+  pinned to its expected answer in each state), the terminal queue probe.
+  The usage import's read plan is compared against a fully locked scan in
+  `usage_import::tests` (below).
 
 ## Lock holders fixed
 
@@ -81,7 +84,8 @@ its own threads with no lock).
 - **Queued input delivery.** One delivery per row, never while a prompt
   mutation is pending, never mid-turn, never to an archived chat, never
   without a live adapter. Tests: `live_turn` queued input tests (unchanged)
-  and `live_turn::tests::queued_input_reads_match_on_writer_and_pool`.
+  and `read_pool::equivalence::queued_input_and_terminal_queue_reads_agree`
+  (idle, mid-turn, checkpointing, active turn, archived, unknown chat).
 - **Memory jobs.** Extraction and consolidation claim the same run on the
   same resolved model, or cancel it without one. Tests (each with the pool
   on and off):
@@ -99,8 +103,13 @@ its own threads with no lock).
   holders in a loop (extraction and consolidation ticks, chat settings,
   terminal queue pass, queued-input sweep, usage import, usage overview and
   app state reads), while warm `prepare_turn` + `submit_input` pairs are
-  timed. Asserts p95 within a CI-safe bound and prints the measured
-  numbers.
+  timed, first with no load and then under it, with the pool on and then
+  off. Asserts the load adds at most 40 ms to the warm send's p95 with the
+  pool on and prints every number (`BRIDGE_CONTENTION`). The issue's 20 ms
+  is reported, not asserted: the quiet send is mostly repository-stamp work
+  outside the database, and three busy loops also compete for the CPU.
 - `live_turn::tests::send_latency::contention::fixed_holders_hold_the_writer_briefly`:
   on the same seeded store, the writer hold of each fixed site recorded by
-  `DbLock` stays under 20 ms (debug build bound recorded in the PR).
+  `DbLock` stays under 20 ms, debug or release, and the moved reads take
+  the writer not at all (`BRIDGE_FIXED_HOLDS`). The first import of a large
+  history (5,000 records) is printed, not bounded: it is one transaction.
