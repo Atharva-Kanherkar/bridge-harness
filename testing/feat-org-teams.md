@@ -27,7 +27,7 @@ Slice O1 (#1230) of Bridge Cloud (#1223): organizations and teams, roles, WorkOS
 
 ### Desktop (`bridge-core`, `bridge-protocol`, `bridged`, `src-tauri`, `src/`)
 - **Org-scoped WorkOS token refresh:** `bridge_account` supports refreshing with `organization_id` and falls back to an unscoped refresh if WorkOS refuses the org scope.
-- **Migration 122:**
+- **Migration 123:**
   - Rebuilds `memory_records` with `visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private', 'team', 'org'))` and nullable `cloud_owner_id TEXT`, preserving all rows, indexes, and FTS/sync triggers (filtering sync change-log triggers to `visibility = 'private'`).
   - Adds `sync_owners` table to store the person's owners (`id`, `kind`, `name`, `org_id`, `parent_owner_id`, `role`, `workos_organization_id`) learned from `GET /v1/me`.
 - **Sync & offboarding:**
@@ -38,7 +38,7 @@ Slice O1 (#1230) of Bridge Cloud (#1223): organizations and teams, roles, WorkOS
 - **Local read-only enforcement:**
   - Records owned by a team or org are read-only locally unless the signed-in person's role in `sync_owners` allows writing to that owner (`org_owner`/`org_admin` for org or team; `team_admin` for team), and locked records are never mutated locally.
   - `list_taste_rules` merges active shared team/org taste rules with `visibility`, `cloudOwnerId`, `cloudOwnerName`, `locked`, and `readOnly` markers.
-- **Protocol v1.78 & wire methods:**
+- **Protocol v1.81 & wire methods:**
   - `sync/list_cloud_owners`, `sync/leave_cloud_owner`, `sync/share_taste_rule` registered across `bridge-protocol`, `bridged`, `src-tauri`, and `src/api.ts` (unique command names, generated artifacts updated).
 - **UI:**
   - Account page (`AccountSync` / `AccountOrgs`): shows organizations and teams the person belongs to, their role, and `Leave` with confirmation dialog.
@@ -54,7 +54,7 @@ Slice O1 (#1230) of Bridge Cloud (#1223): organizations and teams, roles, WorkOS
   - Audit events written for every org, team, invite, role, membership, leave, and share action.
   - Existing `cloud/test/org-readiness.test.ts` schema-pin test stays green.
 - **Desktop Rust (`bridge-core`):**
-  - Migration 122 rebuild preserves existing `memory_records` rows, indexes, triggers, and accepts `visibility IN ('private', 'team', 'org')` + `cloud_owner_id` while rejecting invalid visibility values.
+  - Migration 123 rebuild preserves existing `memory_records` rows, indexes, triggers, and accepts `visibility IN ('private', 'team', 'org')` + `cloud_owner_id` while rejecting invalid visibility values.
   - `effective::resolve` / `effective::effective`: org -> parent team -> child team -> personal ordering; locked org record never overridden by team or person; parent team overridden by child team unless locked.
   - Injection integration: `taste::chat_rules::for_chat`, `taste::review_rules::for_review`, and `memory_packet::for_session` include resolved org/team rules and respect locked org rules.
   - Read-only enforcement: member cannot edit/pause/delete team or org rules locally; team_admin/org_admin allowed on writable owner (except locked).
@@ -81,3 +81,9 @@ Slice O1 (#1230) of Bridge Cloud (#1223): organizations and teams, roles, WorkOS
 ## Manual / cURL Tests
 - `curl -s -o /dev/null -w '%{http_code}\n' https://bridge-cloud-staging.agentclash.dev/v1/me` -> `401`
 - Local Vitest + Playwright screenshot verification for Account page & Taste view (light, dark, and Share with team dialog).
+
+## Review regressions
+- Preserve main's proof and protocol changes alongside the org feature. Regenerate the protocol artifacts and exercise migration 123 and the workspace tests.
+- Retry automatic limit recovery when another operation briefly holds the session lifecycle claim. Keep provider failures terminal and keep the existing retry deadline.
+- Verify each WorkOS invitation against its accepted user and grant membership once. Preserve the final organization owner during concurrent membership changes.
+- Keep shared rules out of disabled sync collections. Surface share conflicts without copying an older personal rule.

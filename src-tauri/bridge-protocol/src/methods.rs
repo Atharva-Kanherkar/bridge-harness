@@ -259,11 +259,13 @@ methods![
     // completion / verification
     (CreateCompletionPlan, "completion", "create_completion_plan"),
     (RecordCompletionCheck, "completion", "record_completion_check"),
+    (ReverifySuperseded, "completion", "reverify_superseded"),
     (WaiveCompletion, "completion", "waive_completion"),
     (RegisterVerifierManifest, "completion", "register_verifier_manifest"),
     (VerifierCandidates, "completion", "verifier_candidates"),
     // base-branch divergence
     (WorkspaceBaseDivergence, "worktrees", "workspace_base_divergence"),
+    (SessionCheckoutDivergence, "worktrees", "session_checkout_divergence"),
     (RefreshWorkspaceBase, "worktrees", "refresh_workspace_base"),
     // worker worktree adoption
     (PendingWorkerAdoptions, "worktrees", "pending_worker_adoptions"),

@@ -1360,6 +1360,7 @@ mod tests {
                 fetch_attempted: false,
                 fetched: false,
                 dirty: false,
+                dirty_files: None,
                 unavailable_reason: None,
             }),
             instant("2026-08-19T09:00:00+00:00").unwrap(),

@@ -248,7 +248,7 @@ pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
-/// Migration 122: organizations and teams on the device.
+/// Migration 123: organizations and teams on the device.
 ///
 /// Rebuilds `memory_records` so `visibility` accepts `'private' | 'team' | 'org'`
 /// and adds nullable `cloud_owner_id`, keeping all rows, indexes, FTS triggers,

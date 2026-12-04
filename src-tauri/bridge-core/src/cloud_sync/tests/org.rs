@@ -213,8 +213,8 @@ fn shared_owners_are_pulled_but_never_pushed_or_written_into_a_collection() {
 }
 
 #[test]
-fn migration_122_expands_visibility_and_filters_sync_triggers() {
-    let install = Install::new(Some("ana"), "tok_m122");
+fn migration_123_expands_visibility_and_filters_sync_triggers() {
+    let install = Install::new(Some("ana"), "tok_m123");
     let db = install.core.db.lock().unwrap();
 
     // Private row works and logs to sync_local_changes.

@@ -140,9 +140,10 @@ function TaskRow({ task, harness, open, onToggle }: { task: BackgroundTaskView; 
   </li>;
 }
 
-export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onAttach, onRetry, onFix, onOpenGithub, onEscape }: {
+export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onAttach, onRetry, onFix, onOpenGithub, onEscape, openPullRequest }: {
   /** The chat overview, drawn above the pull requests and background work. */
   overview?: ReactNode;
+  openPullRequest?: ReactNode;
   prs: SessionPullRequest[];
   tasks: BackgroundTaskView[];
   harness?: string | null;
@@ -215,7 +216,7 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
           />;
         })}
       </ul>}
-      <div className="px-1 pt-1"><AttachPullRequest onAttach={onAttach} /></div>
+      <div className="flex flex-wrap items-start gap-2 px-1 pt-1"><AttachPullRequest onAttach={onAttach} />{openPullRequest}</div>
     </section>
     {tasks.length > 0 && <section aria-label="In the background">
       <h3 className={SECTION}>In the background<span className="tabular-nums">{tasks.length}</span></h3>

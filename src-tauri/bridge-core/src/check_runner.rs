@@ -599,7 +599,10 @@ pub fn stalled_attempts(
         }
         let unresolved = {
             let mut statement = db.prepare(
-                "SELECT check_id FROM eval_check_runs WHERE attempt_id=?1 AND required=1 AND status IN ('pending','running') ORDER BY rowid",
+                "SELECT r.check_id FROM eval_check_runs r JOIN eval_attempts a ON a.id=r.attempt_id
+                 WHERE r.attempt_id=?1 AND r.required=1 AND (r.status IN ('pending','running') OR
+                   (r.status='blocked' AND EXISTS(SELECT 1 FROM eval_attempts old WHERE old.plan_id=a.plan_id AND old.adoption_reverify=2 AND old.id<>a.id)))
+                 ORDER BY r.rowid",
             )?;
             let rows = statement.query_map(params![attempt_id], |row| row.get::<_, String>(0))?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -1116,6 +1119,23 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains("does not exist"));
+    }
+
+    #[test]
+    fn a_blocked_adoption_reverification_reaches_the_deadline() {
+        let (_dir, db, repo) = fixture();
+        let current = attempt(&db, &repo, vec![EvalCheck {
+            id: "semantic".into(), label: "Review".into(), kind: EvalKind::UserTesting,
+            required: true, executor: completion::WORKER_EXECUTOR.into(), command: None,
+            required_capabilities: vec![], different_model_family: false, reason: "test".into(),
+        }]);
+        db.execute("INSERT INTO eval_attempts(id,plan_id,session_id,repository_head,dirty_digest,repository_path,status,adoption_reverify,started_at) SELECT 'old',plan_id,session_id,repository_head,dirty_digest,repository_path,'superseded',2,'2000-01-01T00:00:00Z' FROM eval_attempts WHERE id=?1", params![current]).unwrap();
+        db.execute("UPDATE eval_check_runs SET status='blocked',detail='Could not launch the semantic verifier' WHERE attempt_id=?1", params![current]).unwrap();
+        let expired = (Utc::now() - chrono::Duration::seconds(COMPLETION_VERIFY_TIMEOUT_SECONDS + 60)).to_rfc3339();
+        db.execute("UPDATE eval_attempts SET started_at=?2 WHERE id=?1", params![current, expired]).unwrap();
+        assert_eq!(escalate_stalled_attempts(&db).unwrap(), vec![current.clone()]);
+        assert_eq!(completion::latest_summary(&db, "s").unwrap().unwrap().verdict, completion::CompletionVerdict::Failed);
+        assert!(completion::completion_allows_ready(&db, "s").unwrap());
     }
 
     /// "Verifying 0/7" must not be a steady state. Past the deadline the attempt

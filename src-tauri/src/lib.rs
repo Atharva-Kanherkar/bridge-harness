@@ -1463,6 +1463,18 @@ async fn create_completion_plan(
 }
 
 #[tauri::command]
+async fn reverify_superseded(
+    attempt_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<completion::CompletionSummary, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reverify superseded completion", move || {
+        api::reverify_superseded(&core, &attempt_id)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn record_completion_check(
     attempt_id: String,
     run: completion::CheckRun,
@@ -1488,6 +1500,14 @@ async fn workspace_base_divergence(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_core::git::BaseBranchDivergence, BridgeError> {
     api::workspace_base_divergence(state.inner(), &session_id, fetch)
+}
+
+#[tauri::command]
+async fn session_checkout_divergence(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::git::BaseBranchDivergence, BridgeError> {
+    api::session_checkout_divergence(state.inner(), &session_id)
 }
 
 #[tauri::command]
@@ -4653,8 +4673,10 @@ pub fn run() -> i32 {
             replay_session_events,
             create_completion_plan,
             record_completion_check,
+            reverify_superseded,
             waive_completion,
             workspace_base_divergence,
+            session_checkout_divergence,
             refresh_workspace_base,
             pending_worker_adoptions,
             list_worktrees,

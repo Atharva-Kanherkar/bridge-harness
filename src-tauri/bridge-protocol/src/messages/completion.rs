@@ -91,6 +91,8 @@ pub struct BaseBranchDivergence {
     pub fetch_attempted: bool,
     pub fetched: bool,
     pub dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty_files: Option<i64>,
     pub unavailable_reason: Option<String>,
 }
 
@@ -101,6 +103,12 @@ pub struct WorkspaceBaseDivergenceParams {
     /// Consult the network for a fresh base ref. False measures against the last
     /// fetched ref, which the result reports.
     pub fetch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionCheckoutDivergenceParams {
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -164,6 +172,12 @@ pub struct RecordCompletionCheckParams {
     pub run: CheckRun,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReverifySupersededParams {
+    pub attempt_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaiveCompletionParams {
@@ -207,6 +221,15 @@ pub struct VerifierCandidatesResult(pub Vec<VerifierCandidate>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverify_superseded_params_are_strict() {
+        let p: ReverifySupersededParams = serde_json::from_value(serde_json::json!({"attemptId": "a"})).unwrap();
+        assert_eq!(p.attempt_id, "a");
+        assert_eq!(serde_json::to_value(p).unwrap(), serde_json::json!({"attemptId": "a"}));
+        assert!(serde_json::from_value::<ReverifySupersededParams>(serde_json::json!({})).is_err());
+        assert!(serde_json::from_value::<ReverifySupersededParams>(serde_json::json!({"attemptId":"a", "extra":true})).is_err());
+    }
     use crate::messages::common::round_trip;
     use serde_json::json;
 

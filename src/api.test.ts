@@ -418,6 +418,26 @@ describe("mock write approvals", () => {
 });
 
 describe("mock chat commit and push", () => {
+  it("refreshes the mock workspace after committing all files", async () => {
+    vi.resetModules();
+    const { bridgeApi: fresh } = await import("./api");
+    const before = await fresh.refreshWorkspaceStats("demo-1");
+    expect(before?.dirtyFiles).toBeGreaterThan(0);
+    const result = await fresh.commitSessionChanges("session-1", "feat: mock work");
+    expect(result.status).toBe("committed");
+    expect((await fresh.refreshWorkspaceStats("demo-1"))?.dirtyFiles).toBe(0);
+    expect((await fresh.workspaceChanges("demo-1")).files).toHaveLength(0);
+  });
+  it("reports mock push evidence through the read-only divergence method", async () => {
+    vi.resetModules();
+    const { bridgeApi: fresh } = await import("./api");
+    const prepared = await fresh.preparePushSessionBranch("session-2");
+    if (prepared.status !== "prepared") throw new Error("expected a prepared push");
+    await fresh.pushSessionBranch("session-2", prepared.approvalId);
+    const state = await fresh.workspaceBaseDivergence("session-2", false);
+    expect(state.baseRef).toBe(`origin/${state.branch}`);
+    expect(state.head).toBe(state.baseCommit);
+  });
   it("commits, then pushes once per approval and only for its own chat", async () => {
     expect(await bridgeApi.commitSessionChanges("chat", "  ")).toMatchObject({ status: "refused", reason: "empty_message" });
     const committed = await bridgeApi.commitSessionChanges("chat", "feat: work", ["src/a.ts"]);
@@ -446,6 +466,12 @@ describe("mock chat commit and push", () => {
     } finally {
       now.mockRestore();
     }
+  });
+  it("refuses a prepared push if a later commit moved the head", async () => {
+    const prepared = await bridgeApi.preparePushSessionBranch("chat");
+    if (prepared.status !== "prepared") throw new Error("expected a prepared push");
+    await bridgeApi.commitSessionChanges("chat", "feat: move head");
+    expect(await bridgeApi.pushSessionBranch("chat", prepared.approvalId)).toMatchObject({ status: "refused", reason: "head_moved" });
   });
 });
 

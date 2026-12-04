@@ -364,19 +364,33 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// item only one account has to the shared set. Additive: a 1.77 client still
 /// pairs and never calls them; a 1.77 daemon refuses a 1.78 client.
 ///
-/// **1.79 adds organizations, teams, and record sharing**:
+/// **1.79 reads Git action state from the chat's own checkout**:
+/// `worktrees/session_checkout_divergence` reports the branch, tracking ref,
+/// and checkout-wide dirty file count without fetching or updating the
+/// workspace cache. Additive: a 1.78 client still pairs and never calls it; a
+/// 1.78 daemon refuses a 1.79 client.
+///
+/// **1.80 re-verifies a superseded proof**:
+/// `completion/reverify_superseded { attemptId }` opens one fresh attempt of
+/// the stored plan against the current checkout. Additive: a 1.79 client
+/// still pairs and never calls it; a 1.79 daemon refuses a 1.80 client.
+///
+/// **1.81 adds organizations, teams, and record sharing**:
 /// `sync/list_cloud_owners`, `sync/leave_cloud_owner`, and
 /// `sync/share_taste_rule`, plus optional `visibility`, `cloudOwnerId`,
 /// `cloudOwnerName`, `locked`, and `readOnly` markers on `MemoryRecord`.
-/// Additive: a 1.78 client still pairs and ignores the optional fields; a 1.78
-/// daemon refuses a 1.79 client, which needs the new methods.
+/// Additive: a 1.80 client still pairs and ignores the optional fields; a 1.80
+/// daemon refuses a 1.81 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 79,
+    minor: 81,
 };
 
 /// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
+
+/// First minor supporting manual re-verification of superseded proofs.
+pub const REVERIFY_SUPERSEDED_MINOR: u32 = 80;
 
 /// The first minor with the chat commit and push methods. Not a
 /// minimum-client boundary: the methods are additive, so older clients pair.
@@ -385,6 +399,9 @@ pub const SESSION_PUSH_MINOR: u32 = 69;
 /// The first minor with the open-pull-request methods. Not a minimum-client
 /// boundary: the methods are additive, so older clients pair.
 pub const OPEN_PULL_REQUEST_MINOR: u32 = 72;
+
+/// The first minor with the session checkout divergence read.
+pub const SESSION_CHECKOUT_DIVERGENCE_MINOR: u32 = 79;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -972,8 +989,20 @@ mod tests {
     }
 
     #[test]
+    fn reverify_superseded_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(current));
+        for minor in [76, 77, 78, 79] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn open_pull_request_methods_are_additive_for_older_clients() {
         let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(open));
         for minor in [70, 71] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
@@ -983,6 +1012,13 @@ mod tests {
             open.accepts(ProtocolVersion { major: 1, minor: 67 }),
             "a 1.67 client still pairs; its GitHub writes are refused at decode"
         );
+    }
+
+    #[test]
+    fn session_checkout_divergence_is_additive() {
+        let before = ProtocolVersion { major: 1, minor: SESSION_CHECKOUT_DIVERGENCE_MINOR - 1 };
+        assert!(PROTOCOL_VERSION.accepts(before));
+        assert!(!before.accepts(PROTOCOL_VERSION));
     }
 
     #[test]
@@ -1286,12 +1322,12 @@ mod tests {
     }
 
     #[test]
-    fn orgs_teams_and_sharing_are_additive_over_1_78() {
-        let before = ProtocolVersion { major: 1, minor: 78 };
-        let orgs = ProtocolVersion { major: 1, minor: 79 };
+    fn orgs_teams_and_sharing_are_additive_over_1_80() {
+        let before = ProtocolVersion { major: 1, minor: 80 };
+        let orgs = ProtocolVersion { major: 1, minor: 81 };
         assert_eq!(PROTOCOL_VERSION, orgs);
-        assert!(orgs.accepts(before), "a 1.78 client ignores optional shared markers and never calls org/share methods");
-        assert!(!before.accepts(orgs), "a 1.79 client needs sync/list_cloud_owners, sync/leave_cloud_owner, and sync/share_taste_rule");
+        assert!(orgs.accepts(before), "a 1.80 client ignores optional shared markers and never calls org/share methods");
+        assert!(!before.accepts(orgs), "a 1.81 client needs sync/list_cloud_owners, sync/leave_cloud_owner, and sync/share_taste_rule");
         assert!(orgs.accepts(orgs));
         for method in [
             "sync/list_cloud_owners",

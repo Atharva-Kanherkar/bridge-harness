@@ -774,6 +774,8 @@ pub struct BaseBranchDivergence {
     pub fetch_attempted: bool,
     pub fetched: bool,
     pub dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty_files: Option<i64>,
     /// Why no comparison was possible, when `base_ref` is `None`.
     pub unavailable_reason: Option<String>,
 }
@@ -833,6 +835,7 @@ pub fn base_branch_divergence(worktree: &Path, allow_fetch: bool) -> BaseBranchD
         fetch_attempted: false,
         fetched: false,
         dirty: false,
+        dirty_files: None,
         unavailable_reason: Some(reason.to_owned()),
     };
     let Ok(head) = run(worktree, ["rev-parse", "HEAD"]) else {
@@ -889,6 +892,7 @@ pub fn base_branch_divergence(worktree: &Path, allow_fetch: bool) -> BaseBranchD
         fetch_attempted,
         fetched,
         dirty,
+        dirty_files: None,
         unavailable_reason: None,
     }
 }
@@ -1972,6 +1976,11 @@ fn untracked_addition_count(worktree: &Path, relative_path: &str) -> i64 {
     } else {
         additions
     }
+}
+
+pub fn dirty_file_count(path: &Path) -> Result<i64, BridgeError> {
+    let porcelain = run_bytes(path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    Ok(count_porcelain_entries(&porcelain))
 }
 
 pub fn stats(path: &Path) -> Result<(i64, i64, i64), BridgeError> {

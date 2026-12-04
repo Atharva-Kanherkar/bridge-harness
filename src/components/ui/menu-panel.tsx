@@ -7,27 +7,66 @@ import { Tip } from "@/components/ui/tooltip";
 // on fixed coordinates because both callers sit inside a scrolling container that
 // would otherwise clip an absolutely positioned panel — and for the same reason it
 // closes on scroll rather than drifting away from the control that opened it.
+// `openAt` opens the same panel at a pointer position, for a context menu; focus
+// then returns to the element that was focused when it opened.
 
 export type MenuPanelController<T extends HTMLElement> = {
   open: boolean;
+  openSeq: number;
   anchor: { left: number; top: number };
   triggerRef: RefObject<T>;
   panelRef: RefObject<HTMLDivElement>;
   width: number;
   height: number;
   toggle: () => void;
+  /** Open at a viewport point (a right-click), clamped to stay on screen. */
+  openAt: (point: { x: number; y: number }, returnFocus?: HTMLElement | null) => void;
   close: () => void;
+  /** Hand focus back to the trigger, or to what had it before `openAt`. */
+  restoreFocus: () => void;
+  /** Whether `element` is where focus sat when the panel opened. */
+  isOrigin: (element: Element | null) => boolean;
 };
 
 export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: number; height: number }): MenuPanelController<T> {
   const [open, setOpen] = useState(false);
+  const [openSeq, setOpenSeq] = useState(0);
   const [anchor, setAnchor] = useState({ left: 0, top: 0 });
   const triggerRef = useRef<T>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const origin = useRef<HTMLElement | null>(null);
+  const openedFrom = useRef<HTMLElement | null>(null);
 
   const close = useCallback(() => setOpen(false), []);
+  const restoreFocus = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && !panelRef.current?.contains(active)) return;
+      const target = origin.current?.isConnected ? origin.current : triggerRef.current;
+      if (target?.isConnected) target.focus();
+    });
+  }, []);
+  const isOrigin = useCallback(
+    (element: Element | null) => element !== null && (element === triggerRef.current || element === origin.current || element === openedFrom.current),
+    [],
+  );
+
+  const openAt = useCallback((point: { x: number; y: number }, returnFocus?: HTMLElement | null) => {
+    const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openedFrom.current = active;
+    origin.current = returnFocus ?? (active && active !== document.body ? active : null);
+    setAnchor({
+      left: Math.max(8, Math.min(point.x, window.innerWidth - clampedWidth - 8)),
+      top: Math.max(8, Math.min(point.y, window.innerHeight - height - 8)),
+    });
+    setOpen(true);
+    setOpenSeq(n => n + 1);
+  }, [width, height]);
 
   const toggle = useCallback(() => {
+    origin.current = null;
+    openedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpen(current => {
       if (current) return false;
       const rect = triggerRef.current?.getBoundingClientRect();
@@ -53,7 +92,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: 
       if (event.key === "Escape") {
         event.preventDefault();
         close();
-        window.requestAnimationFrame(() => triggerRef.current?.focus());
+        restoreFocus();
       }
     };
     const onScroll = (event: Event) => {
@@ -70,9 +109,9 @@ export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: 
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
-  }, [open, close]);
+  }, [open, close, restoreFocus]);
 
-  return { open, anchor, triggerRef, panelRef, width, height, toggle, close };
+  return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
 
 export function MenuPanel<T extends HTMLElement>({
@@ -86,14 +125,15 @@ export function MenuPanel<T extends HTMLElement>({
   className?: string;
   children: ReactNode;
 }) {
+  const { open, openSeq, panelRef, isOrigin } = controller;
   useEffect(() => {
-    if (!controller.open) return;
-    const panel = controller.panelRef.current;
+    if (!open) return;
+    const panel = panelRef.current;
     if (!panel) return;
     let frame: number | undefined;
     const focusFirstItem = () => {
       if (panel.contains(document.activeElement)) return;
-      if (document.activeElement !== controller.triggerRef.current && document.activeElement !== document.body) return;
+      if (!isOrigin(document.activeElement) && document.activeElement !== document.body) return;
       panel.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])')?.focus();
     };
     const scheduleFocus = () => {
@@ -107,7 +147,7 @@ export function MenuPanel<T extends HTMLElement>({
       observer.disconnect();
       if (frame !== undefined) window.cancelAnimationFrame(frame);
     };
-  }, [controller.open, controller.panelRef, controller.triggerRef]);
+  }, [open, openSeq, panelRef, isOrigin]);
 
   if (!controller.open) return null;
   return createPortal(
@@ -118,14 +158,14 @@ export function MenuPanel<T extends HTMLElement>({
       onClickCapture={event => {
         const item = (event.target as Element).closest<HTMLElement>('[role^="menuitem"]');
         if (!item || item.hasAttribute("disabled")) return;
-        window.requestAnimationFrame(() => controller.triggerRef.current?.focus());
+        controller.restoreFocus();
       }}
       onKeyDown={event => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           controller.close();
-          window.requestAnimationFrame(() => controller.triggerRef.current?.focus());
+          controller.restoreFocus();
           return;
         }
         const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([disabled])')];

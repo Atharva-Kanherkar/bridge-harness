@@ -158,6 +158,10 @@
         "attemptId": {
           "type": "string"
         },
+        "canWaiveSuperseded": {
+          "default": false,
+          "type": "boolean"
+        },
         "checks": {
           "items": {
             "$ref": "#/definitions/CheckRun"
@@ -175,6 +179,13 @@
         },
         "repository": {
           "$ref": "#/definitions/RepositoryStamp"
+        },
+        "reverifyReason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "totalRequired": {
           "$ref": "#/definitions/JsSafeU64"

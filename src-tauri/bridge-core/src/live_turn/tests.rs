@@ -1358,6 +1358,88 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
     assert_eq!((seeded[0].0, seeded[0].1.as_str()), ("claude", "worker-thread"));
 }
 
+#[test]
+fn maintenance_reverifies_the_adopted_tree_and_launches_one_semantic_check() {
+    assert_maintenance_reverifies(false, false);
+}
+
+#[test]
+fn failed_reverification_worker_launch_blocks_its_check() {
+    assert_maintenance_reverifies(false, true);
+}
+
+// Maintenance owns a long-lived thread, so run the startup path in a child
+// test process whose exit also stops that thread.
+#[test]
+fn automatic_maintenance_starts_reverification() {
+    const CHILD_ENV: &str = "BRIDGE_TEST_REVERIFY_MAINTENANCE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        assert_maintenance_reverifies(true, false);
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "live_turn::tests::automatic_maintenance_starts_reverification", "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "maintenance subprocess failed: {status}");
+}
+
+fn assert_maintenance_reverifies(start_loop: bool, fail_launch: bool) {
+    let (dir, core, script) = live();
+    if fail_launch {
+        script.lock().unwrap().start_error = Some("verifier unavailable".into());
+    }
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
+        assert!(crate::git::git_command(&repo).args(args).status().unwrap().success());
+    }
+    let stamp = completion::repository_stamp(&repo).unwrap();
+    let old = {
+        let db = core.db.lock().unwrap();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", params![repo.to_string_lossy()]).unwrap();
+        db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task',?1,'working','now')", params![repo.to_string_lossy()]).unwrap();
+        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind) VALUES('parent','w','claude','Parent','waiting','reported',0,'orchestrator')", []).unwrap();
+        let contract = completion::CompletionContract { id: "contract".into(), workspace_id: "w".into(), session_id: "parent".into(), schema_version: 1, acceptance_criteria: vec!["Review the user journey".into()], markdown_projection: None, markdown_committed: false };
+        let plan = completion::plan(completion::PlanInput { contract_id: contract.id.clone(), acceptance_criteria: contract.acceptance_criteria.clone(), changed_paths: vec!["src/dialog.tsx".into()], repository_commands: vec![], repository_root: None });
+        let id = completion::create_flow(&db, &contract, &plan, "parent", &repo.to_string_lossy(), &stamp, None).unwrap();
+        db.execute("UPDATE eval_attempts SET status='superseded',adoption_reverify=1 WHERE id=?1", params![id]).unwrap();
+        id
+    };
+
+    if start_loop {
+        start_completion_check_maintenance(core.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while script.lock().unwrap().asked.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    } else {
+        run_due_completion_checks(&core);
+    }
+    let first = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_ne!(first.attempt_id, old);
+    if fail_launch {
+        assert_eq!(first.checks.iter().filter(|check| check.executor == completion::WORKER_EXECUTOR && check.status == completion::CheckStatus::Blocked).count(), 1);
+        assert_eq!(script.lock().unwrap().asked.len(), 1);
+        return;
+    }
+    assert_eq!(first.checks.iter().filter(|check| check.executor == completion::WORKER_EXECUTOR && check.status == completion::CheckStatus::Running).count(), 1);
+    assert_eq!(script.lock().unwrap().asked.len(), 1);
+    let running = first.checks.iter().find(|check| check.executor == completion::WORKER_EXECUTOR && check.status == completion::CheckStatus::Running).unwrap();
+    let request: String = core.db.lock().unwrap().query_row(
+        "SELECT request FROM worker_completion_inputs WHERE verification_attempt_id=?1",
+        params![first.attempt_id], |row| row.get(0),
+    ).unwrap();
+    let request: delegation::DelegationRequest = serde_json::from_str(&request).unwrap();
+    assert!(request.objective.starts_with(&format!("Review check {}: ", running.check_id)));
+    assert_eq!(request.acceptance_criteria, vec!["Review the user journey"]);
+    run_due_completion_checks(&core);
+    assert_eq!(script.lock().unwrap().asked.len(), 1, "an outstanding verifier must not be launched twice");
+    let second = completion::latest_summary(&core.db.lock().unwrap(), "parent").unwrap().unwrap();
+    assert_eq!(second.attempt_id, first.attempt_id);
+}
+
 /// Store the Claude `init` entry of the provider session `thread`.
 fn store_claude_init(core: &BridgeCore, chat: &str, thread: &str) {
     let db = core.db.lock().unwrap();

@@ -395,11 +395,13 @@ typed_methods![
     // completion / verification
     (CreateCompletionPlan, CreateCompletionPlanParams, CompletionSummary),
     (RecordCompletionCheck, RecordCompletionCheckParams, CompletionSummary),
+    (ReverifySuperseded, ReverifySupersededParams, CompletionSummary),
     (WaiveCompletion, WaiveCompletionParams, CompletionSummary),
     (RegisterVerifierManifest, RegisterVerifierManifestParams, UnitResult),
     (VerifierCandidates, VerifierCandidatesParams, VerifierCandidatesResult),
     // base-branch divergence
     (WorkspaceBaseDivergence, WorkspaceBaseDivergenceParams, BaseBranchDivergence),
+    (SessionCheckoutDivergence, SessionCheckoutDivergenceParams, BaseBranchDivergence),
     (RefreshWorkspaceBase, RefreshWorkspaceBaseParams, BaseBranchDivergence),
     // worker worktree adoption
     (PendingWorkerAdoptions, PendingWorkerAdoptionsParams, PendingWorkerAdoptionsResult),

@@ -823,6 +823,10 @@ pub fn dispatch(
                 p.markdown_committed,
             ))
         }
+        MethodName::ReverifySuperseded => {
+            let p: wire::ReverifySupersededParams = decode(method, params)?;
+            reply(api::reverify_superseded(core, &p.attempt_id))
+        }
         MethodName::RecordCompletionCheck => {
             let p: wire::RecordCompletionCheckParams = decode(method, params)?;
             let run = into_core(method, &p.run)?;
@@ -840,6 +844,10 @@ pub fn dispatch(
         MethodName::WorkspaceBaseDivergence => {
             let p: wire::WorkspaceBaseDivergenceParams = decode(method, params)?;
             reply(api::workspace_base_divergence(core, &p.session_id, p.fetch))
+        }
+        MethodName::SessionCheckoutDivergence => {
+            let p: wire::SessionCheckoutDivergenceParams = decode(method, params)?;
+            reply(api::session_checkout_divergence(core, &p.session_id))
         }
         MethodName::RefreshWorkspaceBase => {
             let p: wire::RefreshWorkspaceBaseParams = decode(method, params)?;

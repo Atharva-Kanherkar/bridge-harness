@@ -1200,7 +1200,7 @@ pub fn supersede_stale_proof(
         return Ok(());
     };
     db.execute(
-        "UPDATE eval_attempts SET status='superseded',completed_at=?2 WHERE id=?1 AND status NOT IN ('superseded')",
+        "UPDATE eval_attempts SET status='superseded',completed_at=?2,adoption_reverify=1 WHERE id=?1 AND status NOT IN ('superseded')",
         params![attempt_id, Utc::now().to_rfc3339()],
     )?;
     store::event(

@@ -424,7 +424,13 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
             // One step: the worktree replaces connectors. Several: each step
             // chooses, and the ones in the worktree use no connectors.
             if (!multi) update({ files: on ? "worktree" : "none", grants: on ? [] : grants });
-            else setDefinition(current => ({ ...current, files: on ? "worktree" : "none", steps: on ? current.steps : current.steps.map(existing => ({ ...existing, files: null })) }));
+            else setDefinition(current => ({
+              ...current,
+              files: on ? "worktree" : "none",
+              steps: on
+                ? current.steps.map(existing => existing.files ? existing : { ...existing, files: "none" })
+                : current.steps.map(existing => ({ ...existing, files: null })),
+            }));
           }}/>
           {multi ? "Work in its own copy of the project (a worktree). Steps that work there use no connectors." : "Work in its own copy of the project (a worktree). Connectors are off for worktree jobs for now."}
         </label>}
