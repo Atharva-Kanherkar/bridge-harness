@@ -75,11 +75,11 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 - Keep process creation, network calls, and filesystem scans outside the database guard. The streaming repository-stamp tests cover the warm path. The remaining stamp fallback and general assertion are tracked in [#1042](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1042) and [#1043](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1043).
 - Release cache locks before filling them. Refresh once per key and serve the most recent known value while refreshing.
 - Prefer read connections for reads independent of the writer’s uncommitted state. Keep forest persistence and publication in order.
+- Measure the same workload before and after a performance change. Include the synthetic comparison and use the live ledger to explain which hop changed.
 
 ### Read pool kill switch
 
 Reads that do not depend on the writer's uncommitted state run on a small pool of read-only connections (`bridge_core::read_pool`, through `BridgeCore::with_read`). Set `BRIDGE_READ_POOL=off` (or `0`, `false`, `disabled`) before Bridge starts to turn the pool off: every such read then takes the writer lock again, exactly as before the pool existed. The value is read once at boot. Use it only to rule the pool out while investigating a wrong or stale read; it brings back the lock waits the pool removed.
-- Measure the same workload before and after a performance change. Include the synthetic comparison and use the live ledger to explain which hop changed.
 
 ## Build profiles and daily driver
 
