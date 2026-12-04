@@ -282,6 +282,9 @@ fn malformed_exports_are_refused_with_a_reason() {
 
 #[test]
 fn reading_the_file_refuses_what_it_cannot_read() {
+    // The UI checks the same 2 MiB (`MAX_WORKFLOW_IMPORT_BYTES` in api.ts) and
+    // the refusal says "2 MiB", so the number itself is pinned, not just derived.
+    assert_eq!(MAX_IMPORT_BYTES, 2_097_152);
     let large = format!("{{\"zaps\":[],\"pad\":\"{}\"}}", "x".repeat(MAX_IMPORT_BYTES));
     assert!(import(&large).unwrap_err().contains("larger than 2 MiB"));
     let exactly = format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_IMPORT_BYTES - 10));
