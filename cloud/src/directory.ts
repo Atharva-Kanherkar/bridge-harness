@@ -1,4 +1,5 @@
 import type { AuditAction } from "./audit";
+import { publicPolicy, teamShareNeedsAdmin, type PublicPolicy } from "./policy";
 import type { DisplayHints } from "./validate";
 
 /**
@@ -24,6 +25,8 @@ export interface OwnerView {
   role: "org_owner" | "org_admin" | "team_admin" | "member";
   parent_owner_id?: string;
   workos_organization_id?: string;
+  /** On `org` owners: the organization's policy, so devices learn it each pass. */
+  policy?: PublicPolicy;
 }
 
 export interface Device {
@@ -139,7 +142,8 @@ export async function getPerson(db: D1Database, personId: string): Promise<Perso
 export async function listOwners(db: D1Database, personId: string): Promise<OwnerView[]> {
   const { results } = await db
     .prepare(
-      `SELECT o.id, o.kind, o.name, o.org_id, m.role, o.parent_owner_id, org.workos_organization_id
+      `SELECT o.id, o.kind, o.name, o.org_id, m.role, o.parent_owner_id, org.workos_organization_id,
+              org.policy
        FROM memberships m
        JOIN owners o ON o.id = m.owner_id
        LEFT JOIN organizations org ON org.id = o.org_id
@@ -148,9 +152,10 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
     )
     .bind(personId)
     .all<
-      Omit<OwnerView, "parent_owner_id" | "workos_organization_id"> & {
+      Omit<OwnerView, "parent_owner_id" | "workos_organization_id" | "policy"> & {
         parent_owner_id: string | null;
         workos_organization_id: string | null;
+        policy: string | null;
       }
     >();
   return results.map((row) => {
@@ -165,6 +170,7 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
     if (row.kind === "org" && row.workos_organization_id) {
       view.workos_organization_id = row.workos_organization_id;
     }
+    if (row.kind === "org") view.policy = publicPolicy(parsePolicy(row.policy));
     return view;
   });
 }
@@ -317,7 +323,9 @@ export async function createTeam(
       now,
       "changes() = 1",
     ),
-    ...(input.shareRequiresApproval ? [patchTeamApproval(db, input.orgId, id, true)] : []),
+    ...(input.shareRequiresApproval !== undefined
+      ? [patchTeamApproval(db, input.orgId, id, input.shareRequiresApproval)]
+      : []),
   ]);
   return inserted?.meta.changes === 1 ? id : null;
 }
@@ -612,10 +620,9 @@ export async function listOrgTeams(db: D1Database, orgId: string, policy: OrgPol
       parent_owner_id: string;
       created_at: string;
     }>();
-  const approvals = policy.team_share_approval ?? {};
   return results.map((row) => ({
     ...row,
-    share_requires_approval: approvals[row.id] === true,
+    share_requires_approval: teamShareNeedsAdmin(policy, row.id),
   }));
 }
 
@@ -633,7 +640,9 @@ export async function createTeamChecked(
     orgId: string;
     parentOwnerId: string;
     name: string;
-    shareRequiresApproval: boolean;
+    /** Absent: the team follows the organization's default. */
+    shareRequiresApproval: boolean | undefined;
+    currentPolicy: OrgPolicy;
   },
   actor: Actor,
   now: string,
@@ -676,19 +685,24 @@ export async function createTeamChecked(
       name: input.name,
       org_id: input.orgId,
       parent_owner_id: input.parentOwnerId,
-      share_requires_approval: input.shareRequiresApproval,
+      share_requires_approval:
+        input.shareRequiresApproval ?? publicPolicy(input.currentPolicy).share_needs_team_admin,
       created_at: now,
     },
   };
 }
 
+/**
+ * Set a team's own `share_requires_approval`. `false` is kept, not removed:
+ * it is the team's own answer and outranks the organization's default.
+ */
 function patchTeamApproval(db: D1Database, orgId: string, teamOwnerId: string, required: boolean): D1PreparedStatement {
   return db.prepare(
     `UPDATE organizations SET policy = json_set(policy, '$.team_share_approval',
        json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?3))
      WHERE id = ?1 AND deleted_at IS NULL
        AND EXISTS (SELECT 1 FROM owners WHERE id = ?2 AND org_id = ?1 AND deleted_at IS NULL)`,
-  ).bind(orgId, teamOwnerId, JSON.stringify({ [teamOwnerId]: required ? true : null }));
+  ).bind(orgId, teamOwnerId, JSON.stringify({ [teamOwnerId]: required }));
 }
 
 export async function updateTeam(
@@ -720,7 +734,7 @@ export async function updateTeam(
   if (!existing) return null;
 
   const nextName = input.name ?? existing.name;
-  const currentApproval = input.currentPolicy.team_share_approval?.[existing.id] === true;
+  const currentApproval = teamShareNeedsAdmin(input.currentPolicy, existing.id);
   const nextApproval = input.shareRequiresApproval ?? currentApproval;
 
   const statements: D1PreparedStatement[] = [];

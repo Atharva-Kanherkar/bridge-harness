@@ -1,5 +1,6 @@
 import {
   acceptPendingInvite,
+  auditStatement,
   changeMembershipRole,
   countMembers,
   countOrgOwners,
@@ -21,6 +22,7 @@ import {
   markTeamsDeleted,
   newAuditId,
   ownerAccess,
+  parsePolicy,
   recordPendingInvite,
   removeMembership,
   updateTeam,
@@ -30,6 +32,7 @@ import {
   type Role,
 } from "./directory";
 import type { Env } from "./env";
+import { publicPolicy, samePolicy, teamShareNeedsAdmin } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { Context } from "./routes";
 import {
@@ -41,6 +44,7 @@ import {
   parseCreateOrgInput,
   parseCreateTeamInput,
   parseInviteInput,
+  parsePolicyPatch,
   parseShareRecordInput,
   parseUpdateTeamInput,
   readJson,
@@ -198,6 +202,66 @@ export async function listTeamsHandler(ctx: Context): Promise<Response> {
   return json(200, { teams });
 }
 
+/** GET /v1/organizations/:org_id/policy: any member. */
+export async function getPolicyHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  return json(200, { policy: publicPolicy(access.org.policy) });
+}
+
+/**
+ * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Writes only
+ * the public keys, and only when one changes, with one `policy.update` row.
+ * The write is conditional on the stored policy being the one read, so the
+ * row's `before` is always what was replaced; a concurrent write retries.
+ */
+export async function updatePolicyHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const patch = parsePolicyPatch(await readJson(ctx.request));
+  const db = ctx.env.DB;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const stored = await db
+      .prepare("SELECT policy FROM organizations WHERE id = ?1 AND deleted_at IS NULL")
+      .bind(access.org.id)
+      .first<{ policy: string }>();
+    if (!stored) throw notFound();
+    const before = publicPolicy(parsePolicy(stored.policy));
+    const after = { ...before, ...patch };
+    if (samePolicy(before, after)) return json(200, { policy: before });
+    const [updated] = await db.batch([
+      db
+        .prepare(
+          `UPDATE organizations SET policy = json_set(policy,
+             '$.version', 1,
+             '$.collections_allowed', json(?3),
+             '$.about_me_memory', ?4,
+             '$.personal_sync', ?5,
+             '$.share_needs_team_admin', json(?6))
+           WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
+        )
+        .bind(
+          access.org.id,
+          stored.policy,
+          JSON.stringify(after.collections_allowed),
+          after.about_me_memory,
+          after.personal_sync,
+          JSON.stringify(after.share_needs_team_admin),
+        ),
+      auditStatement(
+        db,
+        { action: "policy.update", targetId: access.orgOwnerId, detail: { before, after } },
+        actorOf(ctx),
+        iso(ctx.now),
+        "changes() = 1",
+      ),
+    ]);
+    if (updated?.meta.changes === 1) return json(200, { policy: after });
+  }
+  throw new HttpError(409, "policy_changed", "The policy changed while saving. Try again.");
+}
+
 /** POST /v1/organizations/:org_id/teams */
 export async function createTeamHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -213,6 +277,7 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
       parentOwnerId,
       name: input.name,
       shareRequiresApproval: input.share_requires_approval,
+      currentPolicy: access.org.policy,
     },
     actorOf(ctx),
     iso(ctx.now),
@@ -510,7 +575,7 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const policy = await getOrgPolicy(ctx.env.DB, target.owner.org_id);
-  const requiresApproval = policy.team_share_approval?.[target.owner.id] === true;
+  const requiresApproval = teamShareNeedsAdmin(policy, target.owner.id);
   if (requiresApproval && !target.canWrite) {
     throw new HttpError(
       403,

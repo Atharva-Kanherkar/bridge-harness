@@ -7,7 +7,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_ACTIONS, csvCell } from "../src/audit";
 import { addMembership, createTeam } from "../src/directory";
-import { call, callJson, FakeWorkOS, makeKey, signIn, type SignedIn, type SigningKey } from "./helpers";
+import { call, callJson, change, FakeWorkOS, makeKey, push, signIn, type SignedIn, type SigningKey } from "./helpers";
 import README from "../README.md?raw";
 import { WorkosDirectoryFake } from "./workos-fake";
 
@@ -254,5 +254,183 @@ describe("audit log", () => {
       expect(source, file).not.toMatch(/REPLACE\s+INTO\s+audit_events/i);
     }
     expect(Object.keys(SOURCES).length).toBeGreaterThan(10);
+  });
+});
+
+interface PolicyView {
+  version: 1;
+  collections_allowed: string[] | null;
+  about_me_memory: "allowed" | "off";
+  personal_sync: "allowed" | "off";
+  share_needs_team_admin: boolean;
+}
+
+const DEFAULT_POLICY: PolicyView = {
+  version: 1,
+  collections_allowed: null,
+  about_me_memory: "allowed",
+  personal_sync: "allowed",
+  share_needs_team_admin: false,
+};
+
+function readPolicy(org: Org, who: Person) {
+  return callJson<{ policy: PolicyView }>(`/v1/organizations/${org.id}/policy`, { token: who.token, device: who.device });
+}
+
+function writePolicy(org: Org, who: Person, body: unknown) {
+  return callJson<{ policy: PolicyView; error?: string }>(`/v1/organizations/${org.id}/policy`, {
+    method: "PATCH",
+    token: who.token,
+    device: who.device,
+    body,
+  });
+}
+
+async function storedPolicy(orgId: string): Promise<Record<string, unknown>> {
+  const row = await env.DB.prepare("SELECT policy FROM organizations WHERE id = ?1").bind(orgId).first<{ policy: string }>();
+  return JSON.parse(row?.policy ?? "{}") as Record<string, unknown>;
+}
+
+describe("policy", () => {
+  it("policy_read_defaults_and_roles: any member reads the defaults; anyone else gets 404", async () => {
+    const org = await organization();
+    for (const who of [org.owner, org.admin, org.teamAdmin, org.member]) {
+      const read = await readPolicy(org, who);
+      expect(read.status).toBe(200);
+      expect(read.body.policy).toEqual(DEFAULT_POLICY);
+    }
+    const outsider = await person("outsider");
+    expect((await readPolicy(org, outsider)).status).toBe(404);
+    const malformed = await call("/v1/organizations/org_nope/policy", { token: org.owner.token, device: org.owner.device });
+    expect(malformed.status).toBe(404);
+  });
+
+  it("policy_write_validates_and_audits", async () => {
+    const org = await organization();
+    // Internal keys a policy write must leave alone.
+    await env.DB.prepare(
+      `UPDATE organizations SET policy = json_set(policy,
+         '$.pending_invites', json(?2), '$.team_share_approval', json(?3)) WHERE id = ?1`,
+    )
+      .bind(org.id, JSON.stringify([{ invitation_id: "inv_keep", email: "keep@example.net" }]), JSON.stringify({ [org.teamId]: true }))
+      .run();
+
+    const tooMany = Array.from({ length: 33 }, (_, i) => `c${i.toString().padStart(2, "0")}`);
+    for (const bad of [
+      { nope: 1 },
+      { collections_allowed: "memory" },
+      { collections_allowed: ["Memory"] },
+      { collections_allowed: [1] },
+      { collections_allowed: ["memory", "memory"] },
+      { collections_allowed: tooMany },
+      { personal_sync: "on" },
+      { about_me_memory: false },
+      { share_needs_team_admin: "yes" },
+      { version: 2 },
+      [],
+    ]) {
+      expect((await writePolicy(org, org.owner, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    for (const who of [org.member, org.teamAdmin]) {
+      const refused = await writePolicy(org, who, { personal_sync: "off" });
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toBe("role_required");
+    }
+    expect((await writePolicy(org, await person("outsider"), { personal_sync: "off" })).status).toBe(404);
+
+    const first = await writePolicy(org, org.owner, { collections_allowed: ["taste_rule", "settings"], personal_sync: "off" });
+    expect(first.status).toBe(200);
+    expect(first.body.policy).toEqual({ ...DEFAULT_POLICY, collections_allowed: ["settings", "taste_rule"], personal_sync: "off" });
+    const second = await writePolicy(org, org.admin, { about_me_memory: "off" });
+    expect(second.body.policy.about_me_memory).toBe("off");
+    expect(second.body.policy.personal_sync).toBe("off");
+    // Unchanged, and the same set in another order: no row.
+    expect((await writePolicy(org, org.admin, { about_me_memory: "off" })).status).toBe(200);
+    expect((await writePolicy(org, org.admin, { collections_allowed: ["taste_rule", "settings"] })).status).toBe(200);
+    expect((await writePolicy(org, org.admin, {})).body.policy).toEqual(second.body.policy);
+
+    const rows = (await readLog(org, org.owner, "?action=policy.update")).body.events;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.actor_person_id).toBe(org.admin.sub);
+    expect(rows[0]?.detail).toEqual({ before: first.body.policy, after: second.body.policy });
+    expect(rows[1]?.actor_person_id).toBe(org.owner.sub);
+    expect(rows[1]?.detail).toEqual({ before: DEFAULT_POLICY, after: first.body.policy });
+
+    const raw = await storedPolicy(org.id);
+    expect(raw.pending_invites).toEqual([{ invitation_id: "inv_keep", email: "keep@example.net" }]);
+    expect(raw.team_share_approval).toEqual({ [org.teamId]: true });
+    expect((await readPolicy(org, org.member)).body.policy).toEqual(second.body.policy);
+    expect(JSON.stringify((await readPolicy(org, org.member)).body)).not.toMatch(/pending_invites|team_share_approval|inv_keep/);
+  });
+
+  it("me_carries_policy_on_org_owners", async () => {
+    const org = await organization();
+    type MeOwner = { id: string; kind: string; policy?: PolicyView };
+    const me = async () =>
+      (await callJson<{ owners: MeOwner[] }>("/v1/me", { token: org.teamAdmin.token, device: org.teamAdmin.device })).body.owners;
+    const before = await me();
+    expect(before.find((owner) => owner.id === org.ownerId)?.policy).toEqual(DEFAULT_POLICY);
+    await writePolicy(org, org.admin, { collections_allowed: ["taste_rule"] });
+    const after = await me();
+    expect(after.find((owner) => owner.id === org.ownerId)?.policy?.collections_allowed).toEqual(["taste_rule"]);
+    for (const listed of after.filter((owner) => owner.kind !== "org")) expect(listed).not.toHaveProperty("policy");
+    expect(after.some((owner) => owner.kind === "team")).toBe(true);
+  });
+
+  it("share_needs_team_admin_is_the_team_default: a team without its own setting follows the policy", async () => {
+    const org = await organization();
+    const teams = () =>
+      callJson<{ teams: { id: string; name: string; share_requires_approval: boolean }[] }>(
+        `/v1/organizations/${org.id}/teams`,
+        { token: org.member.token, device: org.member.device },
+      );
+    const makeTeam = async (name: string, body: Record<string, unknown>) => {
+      const made = await callJson<{ team: { id: string; share_requires_approval: boolean } }>(
+        `/v1/organizations/${org.id}/teams`,
+        { method: "POST", token: org.admin.token, device: org.admin.device, body: { name, ...body } },
+      );
+      expect(made.status).toBe(201);
+      return made.body.team;
+    };
+    const open = await makeTeam("Open", { share_requires_approval: false });
+    const follows = await makeTeam("Follows", {});
+    expect(follows.share_requires_approval).toBe(false);
+    const actor = { personId: org.owner.sub, deviceId: org.owner.device };
+    for (const teamId of [org.teamId, open.id]) {
+      await addMembership(env.DB, { ownerId: teamId, personId: org.member.sub, role: "member", source: "manual" }, actor, now());
+    }
+
+    await writePolicy(org, org.admin, { share_needs_team_admin: true });
+    const listed = new Map((await teams()).body.teams.map((team) => [team.id, team.share_requires_approval]));
+    expect(listed.get(org.teamId)).toBe(true);
+    expect(listed.get(follows.id)).toBe(true);
+    expect(listed.get(open.id)).toBe(false);
+    expect((await makeTeam("Later", {})).share_requires_approval).toBe(true);
+
+    await push(org.member, [
+      change({ collection: "taste_rule", id: "tr_share", scope_key: "account", payload: { kind: "prefer", body: "Short tests" } }),
+    ]);
+    const share = (teamId: string) =>
+      callJson<{ error?: string }>(`/v1/owners/${teamId}/records:share`, {
+        method: "POST",
+        token: org.member.token,
+        device: org.member.device,
+        body: { collection: "taste_rule", record_id: "tr_share" },
+      });
+    const blocked = await share(org.teamId);
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error).toBe("approval_required");
+    expect((await share(open.id)).status).toBe(201);
+
+    // A team's own false outranks the default.
+    const patched = await callJson(`/v1/organizations/${org.id}/teams/${org.teamId}`, {
+      method: "PATCH",
+      token: org.teamAdmin.token,
+      device: org.teamAdmin.device,
+      body: { share_requires_approval: false },
+    });
+    expect(patched.status).toBe(200);
+    expect((await teams()).body.teams.find((team) => team.id === org.teamId)?.share_requires_approval).toBe(false);
+    expect((await share(org.teamId)).status).toBe(201);
   });
 });

@@ -33,6 +33,7 @@ import {
   createOrgHandler,
   createTeamHandler,
   deleteTeamHandler,
+  getPolicyHandler,
   inviteMemberHandler,
   leaveOwnerHandler,
   listMembersHandler,
@@ -40,6 +41,7 @@ import {
   reconcileInvitesOnMe,
   removeMemberHandler,
   shareRecordHandler,
+  updatePolicyHandler,
   updateTeamHandler,
 } from "./orgs";
 import type { Env } from "./env";
@@ -346,6 +348,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/admin_portal",
     device: "registered",
     handle: adminPortalHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/policy$/,
+    name: "/v1/organizations/:org_id/policy",
+    device: "any",
+    handle: getPolicyHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/policy$/,
+    name: "/v1/organizations/:org_id/policy",
+    device: "registered",
+    handle: updatePolicyHandler,
   },
   {
     method: "GET",
