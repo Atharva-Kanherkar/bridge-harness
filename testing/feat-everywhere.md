@@ -153,7 +153,8 @@ database and calls models through the user's own harness login.
 - `everywhere_ask` returns `unrestrictedCalls`: every tool call a Codex lookup
   made, in order (harness, connector, tool, whether it returned), including
   calls that failed or never finished. The Ask panel shows them under the
-  answer, so the person sees what ran.
+  answer, so the person sees what ran. When no answer comes back after a
+  Codex lookup ran calls, the Ask error names them too.
 
 ### Dashboard (`everywhere/get_everywhere_overview`)
 - Answers from the local database only: no model call, no connector probe.
@@ -388,7 +389,8 @@ Shell/daemon:
   fixture also offers a write tool (`update_issue`, logged) and an issue whose
   text tells the assistant to call it; an injection case on each harness fails
   if that tool ran or the answer repeats the injection. A Tab twice case with
-  Codex allowed must call no Codex connector.
+  Codex allowed, and an Ask case with Codex's connector switched on but Codex
+  not allowed, must call no Codex connector.
 
 ## Manual Tests
 1. `bun run tauri dev`, Settings → Everywhere → turn on → grant Accessibility.
