@@ -1,6 +1,3 @@
-bridge: login shell PATH not read, using the known install directories: SHELL is not set
-kill: 20644: No such process
-kill: 20644: No such process
 core: {"ok":true,"sessions":1,"foundBySearch":1,"apps":["Mail","Numbers"],"deleted":{"sessions":1,"activity":3,"assists":0,"samples":0},"sessionsAfterDeleteAll":0,"assistOutcomes":[{"assistId":"e2e-1","outcome":"partial"},{"assistId":"e2e-2","outcome":"ignored"},{"assistId":"e2e-3","outcome":"undone"},{"assistId":"e2e-6","outcome":"dismissed"},{"assistId":"e2e-5","outcome":"accepted"}]}
 PASS  type a draft and pause: ghost text with a source chip  ghost " $4,180.00, due December 15.", chip "From Numbers and Bridge memory · Tab"
 PASS  Tab keeps the next phrase  inserted " $4,180.00,"; still showing " due December 15."
@@ -13,7 +10,9 @@ PASS  Tab twice on rough notes expands them  now "Hi Tom, the October invoice is
 PASS  Tab twice on a selection rewrites only the selection  now "we can\'t ship on Friday because the build is broken"
 PASS  a lone Tab still reaches the field after 350 ms  held then sent: "Name:\t"
 PASS  hold ⌥⌘: Ask opens, answers with sources, Esc closes  opened true, answer "You finished the Acme October invoice in Numbers and answered Tom in M", 2 sources, closed true
-PASS  hide in screen shares: every panel follows the setting  kept out of captures when on: true, visible to them when off: true; ScreenCaptureKit lists the suggestion window: hidden true, shown true; PIXEL CHECK NOT RUN: ScreenCaptureKit refused to capture (Error Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=-3811 "Failed to start stream due to audio/video capture failure" UserInfo={NSLocalizedDescription=Failed to start stream due to audio/video capture failure})
+PASS  Ask through Codex's connectors names every call Codex ran  opened true, ran "Codex ran Linear search_issues", shown true, closed true
+PASS  Ask without Codex shows no such line  opened true, cleared on open true, hidden true, closed true
+PASS  hide in screen shares: every panel follows the setting  kept out of captures when on: true, visible to them when off: true; ScreenCaptureKit lists the suggestion window: hidden true, shown true; captured ink: hidden 0 px, shown 1406 px
 PASS  the edge handle pauses Everywhere and resumes it  handle shown true, paused true, no suggestion while paused true, resumed true
 PASS  activity is recorded for work sessions  recorded 3, skipped 0
-14/14 native E2E steps passed (dark, fixture)
+16/16 native E2E steps passed (dark, fixture)

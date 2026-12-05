@@ -15,101 +15,119 @@
     "inserted rewrite",
     "ask opened",
     "ask",
+    "ask opened",
+    "ask",
+    "ask opened",
+    "ask",
     "complete continue",
     "assist dismissed",
     "pause",
+    "assist accepted",
     "resume"
   ],
   "mode" : "fixture",
-  "passed" : 14,
+  "passed" : 16,
   "steps" : [
     {
       "detail" : "ghost \" $4,180.00, due December 15.\", chip \"From Numbers and Bridge memory · Tab\"",
-      "ms" : 1639,
+      "ms" : 1618,
       "name" : "type a draft and pause: ghost text with a source chip",
       "ok" : true,
       "shot" : "01-suggestion.png"
     },
     {
       "detail" : "inserted \" $4,180.00,\"; still showing \" due December 15.\"",
-      "ms" : 214,
+      "ms" : 200,
       "name" : "Tab keeps the next phrase",
       "ok" : true,
       "shot" : "02-tab-phrase.png"
     },
     {
       "detail" : "inserted \" due\"",
-      "ms" : 36,
+      "ms" : 35,
       "name" : "Shift+Tab keeps one word",
       "ok" : true
     },
     {
       "detail" : "hidden true, no new request true, recorded partial true",
-      "ms" : 1234,
+      "ms" : 1243,
       "name" : "Esc hides it and Everywhere stays quiet until the text changes",
       "ok" : true
     },
     {
       "detail" : "shown true, hidden true, field ends \"ue inx\"",
-      "ms" : 569,
+      "ms" : 565,
       "name" : "typing hides a suggestion and the key reaches the field",
       "ok" : true
     },
     {
       "detail" : "busy chip true, wrote \"Hi Tom,\\nThe October invoice total is $4,180.00, due December\"",
-      "ms" : 992,
+      "ms" : 979,
       "name" : "Tab twice in an empty field writes the whole reply",
       "ok" : true,
       "shot" : "04-written.png"
     },
     {
       "detail" : "field \"\"",
-      "ms" : 34,
+      "ms" : 32,
       "name" : "Esc within five seconds takes the reply back",
       "ok" : true
     },
     {
       "detail" : "now \"Hi Tom, the October invoice is $4,180.00 and is due December 15.\"",
-      "ms" : 968,
+      "ms" : 971,
       "name" : "Tab twice on rough notes expands them",
       "ok" : true,
       "shot" : "05-expanded.png"
     },
     {
       "detail" : "now \"we can\\'t ship on Friday because the build is broken\"",
-      "ms" : 823,
+      "ms" : 816,
       "name" : "Tab twice on a selection rewrites only the selection",
       "ok" : true
     },
     {
       "detail" : "held then sent: \"Name:\\t\"",
-      "ms" : 437,
+      "ms" : 430,
       "name" : "a lone Tab still reaches the field after 350 ms",
       "ok" : true
     },
     {
       "detail" : "opened true, answer \"You finished the Acme October invoice in Numbers and answered Tom in M\", 2 sources, closed true",
-      "ms" : 703,
+      "ms" : 696,
       "name" : "hold ⌥⌘: Ask opens, answers with sources, Esc closes",
       "ok" : true,
       "shot" : "06-ask.png"
     },
     {
-      "detail" : "kept out of captures when on: true, visible to them when off: true; ScreenCaptureKit lists the suggestion window: hidden true, shown true; PIXEL CHECK NOT RUN: ScreenCaptureKit refused to capture (Error Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=-3811 \"Failed to start stream due to audio\/video capture failure\" UserInfo={NSLocalizedDescription=Failed to start stream due to audio\/video capture failure})",
-      "ms" : 1265,
+      "detail" : "opened true, ran \"Codex ran Linear search_issues\", shown true, closed true",
+      "ms" : 685,
+      "name" : "Ask through Codex's connectors names every call Codex ran",
+      "ok" : true,
+      "shot" : "08-ask-codex.png"
+    },
+    {
+      "detail" : "opened true, cleared on open true, hidden true, closed true",
+      "ms" : 471,
+      "name" : "Ask without Codex shows no such line",
+      "ok" : true
+    },
+    {
+      "detail" : "kept out of captures when on: true, visible to them when off: true; ScreenCaptureKit lists the suggestion window: hidden true, shown true; captured ink: hidden 0 px, shown 1406 px",
+      "ms" : 1239,
       "name" : "hide in screen shares: every panel follows the setting",
       "ok" : true
     },
     {
       "detail" : "handle shown true, paused true, no suggestion while paused true, resumed true",
-      "ms" : 2444,
+      "ms" : 2421,
       "name" : "the edge handle pauses Everywhere and resumes it",
       "ok" : true,
       "shot" : "07-paused.png"
     },
     {
       "detail" : "recorded 3, skipped 0",
-      "ms" : 24,
+      "ms" : 21,
       "name" : "activity is recorded for work sessions",
       "ok" : true
     }
