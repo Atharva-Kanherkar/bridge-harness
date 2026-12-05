@@ -1,0 +1,316 @@
+import type { ConsoleConfig } from "./config";
+import { messageFor } from "./errors";
+
+/**
+ * Bridge Cloud, as the console calls it: the same endpoints and role checks
+ * the desktop uses. The access token goes to the API's origin and nowhere
+ * else; a path that would leave it is refused before any request.
+ */
+
+export type Role = "org_owner" | "org_admin" | "team_admin" | "member";
+
+export interface Policy {
+  version: 1;
+  collections_allowed: string[] | null;
+  about_me_memory: "allowed" | "off";
+  personal_sync: "allowed" | "off";
+  share_needs_team_admin: boolean;
+}
+
+export type PolicyPatch = Partial<Omit<Policy, "version">>;
+
+export interface Owner {
+  id: string;
+  kind: "person" | "team" | "org";
+  name: string;
+  org_id: string | null;
+  role: Role;
+  parent_owner_id?: string;
+  policy?: Policy;
+}
+
+export interface Me {
+  person: { id: string; email: string | null; name: string | null };
+  owners: Owner[];
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  org_id: string;
+  parent_owner_id: string;
+  share_requires_approval: boolean;
+  directory_managed: boolean;
+  created_at: string;
+}
+
+export interface TeamMembership {
+  owner_id: string;
+  name: string;
+  role: Role;
+  source: string;
+  directory_managed: boolean;
+}
+
+export interface PersonRow {
+  person_id: string;
+  email: string | null;
+  name: string | null;
+  role: Role;
+  source: string;
+  managed: boolean;
+  directory_managed: boolean;
+  created_at: string;
+  teams: TeamMembership[];
+}
+
+export interface SetupStatus {
+  type: string;
+  state: string;
+  name: string;
+}
+
+export interface SignInStatus {
+  domains: { domain: string; verified: boolean }[];
+  connections: SetupStatus[] | null;
+  directories: SetupStatus[] | null;
+}
+
+export interface CloudRecord {
+  collection: string;
+  id: string;
+  payload: unknown;
+  rev: number;
+  seq: number;
+  locked?: boolean;
+  deleted: boolean;
+}
+
+export interface AuditEvent {
+  id: string;
+  at: string;
+  action: string;
+  actor_person_id: string | null;
+  actor_device_id: string | null;
+  target_kind: string | null;
+  target_id: string | null;
+  detail: unknown;
+}
+
+export interface AuditFilters {
+  actor?: string;
+  action?: string;
+  /** ISO times; `from` inclusive, `to` exclusive. */
+  from?: string;
+  to?: string;
+}
+
+export type PortalIntent = "sso" | "dsync" | "domain_verification";
+
+export interface InviteInput {
+  email: string;
+  role: "org_admin" | "member";
+  team_owner_id?: string;
+  team_role?: "team_admin" | "member";
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(messageFor(code));
+  }
+}
+
+export interface TokenSource {
+  accessToken(): Promise<string>;
+  refresh(): Promise<void>;
+}
+
+const enc = encodeURIComponent;
+
+function filterQuery(filters: AuditFilters, extra: Record<string, string> = {}): string {
+  const params = new URLSearchParams(extra);
+  for (const key of ["actor", "action", "from", "to"] as const) {
+    const value = filters[key];
+    if (value) params.set(key, value);
+  }
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
+export class Api {
+  /** Called when the session cannot go on: signed out, or ended from another device. */
+  onSignedOut: ((code: string) => void) | null = null;
+
+  constructor(
+    private readonly config: Pick<ConsoleConfig, "api">,
+    private readonly tokens: TokenSource,
+    readonly deviceId: string,
+    private readonly fetchImpl: typeof fetch = (...args) => fetch(...args),
+  ) {}
+
+  /** The URL for an API path, refused unless it stays on the API's origin. */
+  urlFor(path: string): string {
+    const url = new URL(path, this.config.api);
+    if (url.origin !== this.config.api || !url.pathname.startsWith("/v1/")) {
+      throw new ApiError(0, "not_api");
+    }
+    return url.toString();
+  }
+
+  async #send(method: string, path: string, body?: unknown, retried = false): Promise<Response> {
+    const url = this.urlFor(path);
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${await this.tokens.accessToken()}`,
+      "x-bridge-device": this.deviceId,
+      accept: "application/json",
+    };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      });
+    } catch {
+      throw new ApiError(0, "network");
+    }
+    if (response.ok) return response;
+    let code = "unknown";
+    try {
+      const parsed = (await response.json()) as { error?: unknown };
+      if (typeof parsed.error === "string") code = parsed.error;
+    } catch {
+      code = "unknown";
+    }
+    // An access token that expired early: refresh once and try again.
+    if (response.status === 401 && code === "unauthorized" && !retried) {
+      try {
+        await this.tokens.refresh();
+      } catch {
+        this.onSignedOut?.("unauthorized");
+        throw new ApiError(401, "unauthorized");
+      }
+      return this.#send(method, path, body, true);
+    }
+    if (response.status === 401) this.onSignedOut?.(code);
+    throw new ApiError(response.status, code);
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const response = await this.#send(method, path, body);
+    return (await response.json()) as T;
+  }
+
+  registerDevice(): Promise<unknown> {
+    return this.request("POST", "/v1/devices", { id: this.deviceId, name: "Admin console", platform: "web" });
+  }
+
+  me(): Promise<Me> {
+    return this.request("GET", "/v1/me");
+  }
+
+  async teams(orgId: string): Promise<Team[]> {
+    return (await this.request<{ teams: Team[] }>("GET", `/v1/organizations/${enc(orgId)}/teams`)).teams;
+  }
+
+  async createTeam(orgId: string, name: string, parentOwnerId: string | null): Promise<Team> {
+    const body = parentOwnerId ? { name, parent_owner_id: parentOwnerId } : { name };
+    return (await this.request<{ team: Team }>("POST", `/v1/organizations/${enc(orgId)}/teams`, body)).team;
+  }
+
+  async renameTeam(orgId: string, teamId: string, name: string): Promise<Team> {
+    return (await this.request<{ team: Team }>("PATCH", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}`, { name })).team;
+  }
+
+  async deleteTeam(orgId: string, teamId: string, cascade: boolean): Promise<string[]> {
+    const query = cascade ? "?cascade=true" : "";
+    const answer = await this.request<{ deleted_owner_ids: string[] }>(
+      "DELETE",
+      `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}${query}`,
+    );
+    return answer.deleted_owner_ids;
+  }
+
+  async people(orgId: string): Promise<PersonRow[]> {
+    return (await this.request<{ people: PersonRow[] }>("GET", `/v1/organizations/${enc(orgId)}/people`)).people;
+  }
+
+  async invite(orgId: string, input: InviteInput): Promise<{ email: string }> {
+    return (await this.request<{ invitation: { email: string } }>("POST", `/v1/organizations/${enc(orgId)}/invitations`, input))
+      .invitation;
+  }
+
+  changeRole(ownerId: string, personId: string, role: Role): Promise<unknown> {
+    return this.request("PATCH", `/v1/owners/${enc(ownerId)}/members/${enc(personId)}`, { role });
+  }
+
+  removeMember(ownerId: string, personId: string): Promise<unknown> {
+    return this.request("DELETE", `/v1/owners/${enc(ownerId)}/members/${enc(personId)}`);
+  }
+
+  signInStatus(orgId: string): Promise<SignInStatus> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/sign_in`);
+  }
+
+  async portalLink(orgId: string, intent: PortalIntent): Promise<string> {
+    return (await this.request<{ link: string }>("POST", `/v1/organizations/${enc(orgId)}/admin_portal`, { intent })).link;
+  }
+
+  async policy(orgId: string): Promise<Policy> {
+    return (await this.request<{ policy: Policy }>("GET", `/v1/organizations/${enc(orgId)}/policy`)).policy;
+  }
+
+  async updatePolicy(orgId: string, patch: PolicyPatch): Promise<Policy> {
+    return (await this.request<{ policy: Policy }>("PATCH", `/v1/organizations/${enc(orgId)}/policy`, patch)).policy;
+  }
+
+  async removeForbidden(orgId: string): Promise<Record<string, number>> {
+    return (await this.request<{ removed: Record<string, number> }>("POST", `/v1/organizations/${enc(orgId)}/policy/remove_records`))
+      .removed;
+  }
+
+  /** Every record in an owner, following pages to the end. */
+  async allRecords(ownerId: string): Promise<CloudRecord[]> {
+    const out: CloudRecord[] = [];
+    let after = 0;
+    for (;;) {
+      const page = await this.request<{ records: CloudRecord[]; next_after: number; has_more: boolean }>(
+        "GET",
+        `/v1/owners/${enc(ownerId)}/records?after=${after}&limit=500`,
+      );
+      out.push(...page.records);
+      if (!page.has_more || page.next_after <= after) return out;
+      after = page.next_after;
+    }
+  }
+
+  async setLocked(ownerId: string, collection: string, recordId: string, locked: boolean): Promise<CloudRecord> {
+    const action = locked ? "lock" : "unlock";
+    return (
+      await this.request<{ record: CloudRecord }>(
+        "POST",
+        `/v1/owners/${enc(ownerId)}/records/${enc(collection)}/${enc(recordId)}/${action}`,
+      )
+    ).record;
+  }
+
+  audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {
+    const extra: Record<string, string> = { limit: "50" };
+    if (after) extra.after = after;
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/audit${filterQuery(filters, extra)}`);
+  }
+
+  /** The whole log for these filters, as the file the API names. */
+  async exportAudit(orgId: string, filters: AuditFilters, format: "csv" | "jsonl"): Promise<{ blob: Blob; filename: string }> {
+    const response = await this.#send("GET", `/v1/organizations/${enc(orgId)}/audit/export${filterQuery(filters, { format })}`);
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `bridge-audit.${format}`;
+    return { blob: await response.blob(), filename };
+  }
+}
