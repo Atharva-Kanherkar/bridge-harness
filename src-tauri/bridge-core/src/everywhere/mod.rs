@@ -454,7 +454,7 @@ pub fn complete(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereComp
             };
             let mut sources = context::cited(&reply.sources, &offered);
             if let Some(transcript) = &looked_up {
-                sources.extend(connectors::tool_sources(transcript, &reply.sources, &query));
+                sources.extend(connectors::tool_sources(transcript, &reply.sources, &text, &query));
             }
             if text.is_empty() {
                 (String::new(), Vec::new())
@@ -544,7 +544,7 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
             let answer = context::normalize_block(&reply.text, context::MAX_ANSWER_CHARS);
             let mut sources = context::cited(&reply.sources, &offered);
             if let Some(transcript) = &looked_up {
-                sources.extend(connectors::tool_sources(transcript, &reply.sources, &query));
+                sources.extend(connectors::tool_sources(transcript, &reply.sources, &answer, &query));
             }
             (answer, sources)
         }

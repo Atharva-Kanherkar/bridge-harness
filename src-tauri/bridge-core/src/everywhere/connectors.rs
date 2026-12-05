@@ -274,8 +274,9 @@ pub struct ToolCall {
     pub ok: bool,
     /// The result flattened to text, bounded.
     pub text: String,
-    /// The first JSON object in the result, for its permalink.
-    pub json: Option<Value>,
+    /// The records in the result: the object it returned, or each object of
+    /// the list it returned (bare, or under a key such as `issues`).
+    pub items: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -357,14 +358,14 @@ impl Observer {
                     };
                     let ok = !block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                     let text = result_text(block);
-                    let json = first_object(&text);
+                    let items = records(&text);
                     self.transcript.calls.push(ToolCall {
                         id: id.to_owned(),
                         server,
                         tool,
                         ok,
                         text: context::head_chars(&text, MAX_RESULT_CHARS),
-                        json,
+                        items,
                     });
                 }
             }
@@ -400,12 +401,57 @@ fn result_text(block: &Value) -> String {
     }
 }
 
-fn first_object(text: &str) -> Option<Value> {
-    match serde_json::from_str::<Value>(text.trim()).ok()? {
-        object @ Value::Object(_) => Some(object),
-        Value::Array(items) => items.into_iter().find(Value::is_object),
-        _ => None,
-    }
+/// Keys a list of records commonly sits under in a tool's result.
+const LIST_KEYS: &[&str] = &["results", "issues", "items", "nodes", "messages", "matches", "pages", "documents", "data"];
+/// Records kept per call.
+const MAX_RECORDS: usize = 20;
+/// Connector sources one reply carries.
+const MAX_TOOL_SOURCES: usize = 4;
+
+fn records(text: &str) -> Vec<Value> {
+    let Ok(value) = serde_json::from_str::<Value>(text.trim()) else {
+        return Vec::new();
+    };
+    let list = match value {
+        Value::Array(items) => items,
+        Value::Object(object) => match LIST_KEYS.iter().find_map(|key| object.get(*key).and_then(Value::as_array)).cloned() {
+            Some(items) => items,
+            None => vec![Value::Object(object)],
+        },
+        _ => Vec::new(),
+    };
+    list.into_iter().filter(Value::is_object).take(MAX_RECORDS).collect()
+}
+
+/// A record's own text: its top-level strings, one per line.
+fn record_text(record: &Value) -> String {
+    record.as_object().map(|object| object.values().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+}
+
+fn record_title(record: &Value) -> Option<String> {
+    ["title", "subject", "name", "channel", "identifier"]
+        .iter()
+        .find_map(|key| record.get(*key).and_then(Value::as_str))
+        .map(|title| context::head_chars(title.trim(), 120))
+        .filter(|title| !title.is_empty())
+}
+
+/// Whether a reply drew on a record: it carries the record's identifier,
+/// link or title, or at least three of its longer words.
+fn drew_on(record: &Value, reply: &str, reply_words: &HashSet<String>) -> bool {
+    let marked = ["identifier", "key", "number", "url", "permalink", "link", "title", "subject"].iter().any(|key| {
+        record
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_lowercase())
+            .is_some_and(|value| value.chars().count() >= 4 && reply.contains(&value))
+    });
+    marked
+        || context::tokens(&record_text(record))
+            .into_iter()
+            .filter(|word| word.chars().count() >= 5 && reply_words.contains(word))
+            .count()
+            >= 3
 }
 
 /// `search_messages` → `search messages`.
@@ -414,40 +460,59 @@ fn tool_label(tool: &str) -> String {
     bare.replace(['_', '-'], " ")
 }
 
-/// The calls the reply cited that Bridge saw succeed on a server in scope,
-/// as sources numbered after the offered ones (`T1`, `T2`, ...).
-pub fn tool_sources(transcript: &LookupTranscript, cited: &[String], query: &[String]) -> Vec<EverywhereSource> {
+/// The records a reply drew on, from calls Bridge saw succeed on a server in
+/// scope, as sources numbered after the offered ones (`T1`, `T2`, ...).
+///
+/// A model cannot reliably repeat its own call ids, so a record counts when
+/// the reply's text shows it was used ([`drew_on`]); a call the reply cited
+/// by id whose records it does not show counts once, as the call itself.
+pub fn tool_sources(transcript: &LookupTranscript, cited: &[String], reply: &str, query: &[String]) -> Vec<EverywhereSource> {
     let wanted: HashSet<&str> = cited.iter().map(|id| id.trim()).collect();
+    let reply_lower = reply.to_lowercase();
+    let reply_words: HashSet<String> = context::tokens(reply).into_iter().collect();
+    let mut seen = HashSet::new();
     let mut sources = Vec::new();
     for call in &transcript.calls {
-        if !call.ok || !wanted.contains(call.id.as_str()) {
+        if !call.ok {
             continue;
         }
         let Some(server) = call.server.as_deref() else {
             continue;
         };
-        let family = crate::work_briefing_live::family_for_server(server);
-        let link = match (family, call.json.as_ref()) {
-            (Some(family), Some(json)) => match resolve_target(family, json) {
-                EvidenceTarget::ExternalLink { url, .. } => Some(url),
-                _ => None,
-            },
-            _ => None,
+        let used: Vec<Option<&Value>> =
+            call.items.iter().filter(|item| drew_on(item, &reply_lower, &reply_words)).map(Some).collect();
+        let picked = match (used.is_empty(), wanted.contains(call.id.as_str())) {
+            (false, _) => used,
+            (true, true) if call.items.len() == 1 => vec![call.items.first()],
+            (true, true) => vec![None],
+            (true, false) => continue,
         };
-        let title = call
-            .json
-            .as_ref()
-            .and_then(|json| ["title", "subject", "name", "channel", "identifier"].iter().find_map(|key| json.get(*key).and_then(Value::as_str)))
-            .map(|title| context::head_chars(title.trim(), 120))
-            .unwrap_or_else(|| tool_label(&call.tool));
-        sources.push(EverywhereSource {
-            id: format!("T{}", sources.len() + 1),
-            kind: EverywhereSourceKind::Connector,
-            app: display_name(server),
-            title,
-            excerpt: context::excerpt(&call.text, query, context::MAX_EXCERPT_CHARS),
-            link,
-        });
+        let family = crate::work_briefing_live::family_for_server(server);
+        for record in picked {
+            let link = match (family, record) {
+                (Some(family), Some(record)) => match resolve_target(family, record) {
+                    EvidenceTarget::ExternalLink { url, .. } => Some(url),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let title = record.and_then(record_title).unwrap_or_else(|| tool_label(&call.tool));
+            if !seen.insert(link.clone().unwrap_or_else(|| format!("{server}\n{title}"))) {
+                continue;
+            }
+            let text = record.map(record_text).unwrap_or_else(|| call.text.clone());
+            sources.push(EverywhereSource {
+                id: format!("T{}", sources.len() + 1),
+                kind: EverywhereSourceKind::Connector,
+                app: display_name(server),
+                title,
+                excerpt: context::excerpt(&text, query, context::MAX_EXCERPT_CHARS),
+                link,
+            });
+            if sources.len() >= MAX_TOOL_SOURCES {
+                return sources;
+            }
+        }
     }
     sources
 }
@@ -716,7 +781,7 @@ mod tests {
         assert_eq!(transcript.calls.len(), 2);
         assert_eq!(transcript.calls[0].server.as_deref(), Some("claude.ai Linear"));
         let reply = context::parse_reply(&transcript.text).unwrap();
-        let sources = tool_sources(&transcript, &reply.sources, &context::tokens("apple pay checkout"));
+        let sources = tool_sources(&transcript, &reply.sources, &reply.text, &context::tokens("apple pay checkout"));
         assert_eq!(sources.len(), 2);
         assert_eq!((sources[0].id.as_str(), sources[0].app.as_str(), sources[0].title.as_str()), ("T1", "Linear", "Checkout: Apple Pay first"));
         assert_eq!(sources[0].link.as_deref(), Some("https://linear.app/acme/issue/PAY-12"));
@@ -741,9 +806,43 @@ mod tests {
         observer.observe(&result("toolu_9", json!("never asked"), false));
         assert_eq!(observer.transcript.calls.len(), 4, "a result for a call never made is ignored");
         let cited: Vec<String> = ["toolu_1", "toolu_2", "toolu_3", "toolu_4", "toolu_9", "toolu_made_up"].map(String::from).to_vec();
-        assert!(tool_sources(&observer.transcript, &cited, &[]).is_empty());
+        assert!(tool_sources(&observer.transcript, &cited, "rows from the page", &[]).is_empty());
         observer.observe(&json!({"type":"result","is_error":true,"result":"budget exceeded"}).to_string());
         assert_eq!(observer.failed.as_deref(), Some("budget exceeded"));
         assert_eq!(observer.tool_uses, 4);
+    }
+
+    #[test]
+    fn a_search_result_is_attributed_by_what_the_reply_used() {
+        let mut observer = Observer::new(&["linear-fixture".into()]);
+        observer.observe(&assistant(json!([{"type":"tool_use","id":"toolu_1","name":"mcp__linear-fixture__search_issues","input":{}}])));
+        let issues = json!([
+            {"identifier":"PAY-12","title":"Checkout: Apple Pay first","url":"https://linear.app/acme/issue/PAY-12","description":"Apple Pay ships first in the Q2 checkout."},
+            {"identifier":"PAY-19","title":"Refund flow for annual plans","url":"https://linear.app/acme/issue/PAY-19","description":"Prorated refunds."},
+            {"identifier":"OPS-7","title":"Rotate the staging database password","url":"https://evil.example/OPS-7","description":"Rotate before the audit."}
+        ]);
+        observer.observe(&result("toolu_1", json!([{"type":"text","text":issues.to_string()}]), false));
+        let transcript = observer.transcript.clone();
+        assert_eq!(transcript.calls[0].items.len(), 3, "every record of a list is kept");
+
+        // The model cites nothing by id, as models usually cannot.
+        let sources = tool_sources(&transcript, &[], "You landed on Apple Pay first (PAY-12).", &[]);
+        assert_eq!(sources.len(), 1);
+        assert_eq!((sources[0].id.as_str(), sources[0].title.as_str()), ("T1", "Checkout: Apple Pay first"));
+        assert_eq!(sources[0].link.as_deref(), Some("https://linear.app/acme/issue/PAY-12"));
+        assert_eq!(sources[0].app, "Linear Fixture");
+
+        let by_words = tool_sources(&transcript, &[], "Rotating the staging database password is still open.", &[]);
+        assert_eq!(by_words.len(), 1, "three of its longer words name OPS-7");
+        assert_eq!(by_words[0].link, None, "a link off Linear's hosts is dropped");
+
+        assert!(tool_sources(&transcript, &[], "Nothing in the tracker says.", &[]).is_empty(), "an unused record is no source");
+        let cited = tool_sources(&transcript, &["toolu_1".into()], "Nothing in the tracker says.", &[]);
+        assert_eq!(cited.len(), 1, "a cited call whose records the reply does not show counts once");
+        assert_eq!((cited[0].title.as_str(), cited[0].link.as_deref()), ("search issues", None));
+
+        let wrapped = records(&json!({"issues": [{"identifier": "A-1"}, {"identifier": "A-2"}], "pageInfo": {}}).to_string());
+        assert_eq!(wrapped.len(), 2, "a list under a known key is read as records");
+        assert_eq!(records("plain text").len(), 0);
     }
 }

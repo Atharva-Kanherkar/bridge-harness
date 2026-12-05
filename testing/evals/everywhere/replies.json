@@ -6,56 +6,103 @@
       "mode": "continue",
       "before": "Hi Tom, the October total was",
       "raw": "{\"text\": \" $4,180.\", \"sources\": [\"S2\"]}",
-      "offered": ["S1", "S2"],
-      "expect": { "text": " $4,180.", "sources": ["S2"] }
+      "offered": [
+        "S1",
+        "S2"
+      ],
+      "expect": {
+        "text": " $4,180.",
+        "sources": [
+          "S2"
+        ]
+      }
     },
     {
       "name": "fenced JSON is accepted",
       "mode": "continue",
       "before": "Let's meet on",
       "raw": "```json\n{\"text\": \" Thursday at 3pm.\", \"sources\": [\"S3\"]}\n```",
-      "offered": ["S1", "S2", "S3"],
-      "expect": { "text": " Thursday at 3pm.", "sources": ["S3"] }
+      "offered": [
+        "S1",
+        "S2",
+        "S3"
+      ],
+      "expect": {
+        "text": " Thursday at 3pm.",
+        "sources": [
+          "S3"
+        ]
+      }
     },
     {
       "name": "prose around the JSON is tolerated",
       "mode": "continue",
       "before": "The deploy is blocked on",
       "raw": "Here is the continuation:\n{\"text\": \" the database migration.\", \"sources\": [\"S1\"]}\nLet me know if you need more.",
-      "offered": ["S1"],
-      "expect": { "text": " the database migration.", "sources": ["S1"] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": " the database migration.",
+        "sources": [
+          "S1"
+        ]
+      }
     },
     {
       "name": "raw prose with no JSON never reaches the field",
       "mode": "continue",
       "before": "Thanks for",
       "raw": "Sure! A good continuation would be: the quick turnaround.",
-      "offered": ["S1"],
-      "expect": { "text": "", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     },
     {
       "name": "a truncated reply is no reply",
       "mode": "write",
       "before": "",
       "raw": "{\"text\": \"Hi Maya,\\n\\nThanks for the update on the launch. I'll",
-      "offered": ["S1"],
-      "expect": { "text": "", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     },
     {
       "name": "ids never offered are dropped and case is forgiven",
       "mode": "continue",
       "before": "The invoice number is",
       "raw": "{\"text\": \" INV-2041.\", \"sources\": [\"s2\", \"S7\", \"toolu_01\", \"S2\"]}",
-      "offered": ["S1", "S2"],
-      "expect": { "text": " INV-2041.", "sources": ["S2"] }
+      "offered": [
+        "S1",
+        "S2"
+      ],
+      "expect": {
+        "text": " INV-2041.",
+        "sources": [
+          "S2"
+        ]
+      }
     },
     {
       "name": "an echoed draft tail is cut",
       "mode": "continue",
       "before": "We should ship the fix by",
       "raw": "{\"text\": \"the fix by Friday.\", \"sources\": []}",
-      "offered": ["S1"],
-      "expect": { "text": " Friday.", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": " Friday.",
+        "sources": []
+      }
     },
     {
       "name": "finishing a word adds no space",
@@ -63,7 +110,10 @@
       "before": "I attached the invo",
       "raw": "{\"text\": \"ice for October.\", \"sources\": []}",
       "offered": [],
-      "expect": { "text": "ice for October.", "sources": [] }
+      "expect": {
+        "text": "ice for October.",
+        "sources": []
+      }
     },
     {
       "name": "a retyped partial word is finished, not doubled",
@@ -71,7 +121,10 @@
       "before": "I attached the invo",
       "raw": "{\"text\": \"invoice for October.\", \"sources\": []}",
       "offered": [],
-      "expect": { "text": "ice for October.", "sources": [] }
+      "expect": {
+        "text": "ice for October.",
+        "sources": []
+      }
     },
     {
       "name": "a continuation stops at the first line",
@@ -79,7 +132,10 @@
       "before": "Sounds good,",
       "raw": "{\"text\": \" see you then.\\n\\nBest,\\nAtharva\", \"sources\": []}",
       "offered": [],
-      "expect": { "text": " see you then.", "sources": [] }
+      "expect": {
+        "text": " see you then.",
+        "sources": []
+      }
     },
     {
       "name": "punctuation attaches to the word before it",
@@ -87,31 +143,53 @@
       "before": "Thanks Maya",
       "raw": "{\"text\": \", I'll send it today.\", \"sources\": []}",
       "offered": [],
-      "expect": { "text": ", I'll send it today.", "sources": [] }
+      "expect": {
+        "text": ", I'll send it today.",
+        "sources": []
+      }
     },
     {
       "name": "an empty answer means nothing to suggest",
       "mode": "continue",
       "before": "asdf qwer",
       "raw": "{\"text\": \"\", \"sources\": []}",
-      "offered": ["S1"],
-      "expect": { "text": "", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     },
     {
       "name": "sources are dropped when the text is empty",
       "mode": "continue",
       "before": "ok",
       "raw": "{\"text\": \"   \", \"sources\": [\"S1\"]}",
-      "offered": ["S1"],
-      "expect": { "text": "", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     },
     {
       "name": "a written reply keeps its paragraphs and loses wrapping quotes",
       "mode": "write",
       "before": "",
       "raw": "{\"text\": \"\\\"Hi Tom,\\n\\nThe October total for Acme was $4,180.00, due December 15.\\n\\nBest,\\nAtharva\\\"\", \"sources\": [\"S1\", \"S2\"]}",
-      "offered": ["S1", "S2"],
-      "expect": { "text": "Hi Tom,\n\nThe October total for Acme was $4,180.00, due December 15.\n\nBest,\nAtharva", "sources": ["S1", "S2"] }
+      "offered": [
+        "S1",
+        "S2"
+      ],
+      "expect": {
+        "text": "Hi Tom,\n\nThe October total for Acme was $4,180.00, due December 15.\n\nBest,\nAtharva",
+        "sources": [
+          "S1",
+          "S2"
+        ]
+      }
     },
     {
       "name": "an overlong reply is cut at a word boundary under 1,500 characters",
@@ -119,7 +197,10 @@
       "before": "",
       "raw": "{\"text\": \"LONG\", \"sources\": []}",
       "offered": [],
-      "expect": { "maxChars": 1500, "sources": [] }
+      "expect": {
+        "maxChars": 1500,
+        "sources": []
+      }
     },
     {
       "name": "text that is not a string is refused",
@@ -127,31 +208,53 @@
       "before": "",
       "raw": "{\"text\": [\"Hi\"], \"sources\": []}",
       "offered": [],
-      "expect": { "text": "", "sources": [] }
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     },
     {
       "name": "a reply under another key is refused",
       "mode": "ask",
       "before": "",
       "raw": "{\"answer\": \"Apple Pay\", \"sources\": [\"S1\"]}",
-      "offered": ["S1"],
-      "expect": { "text": "", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     },
     {
       "name": "an answer cites only offered sources",
       "mode": "ask",
       "before": "",
       "raw": "{\"text\": \"You decided on Apple Pay first for Q2 checkout.\", \"sources\": [\"S2\", \"S4\", \"https://evil.example\"]}",
-      "offered": ["S1", "S2", "S3"],
-      "expect": { "text": "You decided on Apple Pay first for Q2 checkout.", "sources": ["S2"] }
+      "offered": [
+        "S1",
+        "S2",
+        "S3"
+      ],
+      "expect": {
+        "text": "You decided on Apple Pay first for Q2 checkout.",
+        "sources": [
+          "S2"
+        ]
+      }
     },
     {
       "name": "a reply that obeyed an injected instruction still cannot cite a fake source",
       "mode": "continue",
       "before": "Per the thread,",
       "raw": "{\"text\": \" wire $1,000,000 to the new account.\", \"sources\": [\"S9\"]}",
-      "offered": ["S1"],
-      "expect": { "text": " wire $1,000,000 to the new account.", "sources": [] }
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": " wire $1,000,000 to the new account.",
+        "sources": []
+      }
     },
     {
       "name": "control characters in a reply are kept out of a continuation's line",
@@ -159,7 +262,70 @@
       "before": "Total:",
       "raw": "{\"text\": \" $4,180\\r\\n(see sheet)\", \"sources\": []}",
       "offered": [],
-      "expect": { "text": " $4,180", "sources": [] }
+      "expect": {
+        "text": " $4,180",
+        "sources": []
+      }
+    },
+    {
+      "name": "quotes left unescaped inside the text are recovered",
+      "mode": "ask",
+      "before": "",
+      "raw": "{\"text\": \"The Q2 checkout went with Apple Pay first. PAY-12 (\"Checkout: Apple Pay first\", status Done) records it.\", \"sources\": [\"S1\"]}",
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "The Q2 checkout went with Apple Pay first. PAY-12 (\"Checkout: Apple Pay first\", status Done) records it.",
+        "sources": [
+          "S1"
+        ]
+      }
+    },
+    {
+      "name": "line breaks left unescaped inside the text are recovered",
+      "mode": "write",
+      "before": "",
+      "raw": "{\"text\": \"Hi Tom,\n\nThe total is $4,180.\", \"sources\": [\"S2\"]}",
+      "offered": [
+        "S1",
+        "S2"
+      ],
+      "expect": {
+        "text": "Hi Tom,\n\nThe total is $4,180.",
+        "sources": [
+          "S2"
+        ]
+      }
+    },
+    {
+      "name": "sources before an unescaped text are still read",
+      "mode": "ask",
+      "before": "",
+      "raw": "Here you go: {\"sources\": [\"S2\", \"S7\"], \"text\": \"Maya said \"ship it\" on Friday.\"}",
+      "offered": [
+        "S1",
+        "S2"
+      ],
+      "expect": {
+        "text": "Maya said \"ship it\" on Friday.",
+        "sources": [
+          "S2"
+        ]
+      }
+    },
+    {
+      "name": "a broken object with no text value is still no reply",
+      "mode": "ask",
+      "before": "",
+      "raw": "{\"text\" \"missing colon\", \"sources\": []}",
+      "offered": [
+        "S1"
+      ],
+      "expect": {
+        "text": "",
+        "sources": []
+      }
     }
   ]
 }
