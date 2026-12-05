@@ -389,3 +389,42 @@ fn every_new_field_has_a_stable_name() {
         serde_json::from_str(r#"{"allowLocalWorktree":true,"egressAllowPrivateCidrs":["10.0.0.0/8"]}"#).unwrap();
     assert_eq!(parsed.allow_local_worktree, Some(true));
 }
+
+fn requirements(ci: Option<bool>, cross: Option<bool>) -> PolicyConstraints {
+    PolicyConstraints { ci_required: ci, cross_family_verification: cross, ..Default::default() }
+}
+
+#[test]
+fn verification_requirements_turn_on_and_never_off_below() {
+    let defaults = EffectivePolicy::platform_defaults();
+    assert!(!defaults.ci_required && !defaults.cross_family_verification);
+
+    let on = merge(&[layer(PolicyLayerKind::Repo, requirements(Some(true), Some(true)))]).unwrap();
+    assert!(on.ci_required && on.cross_family_verification);
+    assert_eq!(on.provenance.get(&PolicyField::CiRequired), Some(&PolicyLayerKind::Repo));
+
+    for constraints in [requirements(Some(false), None), requirements(None, Some(false))] {
+        let error = merge(&[
+            layer(PolicyLayerKind::LockedOrg, requirements(Some(true), Some(true))),
+            layer(PolicyLayerKind::Repo, constraints),
+        ])
+        .unwrap_err();
+        assert_eq!(error.code(), "loosening");
+        assert!(error.to_string().contains("lockedOrg"), "{error}");
+    }
+    // Saying "on" again, or off where nothing required it, is fine.
+    merge(&[layer(PolicyLayerKind::LockedOrg, requirements(Some(true), None)), layer(PolicyLayerKind::Team, requirements(Some(true), Some(false)))]).unwrap();
+}
+
+#[test]
+fn a_policy_without_the_requirements_reads_and_hashes_as_before() {
+    let defaults = EffectivePolicy::platform_defaults();
+    let json = canonical_json_of(&defaults).unwrap();
+    assert!(!json.contains("ciRequired") && !json.contains("crossFamilyVerification"), "{json}");
+    let read: EffectivePolicy = serde_json::from_str(&json).unwrap();
+    assert_eq!(read, defaults);
+    let on = merge(&[layer(PolicyLayerKind::LockedOrg, requirements(Some(true), None))]).unwrap();
+    assert!(canonical_json_of(&on).unwrap().contains(r#""ciRequired":true"#));
+    assert_eq!(PolicyField::CiRequired.as_str(), "ciRequired");
+    assert_eq!(PolicyField::CrossFamilyVerification.as_str(), "crossFamilyVerification");
+}

@@ -1759,6 +1759,69 @@
       "resultSchema": "task-log-result.json"
     },
     {
+      "command": "holdout_list",
+      "domain": "factory",
+      "method": "factory/holdout_list",
+      "paramsSchema": "holdout-list-params.json",
+      "resultSchema": "holdout-list-result.json"
+    },
+    {
+      "command": "holdout_get",
+      "domain": "factory",
+      "method": "factory/holdout_get",
+      "paramsSchema": "holdout-get-params.json",
+      "resultSchema": "holdout-get-result.json"
+    },
+    {
+      "command": "holdout_put",
+      "domain": "factory",
+      "method": "factory/holdout_put",
+      "paramsSchema": "holdout-put-params.json",
+      "resultSchema": "holdout-put-result.json"
+    },
+    {
+      "command": "holdout_delete",
+      "domain": "factory",
+      "method": "factory/holdout_delete",
+      "paramsSchema": "holdout-delete-params.json",
+      "resultSchema": "holdout-delete-result.json"
+    },
+    {
+      "command": "gate_list",
+      "domain": "factory",
+      "method": "factory/gate_list",
+      "paramsSchema": "gate-list-params.json",
+      "resultSchema": "gate-list-result.json"
+    },
+    {
+      "command": "gate_put",
+      "domain": "factory",
+      "method": "factory/gate_put",
+      "paramsSchema": "gate-put-params.json",
+      "resultSchema": "gate-put-result.json"
+    },
+    {
+      "command": "gate_delete",
+      "domain": "factory",
+      "method": "factory/gate_delete",
+      "paramsSchema": "gate-delete-params.json",
+      "resultSchema": "gate-delete-result.json"
+    },
+    {
+      "command": "verification_get",
+      "domain": "factory",
+      "method": "factory/verification_get",
+      "paramsSchema": "verification-get-params.json",
+      "resultSchema": "verification-get-result.json"
+    },
+    {
+      "command": "attestation_verify",
+      "domain": "factory",
+      "method": "factory/attestation_verify",
+      "paramsSchema": "attestation-verify-params.json",
+      "resultSchema": "attestation-verify-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3196,7 +3259,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 88
+    "minor": 89
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -1128,6 +1128,42 @@ pub fn factory_task_log(core: &Arc<BridgeCore>, params: &wire::TaskLogParams) ->
     crate::factory::task_log(core, params)
 }
 
+pub fn factory_holdout_list(core: &Arc<BridgeCore>, params: &wire::HoldoutListParams) -> Result<wire::HoldoutListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_holdouts(core, params)
+}
+
+pub fn factory_holdout_get(core: &Arc<BridgeCore>, params: &wire::HoldoutGetParams) -> Result<wire::HoldoutGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_holdout(core, params)
+}
+
+pub fn factory_holdout_put(core: &Arc<BridgeCore>, params: &wire::HoldoutPutParams) -> Result<wire::HoldoutPutResult, crate::factory::store::FactoryError> {
+    crate::factory::put_holdout(core, params)
+}
+
+pub fn factory_holdout_delete(core: &Arc<BridgeCore>, params: &wire::HoldoutDeleteParams) -> Result<wire::HoldoutDeleteResult, crate::factory::store::FactoryError> {
+    crate::factory::delete_holdout(core, params)
+}
+
+pub fn factory_gate_list(core: &Arc<BridgeCore>, params: &wire::GateListParams) -> Result<wire::GateListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_gates(core, params)
+}
+
+pub fn factory_gate_put(core: &Arc<BridgeCore>, params: &wire::GatePutParams) -> Result<wire::GatePutResult, crate::factory::store::FactoryError> {
+    crate::factory::put_gate(core, params)
+}
+
+pub fn factory_gate_delete(core: &Arc<BridgeCore>, params: &wire::GateDeleteParams) -> Result<wire::GateDeleteResult, crate::factory::store::FactoryError> {
+    crate::factory::delete_gate(core, params)
+}
+
+pub fn factory_verification_get(core: &Arc<BridgeCore>, params: &wire::VerificationGetParams) -> Result<wire::VerificationGetResult, crate::factory::store::FactoryError> {
+    crate::factory::verification(core, params)
+}
+
+pub fn factory_attestation_verify(core: &Arc<BridgeCore>, params: &wire::AttestationVerifyParams) -> Result<wire::AttestationVerifyResult, crate::factory::store::FactoryError> {
+    crate::factory::verify_attestation(core, params)
+}
+
 pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
     crate::factory::sandbox_preflight(core, params)
 }

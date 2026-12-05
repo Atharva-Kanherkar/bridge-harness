@@ -157,6 +157,7 @@ impl IntegrationSandboxes for LocalSandboxes {
             branch: TaskBranch::new(&branch).unwrap(),
             snapshot: None,
             local_repo: Some(self.clone.clone()),
+            read_only: false,
         };
         let handle = self.provider.prepare(&spec, &EgressPolicy::parse(&[], &[]).unwrap(), &ScopedSecretGrant::default())?;
         self.opened.lock().unwrap().push(handle.id.clone());
@@ -235,6 +236,7 @@ fn stack(budget_tokens: Option<i64>, c_file: (&str, &str)) -> Stack {
 fn open(db: &Connection, task_id: &str, head: &str, base: &str, second: i64) {
     transition_task(db, &solo(), task_id, TaskState::Verifying, &agent(), at(second)).unwrap();
     record_head(db, &solo(), task_id, head, base, &agent(), at(second)).unwrap();
+    crate::factory::store::verification_tests::attest_head(db, task_id);
     transition_task(db, &solo(), task_id, TaskState::PrOpen, &agent(), at(second)).unwrap();
 }
 

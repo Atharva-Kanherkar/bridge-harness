@@ -68,6 +68,8 @@ pub fn record_head<'c>(
     )?;
     // Whatever is stacked on this branch now sits on an old head.
     crate::factory::integrator::mark_after_head(&tx, &record, &task, head_sha, &caller.actor.label(), now)?;
+    // An attestation is for one commit; a new head makes older ones stale.
+    mark_attestations_stale(&tx, &record, task_id, head_sha, &caller.actor.label(), now)?;
     let event = append_audit_event(
         &tx,
         scope,

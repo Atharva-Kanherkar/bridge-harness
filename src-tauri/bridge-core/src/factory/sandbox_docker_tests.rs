@@ -133,6 +133,7 @@ fn factory_docker_sandbox_end_to_end() {
         branch: TaskBranch::new("factory/run-docker/task-a").unwrap(),
         snapshot: Some(built.clone()),
         local_repo: None,
+        read_only: false,
     };
     let egress = EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap();
     let handle = provider.prepare(&task, &egress, &ScopedSecretGrant::default()).unwrap();

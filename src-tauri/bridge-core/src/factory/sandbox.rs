@@ -279,6 +279,10 @@ pub struct TaskSpec {
     pub snapshot: Option<SnapshotHandle>,
     /// The local worktree provider branches off this repository.
     pub local_repo: Option<PathBuf>,
+    /// A verifier's sandbox: checked out detached at `base_ref` with the
+    /// repository tree read-only to the commands it runs. `branch` is not
+    /// checked out.
+    pub read_only: bool,
 }
 
 /// Secrets a sandbox's calls may use. None of them enters the sandbox.
@@ -626,6 +630,35 @@ struct LocalSandbox {
     worktree: PathBuf,
     home: PathBuf,
     redactor: Redactor,
+    read_only: bool,
+}
+
+/// Add or remove write permission on every file and directory under
+/// `root`, links aside. The `.git` link file of a worktree stays as it is.
+pub fn set_tree_writable(root: &Path, writable: bool) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(root)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.file_name() == ".git" && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            set_tree_writable(&entry.path(), writable)?;
+        }
+    }
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = permissions.mode();
+        permissions.set_mode(if writable { mode | 0o200 } else { mode & !0o222 });
+    }
+    #[cfg(not(unix))]
+    permissions.set_readonly(!writable);
+    std::fs::set_permissions(root, permissions)
 }
 
 /// A detached `git worktree` on the host. Opt-in for a person's own L0 and
@@ -761,11 +794,19 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
             std::fs::remove_dir_all(&home).ok();
             return Err(SandboxError::Runtime(format!("git worktree add failed: {}", added.stderr_text())));
         }
-        let switched = git(&worktree, &["checkout", "-q", "-B", task.branch.as_str()], GIT_TIMEOUT)?;
-        let sandbox = LocalSandbox { repo: repo.clone(), worktree, home, redactor: Redactor::default() };
-        if !switched.success() {
-            remove_local(&sandbox);
-            return Err(SandboxError::Runtime(format!("git checkout failed: {}", switched.stderr_text())));
+        let sandbox = LocalSandbox { repo: repo.clone(), worktree, home, redactor: Redactor::default(), read_only: task.read_only };
+        if task.read_only {
+            // A verifier stays detached at the commit, and cannot write it.
+            if let Err(error) = set_tree_writable(&sandbox.worktree, false) {
+                remove_local(&sandbox);
+                return Err(SandboxError::Runtime(format!("the checkout could not be made read-only: {error}")));
+            }
+        } else {
+            let switched = git(&sandbox.worktree, &["checkout", "-q", "-B", task.branch.as_str()], GIT_TIMEOUT)?;
+            if !switched.success() {
+                remove_local(&sandbox);
+                return Err(SandboxError::Runtime(format!("git checkout failed: {}", switched.stderr_text())));
+            }
         }
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), sandbox);
         Ok(SandboxHandle {
@@ -823,6 +864,11 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
 
 fn remove_local(sandbox: &LocalSandbox) -> Vec<String> {
     let mut failures = Vec::new();
+    if sandbox.read_only && sandbox.worktree.exists() {
+        if let Err(error) = set_tree_writable(&sandbox.worktree, true) {
+            failures.push(format!("make {} writable again: {error}", sandbox.worktree.display()));
+        }
+    }
     let path = sandbox.worktree.to_string_lossy().to_string();
     match git(&sandbox.repo, &["worktree", "remove", "--force", "--", &path], GIT_TIMEOUT) {
         Ok(output) if output.success() || !sandbox.worktree.exists() => {}

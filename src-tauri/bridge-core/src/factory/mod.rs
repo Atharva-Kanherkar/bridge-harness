@@ -10,6 +10,7 @@
 //! drains the outbox.
 
 pub mod admission;
+pub mod attestation;
 pub mod blueprint;
 pub mod budget;
 pub mod cockpit;
@@ -19,6 +20,7 @@ pub mod egress;
 pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
+pub mod holdouts;
 pub mod integrator;
 pub mod scheduler;
 pub mod machine;
@@ -28,6 +30,8 @@ pub mod sandbox;
 pub mod sandbox_container;
 pub mod sandbox_service;
 pub mod store;
+pub mod test_mutation;
+pub mod verify;
 #[cfg(test)]
 mod test_git;
 
@@ -180,6 +184,86 @@ pub fn run_cockpit(core: &BridgeCore, params: &wire::RunCockpitParams) -> Result
 /// `factory/task_log`: one page of a task's log.
 pub fn task_log(core: &BridgeCore, params: &wire::TaskLogParams) -> Result<wire::TaskLogResult, FactoryError> {
     read_personal(core, |db, scope| cockpit::task_log(db, scope, params))
+}
+
+/// `factory/holdout_list`: summaries only; a holdout's files and command
+/// never leave `factory/holdout_get`.
+pub fn list_holdouts(core: &BridgeCore, params: &wire::HoldoutListParams) -> Result<wire::HoldoutListResult, FactoryError> {
+    read_personal(core, |db, scope| Ok(wire::HoldoutListResult { holdouts: store::list_holdouts(db, scope, params.repo_id.as_deref())? }))
+}
+
+pub fn read_holdout(core: &BridgeCore, params: &wire::HoldoutGetParams) -> Result<wire::HoldoutGetResult, FactoryError> {
+    read_personal(core, |db, scope| Ok(wire::HoldoutGetResult { holdout: require(store::get_holdout(db, scope, &params.id)?, "holdout")? }))
+}
+
+pub fn put_holdout(core: &BridgeCore, params: &wire::HoldoutPutParams) -> Result<wire::HoldoutPutResult, FactoryError> {
+    with_personal(core, |db, scope, actor| Ok(wire::HoldoutPutResult { holdout: store::put_holdout(db, scope, params, actor, Utc::now())? }))
+}
+
+pub fn delete_holdout(core: &BridgeCore, params: &wire::HoldoutDeleteParams) -> Result<wire::HoldoutDeleteResult, FactoryError> {
+    with_personal(core, |db, scope, actor| Ok(wire::HoldoutDeleteResult { deleted: store::delete_holdout(db, scope, &params.id, actor, Utc::now())? }))
+}
+
+pub fn list_gates(core: &BridgeCore, params: &wire::GateListParams) -> Result<wire::GateListResult, FactoryError> {
+    read_personal(core, |db, scope| Ok(wire::GateListResult { gates: store::list_gates(db, scope, params.repo_id.as_deref())? }))
+}
+
+pub fn put_gate(core: &BridgeCore, params: &wire::GatePutParams) -> Result<wire::GatePutResult, FactoryError> {
+    with_personal(core, |db, scope, actor| Ok(wire::GatePutResult { gate: store::put_gate(db, scope, params, actor, Utc::now())? }))
+}
+
+pub fn delete_gate(core: &BridgeCore, params: &wire::GateDeleteParams) -> Result<wire::GateDeleteResult, FactoryError> {
+    with_personal(core, |db, scope, actor| Ok(wire::GateDeleteResult { deleted: store::delete_gate(db, scope, &params.id, actor, Utc::now())? }))
+}
+
+/// `factory/verification_get`: the checks on a task's commit (its head by
+/// default), the signals raised, its attestation and the last remediation.
+pub fn verification(core: &BridgeCore, params: &wire::VerificationGetParams) -> Result<wire::VerificationGetResult, FactoryError> {
+    if params.commit_sha.as_deref().is_some_and(|sha| !store::is_commit_sha(sha)) {
+        return Err(FactoryError::Invalid("A commit is a full lowercase commit SHA.".into()));
+    }
+    read_personal(core, |db, scope| {
+        let task = require(store::get_task(db, scope, &params.task_id)?, "task")?;
+        let remediation = store::remediation(db, scope, &task.id)?;
+        let Some(commit) = params.commit_sha.clone().or(task.head_sha) else {
+            return Ok(wire::VerificationGetResult { commit_sha: None, checks: Vec::new(), signals: Vec::new(), attestation: None, remediation });
+        };
+        let checks = store::list_checks(db, scope, &task.id, &commit)?;
+        let signals = checks
+            .iter()
+            .filter(|check| check.kind == wire::FactoryCheckKind::Signal && check.status == wire::FactoryCheckStatus::Failed)
+            .map(|check| check.name.clone())
+            .collect();
+        let attestation = store::attestation_for(db, scope, &task.id, &commit)?;
+        Ok(wire::VerificationGetResult { commit_sha: Some(commit), checks, signals, attestation, remediation })
+    })
+}
+
+/// `factory/attestation_verify`: check a stored attestation's signature
+/// against this Bridge's key and the commit it names. The key is read after
+/// the database lock is released.
+pub fn verify_attestation(core: &BridgeCore, params: &wire::AttestationVerifyParams) -> Result<wire::AttestationVerifyResult, FactoryError> {
+    let (summary, envelope) = read_personal(core, |db, scope| require(store::get_attestation(db, scope, &params.attestation_id)?, "attestation"))?;
+    let key = attestation::AttestationKey::load(&core.database_path.with_file_name(attestation::KEY_FILE))
+        .map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let checked = match &key {
+        None => Err("This Bridge has no attestation key, so it cannot check the signature.".to_owned()),
+        Some(key) => attestation::verify(&envelope, &key.verifying_key(), &summary.commit_sha).and_then(|_| {
+            match attestation::payload_digest(&envelope) {
+                Some(digest) if digest == summary.payload_sha256 => Ok(()),
+                _ => Err("The envelope does not hold the payload that was stored.".to_owned()),
+            }
+        }),
+    };
+    Ok(wire::AttestationVerifyResult {
+        valid: checked.is_ok(),
+        stale: summary.stale,
+        reason: checked.err(),
+        commit_sha: summary.commit_sha,
+        payload_sha256: summary.payload_sha256,
+        key_id: summary.key_id,
+        statement: attestation::decode_statement(&envelope),
+    })
 }
 
 /// `factory/sandbox_preflight`: each sandbox provider's readiness and, with

@@ -360,6 +360,76 @@ impl GithubAppMinter {
     }
 }
 
+/// One GitHub check run on a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRunState {
+    pub name: String,
+    /// `queued`, `in_progress` or `completed`.
+    pub status: String,
+    /// Set once completed: `success`, `failure`, `neutral`, `skipped`, ...
+    pub conclusion: Option<String>,
+}
+
+/// One legacy commit status on a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatusState {
+    pub context: String,
+    /// `pending`, `success`, `failure` or `error`.
+    pub state: String,
+}
+
+/// What CI reported on a commit, through both GitHub APIs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitChecks {
+    pub runs: Vec<CheckRunState>,
+    pub statuses: Vec<CommitStatusState>,
+}
+
+impl GithubAppMinter {
+    fn get_json(&self, path: &str, authorization: &str) -> Result<Value, TokenError> {
+        let response = self.request(reqwest::Method::GET, path, authorization).send().map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(refusal(response));
+        }
+        response.json().map_err(|error| TokenError::Response(error.to_string()))
+    }
+
+    /// The check runs and commit statuses on `sha`, read with a token that
+    /// may only read them, revoked as soon as both calls return.
+    pub fn commit_checks(&self, repo: &RepoSlug, sha: &str) -> Result<CommitChecks, TokenError> {
+        let token = self.mint_with(repo, json!({"checks": "read", "statuses": "read", "metadata": "read"}))?;
+        let authorization = Zeroizing::new(format!("Bearer {}", token.expose()));
+        let prefix = format!("/repos/{}/{}/commits/{sha}", repo.owner(), repo.name());
+        let runs = self.get_json(&format!("{prefix}/check-runs?per_page=100"), &authorization);
+        let statuses = runs.as_ref().ok().map(|_| self.get_json(&format!("{prefix}/status?per_page=100"), &authorization));
+        let revoked = self.revoke(&token);
+        let runs = runs?;
+        let statuses = statuses.unwrap_or_else(|| Ok(Value::Null))?;
+        revoked?;
+        let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(CommitChecks {
+            runs: runs
+                .get("check_runs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|run| CheckRunState {
+                    name: text(run, "name"),
+                    status: text(run, "status"),
+                    conclusion: run.get("conclusion").and_then(Value::as_str).map(str::to_string),
+                })
+                .collect(),
+            statuses: statuses
+                .get("statuses")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|status| CommitStatusState { context: text(status, "context"), state: text(status, "state") })
+                .collect(),
+        })
+    }
+}
+
 impl TokenMinter for GithubAppMinter {
     fn mint(&self, repo: &RepoSlug) -> Result<EphemeralToken, TokenError> {
         self.mint_with(repo, json!({"contents": "write", "metadata": "read"}))

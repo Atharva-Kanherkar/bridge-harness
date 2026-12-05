@@ -1,6 +1,7 @@
 // The Run Cockpit: one Factory run at a glance. Lanes with what builds in
 // them, the queue, spend against the tightest budget, the run's controls,
-// and a task's log that follows new lines while it is open.
+// and a task drawer: its verification and attestation beside a log that
+// follows new lines while it is open.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GitBranch, Layers, ScrollText, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -28,8 +29,9 @@ import {
   type SpendMeter,
 } from "../../factoryCockpit";
 import type { FactoryTask, FactoryTaskLogLine, RunCockpitResult } from "../../protocol/generated/protocol";
+import { VerificationPanel, type VerificationApi } from "./VerificationPanel";
 
-export type CockpitApi = Pick<typeof bridgeApi, "factoryRunCockpit" | "factoryTaskLog" | "factoryRunPause" | "factoryRunResume" | "factoryRunStop">;
+export type CockpitApi = Pick<typeof bridgeApi, "factoryRunCockpit" | "factoryTaskLog" | "factoryRunPause" | "factoryRunResume" | "factoryRunStop"> & VerificationApi;
 
 const OVERLAY_LABEL = { running: "Running", paused: "Paused", stopped: "Stopped", failed: "Failed" } as const;
 
@@ -121,7 +123,7 @@ export function RunCockpit({ runId, api = bridgeApi, pollMs = 4_000, logPollMs =
 
     <Routes cockpit={cockpit} />
 
-    {selected && <LogDrawer key={selected.id} task={selected} api={api} pollMs={logPollMs} onClose={() => setOpenTask(undefined)} />}
+    {selected && <TaskDrawer key={selected.id} task={selected} api={api} pollMs={logPollMs} verifyPollMs={pollMs} onClose={() => setOpenTask(undefined)} />}
   </section>;
 }
 
@@ -210,7 +212,9 @@ function Routes({ cockpit }: { cockpit: RunCockpitResult }) {
   </div>;
 }
 
-function LogDrawer({ task, api, pollMs, onClose }: { task: FactoryTask; api: CockpitApi; pollMs: number; onClose: () => void }) {
+const LOG_TEXT = { integrator: "text-info", verifier: "text-foreground", system: "text-muted-foreground", builder: "text-foreground" } as const;
+
+function TaskDrawer({ task, api, pollMs, verifyPollMs, onClose }: { task: FactoryTask; api: CockpitApi; pollMs: number; verifyPollMs: number; onClose: () => void }) {
   const [lines, setLines] = useState<FactoryTaskLogLine[]>([]);
   const [error, setError] = useState<string>();
   const last = useRef(0);
@@ -233,19 +237,26 @@ function LogDrawer({ task, api, pollMs, onClose }: { task: FactoryTask; api: Coc
     return () => { live = false; window.clearInterval(timer); };
   }, [api, task.id, pollMs]);
 
-  return <Card aria-label={`Log for ${task.key}`} className="flex max-h-[40vh] min-h-0 flex-col">
+  return <Card aria-label={`Task ${task.key}`} className="flex max-h-[50vh] min-h-0 flex-col">
     <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-caption">
       <ScrollText className="size-3.5 text-muted-foreground" aria-hidden />
       <span className="font-medium">{task.key}</span>
       <span className="truncate text-muted-foreground">{task.branch}</span>
-      <Button className="ml-auto" size="icon-xs" variant="quiet" tooltip="Close log" aria-label="Close log" onClick={onClose}><X /></Button>
+      <Button className="ml-auto" size="icon-xs" variant="quiet" tooltip="Close task" aria-label="Close task" onClick={onClose}><X /></Button>
     </div>
-    <ScrollArea className="min-h-0 flex-1">
-      <ol aria-label="Log lines" className="flex flex-col px-3 py-2 font-mono text-caption">
-        {lines.map(line => <li key={line.seq} className={cn("whitespace-pre-wrap", line.stream === "integrator" ? "text-info" : line.stream === "system" ? "text-muted-foreground" : "text-foreground")}>{line.text}</li>)}
-        {lines.length === 0 && !error && <li className="text-muted-foreground">Nothing logged yet.</li>}
-      </ol>
-      {error && <p role="alert" className="px-3 pb-2 text-caption text-destructive">{error}</p>}
-    </ScrollArea>
+    <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)] md:grid-rows-1">
+      <div className="flex min-h-0 flex-col border-b border-border md:border-r md:border-b-0">
+        <ScrollArea className="min-h-0 flex-1">
+          <VerificationPanel task={task} api={api} pollMs={verifyPollMs} />
+        </ScrollArea>
+      </div>
+      <ScrollArea className="min-h-0">
+        <ol aria-label="Log lines" className="flex flex-col px-3 py-2 font-mono text-caption">
+          {lines.map(line => <li key={line.seq} className={cn("whitespace-pre-wrap", LOG_TEXT[line.stream])}>{line.text}</li>)}
+          {lines.length === 0 && !error && <li className="text-muted-foreground">Nothing logged yet.</li>}
+        </ol>
+        {error && <p role="alert" className="px-3 pb-2 text-caption text-destructive">{error}</p>}
+      </ScrollArea>
+    </div>
   </Card>;
 }

@@ -459,6 +459,15 @@ typed_methods![
     (PreflightFactorySandboxes, SandboxPreflightParams, SandboxPreflightResult),
     (ReadFactoryRunCockpit, RunCockpitParams, RunCockpitResult),
     (ReadFactoryTaskLog, TaskLogParams, TaskLogResult),
+    (ListFactoryHoldouts, HoldoutListParams, HoldoutListResult),
+    (ReadFactoryHoldout, HoldoutGetParams, HoldoutGetResult),
+    (PutFactoryHoldout, HoldoutPutParams, HoldoutPutResult),
+    (DeleteFactoryHoldout, HoldoutDeleteParams, HoldoutDeleteResult),
+    (ListFactoryGates, GateListParams, GateListResult),
+    (PutFactoryGate, GatePutParams, GatePutResult),
+    (DeleteFactoryGate, GateDeleteParams, GateDeleteResult),
+    (ReadFactoryVerification, VerificationGetParams, VerificationGetResult),
+    (VerifyFactoryAttestation, AttestationVerifyParams, AttestationVerifyResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

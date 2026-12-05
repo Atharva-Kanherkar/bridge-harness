@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cockpitColumns, formatRuntime, formatTokens, formatUsd, repoLabel, runControls, spendLevel, spendMeters } from "./factoryCockpit";
-import { cockpitFixture, spend, taskFixture } from "./components/factory/cockpitFixture";
+import { attestationState, cockpitColumns, formatRuntime, formatTokens, formatUsd, repoLabel, runControls, spendLevel, spendMeters, verificationRows } from "./factoryCockpit";
+import { checkFixture, cockpitFixture, spend, taskFixture, verificationFixture } from "./components/factory/cockpitFixture";
 
 describe("cockpit columns", () => {
   it("puts each lane's task in its lane, keeps free lanes up to the cap, and sorts the rest", () => {
@@ -64,5 +64,42 @@ describe("tasks and controls", () => {
     expect(runControls(cockpit)).toEqual({ pause: false, resume: false, stop: false });
     cockpit.run = { ...cockpit.run, overlay: "running", stage: "done" };
     expect(runControls(cockpit)).toEqual({ pause: false, resume: false, stop: false });
+  });
+});
+
+describe("verification", () => {
+  it("gives every dimension a row in run order with its worst check", () => {
+    const rows = verificationRows([
+      checkFixture({ dimension: "holdoutScenarios", name: "a", kind: "holdout", status: "passed" }),
+      checkFixture({ dimension: "holdoutScenarios", name: "b", kind: "holdout", status: "failed" }),
+      checkFixture({ dimension: "correctnessAndEdgeCases", name: "test_mutation", kind: "signal", status: "failed" }),
+      checkFixture({ dimension: "correctnessAndEdgeCases", name: "review", kind: "specialist", status: "passed" }),
+      checkFixture({ dimension: "deterministicGates", name: "ci", status: "pending" }),
+      checkFixture({ dimension: "deterministicGates", name: "unit", status: "error" }),
+    ]);
+    expect(rows.map(row => [row.dimension, row.tone])).toEqual([
+      ["deterministicGates", "error"],
+      ["securityAndSecrets", "none"],
+      ["accessControlAndTenancy", "none"],
+      ["architectureAndTaste", "none"],
+      ["correctnessAndEdgeCases", "flagged"],
+      ["performanceAndRegression", "none"],
+      ["designAndLiveAppQa", "none"],
+      ["releaseAndRollback", "none"],
+      ["holdoutScenarios", "failed"],
+    ]);
+  });
+
+  it("says whether a commit is attested, stale, waiting or not attested", () => {
+    expect(attestationState(undefined).label).toBe("No commit yet");
+    expect(attestationState(verificationFixture("t-none")).label).toBe("No commit yet");
+    expect(attestationState(verificationFixture("t-schema"))).toEqual({ tone: "success", label: "Attested" });
+    const stale = verificationFixture("t-schema");
+    stale.attestation!.stale = true;
+    expect(attestationState(stale)).toEqual({ tone: "warning", label: "Attestation stale" });
+    expect(attestationState(verificationFixture("t-web"))).toEqual({ tone: "warning", label: "Waiting on you" });
+    const waiting = { commitSha: "a".repeat(40), checks: [checkFixture({ dimension: "deterministicGates", name: "ci", status: "pending" })], signals: [] };
+    expect(attestationState(waiting).label).toBe("Waiting for CI");
+    expect(attestationState({ commitSha: "a".repeat(40), checks: [], signals: [] }).label).toBe("Not attested");
   });
 });

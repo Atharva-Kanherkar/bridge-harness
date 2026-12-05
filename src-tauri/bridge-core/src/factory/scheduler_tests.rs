@@ -33,6 +33,8 @@ struct GitBuilder {
     turns: Mutex<Vec<(String, FactoryWorkStage, String)>>,
     /// Keys whose build fails.
     failing: Vec<&'static str>,
+    /// `(key, remediation)` of every build job.
+    remediations: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl GitBuilder {
@@ -47,6 +49,7 @@ impl GitBuilder {
             builds: AtomicUsize::new(0),
             turns: Mutex::new(Vec::new()),
             failing,
+            remediations: Mutex::default(),
         }
     }
 
@@ -76,7 +79,7 @@ impl GitBuilder {
         std::fs::write(dir.join(format!("{}.txt", task.key)), format!("{}\n", task.key)).unwrap();
         run_git(&dir, &self.home, &["add", "."]);
         run_git(&dir, &self.home, &["commit", "-qm", &format!("Build {}", task.key)]);
-        run_git(&dir, &self.home, &["push", "-q", "origin", &format!("{branch}:{branch}")]);
+        run_git(&dir, &self.home, &["push", "-q", "origin", &format!("+{branch}:{branch}")]);
         (sha_of(&dir, &self.home, "HEAD"), sha_of(&dir, &self.home, &from))
     }
 }
@@ -84,6 +87,7 @@ impl GitBuilder {
 impl TaskBuilder for GitBuilder {
     fn build(&self, job: &BuildJob, lane: &Lane) -> Built {
         let task = &job.task;
+        self.remediations.lock().unwrap().push((task.key.clone(), job.remediation.clone()));
         let permit = match lane.begin_turn(FactoryWorkStage::Build) {
             Ok(permit) => permit,
             Err(error) => return Built::Stopped { reason: error.to_string() },
@@ -115,6 +119,15 @@ struct World {
 
 impl World {
     fn new(tasks: &[(&str, &[&str])], failing: Vec<&'static str>) -> Self {
+        Self::with_verifier(tasks, failing, false)
+    }
+
+    /// A world whose scheduler verifies tasks in read-only local worktrees.
+    fn verifying(tasks: &[(&str, &[&str])]) -> Self {
+        Self::with_verifier(tasks, Vec::new(), true)
+    }
+
+    fn with_verifier(tasks: &[(&str, &[&str])], failing: Vec<&'static str>, verifies: bool) -> Self {
         let repo = repo();
         let db = configured();
         crate::usage_pricing::set_price_override(&db, "standard-model", 1_000_000, 4_000_000, None, None).unwrap();
@@ -135,6 +148,14 @@ impl World {
             builder: builder.clone(),
             sandboxes: Arc::new(LocalSandboxes::new(&repo)),
             resolver: None,
+            verifier: verifies.then(|| {
+                Arc::new(Verifier {
+                    sandboxes: Arc::new(crate::factory::verify::tests::ReadOnlySandboxes::new(&repo)),
+                    ci: None,
+                    specialist: None,
+                    key: Arc::new(crate::factory::attestation::AttestationKey::from_bytes(&[5; 32])),
+                })
+            }),
         });
         Self { repo, db, seconds, builder, scheduler, run }
     }
@@ -164,6 +185,7 @@ impl World {
     fn verify(&self, key: &str, number: u64) {
         let task = self.task(key);
         let now = self.now();
+        crate::factory::store::verification_tests::attest_head(&self.db(), &task.id);
         transition_task(&self.db(), &solo(), &task.id, TaskState::PrOpen, &person(), now).unwrap();
         let url = format!("https://github.com/acme/app/pull/{number}");
         record_pull_request(&self.db(), &solo(), &task.id, number, &url, &person(), now).unwrap();
@@ -297,4 +319,48 @@ fn another_workers_live_lease_keeps_this_scheduler_off_the_run() {
     // Its lease runs out: this scheduler takes over.
     world.seconds.store(700, Ordering::SeqCst);
     assert_eq!(world.tick().dispatched, [world.task("a").id]);
+}
+
+#[test]
+fn a_built_task_is_verified_in_its_own_lane_attested_and_opened() {
+    let world = World::verifying(&[("a", &[])]);
+    let built = world.tick();
+    let a = world.task("a");
+    assert_eq!((built.lanes_started.as_slice(), a.state), (std::slice::from_ref(&a.id), TaskState::Verifying));
+    assert!(built.verifying.is_empty(), "one lane per task: verification waits for the next tick");
+
+    let verified = world.tick();
+    assert_eq!(verified.verifying, std::slice::from_ref(&a.id));
+    let a = world.task("a");
+    assert_eq!(a.state, TaskState::PrOpen);
+    let head = a.head_sha.clone().unwrap();
+    assert!(crate::factory::store::has_fresh_attestation(&world.db(), &a.id, &head).unwrap());
+    let lines = task_log(&world.db(), &solo(), &a.id, 0, 200).unwrap();
+    assert!(lines.iter().any(|line| line.stream == FactoryLogStream::Verifier && line.text.starts_with("Verifying ")));
+    assert!(world.tick().verifying.is_empty(), "an opened task is not verified again");
+}
+
+#[test]
+fn a_failed_verification_sends_the_remediation_to_the_next_build() {
+    let world = World::verifying(&[("a", &[])]);
+    let gate = bridge_protocol::messages::GatePutParams {
+        id: None,
+        repo_id: "acme/app".into(),
+        name: "lint".into(),
+        dimension: bridge_protocol::messages::FactoryVerificationDimension::DeterministicGates,
+        argv: vec!["sh".into(), "-c".into(), "echo 'style: 3 problems' >&2; exit 1".into()],
+        timeout_seconds: Some(60),
+        required: None,
+    };
+    crate::factory::store::put_gate(&world.db(), &solo(), &gate, &person(), at(5)).unwrap();
+    world.tick();
+    world.tick();
+    let a = world.task("a");
+    assert_eq!((a.state, a.attempt), (TaskState::Running, 2), "back to the builder");
+    world.tick();
+    let remediations = world.builder.remediations.lock().unwrap().clone();
+    assert_eq!(remediations.len(), 2);
+    assert_eq!(remediations[0].1, None, "the first build has nothing to fix");
+    let packet = remediations[1].1.clone().expect("the rebuild carries the packet");
+    assert!(packet.contains("lint") && packet.contains("style: 3 problems"), "{packet}");
 }

@@ -264,6 +264,7 @@ pub fn tick(core: &Arc<BridgeCore>, now: Instant) {
                 continue;
             }
         };
+        observe_factory_heads(core, &target.repository, &listing);
         let complete = listing.len() < OPEN_HEADS_LIMIT;
         if !complete {
             eprintln!("[reviews] auto-review read the first {OPEN_HEADS_LIMIT} open pull requests of {key}; older ones keep what was seen");
@@ -342,6 +343,21 @@ enum Started {
     /// The store said no: auto-review was turned off or changed, or that
     /// head is already reviewed.
     Refused,
+}
+
+/// A Factory task's pull request on a head the task did not record was
+/// pushed to from outside: the Factory verifies that head again.
+fn observe_factory_heads(core: &BridgeCore, repository: &GithubRepository, listing: &[OpenPullRequestHead]) {
+    let db = super::lock_db(core);
+    let now = chrono::Utc::now();
+    for pull_request in listing {
+        let observed = crate::factory::store::observe_pull_request_head(&db, &repository.host, &repository.owner, &repository.name, pull_request.number, &pull_request.head_sha, now);
+        match observed {
+            Ok(moved) if !moved.is_empty() => eprintln!("[factory] pull request #{} moved to {}: verifying again", pull_request.number, pull_request.head_sha),
+            Ok(_) => {}
+            Err(error) => eprintln!("[factory] could not record the new head of pull request #{}: {error}", pull_request.number),
+        }
+    }
 }
 
 /// Start the push review of one PR, judged on what GitHub says now: a PR that

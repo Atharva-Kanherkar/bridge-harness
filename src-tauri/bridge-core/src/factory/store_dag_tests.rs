@@ -70,6 +70,7 @@ fn a_head_is_recorded_only_for_a_task_that_has_one() {
 
     transition_task(&db, &solo(), a, TaskState::Verifying, &agent(), at(7)).unwrap();
     record_head(&db, &solo(), a, &sha('a'), &sha('0'), &agent(), at(8)).unwrap();
+    crate::factory::store::verification_tests::attest_head(&db, a);
     let open = transition_task(&db, &solo(), a, TaskState::PrOpen, &agent(), at(9)).unwrap();
     assert_eq!(open.verified_sha, Some(sha('a')));
     // A new head on the open pull request is not the verified one.
@@ -96,6 +97,7 @@ fn by_key<'a>(tasks: &'a [FactoryTask], key: &str) -> &'a FactoryTask {
 pub(crate) fn open_pr(db: &Connection, task_id: &str, head: char, base: char, second: i64) {
     transition_task(db, &solo(), task_id, TaskState::Verifying, &agent(), at(second)).unwrap();
     record_head(db, &solo(), task_id, &sha(head), &sha(base), &agent(), at(second)).unwrap();
+    crate::factory::store::verification_tests::attest_head(db, task_id);
     transition_task(db, &solo(), task_id, TaskState::PrOpen, &agent(), at(second)).unwrap();
 }
 

@@ -210,7 +210,14 @@ struct LiveContainer {
     image: String,
     redactor: Arc<Redactor>,
     token: Option<Arc<EphemeralToken>>,
+    /// Who commands run as. A read-only sandbox runs them as another uid
+    /// than the one that owns the checkout, so they cannot write it or
+    /// give themselves write permission back.
+    exec_uid: u32,
 }
+
+/// Where a read-only sandbox's commands keep their home and caches.
+const READ_ONLY_HOME: &str = "/tmp/bridge-verifier";
 
 pub struct ContainerSandboxProvider {
     cli: Arc<dyn ContainerCli>,
@@ -419,8 +426,15 @@ impl ContainerSandboxProvider {
     }
 
     fn exec_args(&self, container: &str, spec_env: &BTreeMap<String, String>, workdir: &str, argv: &[String]) -> Vec<String> {
+        self.exec_args_as(self.config.uid, container, spec_env, workdir, argv)
+    }
+
+    fn exec_args_as(&self, uid: u32, container: &str, spec_env: &BTreeMap<String, String>, workdir: &str, argv: &[String]) -> Vec<String> {
         let mut args = strings(&["exec", "--user"]);
-        args.push(format!("{0}:{0}", self.config.uid));
+        args.push(format!("{uid}:{uid}"));
+        if uid != self.config.uid {
+            args.extend(["-e".into(), format!("HOME={READ_ONLY_HOME}"), "-e".into(), "TMPDIR=/tmp".into()]);
+        }
         args.push("--workdir".into());
         args.push(workdir.to_string());
         for (name, value) in spec_env {
@@ -472,8 +486,25 @@ impl ContainerSandboxProvider {
         self.step(&container, &["git", "init", "-q"], timeout, redactor)?;
         self.step(&container, &["git", "remote", "add", "origin", &remote], timeout, redactor)?;
         self.step(&container, &["git", "fetch", "-q", &depth, "origin", &task.base_ref], timeout, redactor)?;
-        self.step(&container, &["git", "checkout", "-q", "-B", task.branch.as_str(), "FETCH_HEAD"], timeout, redactor)?;
+        if task.read_only {
+            self.step(&container, &["git", "checkout", "-q", "--detach", "FETCH_HEAD"], timeout, redactor)?;
+            self.step(&container, &["chmod", "-R", "a-w", WORKSPACE], timeout, redactor)?;
+            let home = self.exec_args_as(self.verifier_uid(), &container, &BTreeMap::new(), "/tmp", &strings(&["mkdir", "-p", READ_ONLY_HOME]));
+            let made = self.call(home, None, timeout, 64 * 1024)?;
+            if !made.success() {
+                return Err(SandboxError::Runtime(format!("the verifier home could not be made: {}", redactor.text(&made.stderr_text()).0)));
+            }
+        } else {
+            self.step(&container, &["git", "checkout", "-q", "-B", task.branch.as_str(), "FETCH_HEAD"], timeout, redactor)?;
+        }
         Ok(())
+    }
+
+    /// The uid a read-only sandbox's commands run as: not the checkout's
+    /// owner. Every capability is dropped, so it cannot override the
+    /// permissions either.
+    fn verifier_uid(&self) -> u32 {
+        self.config.uid.saturating_add(1)
     }
 
     fn live_redactor(&self, handle: &SandboxHandle) -> Result<Arc<Redactor>, SandboxError> {
@@ -754,7 +785,12 @@ impl SandboxProvider for ContainerSandboxProvider {
         // Count the image in use before it boots, so eviction cannot race it.
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(
             id.clone(),
-            LiveContainer { image: snapshot.image.clone(), redactor: redactor.clone(), token: secrets.git_token.clone() },
+            LiveContainer {
+                image: snapshot.image.clone(),
+                redactor: redactor.clone(),
+                token: secrets.git_token.clone(),
+                exec_uid: if task.read_only { self.verifier_uid() } else { self.config.uid },
+            },
         );
         let handle = SandboxHandle {
             id: id.clone(),
@@ -775,9 +811,10 @@ impl SandboxProvider for ContainerSandboxProvider {
     fn exec(&self, handle: &SandboxHandle, spec: &ExecSpec) -> Result<ExecOutput, SandboxError> {
         validate_exec(spec)?;
         let redactor = self.live_redactor(handle)?;
+        let uid = self.live.lock().unwrap_or_else(PoisonError::into_inner).get(&handle.id).map_or(self.config.uid, |live| live.exec_uid);
         let (container, _, _) = names(&handle.id);
         let workdir = spec.workdir.as_ref().map_or_else(|| WORKSPACE.to_string(), |dir| format!("{WORKSPACE}/{dir}"));
-        let args = self.exec_args(&container, &spec.env, &workdir, &spec.argv);
+        let args = self.exec_args_as(uid, &container, &spec.env, &workdir, &spec.argv);
         let output = self.call(args, None, spec.timeout, self.config.exec_output_bytes)?;
         Ok(scrubbed_exec(output, &redactor))
     }

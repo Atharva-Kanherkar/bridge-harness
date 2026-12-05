@@ -284,6 +284,95 @@ pub fn install_p3(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// Columns P4 adds: the last remediation packet sent to the builder, and
+/// when a verification waiting on CI may look again.
+const COLUMNS_P4: [(&str, &str, &str); 2] = [("factory_tasks", "remediation_json", "TEXT"), ("factory_tasks", "verify_after", "TEXT")];
+
+const SCHEMA_P4: &str = "CREATE TABLE IF NOT EXISTS factory_holdouts (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            org_id TEXT,
+            repo_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            scenario_spec_json TEXT NOT NULL,
+            runner_cmd TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (owner_id, repo_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS factory_gates (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            org_id TEXT,
+            repo_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            dimension TEXT NOT NULL,
+            argv_json TEXT NOT NULL,
+            timeout_seconds INTEGER NOT NULL CHECK (timeout_seconds > 0),
+            required INTEGER NOT NULL DEFAULT 1 CHECK (required IN (0, 1)),
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (owner_id, repo_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS factory_verifications (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES factory_runs(id),
+            task_id TEXT NOT NULL REFERENCES factory_tasks(id),
+            commit_sha TEXT NOT NULL,
+            dimension TEXT NOT NULL,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('deterministic', 'specialist', 'holdout', 'signal')),
+            status TEXT NOT NULL CHECK (status IN ('passed', 'failed', 'skipped', 'error', 'pending')),
+            model_family TEXT,
+            summary TEXT NOT NULL,
+            findings_json TEXT NOT NULL,
+            artifact_refs_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (task_id, commit_sha, dimension, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS factory_attestations (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES factory_runs(id),
+            task_id TEXT NOT NULL REFERENCES factory_tasks(id),
+            commit_sha TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            stale INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
+            created_at TEXT NOT NULL,
+            UNIQUE (task_id, commit_sha)
+        );
+
+        CREATE TABLE factory_task_log_p4 (
+            task_id TEXT NOT NULL REFERENCES factory_tasks(id),
+            seq INTEGER NOT NULL CHECK (seq >= 1),
+            owner_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            stream TEXT NOT NULL CHECK (stream IN ('builder', 'integrator', 'verifier', 'system')),
+            text TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (task_id, seq)
+        );
+        INSERT INTO factory_task_log_p4 SELECT task_id, seq, owner_id, run_id, stream, text, created_at FROM factory_task_log;
+        DROP TABLE factory_task_log;
+        ALTER TABLE factory_task_log_p4 RENAME TO factory_task_log;";
+
+/// Migration 129: holdouts, gates, check results, attestations, and the
+/// `verifier` log stream (SQLite cannot widen a CHECK, so the log table is
+/// copied into one that allows it).
+pub fn install_p4(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    for (table, column, definition) in COLUMNS_P4 {
+        crate::store::add_column_if_missing(transaction, table, column, definition)?;
+    }
+    transaction.execute_batch(SCHEMA_P4)?;
+    Ok(())
+}
+
 /// Whose rows a call may see. A solo run's scope is the person's own owner
 /// with no organization.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,6 +421,8 @@ pub enum FactoryError {
     DependenciesOpen { keys: Vec<String> },
     #[error("A task needs a pushed head before its pull request opens.")]
     HeadMissing,
+    #[error("The task's head has no fresh attestation: verify it before opening its pull request.")]
+    NotAttested,
     #[error("No model is set up for {stage} work. Finish model setup, or pick a model for that profile.")]
     NoProfile { stage: bridge_protocol::messages::FactoryWorkStage },
     #[error("{}", super::budget::exceeded_message(*.scope, *.dimension, *.limit, *.spent))]
@@ -369,6 +460,7 @@ impl FactoryError {
             Self::AuditChainBroken { .. } => "audit_chain_broken",
             Self::DependenciesOpen { .. } => "dependencies_open",
             Self::HeadMissing => "head_missing",
+            Self::NotAttested => "not_attested",
             Self::NoProfile { .. } => "no_profile",
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::BudgetUnpriced { .. } => "budget_unpriced",
@@ -1789,7 +1881,12 @@ fn task_gate(db: &Connection, scope: &OwnerScope, record: &RunRecord, task: &Fac
             Readiness::Wait { open } => return Err(FactoryError::DependenciesOpen { keys: open }),
             Readiness::Cancel { cancelled } => return Err(FactoryError::DependenciesOpen { keys: vec![cancelled] }),
         },
-        (TaskState::Verifying, TaskState::PrOpen) if task.head_sha.is_none() => return Err(FactoryError::HeadMissing),
+        (TaskState::Verifying, TaskState::PrOpen) => match task.head_sha.as_deref() {
+            None => return Err(FactoryError::HeadMissing),
+            // Readiness needs a fresh attestation on exactly this head.
+            Some(head) if !has_fresh_attestation(db, &task.id, head)? => return Err(FactoryError::NotAttested),
+            Some(_) => {}
+        },
         _ => {}
     }
     Ok(())
@@ -2156,6 +2253,13 @@ pub fn resolve_decision<'c>(
 #[path = "store_dag.rs"]
 mod scheduling;
 pub use scheduling::*;
+
+#[path = "store_verify.rs"]
+mod verification;
+pub use verification::*;
+/// The verification test fixtures, for sibling modules' tests.
+#[cfg(test)]
+pub(crate) use verification::tests as verification_tests;
 /// The scheduling test fixtures, for sibling modules' tests.
 #[cfg(test)]
 pub(crate) use scheduling::tests as scheduling_tests;

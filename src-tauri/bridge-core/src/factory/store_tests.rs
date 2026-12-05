@@ -923,6 +923,8 @@ fn tasks_respect_the_run_their_dependencies_and_the_rework_budget() {
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(13)).unwrap();
     assert_eq!(step(a, TaskState::PrOpen, 14).unwrap_err().code(), "head_missing", "no pull request without a pushed head");
     record_head(&db, &solo(), a, &"a".repeat(40), &"0".repeat(40), &agent(), at(14)).unwrap();
+    assert_eq!(step(a, TaskState::PrOpen, 14).unwrap_err().code(), "not_attested", "no pull request before verification signs the head");
+    crate::factory::store::verification_tests::attest_head(&db, a);
     assert_eq!(step(a, TaskState::PrOpen, 14).unwrap().verified_sha.as_deref(), Some("a".repeat(40).as_str()));
     step(a, TaskState::Merged, 15).unwrap();
     assert_eq!(step(b, TaskState::Ready, 16).unwrap().state, TaskState::Ready);

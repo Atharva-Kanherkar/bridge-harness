@@ -180,6 +180,7 @@ fn task(snapshot: Option<SnapshotHandle>) -> TaskSpec {
         branch: TaskBranch::new("factory/run-1/task-a").unwrap(),
         snapshot,
         local_repo: None,
+        read_only: false,
     }
 }
 
@@ -622,3 +623,42 @@ fn the_engine_is_found_on_path_or_named_explicitly() {
 }
 
 use std::collections::BTreeSet;
+
+#[test]
+fn a_read_only_sandbox_checks_out_detached_drops_write_and_runs_commands_as_another_uid() {
+    let s = setup();
+    let snap = snapshot(&s, "{}");
+    let mut spec = task(Some(snap));
+    spec.read_only = true;
+    spec.base_ref = "a".repeat(40);
+    let handle = s.provider.prepare(&spec, &policy(), &ScopedSecretGrant { git_token: Some(token()) }).unwrap();
+    let calls = s.cli.calls();
+    let owner = format!("{0}:{0}", ContainerConfig::new(0).uid);
+    let other = format!("{0}:{0}", ContainerConfig::new(0).uid + 1);
+    let checkout = calls.iter().find(|call| call.iter().any(|arg| arg == "checkout")).unwrap();
+    assert!(checkout.iter().any(|arg| arg == "--detach"), "{checkout:?}");
+    assert!(!checkout.iter().any(|arg| arg == "-B"), "{checkout:?}");
+    let chmod = calls.iter().find(|call| call.iter().any(|arg| arg == "chmod")).unwrap();
+    assert!(chmod.windows(2).any(|pair| pair == ["--user", owner.as_str()]), "the owner drops write: {chmod:?}");
+    assert!(chmod.ends_with(&["chmod".to_string(), "-R".into(), "a-w".into(), "/workspace".into()]), "{chmod:?}");
+
+    let output = s.provider.exec(&handle, &ExecSpec { argv: vec!["npm".into(), "test".into()], timeout: Duration::from_secs(5), ..ExecSpec::default() });
+    output.unwrap();
+    let exec = s.cli.calls().last().unwrap().clone();
+    assert!(exec.windows(2).any(|pair| pair == ["--user", other.as_str()]), "{exec:?}");
+    assert!(exec.windows(2).any(|pair| pair == ["-e", "HOME=/tmp/bridge-verifier"]), "{exec:?}");
+    s.provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn a_writable_sandbox_still_runs_as_the_owner() {
+    let s = setup();
+    let snap = snapshot(&s, "{}");
+    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()) }).unwrap();
+    s.provider.exec(&handle, &ExecSpec { argv: vec!["true".into()], timeout: Duration::from_secs(5), ..ExecSpec::default() }).unwrap();
+    let exec = s.cli.calls().last().unwrap().clone();
+    let owner = format!("{0}:{0}", ContainerConfig::new(0).uid);
+    assert!(exec.windows(2).any(|pair| pair == ["--user", owner.as_str()]), "{exec:?}");
+    assert!(!exec.iter().any(|arg| arg.starts_with("HOME=")), "{exec:?}");
+    s.provider.teardown(&handle).unwrap();
+}

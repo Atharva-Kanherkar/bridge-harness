@@ -197,6 +197,8 @@ wire_enum! {
     FactoryLogStream {
         Builder => "builder",
         Integrator => "integrator",
+        /// The independent verifier. Never holds a holdout's internals.
+        Verifier => "verifier",
         System => "system",
     }
 }
@@ -736,6 +738,321 @@ pub struct TaskLogParams {
 #[serde(rename_all = "camelCase")]
 pub struct TaskLogResult {
     pub lines: Vec<FactoryTaskLogLine>,
+}
+
+// ---------------------------------------------------------------------------
+// Verification, holdouts and attestations (1.89)
+
+wire_enum! {
+    /// The nine dimensions every candidate commit is verified on.
+    FactoryVerificationDimension {
+        /// Build, tests, typecheck, lint and required CI checks.
+        DeterministicGates => "deterministicGates",
+        /// Secret scan, SAST and dependency checks.
+        SecurityAndSecrets => "securityAndSecrets",
+        /// Authorization and owner or org scoping.
+        AccessControlAndTenancy => "accessControlAndTenancy",
+        /// Blueprint, AGENTS.md and Taste rules.
+        ArchitectureAndTaste => "architectureAndTaste",
+        /// Specialist review plus the test mutation signal.
+        CorrectnessAndEdgeCases => "correctnessAndEdgeCases",
+        PerformanceAndRegression => "performanceAndRegression",
+        /// Boots the app and runs its journeys.
+        DesignAndLiveAppQa => "designAndLiveAppQa",
+        ReleaseAndRollback => "releaseAndRollback",
+        /// Owner-managed scenarios the builder never sees.
+        HoldoutScenarios => "holdoutScenarios",
+    }
+}
+
+wire_enum! {
+    /// How a check reached its verdict.
+    FactoryCheckKind {
+        /// A command's exit status.
+        Deterministic => "deterministic",
+        /// A model reviewer's typed verdict.
+        Specialist => "specialist",
+        /// An out-of-repo holdout scenario.
+        Holdout => "holdout",
+        /// A signal for people, such as edited tests.
+        Signal => "signal",
+    }
+}
+
+wire_enum! {
+    FactoryCheckStatus {
+        Passed => "passed",
+        Failed => "failed",
+        /// Not run: not configured, or an earlier required gate failed.
+        Skipped => "skipped",
+        /// The check itself broke (a timeout, an unreadable verdict).
+        Error => "error",
+        /// Waiting on something outside Bridge, such as CI.
+        Pending => "pending",
+    }
+}
+
+wire_enum! {
+    FactoryFindingSeverity {
+        Info => "info",
+        Warning => "warning",
+        Error => "error",
+    }
+}
+
+/// One thing a check found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FactoryFinding {
+    pub severity: FactoryFindingSeverity,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// One check's result on one commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryCheck {
+    pub id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub commit_sha: String,
+    pub dimension: FactoryVerificationDimension,
+    /// The gate, holdout, reviewer or signal name.
+    pub name: String,
+    pub kind: FactoryCheckKind,
+    pub status: FactoryCheckStatus,
+    /// The reviewer's model family, for specialist checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
+    pub summary: String,
+    pub findings: Vec<FactoryFinding>,
+    pub artifact_refs: Vec<String>,
+    pub created_at: String,
+}
+
+/// A holdout as lists show it: never its files or command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryHoldoutSummary {
+    pub id: String,
+    /// `owner/name`.
+    pub repo_id: String,
+    pub name: String,
+    /// What a builder is told when the scenario fails.
+    pub symptom: String,
+    pub active: bool,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+/// A holdout in full, for its owner to edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryHoldout {
+    #[serde(flatten)]
+    pub summary: FactoryHoldoutSummary,
+    /// Relative path to contents, written outside the repository.
+    pub files: std::collections::BTreeMap<String, String>,
+    /// The argv that runs the scenario, from the repository root.
+    pub runner_cmd: Vec<String>,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HoldoutListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldoutListResult {
+    pub holdouts: Vec<FactoryHoldoutSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HoldoutGetParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldoutGetResult {
+    pub holdout: FactoryHoldout,
+}
+
+/// Create a holdout, or replace one when `id` is given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HoldoutPutParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub repo_id: String,
+    pub name: String,
+    pub symptom: String,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub runner_cmd: Vec<String>,
+    /// 600 when absent, at most 3600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
+    /// True when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldoutPutResult {
+    pub holdout: FactoryHoldoutSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HoldoutDeleteParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldoutDeleteResult {
+    pub deleted: bool,
+}
+
+/// A command the verifier runs on every candidate of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryGate {
+    pub id: String,
+    pub repo_id: String,
+    pub name: String,
+    pub dimension: FactoryVerificationDimension,
+    pub argv: Vec<String>,
+    pub timeout_seconds: u32,
+    /// A failed required gate blocks the candidate.
+    pub required: bool,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GateListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GateListResult {
+    pub gates: Vec<FactoryGate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatePutParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub repo_id: String,
+    pub name: String,
+    /// `deterministicGates` or `securityAndSecrets`, or another dimension
+    /// a command can decide.
+    pub dimension: FactoryVerificationDimension,
+    pub argv: Vec<String>,
+    /// 900 when absent, at most 3600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
+    /// True when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GatePutResult {
+    pub gate: FactoryGate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GateDeleteParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GateDeleteResult {
+    pub deleted: bool,
+}
+
+/// A signed provenance attestation, without its envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryAttestationSummary {
+    pub id: String,
+    pub task_id: String,
+    pub commit_sha: String,
+    /// SHA-256 of the signed in-toto statement.
+    pub payload_sha256: String,
+    /// SHA-256 of the signing public key.
+    pub key_id: String,
+    /// A newer commit is on the branch: this one no longer counts.
+    pub stale: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerificationGetParams {
+    pub task_id: String,
+    /// The task's head when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationGetResult {
+    /// The commit the checks are for; absent when the task has no head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    pub checks: Vec<FactoryCheck>,
+    /// Signals raised on this commit, such as `test_mutation`.
+    pub signals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<FactoryAttestationSummary>,
+    /// The last remediation packet sent back to the builder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttestationVerifyParams {
+    pub attestation_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AttestationVerifyResult {
+    /// The signature checks out against this Bridge's key, and the statement
+    /// names the attested commit.
+    pub valid: bool,
+    pub stale: bool,
+    /// Why it is not valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub commit_sha: String,
+    pub payload_sha256: String,
+    pub key_id: String,
+    /// The in-toto statement, when the envelope decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement: Option<serde_json::Value>,
 }
 
 // ---------------------------------------------------------------------------
