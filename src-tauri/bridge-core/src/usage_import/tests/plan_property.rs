@@ -213,7 +213,7 @@ impl Files {
             }
             FileOp::Delete { .. } => {
                 self.pending.remove(&file);
-                let _ = fs::remove_file(self.path(file));
+                drop(fs::remove_file(self.path(file)));
             }
             FileOp::Touch { .. } => {}
         }
@@ -237,7 +237,7 @@ fn copy_tree(from: &Path, to: &Path) {
 /// The store as it is now, opened as a separate file.
 fn snapshot(db: &Connection, dir: &Path, name: &str) -> Connection {
     let path = dir.join(name);
-    let _ = fs::remove_file(&path);
+    drop(fs::remove_file(&path));
     db.execute("VACUUM INTO ?1", params![path.to_string_lossy()]).unwrap();
     Connection::open(&path).unwrap()
 }
