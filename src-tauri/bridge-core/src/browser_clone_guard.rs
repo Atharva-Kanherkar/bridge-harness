@@ -21,7 +21,7 @@
 //! wires both layers onto a clone, and proves them against a real browser.
 
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(test)]
 use std::io::Read;
@@ -223,29 +223,57 @@ fn encodings(secret: &str) -> Vec<String> {
     forms
 }
 
+fn scrub_text(text: &mut String, forms: &[String]) {
+    for form in forms {
+        if text.contains(form.as_str()) {
+            *text = text.replace(form.as_str(), "[redacted]");
+        }
+    }
+}
+
 fn scrub_forms(value: &mut Value, forms: &[String]) {
     match value {
-        Value::String(text) => {
-            for form in forms {
-                if text.contains(form.as_str()) {
-                    *text = text.replace(form.as_str(), "[redacted]");
-                }
-            }
-        }
+        Value::String(text) => scrub_text(text, forms),
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_forms(item, forms)),
         Value::Object(fields) => {
             // Keys are page data too: `evaluate` can return an object keyed by
-            // a field's value. A redacted key that collides with another keeps
-            // the later entry.
+            // a field's value.
             if fields.keys().any(|key| forms.iter().any(|form| key.contains(form.as_str()))) {
-                let entries = std::mem::take(fields);
-                for (key, mut item) in entries {
-                    let mut key = Value::String(key);
-                    scrub_forms(&mut key, forms);
-                    scrub_forms(&mut item, forms);
-                    if let Value::String(key) = key {
-                        fields.insert(key, item);
+                let entries: Vec<_> = std::mem::take(fields)
+                    .into_iter()
+                    .map(|(mut key, item)| {
+                        scrub_text(&mut key, forms);
+                        (key, item)
+                    })
+                    .collect();
+                // Reserve every scrubbed key before generating suffixes, even
+                // if its entry comes later in the input.
+                let mut next_suffix: HashMap<_, _> =
+                    entries.iter().map(|(key, _)| (key.clone(), 2usize)).collect();
+                for (mut key, mut item) in entries {
+                    if fields.contains_key(&key) {
+                        let mut suffix = next_suffix[&key];
+                        loop {
+                            let mut candidate = format!("{key} ({suffix})");
+                            suffix += 1;
+                            // A suffix can complete a secret at the end of the key.
+                            if forms.iter().any(|form| {
+                                candidate
+                                    .rfind(form.as_str())
+                                    .is_some_and(|start| start + form.len() > key.len())
+                            }) {
+                                scrub_text(&mut candidate, forms);
+                            }
+                            if next_suffix.contains_key(&candidate) || fields.contains_key(&candidate) {
+                                continue;
+                            }
+                            next_suffix.insert(key, suffix);
+                            key = candidate;
+                            break;
+                        }
                     }
+                    scrub_forms(&mut item, forms);
+                    fields.insert(key, item);
                 }
             } else {
                 fields.values_mut().for_each(|item| scrub_forms(item, forms));
@@ -809,6 +837,53 @@ mod tests {
                 "plain": "kept",
             })
         );
+    }
+
+    #[test]
+    fn colliding_redacted_object_keys_keep_every_entry() {
+        let mut state = GuardState::new();
+        state.add_typed_secret("shop.example", "4111111111111111");
+        state.add_typed_secret("shop.example", "5555555555554444");
+        state.add_typed_secret("shop.example", "6011000990139424");
+        let mut reply = json!({
+            "4111111111111111": 1,
+            "5555555555554444": 2,
+            "6011000990139424": 6,
+            "nested": {
+                "4111111111111111 account": 3,
+                "5555555555554444 account": "4111111111111111",
+                "[redacted] account (2)": 5,
+            },
+        });
+
+        state.scrub_response(&mut reply);
+
+        assert_eq!(
+            reply,
+            json!({
+                "[redacted]": 1,
+                "[redacted] (2)": 2,
+                "[redacted] (3)": 6,
+                "nested": {
+                    "[redacted] account": 3,
+                    "[redacted] account (2)": 5,
+                    "[redacted] account (3)": "[redacted]",
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_generated_key_suffix_does_not_expose_a_secret() {
+        let mut state = GuardState::new();
+        state.add_typed_secret("shop.example", "4111111111111111");
+        state.add_typed_secret("shop.example", "5555555555554444");
+        state.add_typed_secret("shop.example", "account (");
+        let mut reply = json!({"4111111111111111 account": 1, "5555555555554444 account": 2});
+
+        state.scrub_response(&mut reply);
+
+        assert_eq!(reply, json!({"[redacted] account": 1, "[redacted] [redacted]2)": 2}));
     }
 
     #[test]
