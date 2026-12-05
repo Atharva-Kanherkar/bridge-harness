@@ -86,7 +86,7 @@ Models propose; Rust decides what runs, where, and whether it may spend.
 - The plan is deterministic and never dispatches a task whose dependencies
   are unmet, never exceeds a cap, and never gives two active tasks one lane.
 
-### Store (`factory/store.rs`, migration 127)
+### Store (`factory/store.rs`, migration 128)
 
 - New task columns: `stacked_on`, `pr_base_branch`, `base_sha`,
   `verified_sha`, `integration_state` (`none | pending | conflict`),
@@ -171,7 +171,7 @@ Models propose; Rust decides what runs, where, and whether it may spend.
   not finished is not reviewed automatically. Other pull requests are
   unchanged.
 
-### Protocol 1.87
+### Protocol 1.88
 
 - `factory/run_cockpit { runId }` -> the run, its tasks (with the new
   fields), lanes (cap and holders), stage routes, spend per scope against
@@ -223,7 +223,7 @@ Models propose; Rust decides what runs, where, and whether it may spend.
 
 - `bridged` dispatch: `factory/run_cockpit` and `factory/task_log` answer
   for an owned run and `not_found` for another owner's.
-- `bridge-protocol`: method registry, handshake 1.87, schemas regenerated.
+- `bridge-protocol`: method registry, handshake 1.88, schemas regenerated.
 
 ## Smoke Tests
 
@@ -244,7 +244,9 @@ Models propose; Rust decides what runs, where, and whether it may spend.
 
 ## Mutation and fuzz
 
-- Mutation-test `dag.rs`, `budget.rs` and the integrator planner.
+- Mutation testing is dropped: the owner decided mutation and fuzz runs are
+  not worth their time by default. The fuzz target below stays, since it
+  was already written.
 - Fuzz the DAG planner with arbitrary task graphs and caps, asserting the
   plan invariants.
 
