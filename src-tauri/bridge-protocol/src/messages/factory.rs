@@ -152,6 +152,27 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// Who wrote a task log line.
+    FactoryLogStream {
+        Builder => "builder",
+        Integrator => "integrator",
+        System => "system",
+    }
+}
+
+wire_enum! {
+    /// What a scope limit applies to, across runs.
+    FactoryScopeKind {
+        /// Every run a team owns.
+        Team => "team",
+        /// Every run in an organization.
+        Org => "org",
+        /// Every run of a project.
+        Project => "project",
+    }
+}
+
+wire_enum! {
     FactoryInitiativeStatus {
         Active => "active",
         Archived => "archived",
@@ -301,6 +322,16 @@ fn default_base_branch() -> String {
 
 fn default_integration_state() -> FactoryIntegrationState {
     FactoryIntegrationState::None
+}
+
+/// One line of a task's log, already scrubbed of secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryTaskLogLine {
+    pub seq: i64,
+    pub stream: FactoryLogStream,
+    pub text: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

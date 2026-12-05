@@ -83,3 +83,172 @@ fn a_head_is_recorded_only_for_a_task_that_has_one() {
     let theirs = OwnerScope::new("owner-other", None);
     assert_eq!(record_head(&db, &theirs, a, &sha('e'), &sha('1'), &agent(), at(12)).unwrap_err().code(), "not_found");
 }
+
+fn ids(tasks: &[FactoryTask]) -> Vec<&str> {
+    tasks.iter().map(|task| task.key.as_str()).collect()
+}
+
+fn by_key<'a>(tasks: &'a [FactoryTask], key: &str) -> &'a FactoryTask {
+    tasks.iter().find(|task| task.key == key).unwrap()
+}
+
+/// Take a task from running to an open pull request on `head`.
+pub(crate) fn open_pr(db: &Connection, task_id: &str, head: char, base: char, second: i64) {
+    transition_task(db, &solo(), task_id, TaskState::Verifying, &agent(), at(second)).unwrap();
+    record_head(db, &solo(), task_id, &sha(head), &sha(base), &agent(), at(second)).unwrap();
+    transition_task(db, &solo(), task_id, TaskState::PrOpen, &agent(), at(second)).unwrap();
+}
+
+#[test]
+fn schedule_dispatches_both_roots_then_stacks_the_child_on_the_verified_parent() {
+    let db = memory_db();
+    let (run, _) = building(&db, &[("a", &[]), ("b", &[]), ("c", &["a"])]);
+    let first = schedule(&db, &solo(), &run.id, &agent(), at(10)).unwrap();
+    assert_eq!(ids(&first.dispatched), ["a", "b"]);
+    for (task, lane) in first.dispatched.iter().zip(["lane-1", "lane-2"]) {
+        assert_eq!(task.state, TaskState::Running);
+        assert_eq!(task.attempt, 1);
+        assert_eq!(task.lane_id.as_deref(), Some(lane));
+        assert_eq!(task.branch, Some(format!("factory/{}/{}", run.id, task.key)));
+        assert_eq!((task.stack_base_branch.as_deref(), task.pr_base_branch.as_deref(), task.stacked_on.as_ref()), (Some("main"), Some("main"), None));
+    }
+    let events = list_audit_events(&db, &solo(), Some(&run.id)).unwrap();
+    assert_eq!(events.iter().filter(|event| event.event_kind == "task_dispatched").count(), 2);
+    assert!(schedule(&db, &solo(), &run.id, &agent(), at(11)).unwrap().plan.is_empty(), "nothing more until a moves");
+
+    let a = &first.dispatched[0];
+    open_pr(&db, &a.id, 'a', '0', 12);
+    let second = schedule(&db, &solo(), &run.id, &agent(), at(13)).unwrap();
+    assert_eq!(ids(&second.dispatched), ["c"]);
+    let c = &second.dispatched[0];
+    assert_eq!(c.stacked_on.as_deref(), Some("a"));
+    assert_eq!(c.stack_base_branch, a.branch);
+    assert_eq!(c.pr_base_branch, a.branch);
+    assert_eq!(c.lane_id.as_deref(), Some("lane-1"), "a's lane freed when its pull request opened");
+    let audit = list_audit_events(&db, &solo(), Some(&run.id)).unwrap();
+    let promoted = audit.iter().rev().find(|event| event.event_kind == "task_transitioned" && event.task_id.as_deref() == Some(c.id.as_str())).unwrap();
+    assert!(promoted.payload_json.contains(r#""stackedOn":"a""#), "{}", promoted.payload_json);
+    verify_audit_chain(&db, &solo().owner_id).unwrap();
+}
+
+#[test]
+fn schedule_leaves_a_run_alone_unless_it_is_building_and_running() {
+    let db = memory_db();
+    let run = started(&db, &solo(), AutonomyTier::L2);
+    let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+    approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
+    let before = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().len();
+    assert!(schedule(&db, &solo(), &run.id, &agent(), at(3)).unwrap().plan.is_empty(), "still at the Blueprint stage");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Advance { to: RunStage::Build }, at(4)).unwrap();
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(5)).unwrap();
+    assert!(schedule(&db, &solo(), &run.id, &agent(), at(6)).unwrap().plan.is_empty(), "paused");
+    assert_eq!(list_audit_events(&db, &solo(), Some(&run.id)).unwrap().len(), before + 2, "only the advance and the pause");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(7)).unwrap();
+    // Another worker's live lease: refused and audited.
+    acquire_run_lease(&db, &solo(), &run.id, "worker-2", at(8), chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(schedule(&db, &solo(), &run.id, &agent(), at(9)).unwrap_err().code(), "lease_held");
+    let (_, lease) = acquire_run_lease(&db, &solo(), &run.id, "worker-2", at(9), chrono::Duration::seconds(60)).unwrap();
+    let worker = Actor::System("worker-2".into());
+    assert_eq!(ids(&schedule(&db, &solo(), &run.id, (&worker, &lease), at(10)).unwrap().dispatched), ["a"]);
+    // Another owner's run does not exist.
+    assert_eq!(schedule(&db, &OwnerScope::new("owner-other", None), &run.id, &agent(), at(11)).unwrap_err().code(), "not_found");
+}
+
+#[test]
+fn the_run_policy_and_a_project_cap_bound_dispatch_across_runs() {
+    let db = memory_db();
+    let layers = [crate::factory::policy_merge::PolicyLayer {
+        kind: crate::factory::policy_merge::PolicyLayerKind::Team,
+        source: "team".into(),
+        constraints: crate::factory::policy_merge::PolicyConstraints { max_parallel_tasks: Some(2), ..Default::default() },
+    }];
+    let initiative = create_initiative(&db, &solo(), &person(), "I", "G", None, at(0)).unwrap();
+    let start = |second| {
+        let request = StartRun { initiative_id: initiative.id.clone(), autonomy_tier: Some(AutonomyTier::L2), project_id: Some("proj-1".into()), ..Default::default() };
+        let run = start_run(&db, &solo(), &person(), &request, &layers, at(second)).unwrap();
+        let reply = blueprint_reply(&[("a", &[]), ("b", &[]), ("c", &[])]);
+        let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &reply, at(second)).unwrap();
+        approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(second)).unwrap();
+        apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Advance { to: RunStage::Build }, at(second)).unwrap()
+    };
+    let (one, two) = (start(1), start(2));
+    assert_eq!(schedule(&db, &solo(), &one.id, &agent(), at(3)).unwrap().dispatched.len(), 2, "the policy allows two");
+
+    set_scope_limits(&db, &solo(), FactoryScopeKind::Project, "proj-1", &ScopeLimits { max_parallel_tasks: Some(3), ..Default::default() }, &person(), at(4)).unwrap();
+    let record = get_run_record(&db, &solo(), &two.id).unwrap().unwrap();
+    assert_eq!(lane_caps(&db, &record).unwrap().project, Some(ScopeCap { cap: 3, active: 2 }));
+    assert_eq!(schedule(&db, &solo(), &two.id, &agent(), at(5)).unwrap().dispatched.len(), 1, "the project has one lane left");
+    assert!(schedule(&db, &solo(), &two.id, &agent(), at(6)).unwrap().plan.is_empty());
+}
+
+#[test]
+fn a_cancelled_task_cancels_its_chain_in_one_pass() {
+    let db = memory_db();
+    let (run, tasks) = building(&db, &[("a", &[]), ("b", &["a"]), ("c", &["b"]), ("d", &[])]);
+    transition_task(&db, &solo(), &by_key(&tasks, "a").id, TaskState::Cancelled, &person(), at(4)).unwrap();
+    let pass = schedule(&db, &solo(), &run.id, &agent(), at(5)).unwrap();
+    assert_eq!(pass.plan.cancel.len(), 2);
+    assert_eq!(ids(&pass.dispatched), ["d"]);
+    let after = list_tasks(&db, &solo(), &run.id).unwrap();
+    assert_eq!(by_key(&after, "b").state, TaskState::Cancelled);
+    assert_eq!(by_key(&after, "c").state, TaskState::Cancelled);
+}
+
+#[test]
+fn a_pull_request_is_recorded_only_for_a_verified_branch() {
+    let db = memory_db();
+    let (run, tasks) = building(&db, &[("a", &[]), ("b", &[])]);
+    let a = &by_key(&tasks, "a").id;
+    let url = "https://github.com/acme/app/pull/7";
+    assert_eq!(record_pull_request(&db, &solo(), a, 7, url, &agent(), at(4)).unwrap_err().code(), "invalid", "ready, no branch");
+    schedule(&db, &solo(), &run.id, &agent(), at(5)).unwrap();
+    assert_eq!(record_pull_request(&db, &solo(), a, 7, url, &agent(), at(6)).unwrap_err().code(), "invalid", "still running");
+    transition_task(&db, &solo(), a, TaskState::Verifying, &agent(), at(7)).unwrap();
+    assert_eq!(record_pull_request(&db, &solo(), a, 0, url, &agent(), at(8)).unwrap_err().code(), "invalid");
+    assert_eq!(record_pull_request(&db, &solo(), a, 7, "http://x", &agent(), at(8)).unwrap_err().code(), "invalid");
+    let recorded = record_pull_request(&db, &solo(), a, 7, url, &agent(), at(8)).unwrap();
+    assert_eq!((recorded.pr_number, recorded.pr_url.as_deref()), (Some(7), Some(url)));
+}
+
+#[test]
+fn scope_limits_round_trip_clear_and_are_audited() {
+    let db = memory_db();
+    let org = OwnerScope::new("owner-org", Some("org-1".into()));
+    assert!(scope_limits(&db, FactoryScopeKind::Org, "org-1").unwrap().is_empty());
+    let limits = ScopeLimits { budget_usd_cents: Some(5_000), budget_tokens: Some(1_000_000), budget_runtime_seconds: Some(3_600), max_parallel_tasks: Some(4) };
+    set_scope_limits(&db, &org, FactoryScopeKind::Org, "org-1", &limits, &person(), at(1)).unwrap();
+    assert_eq!(scope_limits(&db, FactoryScopeKind::Org, "org-1").unwrap(), limits);
+    assert!(scope_limits(&db, FactoryScopeKind::Team, "org-1").unwrap().is_empty(), "keyed by kind too");
+    set_scope_limits(&db, &org, FactoryScopeKind::Org, "org-1", &ScopeLimits::default(), &person(), at(2)).unwrap();
+    assert!(scope_limits(&db, FactoryScopeKind::Org, "org-1").unwrap().is_empty());
+    let negative = ScopeLimits { budget_tokens: Some(-1), ..Default::default() };
+    assert_eq!(set_scope_limits(&db, &org, FactoryScopeKind::Org, "org-1", &negative, &person(), at(3)).unwrap_err().code(), "invalid");
+    assert_eq!(set_scope_limits(&db, &org, FactoryScopeKind::Org, " ", &limits, &person(), at(3)).unwrap_err().code(), "invalid");
+    let kinds: Vec<String> = list_audit_events(&db, &org, None).unwrap().into_iter().map(|event| event.event_kind).collect();
+    assert_eq!(kinds, ["scope_limits_set", "scope_limits_set"]);
+}
+
+#[test]
+fn a_task_log_pages_cuts_and_keeps_the_newest_lines() {
+    let db = memory_db();
+    let (_, tasks) = building(&db, &[("a", &[])]);
+    let a = &tasks[0].id;
+    assert_eq!(append_task_log(&db, &solo(), a, FactoryLogStream::Builder, "one\u{1b}[31m\ttab", at(1)).unwrap(), 1);
+    append_task_log(&db, &solo(), a, FactoryLogStream::System, &"x".repeat(MAX_TASK_LOG_LINE_CHARS + 10), at(2)).unwrap();
+    let lines = task_log(&db, &solo(), a, 0, 10).unwrap();
+    assert_eq!(lines[0].text, "one[31m\ttab", "control characters other than tab are dropped");
+    assert_eq!(lines[0].stream, FactoryLogStream::Builder);
+    assert_eq!(lines[1].text.chars().count(), MAX_TASK_LOG_LINE_CHARS);
+    assert_eq!(task_log(&db, &solo(), a, 1, 10).unwrap().len(), 1, "after a sequence number");
+    for n in 0..MAX_TASK_LOG_LINES {
+        append_task_log(&db, &solo(), a, FactoryLogStream::Builder, &n.to_string(), at(3)).unwrap();
+    }
+    let first = task_log(&db, &solo(), a, 0, MAX_TASK_LOG_PAGE + 100).unwrap();
+    assert_eq!(first.len(), MAX_TASK_LOG_PAGE, "one page at most");
+    assert_eq!(first[0].seq, 3, "the two oldest were dropped");
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM factory_task_log WHERE task_id = ?1", params![a], |row| row.get(0)).unwrap();
+    assert_eq!(count, MAX_TASK_LOG_LINES);
+    let theirs = OwnerScope::new("owner-other", None);
+    assert_eq!(task_log(&db, &theirs, a, 0, 10).unwrap_err().code(), "not_found");
+    assert_eq!(append_task_log(&db, &theirs, a, FactoryLogStream::Builder, "x", at(4)).unwrap_err().code(), "not_found");
+}
