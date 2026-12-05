@@ -18,6 +18,11 @@ use bridge_protocol::messages::{
 /// composer has its own typeahead, and Settings is no place for one.
 pub const BRIDGE_BUNDLE_ID: &str = "dev.bridge.deck";
 
+/// The practice field in Bridge's own window (Settings → Everywhere → Open
+/// practice field). It is always suggested in while Everywhere is on, and
+/// nothing typed there is remembered: it is not work.
+pub const PRACTICE_BUNDLE_ID: &str = "dev.bridge.deck.practice";
+
 /// Password managers and the system keychain. Never read, and no setting can
 /// change that: a rule naming one of these is refused when it is saved.
 pub const HARD_SKIPPED_BUNDLES: &[&str] = &[
@@ -120,6 +125,10 @@ pub fn is_private_window(window_title: &str) -> bool {
     PRIVATE_WINDOW_PATTERNS.iter().any(|pattern| title.contains(pattern))
 }
 
+pub fn is_practice(bundle_id: &str) -> bool {
+    bundle_id.trim().eq_ignore_ascii_case(PRACTICE_BUNDLE_ID)
+}
+
 pub fn is_secure_field(role: &str, subrole: Option<&str>) -> bool {
     SECURE_ROLES.iter().any(|secure| *secure == role.trim() || subrole.is_some_and(|sub| *secure == sub.trim()))
 }
@@ -135,6 +144,9 @@ pub fn effective_access(
 ) -> (EverywhereEffectiveAccess, EverywhereAccessReason) {
     if is_secure_field(role, subrole) {
         return (EverywhereEffectiveAccess::Skip, EverywhereAccessReason::SecureField);
+    }
+    if is_practice(bundle_id) {
+        return (EverywhereEffectiveAccess::Suggest, EverywhereAccessReason::Default);
     }
     if is_hard_skipped(bundle_id) {
         return (EverywhereEffectiveAccess::Skip, EverywhereAccessReason::PasswordManager);
@@ -287,5 +299,25 @@ mod tests {
         assert!(policy.private_window_patterns.iter().all(|pattern| pattern == &pattern.to_lowercase()));
         assert!(!is_private_window("Privacy policy - Notion"), "a word that merely starts like private is not a private window");
         assert!(!is_secure_field("AXTextArea", None));
+    }
+
+    /// The native layer decides from the same fixture before it reads a
+    /// field (scripts/test-everywhere-native.sh); both sides must agree.
+    #[test]
+    fn the_native_policy_fixture_matches_core() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../bridge-protocol/tests/fixtures/everywhere-policy.json")).unwrap();
+        assert_eq!(fixture["policy"], serde_json::to_value(compiled()).unwrap(), "regenerate the fixture's policy from compiled()");
+        let settings: EverywhereSettings = serde_json::from_value(fixture["settings"].clone()).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 12);
+        for case in cases {
+            let text = |key: &str| case[key].as_str().unwrap_or_default().to_owned();
+            let (access, _) =
+                effective_access(&settings, &text("bundleId"), &text("windowTitle"), &text("role"), case["subrole"].as_str());
+            assert_eq!(serde_json::to_value(access).unwrap(), case["access"], "{}", case["why"]);
+        }
+        assert!(is_practice(" DEV.BRIDGE.DECK.PRACTICE "));
+        assert!(!is_practice(BRIDGE_BUNDLE_ID));
     }
 }

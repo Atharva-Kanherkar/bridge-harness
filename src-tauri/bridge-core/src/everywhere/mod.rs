@@ -167,6 +167,11 @@ fn read_settings(core: &BridgeCore) -> Result<(bool, EverywhereSettings), Bridge
     core.with_read(settings::read)
 }
 
+/// The stored provider and model, to tell a model change from any other save.
+pub fn stored_model(core: &BridgeCore) -> Result<(String, String), BridgeError> {
+    read_settings(core).map(|(_, settings)| (settings.provider, settings.model))
+}
+
 pub fn settings_snapshot(core: &BridgeCore) -> Result<EverywhereSettingsSnapshot, BridgeError> {
     core.with_read(|db| {
         let (configured, settings) = settings::read(db)?;
@@ -596,7 +601,9 @@ pub fn record_assist(core: &BridgeCore, deps: &Deps<'_>, params: &RecordEverywhe
         return Err(refuse("that suggestion is not one Everywhere made"));
     };
     let (access, _) = policy::effective_access(&settings, &row.bundle_id, "", "", None);
-    let keep_text = row.kind != EverywhereAssistKind::Ask && policy::remembers_text(settings.capture_level, access);
+    let keep_text = row.kind != EverywhereAssistKind::Ask
+        && !policy::is_practice(&row.bundle_id)
+        && policy::remembers_text(settings.capture_level, access);
     let accepted_chars = u32::try_from(params.accepted_text.chars().count()).unwrap_or(u32::MAX);
     let now = stamp(deps.now);
     store::record_outcome(

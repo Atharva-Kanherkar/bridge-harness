@@ -8061,13 +8061,19 @@ pub fn save_everywhere_settings(
     core: &Arc<BridgeCore>,
     params: &wire::SaveEverywhereSettingsParams,
 ) -> Result<wire::EverywhereSettingsSnapshot, BridgeError> {
-    let descriptors = core.adapter_registry.descriptors();
-    if let Some(descriptor) = descriptors.iter().find(|descriptor| descriptor.id == params.settings.provider) {
-        if !descriptor.models.is_empty() && !descriptor.models.iter().any(|model| model.id == params.settings.model) {
-            return Err(BridgeError::Invalid(format!(
-                "{} is not a model {} offers",
-                params.settings.model, descriptor.label
-            )));
+    // Only a new choice of model is checked against the harness's catalog. A
+    // pause, an app rule or a switch must save even while that harness is
+    // unavailable or its catalog no longer lists the stored model.
+    let chosen = (params.settings.provider.clone(), params.settings.model.clone());
+    if crate::everywhere::stored_model(core).ok() != Some(chosen) {
+        let descriptors = core.adapter_registry.descriptors();
+        if let Some(descriptor) = descriptors.iter().find(|descriptor| descriptor.id == params.settings.provider) {
+            if !descriptor.models.is_empty() && !descriptor.models.iter().any(|model| model.id == params.settings.model) {
+                return Err(BridgeError::Invalid(format!(
+                    "{} is not a model {} offers",
+                    params.settings.model, descriptor.label
+                )));
+            }
         }
     }
     crate::everywhere::save_settings(core, &params.settings)
@@ -11298,6 +11304,34 @@ mod tests {
         fn normalize(&self, _: &serde_json::Value) -> Vec<crate::agent::NormalizedEvent> {
             vec![]
         }
+    }
+
+    /// The edge handle saves a pause through the same call as Settings. It
+    /// must work while the harness's catalog does not list the stored model
+    /// (not discovered yet, or the list changed); a newly chosen model is
+    /// still checked.
+    #[test]
+    fn an_everywhere_save_checks_only_a_newly_chosen_model() {
+        use bridge_protocol::messages::SaveEverywhereSettingsParams;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = crate::runtime::BridgeCore::for_tests(scratch.path());
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(LaunchRecorder { launches: ToolLaunches::default(), gate: std::sync::Mutex::new(None) })).unwrap();
+        core.adapter_registry = std::sync::Arc::new(registry);
+        let core = std::sync::Arc::new(core);
+        let mut settings = super::get_everywhere_settings(&core).unwrap().settings;
+        assert_eq!(settings.provider, "claude");
+        assert!(settings.model != "sonnet", "the stored model is one this catalog does not list");
+        settings.enabled = true;
+        settings.paused = true;
+        let saved = super::save_everywhere_settings(&core, &SaveEverywhereSettingsParams { settings: settings.clone() }).unwrap();
+        assert!(saved.settings.paused, "a pause saves whatever the catalog lists");
+        settings.model = "opus-9".into();
+        let refused = super::save_everywhere_settings(&core, &SaveEverywhereSettingsParams { settings: settings.clone() }).unwrap_err();
+        assert!(refused.to_string().contains("opus-9 is not a model Claude offers"), "{refused}");
+        settings.model = "sonnet".into();
+        let chosen = super::save_everywhere_settings(&core, &SaveEverywhereSettingsParams { settings }).unwrap();
+        assert_eq!(chosen.settings.model, "sonnet");
     }
 
     fn spawn_send(

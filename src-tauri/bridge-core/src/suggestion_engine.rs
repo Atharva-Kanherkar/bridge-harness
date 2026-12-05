@@ -78,10 +78,6 @@ const SUGGESTION_INSTRUCTIONS: &str =
      in this session when composing your reply, and never use tools — you have \
      nothing to read or write.";
 
-fn suggestion_instructions() -> &'static str {
-    SUGGESTION_INSTRUCTIONS
-}
-
 /// What one kind of warm hidden session is for: the instructions it starts
 /// with and how its (hidden) sessions row reads. The composer has one; Bridge
 /// Everywhere starts its own with different instructions, so a turn from one
@@ -313,7 +309,7 @@ impl SuggestionEngine {
     /// Stop the warm session, if one is running. For hosts shutting down and
     /// for tests that must not leave a provider process behind.
     pub fn shutdown(&self, core: &Arc<BridgeCore>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         state.epoch += 1;
         Self::drop_session(core, &mut state, ShutdownReason::Completed);
         if let Some(standby) = state.standby.take() {
@@ -396,7 +392,7 @@ impl SuggestionEngine {
                     return;
                 }
             };
-            let mut guard = state.lock().unwrap();
+            let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.epoch == epoch && guard.standby.is_none() {
                 guard.standby = Some(fresh);
             } else {
@@ -1226,7 +1222,7 @@ mod tests {
 
     #[test]
     fn the_instructions_forbid_tool_use_and_cross_draft_memory() {
-        let instructions = suggestion_instructions();
+        let instructions = SUGGESTION_INSTRUCTIONS;
         assert!(instructions.contains("never use tools"));
         assert!(instructions.contains("brand-new, unrelated draft"));
     }

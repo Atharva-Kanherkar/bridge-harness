@@ -58,7 +58,7 @@ pub fn record(
         let bundle = event.bundle_id.trim();
         let title: String = event.window_title.trim().chars().take(MAX_TITLE_CHARS).collect();
         let (access, _) = policy::effective_access(settings, bundle, &title, "", None);
-        if !policy::may_read(access) {
+        if !policy::may_read(access) || policy::is_practice(bundle) {
             outcome.skipped += 1;
             continue;
         }

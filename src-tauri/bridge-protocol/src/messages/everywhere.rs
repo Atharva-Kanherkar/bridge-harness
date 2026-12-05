@@ -61,7 +61,9 @@ pub struct EverywhereSettings {
     /// Whether a new question includes the app in front. Can be turned off
     /// for one question in the Ask panel.
     pub ask_include_front_app: bool,
-    /// Keep every Everywhere panel out of screen shares and screenshots.
+    /// Ask macOS to keep every Everywhere panel out of screen shares and
+    /// screenshots. Best effort: on macOS 15 and later, apps that capture
+    /// through ScreenCaptureKit may still see them.
     pub hide_from_screen_share: bool,
     pub capture_level: EverywhereCaptureLevel,
     /// Access for apps that have no rule and no built-in category.

@@ -275,7 +275,7 @@
           "type": "boolean"
         },
         "hideFromScreenShare": {
-          "description": "Keep every Everywhere panel out of screen shares and screenshots.",
+          "description": "Ask macOS to keep every Everywhere panel out of screen shares and screenshots. Best effort: on macOS 15 and later, apps that capture through ScreenCaptureKit may still see them.",
           "type": "boolean"
         },
         "model": {
