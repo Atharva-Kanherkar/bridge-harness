@@ -34,10 +34,12 @@ pub const ENTROPY_MIN_LEN: usize = 32;
 /// The largest archive entry scanned; a larger one refuses the archive.
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 
-static EMAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}\b").expect("email regex"));
-static SSN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{3})-(\d{2})-(\d{4})\b").expect("ssn regex"));
-static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").expect("card regex"));
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+=_-]{32,}").expect("token regex"));
+// A pattern that fails to build leaves its detector `None`, and the
+// scrubber then refuses every text rather than keep one unscanned.
+static EMAIL: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}\b").ok());
+static SSN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\b(\d{3})-(\d{2})-(\d{4})\b").ok());
+static CARD: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").ok());
+static TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+=_-]{32,}").ok());
 
 /// How an artifact's bytes are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,16 +136,16 @@ impl Scrubber {
             add(detector, count);
         }
 
-        let (next, count) = replace_valid(&EMAIL, &out, "[redacted:email]", |_| true);
+        let (next, count) = replace_valid(&EMAIL, &out, "[redacted:email]", |_| true)?;
         out = next;
         add("email", count);
-        let (next, count) = replace_valid(&SSN, &out, "[redacted:ssn]", valid_ssn);
+        let (next, count) = replace_valid(&SSN, &out, "[redacted:ssn]", valid_ssn)?;
         out = next;
         add("ssn", count);
-        let (next, count) = replace_valid(&CARD, &out, "[redacted:card]", |card| luhn(card));
+        let (next, count) = replace_valid(&CARD, &out, "[redacted:card]", |card| luhn(card))?;
         out = next;
         add("card", count);
-        let (next, count) = replace_valid(&TOKEN, &out, "[redacted:entropy]", high_entropy);
+        let (next, count) = replace_valid(&TOKEN, &out, "[redacted:entropy]", high_entropy)?;
         out = next;
         add("entropy", count);
 
@@ -181,7 +183,8 @@ impl Scrubber {
 
 /// Replace each match of `pattern` that `valid` accepts. Returns the text
 /// and how many were replaced.
-fn replace_valid(pattern: &Regex, text: &str, label: &str, valid: impl Fn(&str) -> bool) -> (String, usize) {
+fn replace_valid(pattern: &Option<Regex>, text: &str, label: &str, valid: impl Fn(&str) -> bool) -> Result<(String, usize), ScrubError> {
+    let Some(pattern) = pattern else { return Err(ScrubError::Unscrubbed(format!("{label} detector unavailable"))) };
     let mut count = 0;
     let replaced = pattern.replace_all(text, |captures: &regex::Captures<'_>| {
         let found = &captures[0];
@@ -192,7 +195,7 @@ fn replace_valid(pattern: &Regex, text: &str, label: &str, valid: impl Fn(&str) 
             found.to_owned()
         }
     });
-    (replaced.into_owned(), count)
+    Ok((replaced.into_owned(), count))
 }
 
 /// A US SSN the SSA could have issued: area not 000, 666 or 9xx, group not

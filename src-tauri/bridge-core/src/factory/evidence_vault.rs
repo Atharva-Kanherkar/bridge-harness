@@ -164,7 +164,8 @@ impl LocalEncryptedVault {
             std::fs::rename(&temp, &path)
         })();
         if let Err(error) = written {
-            let _ = std::fs::remove_file(&temp);
+            // Best effort: a leftover temp file holds only ciphertext.
+            std::fs::remove_file(&temp).ok();
             return Err(FactoryError::Invalid(format!("The artifact could not be written: {error}")));
         }
         Ok(())

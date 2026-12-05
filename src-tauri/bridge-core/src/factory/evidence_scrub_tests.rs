@@ -106,3 +106,12 @@ fn checks_behind_the_redactions() {
     assert!(shannon_entropy("aaaa") < 0.001);
     assert!((shannon_entropy("abcd") - 2.0).abs() < 1e-9);
 }
+
+#[test]
+fn every_detector_pattern_compiles_and_a_missing_one_refuses() {
+    for pattern in [&*EMAIL, &*SSN, &*CARD, &*TOKEN] {
+        assert!(pattern.is_some());
+    }
+    let refused = replace_valid(&None, "a@b.co", "[redacted:email]", |_| true);
+    assert!(matches!(refused, Err(ScrubError::Unscrubbed(_))));
+}
