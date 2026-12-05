@@ -86,6 +86,25 @@ describe("console hostname", () => {
     }
   });
 
+  it("never answers a page with 304, so a changed var reaches the next load", async () => {
+    const assets = env.ASSETS;
+    if (!assets) throw new Error("the console's assets are not bound");
+    const file = await assets.fetch(new Request(`${CONSOLE}/index.html`));
+    const etag = file.headers.get("etag");
+    expect(etag).toBeTruthy();
+    await file.arrayBuffer();
+    for (const path of ["/", "/teams"]) {
+      const response = await fetchAt(`${CONSOLE}${path}`, {
+        headers: { "if-none-match": etag ?? "", "if-modified-since": "Fri, 01 Jan 2100 00:00:00 GMT" },
+      });
+      expect(response.status, path).toBe(200);
+      expect(await response.text()).toContain('content="{&quot;api&quot;');
+      expect(response.headers.get("etag")).toBeNull();
+      expect(response.headers.get("last-modified")).toBeNull();
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
   it("serves the console's own scripts with the same headers", async () => {
     const response = await fetchAt(`${CONSOLE}/assets/app.js`);
     expect(response.status).toBe(200);
@@ -324,7 +343,8 @@ describe("people", () => {
       expect(by.get(synced.sub)?.teams).toEqual([
         { owner_id: org.teamId, name: "Platform", role: "member", source: "directory", directory_managed: true },
       ]);
-      expect(by.get(managed.sub)).toMatchObject({ source: "manual", managed: true, directory_managed: true });
+      // SSO alone does not own Bridge roles: the role stays editable, removal does not.
+    expect(by.get(managed.sub)).toMatchObject({ source: "manual", managed: true, directory_managed: false });
     }
     const outsider = await person("outsider");
     for (const who of [org.teamAdmin, org.member, outsider]) {
@@ -365,12 +385,18 @@ describe("sign-in status", () => {
         directories: [{ type: "okta scim v2.0", state: "linked", name: "Okta" }],
       });
     }
-    directory.failNext = true;
+    directory.failPaths.add("/connections");
+    directory.failPaths.add("/directories");
     const down = await callJson<SignInBody>(`/v1/organizations/${org.id}/sign_in`, { token: org.owner.token, device: org.owner.device });
     expect(down.status).toBe(200);
     expect(down.body.connections).toBeNull();
     expect(down.body.directories).toBeNull();
     expect(down.body.domains).toHaveLength(2);
+    directory.failPaths.delete("/connections");
+    const half = await callJson<SignInBody>(`/v1/organizations/${org.id}/sign_in`, { token: org.owner.token, device: org.owner.device });
+    expect(half.body.connections).toEqual([{ type: "OktaSAML", state: "active", name: "Okta" }]);
+    expect(half.body.directories).toBeNull();
+    directory.failPaths.clear();
     for (const who of [org.teamAdmin, org.member]) {
       expect((await call(`/v1/organizations/${org.id}/sign_in`, { token: who.token, device: who.device })).status).toBe(404);
     }

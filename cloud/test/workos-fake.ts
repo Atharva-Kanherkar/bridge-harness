@@ -20,6 +20,8 @@ export class WorkosDirectoryFake {
   readonly connections: Record<string, unknown>[] = [];
   readonly directories: Record<string, unknown>[] = [];
   failNext = false;
+  /** Paths that answer 500 until cleared. */
+  readonly failPaths = new Set<string>();
 
   /** Ids stay unique across a file's tests, which share one D1. */
   private next(prefix: string): string {
@@ -63,7 +65,7 @@ export class WorkosDirectoryFake {
       if (request.headers.get("authorization") !== "Bearer sk_test_bridge_cloud_secret") {
         return Response.json({ message: "unauthorized" }, { status: 401 });
       }
-      if (this.failNext) {
+      if (this.failNext || this.failPaths.has(url.pathname)) {
         this.failNext = false;
         return new Response("secret upstream error body", { status: 500 });
       }

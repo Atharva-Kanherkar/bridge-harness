@@ -813,8 +813,8 @@ export async function listPeopleHandler(ctx: Context): Promise<Response> {
 /**
  * GET /v1/organizations/:org_id/sign_in: domains from the directory, and the
  * SSO connections and directories WorkOS has for the organization. When
- * WorkOS is not set up or does not answer, those two are null and the domains
- * still answer.
+ * WorkOS is not set up both are null; when one call fails, that one is null.
+ * The domains always answer.
  */
 export async function signInStatusHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -824,15 +824,13 @@ export async function signInStatusHandler(ctx: Context): Promise<Response> {
   let connections = null;
   let directories = null;
   if (workosOrg && workosConfigured(ctx.env)) {
-    try {
-      [connections, directories] = await Promise.all([
-        listWorkosConnections(ctx.env, workosOrg),
-        listWorkosDirectories(ctx.env, workosOrg),
-      ]);
-    } catch {
-      connections = null;
-      directories = null;
-    }
+    // Asked for apart, so one failing call leaves the other list standing.
+    const [found, synced] = await Promise.allSettled([
+      listWorkosConnections(ctx.env, workosOrg),
+      listWorkosDirectories(ctx.env, workosOrg),
+    ]);
+    connections = found.status === "fulfilled" ? found.value : null;
+    directories = synced.status === "fulfilled" ? synced.value : null;
   }
   return json(200, { domains, connections, directories });
 }

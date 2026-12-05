@@ -887,9 +887,12 @@ export interface PersonView {
   name: string | null;
   role: Role;
   source: string;
-  /** The organization manages this person through its directory or SSO. */
+  /**
+   * The organization manages this person through its directory or SSO. Their
+   * removal is refused (`409 directory_managed`); their role is not.
+   */
   managed: boolean;
-  /** Hand edits are refused (`409 directory_managed`): the directory or SSO owns it. */
+  /** The directory owns this membership: role changes and removal are refused. */
   directory_managed: boolean;
   created_at: string;
   teams: { owner_id: string; name: string; role: Role; source: string; directory_managed: boolean }[];
@@ -941,7 +944,7 @@ export async function listOrgPeople(db: D1Database, orgId: string, orgOwnerId: s
   return rows.map((row) => ({
     ...row,
     managed: row.managed === 1,
-    directory_managed: row.source === "directory" || row.managed === 1,
+    directory_managed: row.source === "directory",
     teams: byPerson.get(row.person_id) ?? [],
   }));
 }

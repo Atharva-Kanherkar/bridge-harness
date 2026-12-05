@@ -69,8 +69,8 @@ used for access.
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
-| `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). Org owner or org admin; anyone else 404 |
-| `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. The two lists are `null` when WorkOS cannot be asked. Org owner or org admin; anyone else 404 |
+| `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `managed`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). `directory_managed` means the directory owns the membership, so role changes and removal are refused; `managed` alone refuses removal only. Org owner or org admin; anyone else 404 |
+| `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. A list is `null` when WorkOS is not set up or that call failed; each is asked for on its own. Org owner or org admin; anyone else 404 |
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 
@@ -280,7 +280,9 @@ must be set and differ, or the console is off. On the console's hostname:
 - Pages carry a strict CSP (`script-src 'self'`, `connect-src` the API and
   WorkOS only, `frame-ancestors 'none'`), `nosniff`, `no-referrer` and HSTS.
 - The Worker writes `{api, client_id, workos}` into
-  `<meta name="bridge-console">` on each page.
+  `<meta name="bridge-console">` on each page. Pages are never answered 304
+  and carry `no-store` without an `ETag`, so a changed var reaches the next
+  load; only the content-hashed `/assets/` files revalidate.
 
 The API answers CORS for the console's origin only, on routes that take a
 bearer token: a preflight gets the route's methods and
@@ -295,7 +297,10 @@ is honoured only for a plain `http` loopback origin; anything else uses
 
 In WorkOS, each environment's client needs the console's
 `<console>/callback` as a redirect URI, its origin as an allowed web origin,
-and `<console>/` as a sign-out redirect.
+and `<console>/signed-out` as a sign-out redirect. Signing out revokes the
+console's own device first, which also ends that WorkOS session for Bridge
+Cloud, and lands on a page that waits for "Sign in" rather than starting
+AuthKit again.
 
 ## Environments
 

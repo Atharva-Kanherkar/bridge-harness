@@ -86,6 +86,21 @@ function isHtml(response: Response): boolean {
   return (response.headers.get("content-type") ?? "").startsWith("text/html");
 }
 
+const CONDITIONAL = ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range"];
+
+/**
+ * The request to look the file up with. Only `/assets/` holds the built,
+ * content-hashed files; anything else may be a page, whose bytes depend on the
+ * vars as well as the file, so it is never revalidated against the file's own
+ * ETag (a 304 would skip the rewrite and keep the old config).
+ */
+function assetRequest(request: Request, url: URL): Request {
+  if (url.pathname.startsWith("/assets/")) return request;
+  const headers = new Headers(request.headers);
+  for (const name of CONDITIONAL) headers.delete(name);
+  return new Request(request, { headers });
+}
+
 /**
  * A request on the console's hostname: its files for GET and HEAD, with the
  * single-page fallback, and never the API.
@@ -100,7 +115,7 @@ export async function serveConsole(request: Request, env: Env): Promise<Response
   } else if (url.pathname === "/v1" || url.pathname.startsWith("/v1/") || !env.ASSETS) {
     response = new Response("Not found", { status: 404 });
   } else {
-    response = await env.ASSETS.fetch(request);
+    response = await env.ASSETS.fetch(assetRequest(request, url));
     if (isHtml(response)) {
       const config = consoleConfig(env, found.api);
       response = new HTMLRewriter()
@@ -111,7 +126,9 @@ export async function serveConsole(request: Request, env: Env): Promise<Response
         })
         .transform(response);
       response = new Response(response.body, response);
-      response.headers.set("cache-control", "no-cache");
+      response.headers.delete("etag");
+      response.headers.delete("last-modified");
+      response.headers.set("cache-control", "no-store");
     }
   }
   return secured(response, url, env, found);
