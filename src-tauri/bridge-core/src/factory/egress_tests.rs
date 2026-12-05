@@ -44,6 +44,10 @@ fn host_rules_parse_names_wildcards_and_ports() {
     }
     let long_label = format!("{}.com", "a".repeat(64));
     assert!(HostRule::parse(&long_label).is_err());
+    assert!(HostRule::parse(&format!("{}.com", "a".repeat(63))).is_ok(), "63 is the longest label");
+    let longest_host = format!("{}com", "abcdefghi.".repeat(25));
+    assert_eq!(longest_host.len(), 253);
+    assert!(HostRule::parse(&longest_host).is_ok(), "253 is the longest host");
     let long_host = format!("{}com", "abcdefghi.".repeat(26));
     assert!(long_host.len() > 253);
     assert!(HostRule::parse(&long_host).is_err());
@@ -134,7 +138,7 @@ fn private_networks_are_closed_until_an_org_cidr_opens_them() {
         assert_eq!(closed.check_address(ip(address)), Err(Denial::PrivateAddress), "{address}");
     }
     // Just outside the private ranges is public.
-    for address in ["172.15.255.255", "172.32.0.0", "100.63.255.255", "100.128.0.0", "11.0.0.1", "1.1.1.1", "2606:4700::1111"] {
+    for address in ["172.15.255.255", "172.32.0.0", "100.63.255.255", "100.128.0.0", "11.0.0.1", "1.1.1.1", "169.1.2.3", "168.254.0.1", "8.254.1.1", "2606:4700::1111"] {
         assert_eq!(closed.check_address(ip(address)), Ok(()), "{address}");
     }
     let staging = policy(&["example.com"], &["10.20.0.0/16"]);
