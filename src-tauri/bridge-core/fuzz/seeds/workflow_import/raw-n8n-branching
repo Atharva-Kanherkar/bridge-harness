@@ -1,0 +1,203 @@
+{
+  "name": "Route new requests",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "b1",
+      "name": "When clicking 'Test workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "high",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b2",
+      "name": "Is it urgent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "urgent",
+          "mode": "name"
+        },
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "b3",
+      "name": "Page #urgent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [440, -100],
+      "credentials": {
+        "slackApi": {
+          "id": "CANARY-cred-branch-slack",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "teamId": "CANARY-team-id",
+        "title": "={{ $json.summary }}",
+        "additionalFields": {}
+      },
+      "id": "b4",
+      "name": "File in Linear",
+      "type": "n8n-nodes-base.linear",
+      "typeVersion": 1,
+      "position": [440, 100],
+      "credentials": {
+        "linearApi": {
+          "id": "CANARY-cred-branch-linear",
+          "name": "Linear account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.labels.filter(l => l.startsWith('cust')).length > 0 }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.team }}",
+                    "rightValue": "support",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b5",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [660, 100]
+    },
+    {
+      "parameters": {
+        "sendTo": "accounts@example.com",
+        "subject": "Customer request",
+        "message": "={{ $json.summary }}",
+        "options": {}
+      },
+      "id": "b6",
+      "name": "Email the account team",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [880, 0],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CANARY-cred-branch-gmail",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0TRIAGE001",
+          "mode": "list",
+          "cachedResultName": "triage"
+        },
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "b7",
+      "name": "Post to #triage",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [880, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "CANARY-cred-branch-slack",
+          "name": "Slack account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking 'Test workflow'": {
+      "main": [[{ "node": "Is it urgent?", "type": "main", "index": 0 }]]
+    },
+    "Is it urgent?": {
+      "main": [
+        [{ "node": "Page #urgent", "type": "main", "index": 0 }],
+        [{ "node": "File in Linear", "type": "main", "index": 0 }]
+      ]
+    },
+    "File in Linear": {
+      "main": [[{ "node": "Route", "type": "main", "index": 0 }]]
+    },
+    "Route": {
+      "main": [
+        [{ "node": "Email the account team", "type": "main", "index": 0 }],
+        [{ "node": "Post to #triage", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "branch-version",
+  "meta": {
+    "instanceId": "CANARY-instance-branch"
+  },
+  "id": "branch01",
+  "tags": []
+}

@@ -1,0 +1,106 @@
+{
+  "_synthetic": "Synthetic: built from Zapier's documented export shape, not exported from a real account.",
+  "metadata": {
+    "version": 2,
+    "exported_at": "2026-11-30T10:00:00Z"
+  },
+  "zaps": [
+    {
+      "id": 201001,
+      "title": "Slack mentions to Notion",
+      "status": "on",
+      "nodes": {
+        "1": {
+          "id": 1,
+          "paused": false,
+          "type_of": "read",
+          "params": {
+            "channel": "eng",
+            "token": "xoxp-CANARY0000000006-abcdefgh"
+          },
+          "meta": {
+            "parammap": {},
+            "secret": "CANARY-zap-meta"
+          },
+          "triggers": null,
+          "parent_id": null,
+          "root_id": null,
+          "action": "new_mention",
+          "selected_api": "SlackCLIAPI@1.17.0",
+          "title": null,
+          "authentication_id": "CANARY-auth-slack"
+        },
+        "2": {
+          "id": 2,
+          "paused": false,
+          "type_of": "search",
+          "params": {
+            "repo": "acme/api",
+            "query": "CANARY-search-query"
+          },
+          "meta": {},
+          "triggers": null,
+          "parent_id": 1,
+          "root_id": 1,
+          "action": "find_issue",
+          "selected_api": "GitHubCLIAPI@2.4.1",
+          "title": "Find the linked issue",
+          "authentication_id": 900002
+        },
+        "3": {
+          "id": 3,
+          "paused": false,
+          "type_of": "write",
+          "params": {
+            "database_name": "Inbox",
+            "title": "{{1__text}}",
+            "api_key": "secret_CANARY000000000000000000000000000000007"
+          },
+          "meta": {},
+          "triggers": null,
+          "parent_id": 2,
+          "root_id": 1,
+          "action": "create_database_item",
+          "selected_api": "NotionCLIAPI@2.0.0",
+          "title": "Log it in Notion",
+          "authentication_id": "CANARY-auth-notion"
+        },
+        "4": {
+          "id": 4,
+          "paused": false,
+          "type_of": "write",
+          "params": {
+            "channel": "#eng",
+            "text": "Logged {{1__text}} in Notion",
+            "auth_header": "Bearer CANARY-bearer-zapier-0008"
+          },
+          "meta": {},
+          "triggers": null,
+          "parent_id": 3,
+          "root_id": 1,
+          "action": "send_channel_message",
+          "selected_api": "SlackCLIAPI@1.17.0",
+          "title": null,
+          "authentication_id": 900004
+        },
+        "5": {
+          "id": 5,
+          "paused": false,
+          "type_of": "write",
+          "params": {
+            "transform": "text:titlecase",
+            "input": "CANARY-formatter-input"
+          },
+          "meta": {},
+          "triggers": null,
+          "parent_id": 4,
+          "root_id": 1,
+          "action": "text",
+          "selected_api": "FormatterCLIAPI@1.0.0",
+          "title": "Tidy the title",
+          "authentication_id": null
+        }
+      }
+    }
+  ]
+}

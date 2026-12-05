@@ -1,0 +1,118 @@
+[
+  {
+    "name": "Vendor invoices to #finance",
+    "nodes": [
+      {
+        "parameters": {
+          "pollTimes": { "item": [{ "mode": "everyMinute" }] },
+          "filters": { "sender": "billing@vendor.com", "q": "CANARY-gmail-query" }
+        },
+        "id": "g1",
+        "name": "New invoice email",
+        "type": "n8n-nodes-base.gmailTrigger",
+        "typeVersion": 1.2,
+        "position": [0, 0],
+        "credentials": { "gmailOAuth2": { "id": "CANARY-multi-gmail", "name": "Gmail" } }
+      },
+      {
+        "parameters": {
+          "select": "channel",
+          "channelId": { "__rl": true, "value": "finance", "mode": "name" },
+          "text": "={{ $json.subject }}",
+          "otherOptions": {}
+        },
+        "id": "g2",
+        "name": "Tell finance",
+        "type": "n8n-nodes-base.slack",
+        "typeVersion": 2.2,
+        "position": [220, 0],
+        "credentials": { "slackApi": { "id": "CANARY-multi-slack", "name": "Slack" } }
+      }
+    ],
+    "pinData": {},
+    "connections": {
+      "New invoice email": { "main": [[{ "node": "Tell finance", "type": "main", "index": 0 }]] }
+    },
+    "active": true,
+    "settings": { "executionOrder": "v1" },
+    "id": "multi01",
+    "meta": { "instanceId": "CANARY-instance-multi" },
+    "tags": []
+  },
+  {
+    "name": "Roadmap ideas to Linear",
+    "nodes": [
+      {
+        "parameters": {
+          "pollTimes": { "item": [{ "mode": "everyMinute" }] },
+          "event": "pageAddedToDatabase",
+          "databaseId": { "__rl": true, "value": "9a8b7c", "mode": "list", "cachedResultName": "Roadmap" }
+        },
+        "id": "n1",
+        "name": "New roadmap page",
+        "type": "n8n-nodes-base.notionTrigger",
+        "typeVersion": 1,
+        "position": [0, 0],
+        "credentials": { "notionApi": { "id": "CANARY-multi-notion", "name": "Notion" } }
+      },
+      {
+        "parameters": {
+          "resource": "issue",
+          "operation": "create",
+          "teamId": "CANARY-multi-team",
+          "title": "={{ $json.name }}"
+        },
+        "id": "n2",
+        "name": "Create Linear issue",
+        "type": "n8n-nodes-base.linear",
+        "typeVersion": 1,
+        "position": [220, 0],
+        "credentials": { "linearApi": { "id": "CANARY-multi-linear", "name": "Linear" } }
+      }
+    ],
+    "pinData": {},
+    "connections": {
+      "New roadmap page": { "main": [[{ "node": "Create Linear issue", "type": "main", "index": 0 }]] }
+    },
+    "active": false,
+    "settings": { "executionOrder": "v1", "timezone": "DEFAULT" },
+    "id": "multi02",
+    "tags": []
+  },
+  {
+    "name": "Monday channel recap",
+    "nodes": [
+      {
+        "parameters": {
+          "triggerTimes": { "item": [{ "mode": "everyWeek", "hour": 10, "weekday": "1" }] }
+        },
+        "id": "c1",
+        "name": "Mondays at 10",
+        "type": "n8n-nodes-base.cron",
+        "typeVersion": 1,
+        "position": [0, 0]
+      },
+      {
+        "parameters": {
+          "resource": "channel",
+          "operation": "history",
+          "channelId": { "__rl": true, "value": "general", "mode": "name" }
+        },
+        "id": "c2",
+        "name": "Read #general",
+        "type": "n8n-nodes-base.slack",
+        "typeVersion": 2.2,
+        "position": [220, 0],
+        "credentials": { "slackApi": { "id": "CANARY-multi-slack-2", "name": "Slack" } }
+      }
+    ],
+    "pinData": {},
+    "connections": {
+      "Mondays at 10": { "main": [[{ "node": "Read #general", "type": "main", "index": 0 }]] }
+    },
+    "active": true,
+    "settings": { "executionOrder": "v1", "timezone": "America/New_York" },
+    "id": "multi03",
+    "tags": []
+  }
+]

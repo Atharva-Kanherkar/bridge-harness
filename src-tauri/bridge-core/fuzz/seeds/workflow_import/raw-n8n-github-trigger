@@ -1,0 +1,63 @@
+{
+  "name": "Review new pull requests",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "owner": { "__rl": true, "value": "={{ $vars.owner }}", "mode": "name" },
+        "repository": { "__rl": true, "value": "", "mode": "list" },
+        "events": ["pull_request"],
+        "options": {}
+      },
+      "id": "gh1",
+      "name": "New pull request",
+      "type": "n8n-nodes-base.githubTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "webhookId": "CANARY-github-webhook",
+      "credentials": { "githubOAuth2Api": { "id": "CANARY-gh-oauth", "name": "GitHub" } }
+    },
+    {
+      "parameters": {
+        "resource": "review",
+        "owner": { "__rl": true, "value": "={{ $json.body.repository.owner.login }}", "mode": "name" },
+        "repository": { "__rl": true, "value": "={{ $json.body.repository.name }}", "mode": "name" },
+        "pullRequestNumber": "={{ $json.body.number }}",
+        "event": "comment",
+        "body": "Thanks! Taking a look.",
+        "additionalFields": {}
+      },
+      "id": "gh2",
+      "name": "Leave a first review",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "credentials": { "githubOAuth2Api": { "id": "CANARY-gh-oauth", "name": "GitHub" } }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "reviews", "mode": "name" },
+        "text": "={{ $json.body.pull_request.title }}",
+        "otherOptions": {}
+      },
+      "id": "gh3",
+      "name": "Tell #reviews",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [440, 0],
+      "credentials": { "slackApi": { "id": "CANARY-gh-slack", "name": "Slack" } }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "New pull request": { "main": [[{ "node": "Leave a first review", "type": "main", "index": 0 }]] },
+    "Leave a first review": { "main": [[{ "node": "Tell #reviews", "type": "main", "index": 0 }]] }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "gh-version",
+  "meta": { "instanceId": "CANARY-instance-gh" },
+  "id": "gh01",
+  "tags": []
+}

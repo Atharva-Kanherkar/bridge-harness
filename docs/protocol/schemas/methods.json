@@ -2914,6 +2914,13 @@
       "resultSchema": "workflow-draft-result.json"
     },
     {
+      "command": "draft_workflow_from_import",
+      "domain": "workflows",
+      "method": "workflows/draft_workflow_from_import",
+      "paramsSchema": "draft-workflow-from-import-params.json",
+      "resultSchema": "workflow-import-result.json"
+    },
+    {
       "command": "mark_workflow_runs_read",
       "domain": "workflows",
       "method": "workflows/mark_workflow_runs_read",
@@ -3021,7 +3028,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 83
+    "minor": 84
   },
   "reserved": {
     "cancel": "$/cancel",

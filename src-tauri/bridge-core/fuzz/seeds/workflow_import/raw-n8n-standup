@@ -1,0 +1,188 @@
+{
+  "name": "Daily standup digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "5a1f7c9e-3b0d-4e2a-9c51-0f6f2b8d1a01",
+      "name": "Weekday mornings",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "resource": "repository",
+        "operation": "getPullRequests",
+        "owner": {
+          "__rl": true,
+          "value": "acme",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "api",
+          "mode": "name"
+        },
+        "getRepositoryPullRequestsFilters": {
+          "state": "open"
+        }
+      },
+      "id": "5a1f7c9e-3b0d-4e2a-9c51-0f6f2b8d1a02",
+      "name": "List open PRs",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "credentials": {
+        "githubApi": {
+          "id": "CANARY-cred-id-github",
+          "name": "CANARY-cred-name-github",
+          "accessToken": "ghp_CANARY0000000000000000000000000001"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = 'xoxb-CANARY0000000002-abcdefgh';\nreturn [{ json: { digest: $input.all().map(i => i.json.title).join('\\n') } }];"
+      },
+      "id": "5a1f7c9e-3b0d-4e2a-9c51-0f6f2b8d1a03",
+      "name": "Format digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0123ABCDEF",
+          "mode": "list",
+          "cachedResultName": "standup"
+        },
+        "text": "={{ $json.digest }}",
+        "otherOptions": {}
+      },
+      "id": "5a1f7c9e-3b0d-4e2a-9c51-0f6f2b8d1a04",
+      "name": "Post to #standup",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [660, -100],
+      "webhookId": "CANARY-webhook-id-slack",
+      "credentials": {
+        "slackApi": {
+          "id": "CANARY-cred-id-slack",
+          "name": "CANARY-cred-name-slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://status.example.com/api/CANARY-url-path",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer CANARY-bearer-header-value-0003"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "apiKey",
+              "value": "sk-CANARY000000000000000000000004"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5a1f7c9e-3b0d-4e2a-9c51-0f6f2b8d1a05",
+      "name": "Notify status page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 100]
+    }
+  ],
+  "pinData": {
+    "List open PRs": [
+      {
+        "json": {
+          "title": "CANARY-pinned-title",
+          "token": "ghp_CANARY0000000000000000000000000005"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Weekday mornings": {
+      "main": [
+        [
+          {
+            "node": "List open PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List open PRs": {
+      "main": [
+        [
+          {
+            "node": "Format digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format digest": {
+      "main": [
+        [
+          {
+            "node": "Post to #standup",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Notify status page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": {
+    "node:Weekday mornings": {
+      "recurrenceRules": [],
+      "secret": "CANARY-static-data"
+    }
+  },
+  "versionId": "0c9f4c7a-2f1b-4f0e-8a8e-6a3f1b2c3d4e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "CANARY-instance-id-0000000000000000000000000000000000000000"
+  },
+  "id": "Xr3kT9qLm2NvB8wZ",
+  "tags": []
+}

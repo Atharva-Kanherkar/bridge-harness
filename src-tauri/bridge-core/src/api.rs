@@ -9464,6 +9464,13 @@ pub fn draft_workflow_from_text(core: &Arc<BridgeCore>, params: &wire::DraftWork
     Ok(wire::WorkflowDraftResult { draft })
 }
 
+/// Drafts from an n8n or Zapier export: no model call, no database. Never
+/// saved, and the export's credentials are never read.
+pub fn draft_workflow_from_import(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromImportParams) -> Result<wire::WorkflowImportResult, BridgeError> {
+    let context = workflow_draft_context(core, workflow_options(core).servers);
+    crate::workflow_import::draft_from_import(&params.content, params.project_id.clone(), &context)
+}
+
 /// Draft from a chat: no model call. Never saved.
 pub fn draft_workflow_from_session(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromSessionParams) -> Result<wire::WorkflowDraftResult, BridgeError> {
     let configured: Vec<String> = crate::marketplace::connectors_now().connector_health.into_keys().collect();

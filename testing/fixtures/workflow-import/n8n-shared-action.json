@@ -1,0 +1,72 @@
+{
+  "name": "Escalate or page",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "s1",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "leftValue": "={{ $json.priority }}", "rightValue": "high", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      },
+      "id": "s2",
+      "name": "Is it urgent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "leftValue": "={{ $json.team }}", "rightValue": "ops", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      },
+      "id": "s3",
+      "name": "Is it ops?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [440, 200]
+    },
+    {
+      "parameters": { "select": "channel", "channelId": { "__rl": true, "value": "oncall", "mode": "name" } },
+      "id": "s4",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [660, 0],
+      "credentials": { "slackApi": { "id": "CANARY-cred-shared-slack", "name": "Slack" } }
+    },
+    {
+      "parameters": { "resource": "issue", "operation": "create" },
+      "id": "s5",
+      "name": "File it",
+      "type": "n8n-nodes-base.linear",
+      "typeVersion": 1,
+      "position": [660, 300]
+    },
+    {
+      "parameters": { "resource": "issue", "operation": "getAll" },
+      "id": "s6",
+      "name": "Look up open issues",
+      "type": "n8n-nodes-base.linear",
+      "typeVersion": 1,
+      "position": [880, 300]
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[{ "node": "Is it urgent?", "type": "main", "index": 0 }]] },
+    "Is it urgent?": { "main": [[{ "node": "Page on-call", "type": "main", "index": 0 }], [{ "node": "Is it ops?", "type": "main", "index": 0 }]] },
+    "Is it ops?": { "main": [[{ "node": "Page on-call", "type": "main", "index": 0 }], [{ "node": "File it", "type": "main", "index": 0 }]] },
+    "File it": { "main": [[{ "node": "Look up open issues", "type": "main", "index": 0 }]] },
+    "Page on-call": { "main": [[{ "node": "Look up open issues", "type": "main", "index": 0 }]] }
+  },
+  "settings": {}
+}

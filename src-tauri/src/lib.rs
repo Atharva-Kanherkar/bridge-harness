@@ -1078,6 +1078,20 @@ async fn draft_workflow_from_session(
 }
 
 #[tauri::command]
+async fn draft_workflow_from_import(
+    content: String,
+    project_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::WorkflowImportResult, BridgeError> {
+    let core = state.inner().clone();
+    // Reads Claude's connector list, a subprocess on a cold cache.
+    blocking("Workflow import", move || {
+        api::draft_workflow_from_import(&core, &bridge_protocol::messages::DraftWorkflowFromImportParams { content, project_id })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn mark_workflow_runs_read(
     run_ids: Vec<String>,
     state: State<'_, Arc<BridgeCore>>,
@@ -4647,6 +4661,7 @@ pub fn run() -> i32 {
             always_allow_tool,
             draft_workflow_from_text,
             draft_workflow_from_session,
+            draft_workflow_from_import,
             preview_workflow_trigger,
             list_workflow_templates,
             refresh_workflow_connectors,
