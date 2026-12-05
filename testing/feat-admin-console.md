@@ -61,11 +61,14 @@ screen over the same API the desktop uses and adds no power of its own.
 
 - `GET /v1/organizations/{org_id}/people`: org owner and org admins only;
   anyone else (team admin, member, non-member) 404. Answers
-  `{ people: [{ person_id, email, name, role, source, managed, created_at,
-  teams: [{ owner_id, name, role, source }] }] }`: every member of the org
-  owner, with each live team membership in that organization. `managed` is
-  true when the organization manages the person (their directory or SSO).
-  Ordered by when they joined.
+  `{ people: [{ person_id, email, name, role, source, managed,
+  directory_managed, created_at, teams: [{ owner_id, name, role, source,
+  directory_managed }] }] }`: every member of the org owner, with each live
+  team membership in that organization. `managed` is true when the
+  organization manages the person (their directory or SSO).
+  `directory_managed` is the API's own rule for a membership hand edits are
+  refused on (`409 directory_managed`): a directory-sourced membership, or a
+  managed person's place in the organization. Ordered by when they joined.
 - `GET /v1/organizations/{org_id}/sign_in`: org owner and org admins only;
   anyone else 404. Answers `{ domains: [{ domain, verified }],
   connections: [{ type, state, name }] | null,
@@ -134,8 +137,8 @@ screen over the same API the desktop uses and adds no power of its own.
 - Change org role: one `PATCH /v1/owners/{org owner}/members/{person}`.
 - Remove from the organization: a confirm dialog, then one
   `DELETE /v1/owners/{org owner}/members/{person}`.
-- A directory-sourced membership (`source: "directory"`) has no role change
-  or remove, and says the company's directory manages it.
+- A membership with `directory_managed` has no role change or remove, and
+  says the company's directory manages it.
 - The caller's own row cannot remove itself here.
 
 ### Sign-in and directory
