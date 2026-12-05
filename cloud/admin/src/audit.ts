@@ -29,6 +29,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "policy.remove_records": "Removed records the policy forbids",
   "audit.export": "Exported the audit log",
   "factory.decision": "Answered, snoozed or escalated a Factory card",
+  "runner.token_create": "Created a runner registration token",
+  "runner.register": "Registered a runner",
+  "runner.revoke": "Revoked a runner",
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);
