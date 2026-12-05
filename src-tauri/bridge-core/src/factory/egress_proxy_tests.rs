@@ -32,7 +32,7 @@ fn echo_server() -> SocketAddr {
             std::thread::spawn(move || {
                 let mut read = stream.try_clone().unwrap();
                 let mut write = stream;
-                let _ = io::copy(&mut read, &mut write);
+                io::copy(&mut read, &mut write).ok();
             });
         }
     });
@@ -310,7 +310,7 @@ fn gateway_grant(proxy: &EgressProxy, upstream: &str) {
 
 fn read_all(mut reply: Reply) -> Vec<u8> {
     let mut rest = Vec::new();
-    let _ = reply.stream.read_to_end(&mut rest);
+    reply.stream.read_to_end(&mut rest).ok();
     [reply.body, rest].concat()
 }
 

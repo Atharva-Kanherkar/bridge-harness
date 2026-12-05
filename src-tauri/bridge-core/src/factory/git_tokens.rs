@@ -95,10 +95,11 @@ pub struct RepoSlug {
 
 impl RepoSlug {
     pub fn parse(repo: &str) -> Result<Self, GitScopeError> {
+        let invalid = || GitScopeError::InvalidRepo { repo: repo.to_string() };
         if !is_valid_repo(repo) {
-            return Err(GitScopeError::InvalidRepo { repo: repo.to_string() });
+            return Err(invalid());
         }
-        let (owner, name) = repo.split_once('/').expect("a valid repo has one slash");
+        let (owner, name) = repo.split_once('/').ok_or_else(invalid)?;
         Ok(Self { owner: owner.to_string(), name: name.to_string() })
     }
 

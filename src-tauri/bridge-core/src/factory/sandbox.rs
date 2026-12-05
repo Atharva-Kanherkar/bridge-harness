@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
@@ -488,15 +488,15 @@ impl Redactor {
 }
 
 /// 32 random bytes as hex: a sandbox's pass.
-pub fn random_hex(bytes: usize) -> String {
+pub fn random_hex(bytes: usize) -> Result<String, SandboxError> {
     let mut buf = vec![0u8; bytes];
-    SystemRandom::new().fill(&mut buf).expect("the system random source works");
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    SystemRandom::new().fill(&mut buf).map_err(|_| SandboxError::Runtime("the system random source failed".into()))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A sandbox id: `fx` and 16 hex characters.
-pub fn new_sandbox_id() -> String {
-    format!("fx{}", random_hex(8))
+pub fn new_sandbox_id() -> Result<String, SandboxError> {
+    Ok(format!("fx{}", random_hex(8)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -552,13 +552,16 @@ pub fn run_process(mut command: Command, stdin: Option<&[u8]>, timeout: Duration
         (Some(input), Some(mut pipe)) => {
             let input = input.to_vec();
             Some(std::thread::spawn(move || {
-                let _ = pipe.write_all(&input);
+                pipe.write_all(&input).ok();
             }))
         }
         _ => None,
     };
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let stderr = child.stderr.take().expect("stderr is piped");
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        child.kill().ok();
+        child.wait().ok();
+        return Err(io::Error::other("the child's output pipes were not opened"));
+    };
     let out_reader = std::thread::spawn(move || read_capped(stdout, cap));
     let err_reader = std::thread::spawn(move || read_capped(stderr, cap));
     let deadline = Instant::now() + timeout;
@@ -576,13 +579,13 @@ pub fn run_process(mut command: Command, stdin: Option<&[u8]>, timeout: Duration
                     libc::killpg(pid, libc::SIGKILL);
                 }
             }
-            let _ = child.kill();
+            child.kill().ok();
             break child.wait().ok();
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     if let Some(writer) = writer {
-        let _ = writer.join();
+        writer.join().ok();
     }
     let (stdout, out_truncated) = out_reader.join().unwrap_or_default();
     let (stderr, err_truncated) = err_reader.join().unwrap_or_default();
@@ -663,13 +666,13 @@ impl LocalWorktreeSandboxProvider {
     }
 
     fn with_live<T>(&self, handle: &SandboxHandle, f: impl FnOnce(&LocalSandbox) -> Result<T, SandboxError>) -> Result<T, SandboxError> {
-        let live = self.live.lock().unwrap();
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let sandbox = live.get(&handle.id).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
         f(sandbox)
     }
 
     pub fn live_ids(&self) -> Vec<String> {
-        self.live.lock().unwrap().keys().cloned().collect()
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
     }
 }
 
@@ -749,14 +752,14 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
         if task.base_ref.starts_with('-') || task.base_ref.is_empty() {
             return Err(SandboxError::invalid("invalid_base_ref", "The base ref is not a ref."));
         }
-        let id = new_sandbox_id();
+        let id = new_sandbox_id()?;
         let worktree = self.root.join(&id);
         let home = self.root.join(format!("{id}.home"));
         std::fs::create_dir_all(&home).map_err(|error| SandboxError::Runtime(error.to_string()))?;
         let path = worktree.to_string_lossy().to_string();
         let added = git(repo, &["worktree", "add", "--detach", "--", &path, &task.base_ref], GIT_TIMEOUT)?;
         if !added.success() {
-            let _ = std::fs::remove_dir_all(&home);
+            std::fs::remove_dir_all(&home).ok();
             return Err(SandboxError::Runtime(format!("git worktree add failed: {}", added.stderr_text())));
         }
         let switched = git(&worktree, &["checkout", "-q", "-B", task.branch.as_str()], GIT_TIMEOUT)?;
@@ -765,7 +768,7 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
             remove_local(&sandbox);
             return Err(SandboxError::Runtime(format!("git checkout failed: {}", switched.stderr_text())));
         }
-        self.live.lock().unwrap().insert(id.clone(), sandbox);
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), sandbox);
         Ok(SandboxHandle {
             id,
             kind: self.kind(),
@@ -809,7 +812,7 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
     }
 
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
-        let Some(sandbox) = self.live.lock().unwrap().remove(&handle.id) else { return Ok(()) };
+        let Some(sandbox) = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id) else { return Ok(()) };
         let failures = remove_local(&sandbox);
         if failures.is_empty() {
             Ok(())
@@ -832,7 +835,7 @@ fn remove_local(sandbox: &LocalSandbox) -> Vec<String> {
             failures.push(format!("remove {}: {error}", sandbox.worktree.display()));
         }
     }
-    let _ = git(&sandbox.repo, &["worktree", "prune"], GIT_TIMEOUT);
+    git(&sandbox.repo, &["worktree", "prune"], GIT_TIMEOUT).ok();
     if sandbox.home.exists() {
         if let Err(error) = std::fs::remove_dir_all(&sandbox.home) {
             failures.push(format!("remove {}: {error}", sandbox.home.display()));

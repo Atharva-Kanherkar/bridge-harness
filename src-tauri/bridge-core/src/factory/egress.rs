@@ -236,12 +236,12 @@ fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
 }
 
 fn v4(a: u8, b: u8, c: u8, d: u8, prefix: u8) -> Ipv4Net {
-    Ipv4Net::new(Ipv4Addr::new(a, b, c, d), prefix).expect("constant prefix is valid")
+    Ipv4Net::new_assert(Ipv4Addr::new(a, b, c, d), prefix)
 }
 
 fn v6(segments: [u16; 8], prefix: u8) -> Ipv6Net {
     let [a, b, c, d, e, f, g, h] = segments;
-    Ipv6Net::new(Ipv6Addr::new(a, b, c, d, e, f, g, h), prefix).expect("constant prefix is valid")
+    Ipv6Net::new_assert(Ipv6Addr::new(a, b, c, d, e, f, g, h), prefix)
 }
 
 /// Networks an org may open for a staging twin. Everything else that is not

@@ -21,7 +21,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -277,14 +277,14 @@ impl ContainerSandboxProvider {
     }
 
     pub fn live_ids(&self) -> Vec<String> {
-        self.live.lock().unwrap().keys().cloned().collect()
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
     }
 
     /// How many snapshot images the engine holds for Bridge, and how many
     /// the cache keeps before evicting.
     pub fn snapshot_counts(&self) -> (usize, usize) {
         self.load_cache();
-        let cache = self.cache.lock().unwrap();
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         (cache.entries.len(), cache.capacity)
     }
 
@@ -477,20 +477,20 @@ impl ContainerSandboxProvider {
     }
 
     fn live_redactor(&self, handle: &SandboxHandle) -> Result<Arc<Redactor>, SandboxError> {
-        self.live.lock().unwrap().get(&handle.id).map(|live| live.redactor.clone()).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).get(&handle.id).map(|live| live.redactor.clone()).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))
     }
 
     // -- snapshots --------------------------------------------------------
 
     fn load_cache(&self) {
-        if self.cache.lock().unwrap().loaded {
+        if self.cache.lock().unwrap_or_else(PoisonError::into_inner).loaded {
             return;
         }
         let mut args = strings(&["image", "ls", "--filter"]);
         args.push(format!("label={LABEL_SNAPSHOT}"));
         args.extend(strings(&["--format", "{{.Repository}}:{{.Tag}}"]));
         let listed = self.housekeeping(args).ok().filter(ProcessOutput::success);
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(listed) = listed {
             for tag in String::from_utf8_lossy(&listed.stdout).lines().map(str::trim).filter(|tag| tag.starts_with("bridge-factory-snapshot:")) {
                 if !cache.entries.iter().any(|entry| entry.tag == tag) {
@@ -517,17 +517,17 @@ impl ContainerSandboxProvider {
     }
 
     fn in_use(&self) -> BTreeSet<String> {
-        self.live.lock().unwrap().values().map(|live| live.image.clone()).collect()
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).values().map(|live| live.image.clone()).collect()
     }
 
     fn remember(&self, tag: &str) {
         let evicted = {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             cache.touch(tag);
             cache.evict(&self.in_use())
         };
         for old in evicted {
-            let _ = self.housekeeping(vec!["image".into(), "rm".into(), old]);
+            self.housekeeping(vec!["image".into(), "rm".into(), old]).ok();
         }
     }
 
@@ -724,8 +724,8 @@ impl SandboxProvider for ContainerSandboxProvider {
             self.remember(&tag);
             return Ok(SnapshotHandle { key_digest: digest, image: tag, image_id, hit: true });
         }
-        let id = new_sandbox_id();
-        let pass = random_hex(32);
+        let id = new_sandbox_id()?;
+        let pass = random_hex(32)?;
         let redactor = Redactor::for_sandbox(&id, &pass, None);
         let built = self.build_snapshot(&id, &pass, key, recipe, &redactor);
         let leftovers = self.remove_pieces(&id);
@@ -748,11 +748,11 @@ impl SandboxProvider for ContainerSandboxProvider {
                 return Err(SandboxError::invalid("token_repo_mismatch", "The token was minted for another repository."));
             }
         }
-        let id = new_sandbox_id();
-        let pass = random_hex(32);
+        let id = new_sandbox_id()?;
+        let pass = random_hex(32)?;
         let redactor = Arc::new(Redactor::for_sandbox(&id, &pass, secrets.git_token.as_deref()));
         // Count the image in use before it boots, so eviction cannot race it.
-        self.live.lock().unwrap().insert(
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(
             id.clone(),
             LiveContainer { image: snapshot.image.clone(), redactor: redactor.clone(), token: secrets.git_token.clone() },
         );
@@ -766,7 +766,7 @@ impl SandboxProvider for ContainerSandboxProvider {
         };
         if let Err(error) = self.prepare_inner(&id, &pass, task, secrets, egress, &redactor) {
             // Whatever started is removed and the token revoked.
-            let _ = self.teardown(&handle);
+            self.teardown(&handle).ok();
             return Err(error);
         }
         Ok(handle)
@@ -817,7 +817,7 @@ impl SandboxProvider for ContainerSandboxProvider {
     }
 
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
-        let live = self.live.lock().unwrap().remove(&handle.id);
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id);
         let mut failures = self.remove_pieces(&handle.id);
         self.proxy.unregister(&handle.id);
         if let Some(token) = live.and_then(|live| live.token) {

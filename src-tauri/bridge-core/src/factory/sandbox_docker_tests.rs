@@ -49,6 +49,59 @@ fn connect_script(target: &str) -> String {
     )
 }
 
+/// Build, hit, and rebuild on a lockfile change. Returns both images.
+fn check_snapshots(provider: &ContainerSandboxProvider) -> (SnapshotHandle, SnapshotHandle) {
+    let first = recipe("left-pad\n");
+    let key = first.key("local:person", "acme/app");
+    let built = provider.snapshot_build(&key, &first).unwrap();
+    assert!(!built.hit);
+    assert!(built.image_id.starts_with("sha256:"));
+    let hit = provider.snapshot_build(&key, &first).unwrap();
+    assert!(hit.hit);
+    assert_eq!(hit.image_id, built.image_id);
+    let second = recipe("left-pad\nright-pad\n");
+    let rebuilt = provider.snapshot_build(&second.key("local:person", "acme/app"), &second).unwrap();
+    assert!(!rebuilt.hit);
+    assert_ne!(rebuilt.image_id, built.image_id);
+    (built, rebuilt)
+}
+
+/// No route out but the proxy, and the proxy holds the policy.
+fn check_network(provider: &ContainerSandboxProvider, proxy: &EgressProxy, handle: &SandboxHandle) {
+    let run = |script: &str| provider.exec(handle, &spec(script, 30)).unwrap();
+    for target in ["169.254.169.254 80", "10.0.0.1 80", "1.1.1.1 443", "host.docker.internal 22"] {
+        let direct = run(&format!("nc -z -w 3 {target}; echo exit=$?"));
+        assert!(!direct.stdout.contains("exit=0"), "{target}: {direct:?}");
+    }
+    for target in ["undeclared.example.com:443", "169.254.169.254:80", "10.0.0.1:443"] {
+        let through = run(&connect_script(target));
+        assert!(through.stdout.contains("403"), "{target}: {through:?}");
+    }
+    let codes: Vec<&str> = proxy.denials(&handle.id).0.iter().map(|denial| denial.code).collect();
+    assert_eq!(codes, ["host_not_declared", "metadata_address", "private_address"]);
+    // The pass never comes back out.
+    let env = run("env");
+    assert!(env.stdout.contains(&format!("HTTPS_PROXY=http://{}:{REDACTED}@egress:3128", handle.id)), "{}", env.stdout);
+    assert!(env.redactions >= 4);
+}
+
+/// The task branch goes through the gateway, main does not; artifacts come
+/// out scrubbed.
+fn check_push_and_artifacts(provider: &ContainerSandboxProvider, handle: &SandboxHandle, bare: &std::path::Path, home: &std::path::Path) {
+    let run = |script: &str| provider.exec(handle, &spec(script, 30)).unwrap();
+    let committed = run("git -c user.name=f -c user.email=f@example.invalid commit -q --allow-empty -m task && git push -q origin factory/run-docker/task-a; echo exit=$?");
+    assert!(committed.stdout.contains("exit=0"), "{committed:?}");
+    let main = run("git push -q origin HEAD:main; echo exit=$?");
+    assert!(!main.stdout.contains("exit=0"), "{main:?}");
+    assert!(git(bare, home, &["rev-parse", "refs/heads/factory/run-docker/task-a"]).status.success());
+    run("mkdir -p out && env > out/env.txt");
+    let artifacts = provider.collect_artifacts(handle, &["out".into()]).unwrap();
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0].path, "out/env.txt");
+    assert!(String::from_utf8_lossy(&artifacts[0].bytes).contains(REDACTED));
+    assert!(provider.collect_artifacts(handle, &["../etc".into()]).is_err());
+}
+
 #[test]
 #[ignore = "needs a running Docker or Podman; set BRIDGE_FACTORY_DOCKER_TESTS=1"]
 fn factory_docker_sandbox_end_to_end() {
@@ -66,24 +119,10 @@ fn factory_docker_sandbox_end_to_end() {
     let mut config = ContainerConfig::new(proxy.addr().port());
     config.git_upstream = upstream;
     let provider = ContainerSandboxProvider::new(cli.clone(), proxy.clone(), None, config);
-
     let report = provider.preflight(&PreflightRequest { check_images: true }).unwrap();
     assert!(report.available, "{report:#?}");
 
-    // Snapshot: build, hit, rebuild on a lockfile change.
-    let first = recipe("left-pad\n");
-    let key = first.key("local:person", "acme/app");
-    let built = provider.snapshot_build(&key, &first).unwrap();
-    assert!(!built.hit);
-    assert!(built.image_id.starts_with("sha256:"));
-    let hit = provider.snapshot_build(&key, &first).unwrap();
-    assert!(hit.hit);
-    assert_eq!(hit.image_id, built.image_id);
-    let second = recipe("left-pad\nright-pad\n");
-    let rebuilt = provider.snapshot_build(&second.key("local:person", "acme/app"), &second).unwrap();
-    assert!(!rebuilt.hit);
-    assert_ne!(rebuilt.image_id, built.image_id);
-
+    let (built, rebuilt) = check_snapshots(&provider);
     let task = TaskSpec {
         owner_id: "local:person".into(),
         org_id: None,
@@ -97,59 +136,22 @@ fn factory_docker_sandbox_end_to_end() {
     };
     let egress = EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap();
     let handle = provider.prepare(&task, &egress, &ScopedSecretGrant::default()).unwrap();
-
-    let run = |script: &str| provider.exec(&handle, &spec(script, 30)).unwrap();
     // The snapshot's install and the checkout are both there.
+    let run = |script: &str| provider.exec(&handle, &spec(script, 30)).unwrap();
     assert_eq!(run("cat installed.txt").stdout, "left-pad\n");
     assert_eq!(run("git rev-parse --abbrev-ref HEAD").stdout.trim(), "factory/run-docker/task-a");
     assert_eq!(run("id -u").stdout.trim(), "1000");
-
-    // No route out: direct connections fail whatever the address.
-    for target in ["169.254.169.254 80", "10.0.0.1 80", "1.1.1.1 443", "host.docker.internal 22"] {
-        let direct = run(&format!("nc -z -w 3 {target}; echo exit=$?"));
-        assert!(!direct.stdout.contains("exit=0"), "{target}: {direct:?}");
-    }
-    // Through the proxy, the policy decides.
-    let undeclared = run(&connect_script("undeclared.example.com:443"));
-    assert!(undeclared.stdout.contains("403"), "{undeclared:?}");
-    let metadata = run(&connect_script("169.254.169.254:80"));
-    assert!(metadata.stdout.contains("403"), "{metadata:?}");
-    let private = run(&connect_script("10.0.0.1:443"));
-    assert!(private.stdout.contains("403"), "{private:?}");
-    let codes: Vec<&str> = proxy.denials(&handle.id).0.iter().map(|denial| denial.code).collect();
-    assert_eq!(codes, ["host_not_declared", "metadata_address", "private_address"]);
-
-    // The pass never comes back out.
-    let env = run("env");
-    assert!(env.stdout.contains(&format!("HTTPS_PROXY=http://{}:{REDACTED}@egress:3128", handle.id)), "{}", env.stdout);
-    assert!(env.redactions >= 4);
-
-    // Push: the task branch goes through, main does not.
-    let committed = run("git -c user.name=f -c user.email=f@example.invalid commit -q --allow-empty -m task && git push -q origin factory/run-docker/task-a; echo exit=$?");
-    assert!(committed.stdout.contains("exit=0"), "{committed:?}");
-    let main = run("git push -q origin HEAD:main; echo exit=$?");
-    assert!(!main.stdout.contains("exit=0"), "{main:?}");
-    let pushed = git(&bare, &home, &["rev-parse", "refs/heads/factory/run-docker/task-a"]);
-    assert!(pushed.status.success());
-
-    // Artifacts are copied out and scrubbed.
-    run("mkdir -p out && env > out/env.txt");
-    let artifacts = provider.collect_artifacts(&handle, &["out".into()]).unwrap();
-    assert_eq!(artifacts.len(), 1);
-    assert_eq!(artifacts[0].path, "out/env.txt");
-    assert!(String::from_utf8_lossy(&artifacts[0].bytes).contains(REDACTED));
-    assert!(provider.collect_artifacts(&handle, &["../etc".into()]).is_err());
+    check_network(&provider, &proxy, &handle);
+    check_push_and_artifacts(&provider, &handle, &bare, &home);
 
     // A timed-out command reports it; teardown then leaves nothing behind.
-    let slow = provider.exec(&handle, &spec("sleep 30", 2)).unwrap();
-    assert!(slow.timed_out);
+    assert!(provider.exec(&handle, &spec("sleep 30", 2)).unwrap().timed_out);
     provider.teardown(&handle).unwrap();
     assert_eq!(labelled(cli.as_ref(), &["ps", "-a"], &handle.id, "Names"), "");
     assert_eq!(labelled(cli.as_ref(), &["network", "ls"], &handle.id, "Name"), "");
     assert!(!proxy.is_registered(&handle.id));
     provider.teardown(&handle).unwrap();
-
     for image in [built.image, rebuilt.image] {
-        let _ = cli.run(CliCall { args: vec!["image".into(), "rm".into(), image], stdin: None, timeout: Duration::from_secs(60), max_output: 4096 });
+        cli.run(CliCall { args: vec!["image".into(), "rm".into(), image], stdin: None, timeout: Duration::from_secs(60), max_output: 4096 }).ok();
     }
 }

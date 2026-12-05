@@ -20,7 +20,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
@@ -181,22 +181,22 @@ impl EgressProxy {
     /// Let a sandbox through, replacing any grant it had.
     pub fn register(&self, grant: SandboxGrant) {
         let id = grant.sandbox_id.clone();
-        self.inner.grants.lock().unwrap().insert(id, Arc::new(grant));
+        self.inner.grants.lock().unwrap_or_else(PoisonError::into_inner).insert(id, Arc::new(grant));
     }
 
     /// Shut a sandbox out. Its next request is refused; a tunnel already open
     /// runs until it closes or idles out.
     pub fn unregister(&self, sandbox_id: &str) -> bool {
-        self.inner.denials.lock().unwrap().remove(sandbox_id);
-        self.inner.grants.lock().unwrap().remove(sandbox_id).is_some()
+        self.inner.denials.lock().unwrap_or_else(PoisonError::into_inner).remove(sandbox_id);
+        self.inner.grants.lock().unwrap_or_else(PoisonError::into_inner).remove(sandbox_id).is_some()
     }
 
     pub fn is_registered(&self, sandbox_id: &str) -> bool {
-        self.inner.grants.lock().unwrap().contains_key(sandbox_id)
+        self.inner.grants.lock().unwrap_or_else(PoisonError::into_inner).contains_key(sandbox_id)
     }
 
     pub fn live(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.inner.grants.lock().unwrap().keys().cloned().collect();
+        let mut ids: Vec<String> = self.inner.grants.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         ids.sort();
         ids
     }
@@ -206,7 +206,7 @@ impl EgressProxy {
         self.inner
             .denials
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(sandbox_id)
             .map(|log| (log.recent.iter().cloned().collect(), log.total))
             .unwrap_or_default()
@@ -215,7 +215,7 @@ impl EgressProxy {
     pub fn shutdown(&self) {
         if !self.inner.shutdown.swap(true, Ordering::SeqCst) {
             // Wake the accept loop so it sees the flag.
-            let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+            TcpStream::connect_timeout(&self.addr, Duration::from_millis(200)).ok();
         }
     }
 }
@@ -242,7 +242,7 @@ fn accept_loop(inner: &Arc<Inner>, listener: &TcpListener) {
         let Ok(mut stream) = stream else { continue };
         if inner.active.fetch_add(1, Ordering::SeqCst) >= inner.config.max_connections {
             inner.active.fetch_sub(1, Ordering::SeqCst);
-            let _ = respond(&mut stream, 503, "Service Unavailable", &[], "Too many connections through the Bridge egress proxy.\n");
+            respond(&mut stream, 503, "Service Unavailable", &[], "Too many connections through the Bridge egress proxy.\n").ok();
             continue;
         }
         let worker = inner.clone();
@@ -523,12 +523,12 @@ fn basic_credentials(value: Option<&str>) -> Option<(String, Zeroizing<String>)>
 impl Inner {
     fn authenticate(&self, value: Option<&str>) -> Option<Arc<SandboxGrant>> {
         let (id, pass) = basic_credentials(value)?;
-        let grant = self.grants.lock().unwrap().get(&id).cloned()?;
+        let grant = self.grants.lock().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()?;
         constant_time_eq(grant.pass.as_bytes(), pass.as_bytes()).then_some(grant)
     }
 
     fn record(&self, sandbox_id: &str, host: &str, port: u16, code: &'static str) {
-        let mut denials = self.denials.lock().unwrap();
+        let mut denials = self.denials.lock().unwrap_or_else(PoisonError::into_inner);
         let log = denials.entry(sandbox_id.to_string()).or_default();
         if log.recent.len() == MAX_DENIALS_KEPT {
             log.recent.pop_front();
@@ -539,21 +539,21 @@ impl Inner {
 
     fn deny(&self, stream: &mut TcpStream, grant: &SandboxGrant, host: &str, port: u16, code: &'static str, message: &str) {
         self.record(&grant.sandbox_id, host, port, code);
-        let _ = respond(stream, 403, "Forbidden", &[("X-Bridge-Egress-Denied", code)], &format!("{message}\n"));
+        respond(stream, 403, "Forbidden", &[("X-Bridge-Egress-Denied", code)], &format!("{message}\n")).ok();
     }
 }
 
 fn handle(inner: &Inner, mut client: TcpStream) {
-    let _ = client.set_read_timeout(Some(inner.config.head_timeout));
-    let _ = client.set_write_timeout(Some(inner.config.head_timeout));
+    client.set_read_timeout(Some(inner.config.head_timeout)).ok();
+    client.set_write_timeout(Some(inner.config.head_timeout)).ok();
     let (head, leftover) = match read_head(&mut client) {
         Ok(read) => read,
         Err(HeadError::TooLarge) => {
-            let _ = respond(&mut client, 431, "Request Header Fields Too Large", &[], "The request head is too large.\n");
+            respond(&mut client, 431, "Request Header Fields Too Large", &[], "The request head is too large.\n").ok();
             return;
         }
         Err(HeadError::Malformed(reason)) => {
-            let _ = respond(&mut client, 400, "Bad Request", &[], &format!("{reason}\n"));
+            respond(&mut client, 400, "Bad Request", &[], &format!("{reason}\n")).ok();
             return;
         }
         Err(HeadError::Closed) => return,
@@ -566,23 +566,23 @@ fn handle(inner: &Inner, mut client: TcpStream) {
         match inner.authenticate(head.header("proxy-authorization")) {
             Some(grant) => inner.deny(&mut client, &grant, &head.target, 0, "plain_http_refused", "Plain HTTP is refused; use HTTPS."),
             None => {
-                let _ = respond(&mut client, 403, "Forbidden", &[("X-Bridge-Egress-Denied", "plain_http_refused")], "Plain HTTP is refused; use HTTPS.\n");
+                respond(&mut client, 403, "Forbidden", &[("X-Bridge-Egress-Denied", "plain_http_refused")], "Plain HTTP is refused; use HTTPS.\n").ok();
             }
         }
     } else {
-        let _ = respond(&mut client, 404, "Not Found", &[("X-Bridge-Egress-Denied", "not_git_endpoint")], "Not a Bridge egress endpoint.\n");
+        respond(&mut client, 404, "Not Found", &[("X-Bridge-Egress-Denied", "not_git_endpoint")], "Not a Bridge egress endpoint.\n").ok();
     }
 }
 
 fn connect(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: Vec<u8>) {
     let Some(grant) = inner.authenticate(head.header("proxy-authorization")) else {
-        let _ = respond(
+        respond(
             &mut client,
             407,
             "Proxy Authentication Required",
             &[("Proxy-Authenticate", "Basic realm=\"Bridge egress\"")],
             "This proxy only serves Bridge sandboxes.\n",
-        );
+        ).ok();
         return;
     };
     let Some((host, port)) = split_authority(&head.target) else {
@@ -605,7 +605,7 @@ fn connect(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: V
         .iter()
         .find_map(|ip| inner.dialer.dial(SocketAddr::new(*ip, port), inner.config.connect_timeout).ok());
     let Some(mut upstream) = upstream else {
-        let _ = respond(&mut client, 502, "Bad Gateway", &[], &format!("{host}:{port} did not answer.\n"));
+        respond(&mut client, 502, "Bad Gateway", &[], &format!("{host}:{port} did not answer.\n")).ok();
         return;
     };
     if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() || upstream.write_all(&leftover).is_err() {
@@ -625,8 +625,8 @@ fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
     let last = Arc::new(AtomicU64::new(0));
     let poll = POLL.min(idle);
     for stream in [&client, &upstream] {
-        let _ = stream.set_read_timeout(Some(poll));
-        let _ = stream.set_write_timeout(Some(idle));
+        stream.set_read_timeout(Some(poll)).ok();
+        stream.set_write_timeout(Some(idle)).ok();
     }
     let (Ok(client_read), Ok(upstream_read)) = (client.try_clone(), upstream.try_clone()) else { return };
     let idle_ms = u64::try_from(idle.as_millis()).unwrap_or(u64::MAX);
@@ -643,8 +643,8 @@ fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
                     if now_ms(start).saturating_sub(last.load(Ordering::SeqCst)) >= idle_ms {
-                        let _ = from.shutdown(Shutdown::Both);
-                        let _ = to.shutdown(Shutdown::Both);
+                        from.shutdown(Shutdown::Both).ok();
+                        to.shutdown(Shutdown::Both).ok();
                         return;
                     }
                 }
@@ -652,7 +652,7 @@ fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
                 Err(_) => break,
             }
         }
-        let _ = to.shutdown(Shutdown::Write);
+        to.shutdown(Shutdown::Write).ok();
     };
     let upward_last = last.clone();
     let upward = std::thread::Builder::new()
@@ -660,7 +660,7 @@ fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
         .spawn(move || pump(client_read, upstream, upward_last));
     pump(upstream_read, client, last);
     if let Ok(upward) = upward {
-        let _ = upward.join();
+        upward.join().ok();
     }
 }
 
@@ -669,13 +669,13 @@ fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
 
 fn gateway(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: Vec<u8>) {
     let Some(grant) = inner.authenticate(head.header("authorization")) else {
-        let _ = respond(
+        respond(
             &mut client,
             401,
             "Unauthorized",
             &[("WWW-Authenticate", "Basic realm=\"Bridge git gateway\"")],
             "This gateway only serves Bridge sandboxes.\n",
-        );
+        ).ok();
         return;
     };
     let label = |route: Option<&GitRoute>| route.map_or_else(|| "git".to_string(), |route| format!("git:{}", route.repo));
@@ -688,21 +688,21 @@ fn gateway(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: V
         Ok(call) => call,
         Err(refusal) => {
             inner.record(&grant.sandbox_id, &label(Some(route)), 0, refusal.code());
-            let _ = respond(&mut client, 404, "Not Found", &[("X-Bridge-Egress-Denied", refusal.code())], &format!("{refusal}\n"));
+            respond(&mut client, 404, "Not Found", &[("X-Bridge-Egress-Denied", refusal.code())], &format!("{refusal}\n")).ok();
             return;
         }
     };
-    let _ = client.set_read_timeout(Some(inner.config.upstream_timeout));
+    client.set_read_timeout(Some(inner.config.upstream_timeout)).ok();
     let body = match call {
         GitCall::Advertise(_) => None,
         GitCall::Rpc(_) => match spool(head, leftover, &client, inner.config.max_body_bytes) {
             Ok(Spooled::File(file)) => Some(file),
             Ok(Spooled::TooLarge) => {
-                let _ = respond(&mut client, 413, "Payload Too Large", &[], "The request body is too large.\n");
+                respond(&mut client, 413, "Payload Too Large", &[], "The request body is too large.\n").ok();
                 return;
             }
             Err(error) => {
-                let _ = respond(&mut client, 400, "Bad Request", &[], &format!("The request body could not be read: {error}\n"));
+                respond(&mut client, 400, "Bad Request", &[], &format!("The request body could not be read: {error}\n")).ok();
                 return;
             }
         },
@@ -720,7 +720,7 @@ fn gateway(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: V
 /// gzipped it, and check every ref.
 fn check_push(head: &RequestHead, file: &File, branch: &TaskBranch) -> Result<(), GatewayRefusal> {
     let mut reader = file.try_clone().map_err(|_| GatewayRefusal::MalformedPush("the push could not be read"))?;
-    let _ = reader.seek(SeekFrom::Start(0));
+    reader.seek(SeekFrom::Start(0)).ok();
     let gzip = head.header("content-encoding").is_some_and(|encoding| encoding.eq_ignore_ascii_case("gzip"));
     let source: Box<dyn Read> = if gzip { Box::new(flate2::read::GzDecoder::new(reader)) } else { Box::new(reader) };
     let mut prefix = Vec::new();
@@ -761,7 +761,7 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
     if let Some(mut body) = body {
         // The push check read through a clone that shares this offset.
         if body.seek(SeekFrom::Start(0)).is_err() {
-            let _ = respond(&mut client, 500, "Internal Server Error", &[], "The request body could not be re-read.\n");
+            respond(&mut client, 500, "Internal Server Error", &[], "The request body could not be re-read.\n").ok();
             return;
         }
         request = request.body(reqwest::blocking::Body::from(body));
@@ -769,7 +769,7 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
     let mut response = match request.send() {
         Ok(response) => response,
         Err(error) => {
-            let _ = respond(&mut client, 502, "Bad Gateway", &[], &format!("GitHub could not be reached: {}\n", error.without_url()));
+            respond(&mut client, 502, "Bad Gateway", &[], &format!("GitHub could not be reached: {}\n", error.without_url())).ok();
             return;
         }
     };
@@ -781,11 +781,11 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
         }
     }
     out.push_str("\r\n");
-    let _ = client.set_write_timeout(Some(inner.config.upstream_timeout));
+    client.set_write_timeout(Some(inner.config.upstream_timeout)).ok();
     if client.write_all(out.as_bytes()).is_ok() {
-        let _ = io::copy(&mut response, &mut client);
+        io::copy(&mut response, &mut client).ok();
     }
-    let _ = client.shutdown(Shutdown::Both);
+    client.shutdown(Shutdown::Both).ok();
 }
 
 #[cfg(test)]
