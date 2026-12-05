@@ -6,6 +6,8 @@ package, not a workspace member of the app, and nothing in `src/` or
 `src-tauri/` imports it (`scripts/test/cloud-isolation.test.mjs` checks).
 
 - **Workers** serve `/v1`.
+- **Workers Static Assets** serve the admin console (`admin/`) on a hostname
+  of its own (see [Admin console](#admin-console)).
 - **D1** holds the directory: organizations, persons, owners, memberships,
   devices, audit events (`migrations/`).
 - **One SQLite Durable Object per owner** (`OwnerStore`) holds that owner's
@@ -24,6 +26,14 @@ npm run typecheck   # tsc --noEmit
 npm test            # Vitest inside the local Workers runtime
 npx wrangler d1 migrations apply DB --local
 npx wrangler dev    # http://127.0.0.1:8787
+```
+
+The admin console builds with the app's toolchain, from the repository root:
+
+```bash
+bun run admin:build   # typecheck, then cloud/admin/dist
+bun run admin:test    # component tests (jsdom)
+bun run admin:e2e     # Chromium against wrangler dev and a WorkOS stand-in
 ```
 
 Tests run against local D1 and Durable Objects, with RSA keys generated per run
@@ -59,6 +69,8 @@ used for access.
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
+| `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). Org owner or org admin; anyone else 404 |
+| `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. The two lists are `null` when WorkOS cannot be asked. Org owner or org admin; anyone else 404 |
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 
@@ -244,11 +256,46 @@ id, in the same D1 batch as its effects, so a repeat delivery changes nothing.
 An older event that arrives after a newer one with the opposite effect for the
 same person and team is ignored. Teams and memberships the directory owns
 answer `409 directory_managed` to renames, deletions, invites, role changes,
-removals and leaving; change them in the identity provider.
+removals and leaving; change them in the identity provider. Teams and people
+rows carry `directory_managed: true` for exactly those, so a client can say so
+before it asks.
 
 Set up per environment: `wrangler secret put WORKOS_WEBHOOK_SECRET --env <env>`,
 a WorkOS webhook endpoint pointing at `<url>/v1/webhooks/workos` with the
 events above, and Directory Provisioning turned on for the WorkOS environment.
+
+## Admin console
+
+`admin/` is a React app for organization owners and admins: teams, people,
+sign-in and directory status, policy, locked rules and the audit log. It holds
+no power of its own. It signs in with AuthKit (authorization code with PKCE, a
+public client, tokens in memory only), registers as a `web` device, and calls
+the same `/v1` routes as the desktop, so every check above applies to it.
+
+The Worker serves it on `ADMIN_ORIGIN` and the API on `API_ORIGIN`; both vars
+must be set and differ, or the console is off. On the console's hostname:
+
+- `GET` and `HEAD` serve its files with the single-page fallback; any other
+  method answers 405, and `/v1` answers 404 there.
+- Pages carry a strict CSP (`script-src 'self'`, `connect-src` the API and
+  WorkOS only, `frame-ancestors 'none'`), `nosniff`, `no-referrer` and HSTS.
+- The Worker writes `{api, client_id, workos}` into
+  `<meta name="bridge-console">` on each page.
+
+The API answers CORS for the console's origin only, on routes that take a
+bearer token: a preflight gets the route's methods and
+`authorization, content-type, x-bridge-device, x-bridge-profile`, and every
+answer (refusals included) carries `Access-Control-Allow-Origin` and exposes
+`Content-Disposition` for audit exports. Another origin gets no CORS headers.
+The phone and webhook routes never answer CORS.
+
+`WORKOS_API_BASE` points the Worker at a WorkOS stand-in for the local e2e. It
+is honoured only for a plain `http` loopback origin; anything else uses
+`https://api.workos.com`.
+
+In WorkOS, each environment's client needs the console's
+`<console>/callback` as a redirect URI, its origin as an allowed web origin,
+and `<console>/` as a sign-out redirect.
 
 ## Environments
 
@@ -258,6 +305,7 @@ production are separate Workers that share nothing:
 | | Staging | Production |
 | --- | --- | --- |
 | URL | `https://bridge-cloud-staging.agentclash.dev` | `https://bridge-cloud.agentclash.dev` |
+| Admin console | `https://bridge-admin-staging.agentclash.dev` | `https://bridge-admin.agentclash.dev` |
 | Worker | `bridge-cloud-staging` | `bridge-cloud-production` |
 | D1 database | `bridge-cloud-staging` | `bridge-cloud-production` |
 | GitHub environment | `cloud-staging` | `cloud-production` (maintainer approval, `main` only) |
@@ -266,9 +314,14 @@ production are separate Workers that share nothing:
 Both accept the app's one WorkOS client for now. `workers.dev` and preview
 URLs are off.
 
-`.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, then
+`.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, builds
+the console (`bun run admin:build`), then
 `wrangler d1 migrations apply DB --env <env> --remote`, then
-`wrangler deploy --env <env>`, then `node scripts/smoke.mjs <url>`. It needs
+`wrangler deploy --env <env>` (the Worker and the console together), then
+`node scripts/smoke.mjs <url>` and
+`node scripts/console-smoke.mjs <console> <url>`, which checks the console's
+CSP and config, that its hostname never serves `/v1`, and that CORS admits
+only the console. It needs
 `CLOUDFLARE_API_TOKEN` in each GitHub environment (Account: Workers Scripts
 Edit and D1 Edit; Zone `agentclash.dev`: Workers Routes Edit) and the
 `CLOUDFLARE_ACCOUNT_ID` repository variable.
@@ -276,6 +329,7 @@ Edit and D1 Edit; Zone `agentclash.dev`: Workers Routes Edit) and the
 ```bash
 gh workflow run "Cloud deploy" -f environment=production   # then approve it in Actions
 node scripts/smoke.mjs https://bridge-cloud-staging.agentclash.dev
+node scripts/console-smoke.mjs https://bridge-admin-staging.agentclash.dev https://bridge-cloud-staging.agentclash.dev
 npx wrangler rollback --env staging                        # code only; data stays
 ```
 
