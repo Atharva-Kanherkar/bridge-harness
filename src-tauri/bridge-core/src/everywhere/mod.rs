@@ -30,7 +30,7 @@ use bridge_protocol::messages::{
     EverywhereAssistOutcome, EverywhereCaptureLevel, EverywhereCompleteParams, EverywhereCompleteResult,
     EverywhereConnectorLookups, EverywhereFieldSnapshot, EverywhereHistoryScope, EverywhereMode,
     EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, EverywhereSource,
-    EverywhereSourceKind, ListEverywhereConnectorsParams, ListEverywhereConnectorsResult,
+    EverywhereSourceKind, EverywhereToolCall, ListEverywhereConnectorsParams, ListEverywhereConnectorsResult,
     ListEverywhereSessionsParams, ListEverywhereSessionsResult, RecordEverywhereActivityParams,
     RecordEverywhereActivityResult, RecordEverywhereAssistParams,
 };
@@ -363,22 +363,63 @@ fn kind_of(mode: EverywhereMode) -> EverywhereAssistKind {
     }
 }
 
-/// One read-only turn through the harness's connectors, if any may be read.
-/// `None` sends the request down the local path.
-fn lookup(core: &Arc<BridgeCore>, deps: &Deps<'_>, settings: &EverywhereSettings, prompt: &str) -> Option<connectors::LookupTranscript> {
-    let rows = connectors::describe(&deps.inventory.found_now(), settings);
-    let (harness, servers) = connectors::lookup_scope(&rows)?;
-    match deps.lookup.run(core, &harness, &servers, prompt) {
-        Ok(transcript) if context::parse_reply(&transcript.text).is_some() => Some(transcript),
-        Ok(_) => {
-            eprintln!("bridge: an Everywhere lookup answered without its JSON reply; answering from local context");
-            None
+/// What the connector lookups found.
+#[derive(Debug, Default)]
+struct Looked {
+    /// The transcript to answer from. `None` sends the request down the local path.
+    answer: Option<connectors::LookupTranscript>,
+    /// Every call a lookup without read-only limits made, for the Ask panel.
+    unrestricted_calls: Vec<EverywhereToolCall>,
+}
+
+/// One turn through each harness whose connectors may be read for `purpose`,
+/// all at once. The answer comes from the lookup whose reply used the most of
+/// what its tools returned; a tie goes to the earlier one, read-only first.
+fn lookup(
+    core: &Arc<BridgeCore>,
+    deps: &Deps<'_>,
+    settings: &EverywhereSettings,
+    prompt: &str,
+    purpose: connectors::Purpose,
+    query: &[String],
+) -> Looked {
+    // Tab twice never runs a harness without read-only limits, so it does not
+    // even list one's connectors.
+    let unrestricted: &[String] = if purpose == connectors::Purpose::Ask { &settings.unrestricted_harnesses } else { &[] };
+    let rows = connectors::describe(&deps.inventory.found_now(unrestricted), settings);
+    let scopes = connectors::lookup_scopes(&rows, purpose);
+    let runs: Vec<Result<connectors::LookupTranscript, String>> = std::thread::scope(|threads| {
+        let running: Vec<_> = scopes.iter().map(|scope| threads.spawn(move || deps.lookup.run(core, scope, prompt))).collect();
+        running.into_iter().map(|run| run.join().unwrap_or_else(|_| Err("the lookup stopped unexpectedly".into()))).collect()
+    });
+    let mut looked = Looked::default();
+    let mut most = 0;
+    for (scope, run) in scopes.iter().zip(runs) {
+        let transcript = match run {
+            Ok(transcript) => transcript,
+            Err(error) => {
+                eprintln!("bridge: an Everywhere lookup through {} failed ({error}); answering from local context", scope.harness);
+                continue;
+            }
+        };
+        if !scope.read_only {
+            looked.unrestricted_calls.extend(connectors::listed_calls(&scope.harness, &transcript));
         }
-        Err(error) => {
-            eprintln!("bridge: an Everywhere lookup failed ({error}); answering from local context");
-            None
+        if let Some(failure) = &transcript.failure {
+            eprintln!("bridge: an Everywhere lookup through {} failed ({failure}); answering from local context", scope.harness);
+            continue;
+        }
+        let Some(reply) = context::parse_reply(&transcript.text) else {
+            eprintln!("bridge: an Everywhere lookup through {} answered without its JSON reply", scope.harness);
+            continue;
+        };
+        let used = connectors::tool_sources(&transcript, &reply.sources, &reply.text, query).len();
+        if looked.answer.is_none() || used > most {
+            most = used;
+            looked.answer = Some(transcript);
         }
     }
+    looked
 }
 
 fn record(core: &BridgeCore, row: &AssistRow) -> Result<(), BridgeError> {
@@ -436,9 +477,11 @@ pub fn complete(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereComp
     };
     let prompt = context::prompt(&task, &offered, &examples);
 
+    // Tab twice runs while the person writes, so it reads only connectors held
+    // to read-only tools, and only when they chose lookups for writing too.
     let looked_up = (params.mode != EverywhereMode::Continue
         && settings.connector_lookups == EverywhereConnectorLookups::AskAndWrite)
-        .then(|| lookup(core, deps, &settings, &prompt))
+        .then(|| lookup(core, deps, &settings, &prompt, connectors::Purpose::Write, &query).answer)
         .flatten();
     let (raw, used_fallback) = match &looked_up {
         Some(transcript) => (transcript.text.clone(), false),
@@ -537,9 +580,12 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
     let offered = context::offer(front_field.and_then(context::screen_candidate), ranked, &query);
     let prompt = context::prompt(&Task::Ask { question, front: front_field }, &offered, &[]);
 
-    let looked_up = (settings.connector_lookups != EverywhereConnectorLookups::Off)
-        .then(|| lookup(core, deps, &settings, &prompt))
-        .flatten();
+    let looked = if settings.connector_lookups == EverywhereConnectorLookups::Off {
+        Looked::default()
+    } else {
+        lookup(core, deps, &settings, &prompt, connectors::Purpose::Ask, &query)
+    };
+    let looked_up = looked.answer;
     let (raw, used_fallback) = match &looked_up {
         Some(transcript) => (transcript.text.clone(), false),
         None => deps.model.complete(core, Lane::Writer, &settings.provider, &settings.model, &prompt, ASK_LIMITS)?,
@@ -578,7 +624,7 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
             created_at: stamp(deps.now),
         },
     )?;
-    Ok(EverywhereAskResult { answer, sources, used_fallback })
+    Ok(EverywhereAskResult { answer, sources, used_fallback, unrestricted_calls: looked.unrestricted_calls })
 }
 
 /// `everywhere/record_everywhere_activity`. Nothing is kept while Everywhere
@@ -698,7 +744,7 @@ pub fn start_everywhere_maintenance(core: Arc<BridgeCore>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::everywhere::connectors::{Found, Inventory, LookupRunner, LookupTranscript};
+    use crate::everywhere::connectors::{Found, Inventory, LookupRunner, LookupScope, LookupTranscript};
     use bridge_protocol::messages::{
         EverywhereAccess, EverywhereActivityEvent, EverywhereAppRule, EverywhereConnectorStatus, EverywhereNamedBy,
     };
@@ -740,14 +786,25 @@ pub(crate) mod tests {
     }
 
     pub(crate) struct ReplayedLookup {
+        /// Each harness's outcome; a harness not listed gets `outcome`.
         pub outcome: Result<LookupTranscript, String>,
+        pub by_harness: Vec<(String, Result<LookupTranscript, String>)>,
         pub runs: Mutex<Vec<(String, Vec<String>, String)>>,
     }
 
+    impl ReplayedLookup {
+        pub(crate) fn answering(outcome: Result<LookupTranscript, String>) -> Self {
+            Self { outcome, by_harness: Vec::new(), runs: Mutex::new(Vec::new()) }
+        }
+    }
+
     impl LookupRunner for ReplayedLookup {
-        fn run(&self, _: &Arc<BridgeCore>, harness: &str, servers: &[String], prompt: &str) -> Result<LookupTranscript, String> {
-            self.runs.lock().unwrap().push((harness.to_owned(), servers.to_vec(), prompt.to_owned()));
-            self.outcome.clone()
+        fn run(&self, _: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str) -> Result<LookupTranscript, String> {
+            self.runs.lock().unwrap().push((scope.harness.clone(), scope.servers.clone(), prompt.to_owned()));
+            self.by_harness
+                .iter()
+                .find(|(harness, _)| *harness == scope.harness)
+                .map_or_else(|| self.outcome.clone(), |(_, outcome)| outcome.clone())
         }
     }
 
@@ -756,7 +813,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn no_lookup() -> ReplayedLookup {
-        ReplayedLookup { outcome: Err("no lookup in this test".into()), runs: Mutex::new(Vec::new()) }
+        ReplayedLookup::answering(Err("no lookup in this test".into()))
     }
 
     pub(crate) fn now() -> DateTime<Utc> {
@@ -959,7 +1016,7 @@ pub(crate) mod tests {
         observer.observe(&serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_7","name":"mcp__claude_ai_Linear__search_issues","input":{}}]}}).to_string());
         observer.observe(&serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_7","content":"{\"title\":\"Checkout: Apple Pay first\",\"url\":\"https://linear.app/acme/issue/PAY-12\",\"description\":\"Decided: Apple Pay ships first in Q2.\"}"}]}}).to_string());
         observer.observe(&serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"{\"text\": \"You landed on Apple Pay first.\", \"sources\": [\"toolu_7\", \"toolu_99\"]}"}]}}).to_string());
-        let lookup = ReplayedLookup { outcome: Ok(observer.transcript.clone()), runs: Mutex::new(Vec::new()) };
+        let lookup = ReplayedLookup::answering(Ok(observer.transcript.clone()));
         let model = ScriptedModel::new(vec![]);
         let result = ask(&core, &deps(&model, &inventory, &lookup), &EverywhereAskParams { question: "Which payment method did we land on?".into(), include_front_app: false, front_app: None }).unwrap();
         assert_eq!(result.answer, "You landed on Apple Pay first.");
@@ -991,7 +1048,7 @@ pub(crate) mod tests {
         let (_scratch, core) = core();
         turn_on(&core, |_| {});
         let inventory = ListedConnectors(vec![Found { harness: "claude".into(), server: "claude.ai Slack".into(), status: EverywhereConnectorStatus::Connected }]);
-        let lookup = ReplayedLookup { outcome: Err("the lookup ran past 45 seconds".into()), runs: Mutex::new(Vec::new()) };
+        let lookup = ReplayedLookup::answering(Err("the lookup ran past 45 seconds".into()));
         let model = ScriptedModel::new(vec![Ok(r#"{"text": "I could not find that in your sources.", "sources": []}"#.into())]);
         let result = ask(&core, &deps(&model, &inventory, &lookup), &EverywhereAskParams { question: "What did Maya say about the launch?".into(), include_front_app: false, front_app: None }).unwrap();
         assert_eq!(result.answer, "I could not find that in your sources.");
@@ -1002,6 +1059,133 @@ pub(crate) mod tests {
         let model = ScriptedModel::new(vec![Ok(r#"{"text": "No.", "sources": []}"#.into())]);
         ask(&core, &deps(&model, &inventory, &lookup), &EverywhereAskParams { question: "Anything?".into(), include_front_app: false, front_app: None }).unwrap();
         assert_eq!(lookup.runs.lock().unwrap().len(), 1);
+    }
+
+    /// A Codex transcript: one search that returned `issues`, a reply, done.
+    fn codex_transcript(server: &str, issues: serde_json::Value, reply: &str) -> LookupTranscript {
+        let mut observer = connectors::CodexObserver::new(&[server.to_owned()]);
+        let call = |started: bool, result: serde_json::Value| serde_json::json!({"method": if started { "item/started" } else { "item/completed" }, "params": {"item": {"type": "mcpToolCall", "id": "c1", "server": server, "tool": "search_issues", "status": if started { "inProgress" } else { "completed" }, "result": result, "error": null}}});
+        observer.observe(&call(true, serde_json::Value::Null));
+        observer.observe(&call(false, serde_json::json!({"content": [{"type": "text", "text": issues.to_string()}]})));
+        observer.observe(&serde_json::json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m1", "text": reply}}}));
+        observer.observe(&serde_json::json!({"method": "turn/completed", "params": {"turn": {"id": "u", "status": "completed", "error": null}}}));
+        observer.finish(None)
+    }
+
+    fn asked(question: &str) -> EverywhereAskParams {
+        EverywhereAskParams { question: question.into(), include_front_app: false, front_app: None }
+    }
+
+    #[test]
+    fn ask_uses_codex_connectors_only_when_allowed_and_lists_what_ran() {
+        let (_scratch, core) = core();
+        turn_on(&core, |_| {});
+        let inventory = ListedConnectors(vec![Found { harness: "codex".into(), server: "linear".into(), status: EverywhereConnectorStatus::Unknown }]);
+        let transcript = codex_transcript(
+            "linear",
+            serde_json::json!([{"identifier": "PAY-19", "title": "Refund flow for annual plans", "url": "https://linear.app/acme/issue/PAY-19", "dueDate": "2026-12-12"}]),
+            r#"{"text": "The refund flow (PAY-19) is due Dec 12.", "sources": []}"#,
+        );
+        let lookup = ReplayedLookup::answering(Ok(transcript));
+        let local = r#"{"text": "Not in your sources.", "sources": []}"#;
+
+        // Not allowed: no Codex lookup, and nothing listed.
+        let model = ScriptedModel::new(vec![Ok(local.into())]);
+        let result = ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap();
+        assert!(lookup.runs.lock().unwrap().is_empty() && result.unrestricted_calls.is_empty());
+
+        // Allowed, but the connector is still off: the same.
+        turn_on(&core, |s| s.unrestricted_harnesses = vec!["codex".into()]);
+        let model = ScriptedModel::new(vec![Ok(local.into())]);
+        ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap();
+        assert!(lookup.runs.lock().unwrap().is_empty(), "allowing Codex switches none of its connectors on");
+
+        // Allowed and switched on: Ask reads through Codex and lists what ran.
+        turn_on(&core, |s| {
+            s.unrestricted_harnesses = vec!["codex".into()];
+            s.connectors = vec![bridge_protocol::messages::EverywhereConnectorRule { harness: "codex".into(), server: "linear".into(), enabled: true }];
+        });
+        let model = ScriptedModel::new(vec![]);
+        let result = ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap();
+        assert_eq!(result.answer, "The refund flow (PAY-19) is due Dec 12.");
+        assert_eq!(result.sources.len(), 1);
+        assert_eq!((result.sources[0].app.as_str(), result.sources[0].link.as_deref()), ("Linear", Some("https://linear.app/acme/issue/PAY-19")));
+        assert_eq!(result.unrestricted_calls, vec![EverywhereToolCall { harness: "codex".into(), app: "Linear".into(), tool: "search_issues".into(), ok: true }]);
+        let runs = lookup.runs.lock().unwrap().clone();
+        assert_eq!((runs[0].0.as_str(), runs[0].1.clone()), ("codex", vec!["linear".to_owned()]));
+
+        // A Codex run that failed still lists its calls, and Ask answers locally.
+        let mut failed = codex_transcript("linear", serde_json::json!([]), "");
+        failed.failure = Some("the lookup ran past 45 seconds".into());
+        let lookup = ReplayedLookup::answering(Ok(failed));
+        let model = ScriptedModel::new(vec![Ok(local.into())]);
+        let result = ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap();
+        assert_eq!(result.answer, "Not in your sources.");
+        assert_eq!(result.unrestricted_calls.len(), 1, "what ran is listed even when the run failed");
+        assert_eq!(model.prompts().len(), 1);
+    }
+
+    #[test]
+    fn tab_twice_never_uses_codex_connectors() {
+        let (_scratch, core) = core();
+        turn_on(&core, |s| {
+            s.connector_lookups = EverywhereConnectorLookups::AskAndWrite;
+            s.unrestricted_harnesses = vec!["codex".into()];
+            s.connectors = vec![bridge_protocol::messages::EverywhereConnectorRule { harness: "codex".into(), server: "linear".into(), enabled: true }];
+        });
+        let inventory = ListedConnectors(vec![Found { harness: "codex".into(), server: "linear".into(), status: EverywhereConnectorStatus::Connected }]);
+        let lookup = ReplayedLookup::answering(Ok(codex_transcript("linear", serde_json::json!([]), r#"{"text": "x", "sources": []}"#)));
+        let mut empty = field("com.apple.mail", "Mail", "");
+        empty.text_after = String::new();
+        for (mode, field) in [
+            (EverywhereMode::Write, empty),
+            (EverywhereMode::Expand, field("com.apple.mail", "Mail", "refund flow - due date - owner")),
+            (EverywhereMode::Continue, field("com.apple.mail", "Mail", "The refund flow is due")),
+        ] {
+            let model = ScriptedModel::new(vec![Ok(r#"{"text": "Thanks, I will check.", "sources": []}"#.into())]);
+            complete(&core, &deps(&model, &inventory, &lookup), &EverywhereCompleteParams { mode, field }).unwrap();
+        }
+        assert!(lookup.runs.lock().unwrap().is_empty(), "Codex connectors run only when the person asks");
+    }
+
+    #[test]
+    fn ask_with_both_harnesses_answers_from_the_lookup_that_used_more() {
+        let (_scratch, core) = core();
+        turn_on(&core, |s| {
+            s.unrestricted_harnesses = vec!["codex".into()];
+            s.connectors = vec![bridge_protocol::messages::EverywhereConnectorRule { harness: "codex".into(), server: "linear".into(), enabled: true }];
+        });
+        let inventory = ListedConnectors(vec![
+            Found { harness: "codex".into(), server: "linear".into(), status: EverywhereConnectorStatus::Connected },
+            Found { harness: "claude".into(), server: "claude.ai Slack".into(), status: EverywhereConnectorStatus::Connected },
+        ]);
+        let mut slack = connectors::Observer::new(&["claude.ai Slack".into()]);
+        slack.observe(&serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"{\"text\": \"Nothing in Slack about it.\", \"sources\": []}"}]}}).to_string());
+        let codex = codex_transcript(
+            "linear",
+            serde_json::json!([{"identifier": "PAY-19", "title": "Refund flow for annual plans", "url": "https://linear.app/acme/issue/PAY-19"}]),
+            r#"{"text": "PAY-19, the refund flow for annual plans, is in progress.", "sources": []}"#,
+        );
+        let lookup = ReplayedLookup {
+            outcome: Err("unused".into()),
+            by_harness: vec![("claude".into(), Ok(slack.transcript.clone())), ("codex".into(), Ok(codex))],
+            runs: Mutex::new(Vec::new()),
+        };
+        let model = ScriptedModel::new(vec![]);
+        let result = ask(&core, &deps(&model, &inventory, &lookup), &asked("Where is the refund flow?")).unwrap();
+        assert_eq!(result.answer, "PAY-19, the refund flow for annual plans, is in progress.", "the reply that used a result wins");
+        assert_eq!(lookup.runs.lock().unwrap().len(), 2, "both lookups ran");
+        assert_eq!(result.unrestricted_calls.len(), 1);
+
+        // When neither used anything, the read-only one answers.
+        let codex_said = codex_transcript("linear", serde_json::json!([]), r#"{"text": "Codex found nothing.", "sources": []}"#);
+        let lookup = ReplayedLookup {
+            outcome: Err("unused".into()),
+            by_harness: vec![("claude".into(), Ok(slack.transcript.clone())), ("codex".into(), Ok(codex_said))],
+            runs: Mutex::new(Vec::new()),
+        };
+        let result = ask(&core, &deps(&model, &inventory, &lookup), &asked("Where is the refund flow?")).unwrap();
+        assert_eq!(result.answer, "Nothing in Slack about it.");
     }
 
     #[test]

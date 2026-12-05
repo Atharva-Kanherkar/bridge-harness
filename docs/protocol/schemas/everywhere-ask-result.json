@@ -78,6 +78,34 @@
           "type": "string"
         }
       ]
+    },
+    "EverywhereToolCall": {
+      "description": "One tool call a lookup made, as the Ask panel lists it.",
+      "properties": {
+        "app": {
+          "description": "The connector's display name: `Railway`.",
+          "type": "string"
+        },
+        "harness": {
+          "description": "The harness that ran it: `codex`.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "It returned a result. `false` when it failed or never finished.",
+          "type": "boolean"
+        },
+        "tool": {
+          "description": "The tool as the connector names it: `list_services`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "harness",
+        "ok",
+        "tool"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -90,6 +118,13 @@
       },
       "type": "array"
     },
+    "unrestrictedCalls": {
+      "description": "Every tool call a lookup without read-only limits made (a harness the person allowed at their own risk), in order, including calls that failed or never finished, so the Ask panel can show what ran. Empty when no such lookup ran.",
+      "items": {
+        "$ref": "#/definitions/EverywhereToolCall"
+      },
+      "type": "array"
+    },
     "usedFallback": {
       "type": "boolean"
     }
@@ -97,6 +132,7 @@
   "required": [
     "answer",
     "sources",
+    "unrestrictedCalls",
     "usedFallback"
   ],
   "title": "EverywhereAskResult",

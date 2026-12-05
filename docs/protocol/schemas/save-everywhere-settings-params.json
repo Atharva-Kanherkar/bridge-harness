@@ -154,7 +154,7 @@
           "description": "When Everywhere may look things up in the harness's connectors."
         },
         "connectors": {
-          "description": "Connectors the person turned off. A connector with no rule is on.",
+          "description": "The person's switch for each connector. A connector with no rule is on when its harness holds lookups to read-only tools, and off otherwise.",
           "items": {
             "$ref": "#/definitions/EverywhereConnectorRule"
           },
@@ -206,6 +206,14 @@
         "tabTwice": {
           "description": "Tab twice writes the reply, expands rough notes, or rewrites a selection.",
           "type": "boolean"
+        },
+        "unrestrictedHarnesses": {
+          "default": [],
+          "description": "Harnesses whose connectors Ask may use even though Bridge cannot hold them to read-only tools: today only `codex`. The person allows it at their own risk, since such a lookup may run any tool of a connector they switched on. It runs only when they Ask, never while they type or when Tab twice writes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

@@ -79,8 +79,16 @@ pub struct EverywhereSettings {
     pub apps: Vec<EverywhereAppRule>,
     /// When Everywhere may look things up in the harness's connectors.
     pub connector_lookups: EverywhereConnectorLookups,
-    /// Connectors the person turned off. A connector with no rule is on.
+    /// The person's switch for each connector. A connector with no rule is on
+    /// when its harness holds lookups to read-only tools, and off otherwise.
     pub connectors: Vec<EverywhereConnectorRule>,
+    /// Harnesses whose connectors Ask may use even though Bridge cannot hold
+    /// them to read-only tools: today only `codex`. The person allows it at
+    /// their own risk, since such a lookup may run any tool of a connector
+    /// they switched on. It runs only when they Ask, never while they type or
+    /// when Tab twice writes.
+    #[serde(default)]
+    pub unrestricted_harnesses: Vec<String>,
 }
 
 /// When Everywhere may read the connectors connected in a harness.
@@ -132,10 +140,14 @@ pub struct EverywhereConnector {
     pub family: Option<String>,
     pub status: EverywhereConnectorStatus,
     /// Everywhere can read it right now: connected, on a harness that holds a
-    /// hidden session to read-only tools.
+    /// hidden session to read-only tools, or on one the person allowed
+    /// without that limit (`EverywhereSettings::unrestricted_harnesses`).
     pub usable: bool,
     /// Why it is not usable, in words the dashboard shows.
     pub reason: Option<String>,
+    /// Lookups through it are held to read-only tools. `false` on a harness
+    /// that cannot be: Ask may then run any of its tools, once allowed.
+    pub read_only: bool,
     /// The person's switch for it.
     pub enabled: bool,
 }
@@ -325,6 +337,25 @@ pub struct EverywhereAskResult {
     pub answer: String,
     pub sources: Vec<EverywhereSource>,
     pub used_fallback: bool,
+    /// Every tool call a lookup without read-only limits made (a harness the
+    /// person allowed at their own risk), in order, including calls that
+    /// failed or never finished, so the Ask panel can show what ran. Empty
+    /// when no such lookup ran.
+    pub unrestricted_calls: Vec<EverywhereToolCall>,
+}
+
+/// One tool call a lookup made, as the Ask panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EverywhereToolCall {
+    /// The harness that ran it: `codex`.
+    pub harness: String,
+    /// The connector's display name: `Railway`.
+    pub app: String,
+    /// The tool as the connector names it: `list_services`.
+    pub tool: String,
+    /// It returned a result. `false` when it failed or never finished.
+    pub ok: bool,
 }
 
 /// One thing the native layer saw in front: an app switch, a title change,
@@ -565,6 +596,7 @@ mod tests {
                 server: "claude.ai Slack".into(),
                 enabled: false,
             }],
+            unrestricted_harnesses: vec!["codex".into()],
         }
     }
 
@@ -594,14 +626,20 @@ mod tests {
         assert_eq!(wire["settings"]["apps"][0]["access"], "remember");
         assert_eq!(wire["settings"]["connectorLookups"], "ask");
         assert_eq!(wire["settings"]["connectors"][0]["server"], "claude.ai Slack");
+        assert_eq!(wire["settings"]["unrestrictedHarnesses"], json!(["codex"]));
         let mut extra = wire.clone();
         extra["settings"]["sneaky"] = json!(true);
         assert!(serde_json::from_value::<SaveEverywhereSettingsParams>(extra).is_err());
         // A missing optional end of pause reads as no end.
         let mut no_end = wire;
         no_end["settings"].as_object_mut().unwrap().remove("pausedUntil");
-        let parsed: SaveEverywhereSettingsParams = serde_json::from_value(no_end).unwrap();
+        let parsed: SaveEverywhereSettingsParams = serde_json::from_value(no_end.clone()).unwrap();
         assert_eq!(parsed.settings.paused_until, None);
+        // Settings stored before the field existed allow no harness.
+        let mut before = no_end;
+        before["settings"].as_object_mut().unwrap().remove("unrestrictedHarnesses");
+        let parsed: SaveEverywhereSettingsParams = serde_json::from_value(before).unwrap();
+        assert!(parsed.settings.unrestricted_harnesses.is_empty());
     }
 
     #[test]
@@ -697,12 +735,14 @@ mod tests {
                 status: EverywhereConnectorStatus::NeedsSignIn,
                 usable: false,
                 reason: Some("Codex cannot hold a session to read-only tools".into()),
+                read_only: false,
                 enabled: true,
             }],
         };
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["lookups"], "ask_and_write");
         assert_eq!(wire["connectors"][0]["displayName"], "Railway");
+        assert_eq!(wire["connectors"][0]["readOnly"], false);
         assert_eq!(wire["connectors"][0]["status"], "needs_sign_in");
         assert_eq!(round_trip(&result), result);
         let overview = EverywhereOverview {

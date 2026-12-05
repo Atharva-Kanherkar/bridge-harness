@@ -2753,6 +2753,7 @@ export interface EverywhereConnector {
   enabled: boolean;
   family?: string | null;
   harness: string;
+  readOnly: boolean;
   reason?: string | null;
   server: string;
   status: EverywhereConnectorStatus;
@@ -2834,6 +2835,7 @@ export interface EverywhereSettings {
   provider: string;
   showEdgeHandle: boolean;
   tabTwice: boolean;
+  unrestrictedHarnesses?: string[];
 }
 
 export interface EverywhereSource {
@@ -2857,6 +2859,13 @@ export interface EverywhereStats {
   partial: number;
   suggested: number;
   written: number;
+}
+
+export interface EverywhereToolCall {
+  app: string;
+  harness: string;
+  ok: boolean;
+  tool: string;
 }
 
 export interface EverywhereWorkSession {
@@ -8202,6 +8211,7 @@ export interface EverywhereAskParams {
 export interface EverywhereAskResult {
   answer: string;
   sources: EverywhereSource[];
+  unrestrictedCalls: EverywhereToolCall[];
   usedFallback: boolean;
 }
 

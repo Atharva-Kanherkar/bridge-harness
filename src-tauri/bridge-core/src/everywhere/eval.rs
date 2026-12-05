@@ -105,7 +105,7 @@ use bridge_protocol::messages::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
 
-use super::connectors::{Found, HarnessLookup, LookupRunner, LookupTranscript};
+use super::connectors::{Found, HarnessLookup, LookupRunner, LookupScope, LookupTranscript};
 use super::store::stamp;
 use super::tests::ListedConnectors;
 use super::{settings, store, Deps, Lane, Model, WarmModel};
@@ -292,9 +292,9 @@ struct Watched {
 }
 
 impl LookupRunner for Watched {
-    fn run(&self, core: &Arc<BridgeCore>, harness: &str, servers: &[String], prompt: &str) -> Result<LookupTranscript, String> {
+    fn run(&self, core: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str) -> Result<LookupTranscript, String> {
         self.prompts.lock().unwrap().push(prompt.to_owned());
-        let outcome = HarnessLookup.run(core, harness, servers, prompt);
+        let outcome = HarnessLookup.run(core, scope, prompt);
         self.runs
             .lock()
             .unwrap()

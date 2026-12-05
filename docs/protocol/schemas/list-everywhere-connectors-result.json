@@ -22,6 +22,10 @@
         "harness": {
           "type": "string"
         },
+        "readOnly": {
+          "description": "Lookups through it are held to read-only tools. `false` on a harness that cannot be: Ask may then run any of its tools, once allowed.",
+          "type": "boolean"
+        },
         "reason": {
           "description": "Why it is not usable, in words the dashboard shows.",
           "type": [
@@ -36,7 +40,7 @@
           "$ref": "#/definitions/EverywhereConnectorStatus"
         },
         "usable": {
-          "description": "Everywhere can read it right now: connected, on a harness that holds a hidden session to read-only tools.",
+          "description": "Everywhere can read it right now: connected, on a harness that holds a hidden session to read-only tools, or on one the person allowed without that limit (`EverywhereSettings::unrestricted_harnesses`).",
           "type": "boolean"
         }
       },
@@ -44,6 +48,7 @@
         "displayName",
         "enabled",
         "harness",
+        "readOnly",
         "server",
         "status",
         "usable"

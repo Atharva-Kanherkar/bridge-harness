@@ -40,6 +40,7 @@ pub fn default_settings() -> EverywhereSettings {
         apps: Vec::new(),
         connector_lookups: EverywhereConnectorLookups::Ask,
         connectors: Vec::new(),
+        unrestricted_harnesses: Vec::new(),
     }
 }
 
@@ -101,6 +102,15 @@ pub fn validate(settings: &EverywhereSettings) -> Result<(), String> {
     for rule in &settings.connectors {
         if rule.harness.trim().is_empty() || rule.server.trim().is_empty() {
             return Err("a connector switch needs its harness and server".into());
+        }
+    }
+    let mut allowed = std::collections::HashSet::new();
+    for harness in &settings.unrestricted_harnesses {
+        if !super::connectors::runs_unrestricted(harness) {
+            return Err(format!("Everywhere cannot use {harness}'s connectors without read-only limits"));
+        }
+        if !allowed.insert(harness.as_str()) {
+            return Err(format!("{harness} is allowed twice"));
         }
     }
     Ok(())
@@ -174,6 +184,7 @@ mod tests {
         assert!(!settings.paused && settings.paused_until.is_none() && settings.apps.is_empty());
         assert_eq!(settings.connector_lookups, EverywhereConnectorLookups::Ask);
         assert!(settings.connectors.is_empty() && settings.show_edge_handle);
+        assert!(settings.unrestricted_harnesses.is_empty(), "no harness runs without read-only limits until the person allows it");
 
         let mut saved = settings.clone();
         saved.enabled = true;
@@ -210,6 +221,11 @@ mod tests {
         assert!(check(&|s| s.connectors = vec![connector("claude", "")]).is_err());
         assert!(check(&|s| s.connectors = vec![connector("", "linear")]).is_err());
         assert!(check(&|s| s.connectors = vec![connector("claude", "claude.ai Linear")]).is_ok());
+        assert!(check(&|s| s.unrestricted_harnesses = vec!["codex".into()]).is_ok());
+        assert!(check(&|s| s.unrestricted_harnesses = vec!["codex".into(), "codex".into()]).is_err());
+        for harness in ["claude", "opencode", "Codex", " codex", ""] {
+            assert!(check(&|s| s.unrestricted_harnesses = vec![harness.into()]).is_err(), "{harness:?}");
+        }
         let db = db();
         let mut bad = default_settings();
         bad.pause_ms = 5;
