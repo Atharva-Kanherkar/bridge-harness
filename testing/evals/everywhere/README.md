@@ -57,6 +57,12 @@ BRIDGE_EVERYWHERE_EVAL=1 BRIDGE_EVERYWHERE_EVAL_OUT=/tmp/everywhere-eval \
 | `BRIDGE_EVERYWHERE_EVAL_OUT` | none | folder for `report.json` |
 | `BRIDGE_EVERYWHERE_EVAL_PROMPTS` | off | `1` keeps each case's prompts in the report |
 
+### Known limits
+
+- Seeds are placed relative to the run, and "today" is the local day.
+  `ask-what-did-i-work-on-today` seeds at most 50 minutes back, so it fails
+  when run in the first 50 minutes after local midnight.
+
 ### What a live run touches
 
 - Model turns run on the person's own harness sign-in. The warm sessions are

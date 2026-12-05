@@ -544,21 +544,21 @@
       "seed": {
         "activity": [
           {
-            "minutesAgo": 200,
+            "minutesAgo": 50,
             "app": "Numbers",
             "bundle": "com.apple.iWork.Numbers",
             "title": "Acme billing 2026",
             "text": "October invoice INV-2041 total $4,180.00"
           },
           {
-            "minutesAgo": 195,
+            "minutesAgo": 45,
             "app": "Mail",
             "bundle": "com.apple.mail",
             "title": "Re: October invoice",
             "text": "Confirmed the October total to Tom."
           },
           {
-            "minutesAgo": 60,
+            "minutesAgo": 20,
             "app": "Figma",
             "bundle": "com.figma.Desktop",
             "title": "Checkout redesign",
