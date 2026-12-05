@@ -125,6 +125,15 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
+      # The evidence bucket must exist before a Worker that binds it deploys.
+      # Lifecycle rules are set once by hand (cloud/README.md, Evidence).
+      - name: Create the evidence bucket if it is missing
+        run: npx wrangler r2 bucket info "bridge-evidence-$TARGET" >/dev/null 2>&1 || npx wrangler r2 bucket create "bridge-evidence-$TARGET"
+        env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Deploy the Worker
         run: npx wrangler deploy --env "$TARGET"
         env:

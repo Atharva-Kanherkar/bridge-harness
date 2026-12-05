@@ -47,4 +47,15 @@ export interface Env {
   API_ORIGIN?: string;
   /** The console's built files (`admin/dist`). */
   ASSETS?: Fetcher;
+  /**
+   * Factory evidence (`evidence-vault.ts`): scrubbed verifier artifacts, kept
+   * at `ttl-<days>/<owner>/<sha256>`. Unset, the evidence routes answer 503
+   * `evidence_unavailable`.
+   */
+  EVIDENCE?: R2Bucket;
+  /**
+   * The HMAC key for evidence links (`wrangler secret put
+   * EVIDENCE_LINK_SECRET`). Changing it voids every outstanding link.
+   */
+  EVIDENCE_LINK_SECRET?: string;
 }

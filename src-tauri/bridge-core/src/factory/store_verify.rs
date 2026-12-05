@@ -431,6 +431,18 @@ pub fn attestation_for(db: &Connection, scope: &OwnerScope, task_id: &str, commi
         .optional()?)
 }
 
+/// The task's newest attestation, on whichever commit.
+pub fn latest_attestation(db: &Connection, scope: &OwnerScope, task_id: &str) -> Result<Option<FactoryAttestationSummary>, FactoryError> {
+    get_task(db, scope, task_id)?.ok_or(FactoryError::NotFound { what: "task" })?;
+    Ok(db
+        .query_row(
+            &format!("SELECT {ATTESTATION_COLUMNS} FROM factory_attestations WHERE task_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1"),
+            params![task_id],
+            attestation_row,
+        )
+        .optional()?)
+}
+
 /// Whether `task_id` holds a fresh attestation on `commit_sha`.
 pub fn has_fresh_attestation(db: &Connection, task_id: &str, commit_sha: &str) -> Result<bool, FactoryError> {
     Ok(db

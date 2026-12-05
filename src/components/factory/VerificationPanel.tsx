@@ -19,7 +19,7 @@ import {
   type CheckTone,
   type DimensionRow,
 } from "../../factoryCockpit";
-import type { FactoryTask, FactoryVerificationDimension, VerificationGetResult } from "../../protocol/generated/protocol";
+import type { FactoryCheck, FactoryTask, FactoryVerificationDimension, VerificationGetResult } from "../../protocol/generated/protocol";
 
 export type VerificationApi = Pick<typeof bridgeApi, "factoryVerification" | "factoryAttestationVerify">;
 
@@ -33,7 +33,7 @@ const TONE_TEXT: Record<CheckTone, string> = {
   flagged: "text-warning",
   none: "text-muted-foreground",
 };
-const BADGE_ICON = { success: ShieldCheck, warning: ShieldAlert, muted: ShieldQuestion } as const;
+export const BADGE_ICON = { success: ShieldCheck, warning: ShieldAlert, muted: ShieldQuestion } as const;
 
 interface SignatureCheck {
   attestationId: string;
@@ -44,7 +44,6 @@ interface SignatureCheck {
 export function VerificationPanel({ task, api, pollMs }: { task: FactoryTask; api: VerificationApi; pollMs: number }) {
   const [result, setResult] = useState<VerificationGetResult>();
   const [error, setError] = useState<string>();
-  const [expanded, setExpanded] = useState<FactoryVerificationDimension>();
   const [signature, setSignature] = useState<SignatureCheck>();
   const [checking, setChecking] = useState(false);
 
@@ -97,11 +96,18 @@ export function VerificationPanel({ task, api, pollMs }: { task: FactoryTask; ap
       This commit changes existing tests. Answer its decision to accept the changes or send the task back.
     </p>}
     {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
-    {result && <ul aria-label="Checks" className="flex flex-col">
-      {verificationRows(result.checks).map(row => <Row key={row.dimension} row={row} open={expanded === row.dimension}
-        onToggle={() => setExpanded(current => current === row.dimension ? undefined : row.dimension)} />)}
-    </ul>}
+    {result && <VerificationRows checks={result.checks} />}
   </section>;
+}
+
+/** The nine dimensions, worst status first in each row, a row's checks one
+ *  click away. Shared by the cockpit's drawer and the Proof page. */
+export function VerificationRows({ checks }: { checks: FactoryCheck[] }) {
+  const [expanded, setExpanded] = useState<FactoryVerificationDimension>();
+  return <ul aria-label="Checks" className="flex flex-col">
+    {verificationRows(checks).map(row => <Row key={row.dimension} row={row} open={expanded === row.dimension}
+      onToggle={() => setExpanded(current => current === row.dimension ? undefined : row.dimension)} />)}
+  </ul>;
 }
 
 function Row({ row, open, onToggle }: { row: DimensionRow; open: boolean; onToggle: () => void }) {

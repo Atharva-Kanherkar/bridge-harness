@@ -80,6 +80,10 @@ pub struct State {
     /// The Bridge organization `/v1/me` says manages every person. Its org
     /// owners carry `org_id` "org_1" and WorkOS id "org_workos_1".
     pub managed_org: Option<String>,
+    /// This fake's own origin, for the links it signs.
+    pub origin: String,
+    /// Uploaded evidence by owner and digest: (content type, kind, bytes).
+    pub evidence: HashMap<(String, String), (String, String, Vec<u8>)>,
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
@@ -112,8 +116,9 @@ impl FakeCloud {
         let shared = state.clone();
         std::thread::spawn(move || {
             for mut request in server.incoming_requests() {
-                let mut body = String::new();
-                request.as_reader().read_to_string(&mut body).ok();
+                let mut raw = Vec::new();
+                request.as_reader().read_to_end(&mut raw).ok();
+                let body = String::from_utf8_lossy(&raw).into_owned();
                 let header = |name: &str| {
                     request
                         .headers()
@@ -127,6 +132,9 @@ impl FakeCloud {
                     token: header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned)),
                     device: header("x-bridge-device"),
                     body: serde_json::from_str(&body).unwrap_or(Value::Null),
+                    raw,
+                    content_type: header("content-type"),
+                    kind: header("x-bridge-evidence-kind"),
                 };
                 let (delay, held) = {
                     let mut state = shared.lock().unwrap();
@@ -162,6 +170,7 @@ impl FakeCloud {
                 }
             }
         });
+        state.lock().unwrap().origin = format!("http://127.0.0.1:{port}");
         Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
     }
 
@@ -288,6 +297,9 @@ struct Call {
     token: Option<String>,
     device: Option<String>,
     body: Value,
+    raw: Vec<u8>,
+    content_type: Option<String>,
+    kind: Option<String>,
 }
 
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
@@ -410,6 +422,23 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
             (200, json!({ "deleted": true, "owner_id": owner }))
         }
         ("POST", "records:push") => push(state, owner, call),
+        ("PUT", action) if action.starts_with("evidence/") => {
+            let digest = action.trim_start_matches("evidence/").to_owned();
+            if crate::factory::canonical::sha256_hex(&call.raw) != digest {
+                return (400, json!({ "error": "digest_mismatch" }));
+            }
+            let entry = (call.content_type.clone().unwrap_or_default(), call.kind.clone().unwrap_or_default(), call.raw.clone());
+            state.evidence.insert((owner.to_owned(), digest.clone()), entry);
+            (201, json!({ "sha256": digest, "size": call.raw.len(), "retention_days": 30, "expires_at": "2027-01-01T00:00:00.000Z" }))
+        }
+        ("POST", action) if action.starts_with("evidence/") && action.ends_with("/link") => {
+            let digest = action.trim_start_matches("evidence/").trim_end_matches("/link").to_owned();
+            if !state.evidence.contains_key(&(owner.to_owned(), digest.clone())) {
+                return (404, json!({ "error": "not_found" }));
+            }
+            let url = format!("{}/v1/evidence/{owner}/{digest}?exp=1&sig=s", state.origin);
+            (200, json!({ "url": url, "expires_at": "2026-12-06T09:15:00.000Z" }))
+        }
         ("POST", "leave") => leave_owner(state, owner, &personal),
         ("POST", "records:share") => share_record(state, owner, &personal, person, call),
         ("GET", "records") => {

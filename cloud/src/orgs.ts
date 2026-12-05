@@ -254,7 +254,8 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.collections_allowed', json(?3),
              '$.about_me_memory', ?4,
              '$.personal_sync', ?5,
-             '$.share_needs_team_admin', json(?6))
+             '$.share_needs_team_admin', json(?6),
+             '$.evidence_retention_days', ?7)
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
         .bind(
@@ -264,6 +265,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.about_me_memory,
           after.personal_sync,
           JSON.stringify(after.share_needs_team_admin),
+          after.evidence_retention_days,
         ),
       auditStatement(
         db,

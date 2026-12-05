@@ -365,6 +365,37 @@ const SCHEMA_P4: &str = "CREATE TABLE IF NOT EXISTS factory_holdouts (
 /// Migration 129: holdouts, gates, check results, attestations, and the
 /// `verifier` log stream (SQLite cannot widen a CHECK, so the log table is
 /// copied into one that allows it).
+/// Migration 130: the evidence vault's index. The bytes live in encrypted
+/// files next to the database; never in git.
+const SCHEMA_P5: &str = "
+CREATE TABLE IF NOT EXISTS factory_evidence (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    org_id TEXT,
+    run_id TEXT NOT NULL REFERENCES factory_runs(id),
+    task_id TEXT NOT NULL REFERENCES factory_tasks(id),
+    commit_sha TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('log','junit','sast','trace','har','cast','screenshot','video','archive')),
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    redactions_json TEXT NOT NULL DEFAULT '{}',
+    remote_state TEXT NOT NULL DEFAULT 'local' CHECK (remote_state IN ('local','pending','uploaded','failed')),
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (task_id, commit_sha, sha256)
+);
+CREATE INDEX IF NOT EXISTS factory_evidence_task ON factory_evidence (task_id, commit_sha);
+CREATE INDEX IF NOT EXISTS factory_evidence_expiry ON factory_evidence (expires_at);
+CREATE INDEX IF NOT EXISTS factory_evidence_object ON factory_evidence (owner_id, sha256);
+";
+
+pub fn install_p5(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(SCHEMA_P5)?;
+    Ok(())
+}
+
 pub fn install_p4(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     for (table, column, definition) in COLUMNS_P4 {
         crate::store::add_column_if_missing(transaction, table, column, definition)?;
@@ -423,6 +454,12 @@ pub enum FactoryError {
     HeadMissing,
     #[error("The task's head has no fresh attestation: verify it before opening its pull request.")]
     NotAttested,
+    #[error("This artifact passed its retention period and was deleted.")]
+    EvidenceExpired,
+    #[error("{0}")]
+    EvidenceUnscrubbed(String),
+    #[error("This artifact is only on this Mac: sign in to Bridge Cloud to share a link to it.")]
+    EvidenceLocalOnly,
     #[error("No model is set up for {stage} work. Finish model setup, or pick a model for that profile.")]
     NoProfile { stage: bridge_protocol::messages::FactoryWorkStage },
     #[error("{}", super::budget::exceeded_message(*.scope, *.dimension, *.limit, *.spent))]
@@ -461,6 +498,9 @@ impl FactoryError {
             Self::DependenciesOpen { .. } => "dependencies_open",
             Self::HeadMissing => "head_missing",
             Self::NotAttested => "not_attested",
+            Self::EvidenceExpired => "evidence_expired",
+            Self::EvidenceUnscrubbed(_) => "evidence_unscrubbed",
+            Self::EvidenceLocalOnly => "evidence_local_only",
             Self::NoProfile { .. } => "no_profile",
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::BudgetUnpriced { .. } => "budget_unpriced",
@@ -2257,6 +2297,10 @@ pub use scheduling::*;
 #[path = "store_verify.rs"]
 mod verification;
 pub use verification::*;
+
+#[path = "store_evidence.rs"]
+mod evidence;
+pub use evidence::*;
 /// The verification test fixtures, for sibling modules' tests.
 #[cfg(test)]
 pub(crate) use verification::tests as verification_tests;

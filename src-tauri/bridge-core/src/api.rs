@@ -1164,6 +1164,18 @@ pub fn factory_attestation_verify(core: &Arc<BridgeCore>, params: &wire::Attesta
     crate::factory::verify_attestation(core, params)
 }
 
+pub fn factory_proof_get(core: &Arc<BridgeCore>, params: &wire::ProofGetParams) -> Result<wire::ProofGetResult, crate::factory::store::FactoryError> {
+    crate::factory::proof(core, params)
+}
+
+pub fn factory_evidence_get(core: &Arc<BridgeCore>, params: &wire::EvidenceGetParams) -> Result<wire::EvidenceGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_evidence(core, params)
+}
+
+pub fn factory_evidence_link(core: &Arc<BridgeCore>, params: &wire::EvidenceLinkParams) -> Result<wire::EvidenceLinkResult, crate::factory::store::FactoryError> {
+    crate::factory::link_evidence(core, params)
+}
+
 pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
     crate::factory::sandbox_preflight(core, params)
 }

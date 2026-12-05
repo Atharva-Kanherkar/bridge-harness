@@ -1822,6 +1822,27 @@
       "resultSchema": "attestation-verify-result.json"
     },
     {
+      "command": "proof_get",
+      "domain": "factory",
+      "method": "factory/proof_get",
+      "paramsSchema": "proof-get-params.json",
+      "resultSchema": "proof-get-result.json"
+    },
+    {
+      "command": "evidence_get",
+      "domain": "factory",
+      "method": "factory/evidence_get",
+      "paramsSchema": "evidence-get-params.json",
+      "resultSchema": "evidence-get-result.json"
+    },
+    {
+      "command": "evidence_link",
+      "domain": "factory",
+      "method": "factory/evidence_link",
+      "paramsSchema": "evidence-link-params.json",
+      "resultSchema": "evidence-link-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3259,7 +3280,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 89
+    "minor": 90
   },
   "reserved": {
     "cancel": "$/cancel",

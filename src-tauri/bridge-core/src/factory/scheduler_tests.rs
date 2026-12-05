@@ -154,6 +154,7 @@ impl World {
                     ci: None,
                     specialist: None,
                     key: Arc::new(crate::factory::attestation::AttestationKey::from_bytes(&[5; 32])),
+                    evidence: None,
                 })
             }),
         });

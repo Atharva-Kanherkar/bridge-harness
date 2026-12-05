@@ -339,6 +339,33 @@ Task logs gain the `verifier` stream. New refusal reason: `not_attested`
 decision kinds: `test_mutation` (`accept` or `rework`),
 `verification_failed` and `cross_family_required`.
 
+## Bridge Factory evidence and proof (1.90)
+
+The evidence vault (`bridge_core::factory::{evidence_scrub, evidence_vault}`;
+contract in `testing/feat-factory-p5-evidence-vault.md`). Each gate's whole
+output is scrubbed (values the sandbox was issued, vendor credentials,
+emails, valid SSNs, Luhn-valid card numbers, high-entropy tokens) and kept as
+a `log` artifact, encrypted with AES-256-GCM under `factory-evidence/` next
+to the database (key `factory-evidence.key`, mode 0600). The check names it in
+`artifactRefs`, and the commit's attestation binds every artifact's SHA-256
+in `evidenceDigests`. Nothing is written to a git branch. Artifacts expire
+after the policy's `evidenceRetentionDays` (30, 90 or 365; default 30). With
+Bridge Cloud in use, each one is uploaded to the owner's evidence vault
+(`cloud/README.md`, Evidence); signed out, it stays on this Mac.
+
+| Method | Answers |
+| --- | --- |
+| `factory/proof_get` | `{ taskId, commitSha? }` → `{ task, commitSha?, checks, signals, attestation?, attestationValid?, stale, prHeadSha?, artifacts: [{ id, runId, taskId, commitSha, kind, name, contentType, sha256, size, redactions, remote, expiresAt, createdAt }] }`. Without `commitSha`, the commit of the task's newest attestation, else its head. `stale` when the attestation's commit is not the task's head |
+| `factory/evidence_get` | `{ artifactId }` → `{ artifact, contentType, dataBase64 }`: the scrubbed bytes, up to 25 MiB |
+| `factory/evidence_link` | `{ artifactId }` → `{ url, expiresAt }`: a Bridge Cloud link valid for at most 15 minutes |
+
+`kind` is one of `log`, `junit`, `sast`, `trace`, `har`, `cast`,
+`screenshot`, `video`, `archive`; `remote` one of `local`, `pending`,
+`uploaded`, `failed`. `redactions` counts what the scrubber took out by kind,
+never the values. New refusal reasons: `evidence_expired`,
+`evidence_unscrubbed` (still secret-shaped after scrubbing, so not stored)
+and `evidence_local_only` (not in Bridge Cloud, so no link).
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

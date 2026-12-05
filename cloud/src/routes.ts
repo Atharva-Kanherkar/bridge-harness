@@ -49,6 +49,7 @@ import {
   updateTeamHandler,
 } from "./orgs";
 import type { Env } from "./env";
+import { linkEvidence, putEvidence, readEvidence } from "./evidence-vault";
 import type { ChangeResult, Page } from "./owner-store";
 import { policyRefusal } from "./policy";
 import { workosWebhook } from "./webhooks";
@@ -346,6 +347,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id",
     device: "registered",
     handle: deleteOwner,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/owners\/([^/]+)\/evidence\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/evidence/:sha256",
+    device: "registered",
+    handle: putEvidence,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/evidence\/([^/]+)\/link$/,
+    name: "/v1/owners/:owner_id/evidence/:sha256/link",
+    device: "any",
+    handle: linkEvidence,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/evidence\/([^/]+)\/([^/]+)$/,
+    name: "/v1/evidence/:owner_id/:sha256",
+    public: true,
+    handle: readEvidence,
   },
   {
     method: "POST",

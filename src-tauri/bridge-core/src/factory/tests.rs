@@ -29,6 +29,10 @@ pub(crate) struct Recorder {
     /// Runs once, inside the next `create_note`, before the page exists: a
     /// stand-in for another worker acting while this one is between steps.
     before_create: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// Uploads asked for, as (owner, artifact id).
+    pub(crate) uploads: RefCell<Vec<(String, String)>>,
+    /// What the next uploads answer: `None` uploads, `Some(Err)` fails.
+    upload_answer: RefCell<Option<Result<crate::cloud_sync::evidence::Upload, String>>>,
 }
 
 impl OutboxEffects for Recorder {
@@ -66,6 +70,14 @@ impl OutboxEffects for Recorder {
 
     fn verification_requested(&self, requested: wire::FactoryVerificationRequested) {
         self.verifications.borrow_mut().push(requested);
+    }
+
+    fn upload_evidence(&self, owner_id: &str, artifact: &wire::FactoryEvidence) -> Result<crate::cloud_sync::evidence::Upload, BridgeError> {
+        self.uploads.borrow_mut().push((owner_id.to_owned(), artifact.id.clone()));
+        match self.upload_answer.borrow().clone() {
+            None => Ok(crate::cloud_sync::evidence::Upload::Uploaded),
+            Some(answer) => answer.map_err(BridgeError::Invalid),
+        }
     }
 
     fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError> {
@@ -612,4 +624,145 @@ fn decisions_resolve_through_the_service_and_announce_once_created() {
     assert_eq!(resolved.decision.answer.as_deref(), Some("yes"));
     assert_eq!(resolved.decision.answered_by.as_deref(), Some("person:local"));
     assert!(resolve_decision(&core, &wire::DecisionResolveParams { decision_id: decision.id, answer: "no".into() }).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Evidence uploads
+
+fn stored_artifact(db: &Connection, scope: &OwnerScope, dir: &Path) -> wire::FactoryEvidence {
+    let run = started(db, scope, machine::AutonomyTier::L2);
+    let revision = store::record_blueprint(db, scope, &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+    let (_, tasks) = store::approve_blueprint(db, scope, &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
+    let vault = evidence_vault::LocalEncryptedVault::beside(&dir.join("bridge.db"));
+    let put = evidence_vault::PutArtifact {
+        run: &run,
+        retention_days: 30,
+        task_id: &tasks[0].id,
+        commit_sha: &"a".repeat(40),
+        kind: wire::FactoryEvidenceKind::Log,
+        name: "gate-unit.log",
+        content_type: "text/plain",
+        bytes: b"ok\n",
+        actor: "system:verifier",
+    };
+    vault.put_scrubbed(db, &evidence_scrub::Scrubber::new(Vec::new()), &put, at(3)).unwrap()
+}
+
+fn remote(db: &Connection, scope: &OwnerScope, id: &str) -> wire::FactoryEvidenceRemote {
+    store::get_evidence(db, scope, id).unwrap().unwrap().remote
+}
+
+#[test]
+fn a_stored_artifact_is_uploaded_once_by_the_outbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Mutex::new(file_db(dir.path()));
+    let scope = OwnerScope::new("own_cloud", None);
+    let artifact = stored_artifact(&db.lock().unwrap(), &scope, dir.path());
+    assert_eq!(artifact.remote, wire::FactoryEvidenceRemote::Pending);
+    let effects = Recorder::default();
+    let lock = || db.lock().unwrap();
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(10)).unwrap();
+    assert_eq!(report.dead, 0);
+    assert_eq!(effects.uploads.borrow().as_slice(), [("own_cloud".to_owned(), artifact.id.clone())]);
+    assert_eq!(remote(&lock(), &scope, &artifact.id), wire::FactoryEvidenceRemote::Uploaded);
+    drain_outbox(&lock, &effects, "w1", &|| at(20)).unwrap();
+    assert_eq!(effects.uploads.borrow().len(), 1, "an acked row is not sent again");
+}
+
+#[test]
+fn signed_out_artifacts_stay_local_and_refusals_are_logged_not_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Mutex::new(file_db(dir.path()));
+    let lock = || db.lock().unwrap();
+    let local = OwnerScope::new(LOCAL_PERSONAL_OWNER, None);
+    let artifact = stored_artifact(&lock(), &local, dir.path());
+    let effects = Recorder::default();
+    drain_outbox(&lock, &effects, "w1", &|| at(10)).unwrap();
+    assert!(effects.uploads.borrow().is_empty(), "a signed-out run never calls the cloud");
+    assert_eq!(remote(&lock(), &local, &artifact.id), wire::FactoryEvidenceRemote::Local);
+
+    let cloud = OwnerScope::new("own_cloud", None);
+    let refused = stored_artifact(&lock(), &cloud, dir.path());
+    *effects.upload_answer.borrow_mut() = Some(Ok(crate::cloud_sync::evidence::Upload::Refused("role_required".into())));
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(11)).unwrap();
+    assert_eq!((report.retried, report.dead), (0, 0), "a refusal is not retried");
+    assert_eq!(remote(&lock(), &cloud, &refused.id), wire::FactoryEvidenceRemote::Failed);
+    let lines = store::task_log(&lock(), &cloud, &refused.task_id, 0, 50).unwrap();
+    assert!(lines.iter().any(|line| line.text.contains("refused the artifact gate-unit.log (role_required)")));
+}
+
+#[test]
+fn an_unreachable_cloud_retries_with_backoff_and_a_purged_artifact_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Mutex::new(file_db(dir.path()));
+    let lock = || db.lock().unwrap();
+    let scope = OwnerScope::new("own_cloud", None);
+    let artifact = stored_artifact(&lock(), &scope, dir.path());
+    let effects = Recorder::default();
+    *effects.upload_answer.borrow_mut() = Some(Err("Bridge Cloud is unreachable.".into()));
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(10)).unwrap();
+    assert_eq!(report.retried, 1);
+    assert_eq!(remote(&lock(), &scope, &artifact.id), wire::FactoryEvidenceRemote::Pending);
+
+    lock().execute("DELETE FROM factory_evidence WHERE id = ?1", params![artifact.id]).unwrap();
+    *effects.upload_answer.borrow_mut() = None;
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(10) + Duration::hours(1)).unwrap();
+    assert_eq!(report.done, 1);
+    assert_eq!(effects.uploads.borrow().len(), 1, "the purged artifact was not sent");
+}
+
+#[test]
+fn the_proof_follows_the_newest_attestation_and_goes_stale_when_the_head_moves() {
+    let (_scratch, core) = core();
+    let scope = OwnerScope::new(LOCAL_PERSONAL_OWNER, None);
+    let first = "1".repeat(40);
+    let second = "2".repeat(40);
+    let key = attestation::AttestationKey::load_or_create(&core.database_path.with_file_name(attestation::KEY_FILE)).unwrap();
+    let task_id = {
+        let db = lock(&core);
+        let run = started(&db, &scope, machine::AutonomyTier::L2);
+        let revision = store::record_blueprint(&db, &scope, &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+        let (_, tasks) = store::approve_blueprint(&db, &scope, &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
+        let task_id = tasks[0].id.clone();
+        db.execute("UPDATE factory_tasks SET head_sha = ?2, pr_number = 7 WHERE id = ?1", params![task_id, first]).unwrap();
+        let record = store::get_run_record(&db, &scope, &run.id).unwrap().unwrap();
+        let predicate = attestation::Predicate {
+            schema_version: attestation::SCHEMA_VERSION,
+            org_id: None,
+            owner_id: scope.owner_id.clone(),
+            run_id: run.id.clone(),
+            task_id: task_id.clone(),
+            repo: "acme/app".into(),
+            base_sha: "0".repeat(40),
+            commit_sha: first.clone(),
+            blueprint_sha256: None,
+            factory_config_sha256: None,
+            policy_hash: "p".into(),
+            runner_id: None,
+            sandbox_digest: None,
+            checks: Vec::new(),
+            holdout_digest: None,
+            evidence_digests: Vec::new(),
+            signals: Vec::new(),
+            created_at: store::stamp(at(3)),
+        };
+        let signed = attestation::sign(&attestation::Statement::new(predicate), &key).unwrap();
+        let new = store::NewAttestation { commit_sha: &first, envelope_json: &signed.envelope_json, payload_sha256: &signed.payload_sha256, signature: &signed.signature, key_id: &signed.key_id };
+        store::insert_attestation(&db, &record, &task_id, &new, "system:verifier", at(3)).unwrap();
+        task_id
+    };
+    let read = |commit: Option<&str>| proof(&core, &wire::ProofGetParams { task_id: task_id.clone(), commit_sha: commit.map(str::to_owned) }).unwrap();
+
+    let fresh = read(None);
+    assert_eq!(fresh.commit_sha.as_deref(), Some(first.as_str()));
+    assert_eq!((fresh.attestation_valid, fresh.stale, fresh.pr_head_sha.as_deref()), (Some(true), false, Some(first.as_str())));
+
+    lock(&core).execute("UPDATE factory_tasks SET head_sha = ?2 WHERE id = ?1", params![task_id, second]).unwrap();
+    let moved = read(None);
+    assert_eq!(moved.commit_sha.as_deref(), Some(first.as_str()), "the proof stays on what was attested");
+    assert!(moved.stale, "the pull request moved past it");
+    assert_eq!(moved.pr_head_sha.as_deref(), Some(second.as_str()));
+    let head = read(Some(&second));
+    assert!(head.attestation.is_none() && !head.stale);
+    assert!(proof(&core, &wire::ProofGetParams { task_id: task_id.clone(), commit_sha: Some("HEAD".into()) }).is_err());
 }

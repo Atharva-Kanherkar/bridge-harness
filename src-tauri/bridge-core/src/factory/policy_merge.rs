@@ -61,6 +61,7 @@ pub enum PolicyField {
     EgressAllowPrivateCidrs,
     CiRequired,
     CrossFamilyVerification,
+    EvidenceRetentionDays,
 }
 
 impl PolicyField {
@@ -77,6 +78,7 @@ impl PolicyField {
             Self::EgressAllowPrivateCidrs => "egressAllowPrivateCidrs",
             Self::CiRequired => "ciRequired",
             Self::CrossFamilyVerification => "crossFamilyVerification",
+            Self::EvidenceRetentionDays => "evidenceRetentionDays",
         }
     }
 }
@@ -115,6 +117,10 @@ pub struct PolicyConstraints {
     /// builder's?
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_family_verification: Option<bool>,
+    /// How long verification evidence is kept: 30, 90 or 365 days. A layer
+    /// may shorten what a layer above it set, never lengthen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_retention_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +159,10 @@ pub struct EffectivePolicy {
     pub ci_required: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub cross_family_verification: bool,
+    /// Days verification evidence is kept. Absent from the JSON at the
+    /// default, so older policies hash as they did.
+    #[serde(default = "default_retention_days", skip_serializing_if = "is_default_retention")]
+    pub evidence_retention_days: u32,
     /// Fields a layer set. A field missing here still has its default.
     pub provenance: BTreeMap<PolicyField, PolicyLayerKind>,
 }
@@ -160,6 +170,20 @@ pub struct EffectivePolicy {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference.
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Evidence retention when no layer sets one.
+pub const DEFAULT_EVIDENCE_RETENTION_DAYS: u32 = 30;
+/// The retention periods a layer may choose.
+pub const EVIDENCE_RETENTION_CHOICES: [u32; 3] = [30, 90, 365];
+
+fn default_retention_days() -> u32 {
+    DEFAULT_EVIDENCE_RETENTION_DAYS
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference.
+fn is_default_retention(days: &u32) -> bool {
+    *days == DEFAULT_EVIDENCE_RETENTION_DAYS
 }
 
 /// The ceiling for every field: the loosest any run may be.
@@ -180,6 +204,7 @@ impl EffectivePolicy {
             egress_allow_private_cidrs: Vec::new(),
             ci_required: false,
             cross_family_verification: false,
+            evidence_retention_days: DEFAULT_EVIDENCE_RETENTION_DAYS,
             provenance: BTreeMap::new(),
         }
     }
@@ -220,6 +245,8 @@ pub enum PolicyMergeError {
     Zero { layer: &'static str, field: &'static str },
     #[error("The {layer} policy lists {cidr} in egressAllowPrivateCidrs: {reason}")]
     InvalidCidr { layer: &'static str, cidr: String, reason: String },
+    #[error("The {layer} policy keeps evidence for {days} days; choose 30, 90 or 365.")]
+    UnsupportedRetention { layer: &'static str, days: u32 },
 }
 
 impl PolicyMergeError {
@@ -230,6 +257,7 @@ impl PolicyMergeError {
             Self::Negative { .. } => "negative_limit",
             Self::Zero { .. } => "zero_limit",
             Self::InvalidCidr { .. } => "invalid_cidr",
+            Self::UnsupportedRetention { .. } => "unsupported_retention",
         }
     }
 }
@@ -376,6 +404,9 @@ impl Merger {
         if let Some(require) = c.require_human_blueprint_approval {
             self.require(layer, PolicyField::RequireHumanBlueprintApproval, require)?;
         }
+        if let Some(days) = c.evidence_retention_days {
+            self.retention(layer, days)?;
+        }
         if let Some(require) = c.ci_required {
             self.require(layer, PolicyField::CiRequired, require)?;
         }
@@ -404,6 +435,22 @@ impl Merger {
             }
             self.policy.provenance.insert(field, layer.kind);
         }
+        Ok(())
+    }
+
+    /// Evidence retention: any supported period up to what a layer above set
+    /// (365 when none did).
+    fn retention(&mut self, layer: &PolicyLayer, days: u32) -> Result<(), PolicyMergeError> {
+        if !EVIDENCE_RETENTION_CHOICES.contains(&days) {
+            return Err(PolicyMergeError::UnsupportedRetention { layer: layer.kind.as_str(), days });
+        }
+        let field = PolicyField::EvidenceRetentionDays;
+        let cap = if self.policy.provenance.contains_key(&field) { self.policy.evidence_retention_days } else { 365 };
+        if days > cap {
+            return Err(self.loosening(layer, field, cap.to_string(), days.to_string()));
+        }
+        self.policy.evidence_retention_days = days;
+        self.policy.provenance.insert(field, layer.kind);
         Ok(())
     }
 

@@ -28,6 +28,12 @@ const KEYS = new Set(["event", "method", "route", "status", "code", "error", "ms
 afterAll(() => {
   for (const line of captured) {
     const parsed = JSON.parse(line) as Record<string, unknown>;
+    if (parsed.event === "cron") {
+      expect(Object.keys(parsed).toSorted(), line).toEqual(["deleted", "event", "job", "ms"]);
+      expect(parsed.job, line).toBe("evidence_purge");
+      expect(Number.isInteger(parsed.deleted), line).toBe(true);
+      continue;
+    }
     expect(Object.keys(parsed).every((key) => KEYS.has(key)), line).toBe(true);
     expect(parsed.event, line).toBe("request");
     expect(METHODS.has(String(parsed.method)), line).toBe(true);

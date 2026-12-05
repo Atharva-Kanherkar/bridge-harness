@@ -552,6 +552,24 @@ async fn attestation_verify(attestation_id: String, state: State<'_, Arc<BridgeC
 }
 
 #[tauri::command]
+async fn proof_get(task_id: String, commit_sha: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ProofGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory proof", move || api::factory_proof_get(&core, &wire::ProofGetParams { task_id, commit_sha }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn evidence_get(artifact_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::EvidenceGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory artifact", move || api::factory_evidence_get(&core, &wire::EvidenceGetParams { artifact_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn evidence_link(artifact_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::EvidenceLinkResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("link a factory artifact", move || api::factory_evidence_link(&core, &wire::EvidenceLinkParams { artifact_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn list_trails(include_archived: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTrailsResult, BridgeError> {
     let include_archived = include_archived.unwrap_or_default();
     let core = state.inner().clone();
@@ -4893,6 +4911,9 @@ pub fn run() -> i32 {
             gate_delete,
             verification_get,
             attestation_verify,
+            proof_get,
+            evidence_get,
+            evidence_link,
             list_trails,
             read_trail,
             create_trail,

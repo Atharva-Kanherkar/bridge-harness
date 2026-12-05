@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use bridge_protocol::messages::{FactoryVerificationDimension as Dimension, GatePutParams, HoldoutPutParams};
+use bridge_protocol::messages::{FactoryEvidence, FactoryVerificationDimension as Dimension, GatePutParams, HoldoutPutParams};
 
 use super::*;
 use crate::factory::egress::EgressPolicy;
@@ -106,6 +106,8 @@ pub(crate) struct ReadOnlySandboxes {
     clone: PathBuf,
     home: PathBuf,
     opened: AtomicUsize,
+    /// Values reported as issued to every sandbox, for the scrubber.
+    pub(crate) issued: Mutex<Vec<String>>,
 }
 
 impl ReadOnlySandboxes {
@@ -116,6 +118,7 @@ impl ReadOnlySandboxes {
             clone: repo.clone.clone(),
             home: repo.home.clone(),
             opened: AtomicUsize::new(0),
+            issued: Mutex::default(),
         }
     }
 }
@@ -137,7 +140,7 @@ impl VerifierSandboxes for ReadOnlySandboxes {
         };
         let handle = self.provider.prepare(&spec, &EgressPolicy::deny_all(), &ScopedSecretGrant::default()).map_err(|error| error.to_string())?;
         self.opened.fetch_add(1, Ordering::SeqCst);
-        Ok(VerifierSandbox { provider: self.provider.clone(), handle, repo: RepoSlug::parse("acme/app").unwrap() })
+        Ok(VerifierSandbox { provider: self.provider.clone(), handle, repo: RepoSlug::parse("acme/app").unwrap(), issued: self.issued.lock().unwrap().clone() })
     }
 }
 
@@ -261,6 +264,7 @@ impl World {
             ci: ci.map(|ci| Arc::new(ci) as Arc<dyn CiSource>),
             specialist: specialist.map(|specialist| specialist as Arc<dyn Specialist>),
             key: Arc::new(AttestationKey::from_bytes(&[3; 32])),
+            evidence: None,
         }
     }
 
@@ -287,6 +291,21 @@ impl World {
         text.extend(self.logs.lock().unwrap().iter().cloned());
         text.extend(store::remediation(&db, &solo(), &self.task.id).unwrap());
         text.join("\n")
+    }
+}
+
+fn refs(repo: &Repo) -> String {
+    let out = crate::factory::test_git::git(&repo.bare, &repo.home, &["for-each-ref", "--format=%(refname)"]);
+    String::from_utf8(out.stdout).unwrap()
+}
+
+impl World {
+    fn vault(&self) -> Arc<LocalEncryptedVault> {
+        Arc::new(LocalEncryptedVault::beside(&self.repo._dir.path().join("bridge.sqlite3")))
+    }
+
+    fn with_vault(&self, ci: Option<FakeCi>) -> Verifier {
+        Verifier { evidence: Some(self.vault()), ..self.verifier(ci, None) }
     }
 }
 
@@ -557,4 +576,65 @@ fn a_task_that_left_verification_is_left_alone() {
     assert_eq!(world.verify(&world.verifier(None, None)), Outcome::NotVerifying);
     assert_eq!(world.sandboxes.opened.load(Ordering::SeqCst), 0);
     let _ = sha_of(&world.repo.clone, &world.repo.home, "HEAD");
+}
+
+#[test]
+fn a_gate_log_is_kept_in_the_vault_named_by_its_check_and_bound_into_the_attestation() {
+    let world = World::new(configured(), catalog());
+    let head = world.push(&[("src/mul.sh", "echo $(($1 * $2))\n"), ("tests/mul_test.sh", "test \"$(sh src/mul.sh 2 3)\" = 6\n")]);
+    let refs_before = refs(&world.repo);
+    let Outcome::Attested { attestation_id } = world.verify(&world.with_vault(Some(green_ci()))) else { panic!("{}", world.all_text()) };
+
+    let unit = world.checks(&head).into_iter().find(|check| check.name == "unit").unwrap();
+    assert_eq!(unit.artifact_refs.len(), 1, "the check names its log");
+    let (artifact, bytes) = world.vault().read(&world.db(), &solo(), &unit.artifact_refs[0], at(100)).unwrap();
+    assert_eq!((artifact.kind, artifact.name.as_str(), artifact.commit_sha.as_str()), (FactoryEvidenceKind::Log, "gate-unit.log", head.as_str()));
+    let log = String::from_utf8(bytes).unwrap();
+    assert!(log.starts_with("$ sh tests/sum_test.sh\nexit: 0\n"), "{log}");
+    assert_eq!(artifact.expires_at, store::stamp(at(artifact_created(&artifact)) + Duration::days(30)), "the policy's default retention");
+
+    let (_, envelope) = store::get_attestation(&world.db(), &solo(), &attestation_id).unwrap().unwrap();
+    let statement = attestation::verify(&envelope, &AttestationKey::from_bytes(&[3; 32]).verifying_key(), &head).unwrap();
+    assert_eq!(statement.predicate.evidence_digests, vec![artifact.sha256.clone()]);
+    assert_eq!(refs(&world.repo), refs_before, "nothing is written to a git ref");
+}
+
+fn artifact_created(artifact: &FactoryEvidence) -> i64 {
+    (DateTime::parse_from_rfc3339(&artifact.created_at).unwrap().with_timezone(&Utc) - at(0)).num_seconds()
+}
+
+#[test]
+fn a_gate_that_prints_secrets_keeps_none_of_them() {
+    let world = World::new(configured(), catalog());
+    const PROXY: &str = "proxy-pass-7f3a9c2e1b";
+    const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.c2lnbmF0dXJlLXZhbHVlLWhlcmU";
+    world.sandboxes.issued.lock().unwrap().push(PROXY.to_owned());
+    let leaky = format!("echo \"proxy {PROXY}\"\necho \"Authorization: Bearer {JWT}\" >&2\necho 'mail ada@example.com card 4111 1111 1111 1111'\nexit 1\n");
+    let gate = GatePutParams {
+        id: None,
+        repo_id: "acme/app".into(),
+        name: "leaky".into(),
+        dimension: Dimension::DeterministicGates,
+        argv: vec!["sh".into(), "tests/leaky.sh".into()],
+        timeout_seconds: Some(60),
+        required: Some(false),
+    };
+    store::put_gate(&world.db(), &solo(), &gate, &person(), at(5)).unwrap();
+    let head = world.push(&[("tests/leaky.sh", &leaky)]);
+    world.verify(&world.with_vault(Some(green_ci())));
+
+    let check = world.checks(&head).into_iter().find(|check| check.name == "leaky").unwrap();
+    assert_eq!(check.status, FactoryCheckStatus::Failed);
+    let (artifact, bytes) = world.vault().read(&world.db(), &solo(), &check.artifact_refs[0], at(100)).unwrap();
+    let log = String::from_utf8(bytes).unwrap();
+    for secret in [PROXY, JWT, "ada@example.com", "4111 1111 1111 1111"] {
+        assert!(!log.contains(secret), "{secret} kept in the log:\n{log}");
+        assert!(!check.summary.contains(secret), "{secret} kept in the summary:\n{}", check.summary);
+    }
+    assert!(log.contains("proxy [redacted]") && log.contains("[redacted:email]") && log.contains("[redacted:card]"), "{log}");
+    for kind in ["known", "email", "card"] {
+        assert!(artifact.redactions.contains_key(kind), "{kind}: {:?}", artifact.redactions);
+    }
+    let everything = world.all_text();
+    assert!(!everything.contains(PROXY) && !everything.contains(JWT), "{everything}");
 }

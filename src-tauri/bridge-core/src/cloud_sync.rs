@@ -17,6 +17,7 @@ pub(crate) mod client;
 pub mod collection;
 mod config;
 mod devices;
+pub mod evidence;
 pub mod effective;
 pub(crate) mod engine;
 pub(crate) mod memory;

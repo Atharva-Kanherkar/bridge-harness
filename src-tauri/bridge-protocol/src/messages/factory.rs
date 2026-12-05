@@ -1056,6 +1056,126 @@ pub struct AttestationVerifyResult {
 }
 
 // ---------------------------------------------------------------------------
+// Evidence and proof (1.90)
+
+wire_enum! {
+    /// What a stored verification artifact is.
+    FactoryEvidenceKind {
+        /// A command's output.
+        Log => "log",
+        /// A JUnit XML report.
+        Junit => "junit",
+        /// A static analysis report (SARIF or similar).
+        Sast => "sast",
+        /// A JSON trace, such as an API trace.
+        Trace => "trace",
+        /// An HTTP archive.
+        Har => "har",
+        /// An asciicast terminal recording.
+        Cast => "cast",
+        Screenshot => "screenshot",
+        Video => "video",
+        /// A ZIP, such as a Playwright trace.
+        Archive => "archive",
+    }
+}
+
+wire_enum! {
+    /// Where an artifact's bytes are besides this machine.
+    FactoryEvidenceRemote {
+        /// Only in the local vault: signed out of Bridge Cloud.
+        Local => "local",
+        /// Waiting for the outbox to upload it.
+        Pending => "pending",
+        /// In the owner's Bridge Cloud vault.
+        Uploaded => "uploaded",
+        /// The upload gave up; the local copy remains.
+        Failed => "failed",
+    }
+}
+
+/// One scrubbed artifact in the evidence vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryEvidence {
+    pub id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub commit_sha: String,
+    pub kind: FactoryEvidenceKind,
+    /// A display name, such as the gate it came from.
+    pub name: String,
+    pub content_type: String,
+    /// SHA-256 of the stored (scrubbed) bytes.
+    pub sha256: String,
+    pub size: u64,
+    /// What the scrubber took out, by kind and count. Never values.
+    pub redactions: std::collections::BTreeMap<String, u32>,
+    pub remote: FactoryEvidenceRemote,
+    pub expires_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProofGetParams {
+    pub task_id: String,
+    /// The task's head when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+}
+
+/// Everything the Proof page shows for one commit of a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofGetResult {
+    pub task: FactoryTask,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    pub checks: Vec<FactoryCheck>,
+    pub signals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<FactoryAttestationSummary>,
+    /// The signature check, when there is an attestation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation_valid: Option<bool>,
+    /// The attestation is not for the task's head (or the PR moved past it).
+    pub stale: bool,
+    /// The head the pull request is on, as Bridge last recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_head_sha: Option<String>,
+    pub artifacts: Vec<FactoryEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvidenceGetParams {
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceGetResult {
+    pub artifact: FactoryEvidence,
+    pub content_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvidenceLinkParams {
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceLinkResult {
+    /// A Bridge Cloud link that works without signing in, until `expiresAt`.
+    pub url: String,
+    pub expires_at: String,
+}
+
+// ---------------------------------------------------------------------------
 // Events: refetch hints, delivered live only.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

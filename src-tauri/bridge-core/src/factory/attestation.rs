@@ -15,15 +15,12 @@
 //! bytes in `factory-attestation.key` next to the database, mode 0600.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::canonical::{canonical_json_of, sha256_hex};
 use crate::BridgeError;
@@ -144,42 +141,13 @@ impl AttestationKey {
     /// Two processes racing to create it agree: the loser reads the
     /// winner's file.
     pub fn load_or_create(path: &Path) -> Result<Self, BridgeError> {
-        if let Some(key) = Self::read(path)? {
-            return Ok(key);
-        }
-        let mut bytes = Zeroizing::new([0u8; 32]);
-        SystemRandom::new().fill(bytes.as_mut()).map_err(|_| BridgeError::Invalid("The system random source failed.".into()))?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(path) {
-            Ok(mut file) => {
-                file.write_all(bytes.as_ref()).and_then(|()| file.sync_all()).map_err(|error| BridgeError::Invalid(format!("The attestation key could not be written: {error}")))?;
-                Ok(Self::from_bytes(&bytes))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Self::read(path)?.ok_or_else(|| BridgeError::Invalid("The attestation key vanished while it was created.".into()))
-            }
-            Err(error) => Err(BridgeError::Invalid(format!("The attestation key could not be created: {error}"))),
-        }
+        let bytes = super::key_file::load_or_create(path, "attestation key")?;
+        Ok(Self::from_bytes(&bytes))
     }
 
     /// Read the key at `path`; `None` when this Bridge has signed nothing yet.
     pub fn load(path: &Path) -> Result<Option<Self>, BridgeError> {
-        Self::read(path)
-    }
-
-    fn read(path: &Path) -> Result<Option<Self>, BridgeError> {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let bytes = Zeroizing::new(bytes);
-                let array: [u8; 32] = bytes.as_slice().try_into().map_err(|_| BridgeError::Invalid("The attestation key file is not 32 bytes.".into()))?;
-                Ok(Some(Self::from_bytes(&array)))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(BridgeError::Invalid(format!("The attestation key could not be read: {error}"))),
-        }
+        Ok(super::key_file::load(path, "attestation key")?.map(|bytes| Self::from_bytes(&bytes)))
     }
 
     pub fn verifying_key(&self) -> VerifyingKey {

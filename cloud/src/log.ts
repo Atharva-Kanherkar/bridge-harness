@@ -16,3 +16,14 @@ export interface RequestLine {
 export function logRequest(line: RequestLine): void {
   console.log(JSON.stringify({ event: "request", ...line }));
 }
+
+/** A scheduled job's one line: its fixed name, a count, the duration. */
+export interface CronLine {
+  job: "evidence_purge";
+  deleted: number;
+  ms: number;
+}
+
+export function logCron(line: CronLine): void {
+  console.log(JSON.stringify({ event: "cron", ...line }));
+}

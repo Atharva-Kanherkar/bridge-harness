@@ -428,3 +428,19 @@ fn a_policy_without_the_requirements_reads_and_hashes_as_before() {
     assert_eq!(PolicyField::CiRequired.as_str(), "ciRequired");
     assert_eq!(PolicyField::CrossFamilyVerification.as_str(), "crossFamilyVerification");
 }
+
+#[test]
+fn evidence_retention_defaults_to_30_and_a_lower_layer_only_shortens_it() {
+    let layer = |kind, days| PolicyLayer { kind, source: format!("{kind:?}"), constraints: PolicyConstraints { evidence_retention_days: Some(days), ..Default::default() } };
+    assert_eq!(EffectivePolicy::platform_defaults().evidence_retention_days, 30);
+    let longer = merge(&[layer(PolicyLayerKind::Repo, 365)]).unwrap();
+    assert_eq!(longer.evidence_retention_days, 365, "with no cap above, a repo may keep evidence a year");
+    let capped = merge(&[layer(PolicyLayerKind::LockedOrg, 90), layer(PolicyLayerKind::Repo, 30)]).unwrap();
+    assert_eq!(capped.evidence_retention_days, 30);
+    let error = merge(&[layer(PolicyLayerKind::LockedOrg, 90), layer(PolicyLayerKind::Repo, 365)]).unwrap_err();
+    assert_eq!(error.code(), "loosening");
+    assert_eq!(merge(&[layer(PolicyLayerKind::Repo, 45)]).unwrap_err().code(), "unsupported_retention");
+    let old: EffectivePolicy = serde_json::from_str(&serde_json::to_string(&EffectivePolicy::platform_defaults()).unwrap()).unwrap();
+    assert_eq!(old.evidence_retention_days, 30);
+    assert!(!serde_json::to_string(&EffectivePolicy::platform_defaults()).unwrap().contains("evidenceRetentionDays"), "the default hashes as before");
+}
