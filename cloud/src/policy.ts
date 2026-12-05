@@ -22,6 +22,77 @@ export interface PublicPolicy {
   share_needs_team_admin: boolean;
   /** How long Factory evidence (verifier logs, screenshots) is kept: 30, 90 or 365 days. */
   evidence_retention_days: EvidenceRetentionDays;
+  /** Locked Bridge Factory rules every governed run merges as its `lockedOrg` layer. */
+  factory: FactoryPolicy;
+}
+
+/** Autonomy tiers, lowest first. */
+export const FACTORY_TIERS = ["l0", "l1", "l2", "l3", "l4"] as const;
+export type FactoryTier = (typeof FACTORY_TIERS)[number];
+
+/**
+ * `organizations.policy.factory`. The desktop reads exactly these keys
+ * (`bridge-core` `factory::org_policy`, which refuses a run on any other),
+ * so a new key here needs a desktop that knows it first. A `null` or `false`
+ * sets no rule.
+ */
+export interface FactoryPolicy {
+  /** The highest autonomy tier any run may ask for. */
+  max_tier: FactoryTier | null;
+  ci_required: boolean;
+  /** The verifier must come from another model family than the builder. */
+  cross_family_verification: boolean;
+  require_human_blueprint_approval: boolean;
+  /** `false` keeps consumer subscriptions (Claude Max, ChatGPT Plus) out of runs and runners. */
+  allow_consumer_subscriptions: boolean | null;
+  max_budget_usd_cents: number | null;
+  max_parallel_tasks: number | null;
+  /** Model provider ids runs may route to; `null` allows all. */
+  allowed_providers: string[] | null;
+}
+
+export const FACTORY_POLICY_KEYS = [
+  "max_tier",
+  "ci_required",
+  "cross_family_verification",
+  "require_human_blueprint_approval",
+  "allow_consumer_subscriptions",
+  "max_budget_usd_cents",
+  "max_parallel_tasks",
+  "allowed_providers",
+] as const satisfies readonly (keyof FactoryPolicy)[];
+
+export const MAX_FACTORY_BUDGET_USD_CENTS = 100_000_000;
+export const MAX_FACTORY_PARALLEL_TASKS = 64;
+export const MAX_FACTORY_PROVIDERS = 32;
+export const FACTORY_PROVIDER = /^[a-z0-9._-]{1,64}$/;
+
+function isTier(value: unknown): value is FactoryTier {
+  return FACTORY_TIERS.includes(value as FactoryTier);
+}
+
+function boundedInt(value: unknown, max: number): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max ? value : null;
+}
+
+/** The public view of stored Factory rules, every default filled in. */
+export function factoryPolicy(stored: unknown): FactoryPolicy {
+  const raw = typeof stored === "object" && stored !== null && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {};
+  const providers = raw.allowed_providers;
+  return {
+    max_tier: isTier(raw.max_tier) ? raw.max_tier : null,
+    ci_required: raw.ci_required === true,
+    cross_family_verification: raw.cross_family_verification === true,
+    require_human_blueprint_approval: raw.require_human_blueprint_approval === true,
+    allow_consumer_subscriptions:
+      typeof raw.allow_consumer_subscriptions === "boolean" ? raw.allow_consumer_subscriptions : null,
+    max_budget_usd_cents: boundedInt(raw.max_budget_usd_cents, MAX_FACTORY_BUDGET_USD_CENTS),
+    max_parallel_tasks: boundedInt(raw.max_parallel_tasks, MAX_FACTORY_PARALLEL_TASKS),
+    allowed_providers:
+      Array.isArray(providers) && providers.every((id) => typeof id === "string" && FACTORY_PROVIDER.test(id))
+        ? [...providers]
+        : null,
+  };
 }
 
 export const EVIDENCE_RETENTION_CHOICES = [30, 90, 365] as const;
@@ -39,9 +110,10 @@ export const POLICY_KEYS = [
   "personal_sync",
   "share_needs_team_admin",
   "evidence_retention_days",
+  "factory",
 ] as const;
 
-export type PolicyPatch = Partial<Omit<PublicPolicy, "version">>;
+export type PolicyPatch = Partial<Omit<PublicPolicy, "version" | "factory">> & { factory?: Partial<FactoryPolicy> };
 
 /** The public view of a stored policy, every default filled in. */
 export function publicPolicy(stored: OrgPolicy): PublicPolicy {
@@ -56,6 +128,7 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
     evidence_retention_days: isEvidenceRetention(stored.evidence_retention_days)
       ? stored.evidence_retention_days
       : DEFAULT_EVIDENCE_RETENTION_DAYS,
+    factory: factoryPolicy(stored.factory),
   };
 }
 

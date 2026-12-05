@@ -116,3 +116,27 @@ fn a_turn_on_a_provider_the_policy_does_not_allow_is_refused() {
     .unwrap_err();
     assert_eq!(error.code(), "invalid_provider");
 }
+
+/// The cloud's `FACTORY_POLICY_KEYS` and defaults, read from its source, are
+/// exactly what this build reads: a key the cloud adds first would refuse
+/// every governed run here.
+#[test]
+fn the_cloud_policy_keys_are_the_ones_this_build_reads() {
+    const CLOUD: &str = include_str!("../../../../cloud/src/policy.ts");
+    let list = CLOUD.split("export const FACTORY_POLICY_KEYS = [").nth(1).and_then(|rest| rest.split(']').next()).expect("FACTORY_POLICY_KEYS in cloud/src/policy.ts");
+    let keys: Vec<&str> = list.split(',').map(|key| key.trim().trim_matches('"')).filter(|key| !key.is_empty()).collect();
+    assert_eq!(keys.len(), 8, "{keys:?}");
+    let all_null: serde_json::Map<String, serde_json::Value> = keys.iter().map(|key| ((*key).to_owned(), serde_json::Value::Null)).collect();
+    assert_eq!(FactoryOrgPolicy::deserialize(serde_json::Value::Object(all_null)).unwrap(), FactoryOrgPolicy::default());
+
+    // The defaults `/v1/me` sends set no rule at all.
+    let defaults = json!({
+        "max_tier": null, "ci_required": false, "cross_family_verification": false,
+        "require_human_blueprint_approval": false, "allow_consumer_subscriptions": null,
+        "max_budget_usd_cents": null, "max_parallel_tasks": null, "allowed_providers": null,
+    });
+    let rules = FactoryOrgPolicy::deserialize(&defaults).unwrap();
+    let constraints = rules.constraints(None);
+    let merged = merge(&[PolicyLayer { kind: PolicyLayerKind::LockedOrg, source: "org".into(), constraints }]).unwrap();
+    assert_eq!(merged, merge(&[]).unwrap(), "false and null set nothing");
+}

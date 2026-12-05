@@ -162,6 +162,25 @@ Missing keys read as their defaults, which allow everything.
 | `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
 | `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
 | `evidence_retention_days` | `30`, `90` or `365`: how long Factory evidence uploaded to an owner in the organization is kept (see Evidence) | `30` |
+| `factory` | Locked Bridge Factory rules (below) | every rule off |
+
+`factory` holds the rules every Factory run in a governed owner merges as its
+locked organization layer: no team, repo, Blueprint or agent setting may ask
+for more, and a run that does is refused before it starts. A `PATCH` may send
+any subset of these keys; the others keep their values. The desktop reads
+exactly these keys and refuses a governed run on rules it cannot read, so a
+new key ships in the desktop first.
+
+| `factory` key | Values | Default |
+| --- | --- | --- |
+| `max_tier` | `l0` to `l4`: the highest autonomy tier a run may ask for, or `null` | `null` |
+| `ci_required` | CI must pass before a task is verified | `false` |
+| `cross_family_verification` | The verifier must come from another model family than the builder | `false` |
+| `require_human_blueprint_approval` | A person approves every Blueprint | `false` |
+| `allow_consumer_subscriptions` | `false` keeps consumer subscriptions out of runs; `null` sets no rule for runs. Org runners that declare a subscription are admitted only when it is `true` | `null` |
+| `max_budget_usd_cents` | 1 to 100,000,000, or `null` | `null` |
+| `max_parallel_tasks` | 1 to 64, or `null` | `null` |
+| `allowed_providers` | Model provider ids (lowercase, at most 32), or `null` for all | `null` |
 
 | Route | Does |
 | --- | --- |

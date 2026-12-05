@@ -1,5 +1,18 @@
 import { badRequest, HttpError } from "./http";
-import { isEvidenceRetention, POLICY_KEYS, type PolicyPatch, type PolicyRefusal } from "./policy";
+import {
+  FACTORY_POLICY_KEYS,
+  FACTORY_PROVIDER,
+  FACTORY_TIERS,
+  type FactoryPolicy,
+  type FactoryTier,
+  isEvidenceRetention,
+  MAX_FACTORY_BUDGET_USD_CENTS,
+  MAX_FACTORY_PARALLEL_TASKS,
+  MAX_FACTORY_PROVIDERS,
+  POLICY_KEYS,
+  type PolicyPatch,
+  type PolicyRefusal,
+} from "./policy";
 
 /**
  * Input rules. A request whose JSON has the wrong shape (a missing or unknown
@@ -526,6 +539,60 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
     const days = obj.evidence_retention_days;
     if (!isEvidenceRetention(days)) throw badRequest("body.evidence_retention_days: 30, 90 or 365");
     out.evidence_retention_days = days;
+  }
+  if ("factory" in obj) out.factory = parseFactoryPolicyPatch(obj.factory);
+  return out;
+}
+
+/** `factory` in a policy `PATCH`: any subset of its keys, merged over the stored rules. */
+function parseFactoryPolicyPatch(value: unknown): Partial<FactoryPolicy> {
+  const obj = strictObject(value, FACTORY_POLICY_KEYS, "body.factory");
+  const out: Partial<FactoryPolicy> = {};
+  if ("max_tier" in obj) {
+    const tier = obj.max_tier;
+    if (tier !== null && !FACTORY_TIERS.includes(tier as FactoryTier)) {
+      throw badRequest("body.factory.max_tier: l0, l1, l2, l3, l4 or null");
+    }
+    out.max_tier = tier as FactoryTier | null;
+  }
+  for (const key of ["ci_required", "cross_family_verification", "require_human_blueprint_approval"] as const) {
+    if (key in obj) out[key] = boolean(obj[key], `body.factory.${key}`);
+  }
+  if ("allow_consumer_subscriptions" in obj) {
+    const allow = obj.allow_consumer_subscriptions;
+    out.allow_consumer_subscriptions = allow === null ? null : boolean(allow, "body.factory.allow_consumer_subscriptions");
+  }
+  const limits = [
+    ["max_budget_usd_cents", MAX_FACTORY_BUDGET_USD_CENTS],
+    ["max_parallel_tasks", MAX_FACTORY_PARALLEL_TASKS],
+  ] as const;
+  for (const [key, max] of limits) {
+    if (!(key in obj)) continue;
+    const limit = obj[key];
+    if (limit !== null && !(typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 1 && limit <= max)) {
+      throw badRequest(`body.factory.${key}: a whole number from 1 to ${max}, or null`);
+    }
+    out[key] = limit;
+  }
+  if ("allowed_providers" in obj) {
+    const list = obj.allowed_providers;
+    if (list === null) {
+      out.allowed_providers = null;
+    } else {
+      if (!Array.isArray(list)) throw badRequest("body.factory.allowed_providers: expected a list or null");
+      if (list.length > MAX_FACTORY_PROVIDERS) {
+        throw badRequest(`body.factory.allowed_providers: at most ${MAX_FACTORY_PROVIDERS} providers`);
+      }
+      const ids = list.map((id, index) => {
+        const text = string(id, `body.factory.allowed_providers[${index}]`);
+        if (!FACTORY_PROVIDER.test(text)) {
+          throw badRequest(`body.factory.allowed_providers[${index}]: lowercase letters, digits, dots, dashes and underscores`);
+        }
+        return text;
+      });
+      if (new Set(ids).size !== ids.length) throw badRequest("body.factory.allowed_providers: duplicate provider");
+      out.allowed_providers = ids.toSorted();
+    }
   }
   return out;
 }
