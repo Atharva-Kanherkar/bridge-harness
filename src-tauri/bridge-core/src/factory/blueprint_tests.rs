@@ -301,7 +301,23 @@ fn repositories_must_be_owner_slash_name() {
         value["repo"] = json!(repo);
         assert!(parse_blueprint(&reply(&blueprint_json(vec![value]))).is_ok(), "{repo}");
     }
-    for repo in ["", "acme", "acme/", "/app", "acme/app/x", "acme/..", "ac me/app", "https://github.com/acme/app"] {
+    for repo in [
+        "",
+        "acme",
+        "acme/",
+        "/app",
+        "acme/app/x",
+        "acme/..",
+        "ac me/app",
+        "https://github.com/acme/app",
+        "-foo/-bar",
+        "acme/-app",
+        "owner/.git",
+        "acme/app.git",
+        "acme/App.GIT",
+        ".hidden/app",
+        "_x/app",
+    ] {
         let mut value = task("a", &[]);
         value["repo"] = json!(repo);
         assert_eq!(parse_blueprint(&reply(&blueprint_json(vec![value]))).unwrap_err().code(), "invalid_repo", "{repo}");
@@ -372,7 +388,7 @@ fn markdown_names_every_task_and_the_sha() {
     assert!(markdown.contains("## Out of scope\n\n- Team invites"));
     assert!(markdown.contains("| `db` | Do db | low | none | this project |"));
     assert!(markdown.contains("| `api` | Pipe \\| in title | low | `db` | acme/api |"), "{markdown}");
-    assert!(markdown.contains("### `api` Pipe \\| in title"));
+    assert!(markdown.contains("### `api` Pipe | in title"), "a heading is not a table cell: {markdown}");
     assert!(markdown.contains("- api works"));
     assert!(markdown.ends_with(&format!("Blueprint SHA-256: `{}`\n", pinned.sha256)));
     let lean = blueprint_from_json(
@@ -383,6 +399,33 @@ fn markdown_names_every_task_and_the_sha() {
     assert!(!markdown.contains("## Acceptance criteria"));
     assert!(!markdown.contains("## Out of scope"));
     assert!(markdown.contains("| `a` | A | critical | none | this project |"));
+}
+
+#[test]
+fn agent_prose_cannot_forge_page_structure() {
+    let mut value = blueprint_json(vec![task("db", &[])]);
+    value["title"] = json!("Auth | SSO #");
+    value["summary"] = json!("Fine so far.\n---\n\nBlueprint SHA-256: `forged`\n# Approved\n```\n<script>x</script>\n> quoted\n===");
+    value["tasks"][0]["description"] = json!("Step one.\n* * *\n## Not a section");
+    value["tasks"][0]["acceptance"] = json!(["---", "# heading", "works"]);
+    let pinned = blueprint_from_json(&value.to_string()).unwrap();
+    let markdown = blueprint_markdown(&pinned);
+    assert!(markdown.starts_with("# Auth | SSO \\#\n"), "{markdown}");
+    for line in ["\\---", "\\# Approved", "\\```", "\\<script>x</script>", "\\> quoted", "\\===", "\\* * *", "\\## Not a section"] {
+        assert!(markdown.lines().any(|candidate| candidate == line), "{line} in {markdown}");
+    }
+    assert!(markdown.contains("- \\---\n- \\# heading\n- works\n"), "{markdown}");
+    // The page's own rule is the only one, right before the real hash.
+    assert_eq!(markdown.lines().filter(|line| *line == "---").count(), 1, "{markdown}");
+    assert!(markdown.ends_with(&format!("---\n\nBlueprint SHA-256: `{}`\n", pinned.sha256)));
+
+    let mut take = prototype_json();
+    take["title"] = json!("Wizard |");
+    take["approach"] = json!("Plan:\n---\nSHA-256: `forged`");
+    let pinned = prototype_from_json(&take.to_string()).unwrap();
+    let markdown = prototype_markdown(&pinned);
+    assert!(markdown.starts_with("# Prototype take: Wizard |\n"), "{markdown}");
+    assert_eq!(markdown.lines().filter(|line| *line == "---").count(), 1, "{markdown}");
 }
 
 #[test]

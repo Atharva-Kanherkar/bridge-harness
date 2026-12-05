@@ -218,7 +218,9 @@ Initiatives and runs that turn a goal into shipped work
 (`bridge_core::factory`; contract in `testing/feat-factory-p1-core.md`). Every
 row belongs to one owner, the signed-in person's own Bridge Cloud owner or
 `local:person` while signed out, and carries that owner's `orgId` (null for a
-solo person). The daemon resolves the owner; params never name it. Models
+solo person). The daemon resolves the owner; params never name it. A
+signed-in person whose owner has not synced yet is refused with
+`owner_pending` until it has. Models
 propose through fenced JSON blocks and Rust decides: a refused call changes
 nothing but the hash-chained audit log.
 
@@ -227,12 +229,19 @@ nothing but the hash-chained audit log.
 | `factory/initiative_create` | `{ title, goal, budgetUsdCents? }` → `{ initiative }` |
 | `factory/initiative_list` | `{ includeArchived? }` → `{ initiatives }`, newest first |
 | `factory/initiative_get` | `{ initiativeId }` → `{ initiative, runs }`, finished runs included |
-| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens? }` → `{ run }` in `shaping`, `running`. A tier or budget above the run's policy is refused |
+| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens? }` → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
 | `factory/run_get` | `{ runId }` → `{ run, revisions, tasks, decisions }` |
 | `factory/run_list` | `{ initiativeId?, includeFinished? }` → `{ runs }`; done, stopped and failed runs only with `includeFinished` |
-| `factory/run_pause`, `run_resume`, `run_stop` | `{ runId }` → `{ run }`; pausing a paused run, resuming a running one or touching a finished one is refused |
-| `factory/blueprint_approve` | `{ runId, revisionId, expectedSha256 }` → `{ run, tasks }`: pins the Blueprint and expands its tasks, only if the stored document still hashes to `expectedSha256` |
-| `factory/decision_resolve` | `{ decisionId, answer }` → `{ decision }`; the answer must be one of its options, once |
+| `factory/run_pause`, `run_resume`, `run_stop` | `{ runId }` → `{ run }`; pausing a paused run, resuming a running one or touching a finished one is refused. Only a person resumes |
+| `factory/blueprint_approve` | `{ runId, revisionId, expectedSha256 }` → `{ run, tasks }`: pins the Blueprint and expands its tasks, only on a running run and only if the stored document still hashes to `expectedSha256`. Up to L2, or when policy says so, only a person approves |
+| `factory/decision_resolve` | `{ decisionId, answer }` → `{ decision }`; the answer must be one of its options, once, from a named approver (any person when none are named) holding the decision's role, on a run that has not finished |
+
+A refusal is error code `invalid` (1000) with a stable reason in
+`data.reason`, for example `self_promotion`, `tier_above_policy`,
+`blueprint_not_approved`, `stage_needs_person`, `resume_needs_person`,
+`human_approval_required`, `sha_mismatch`, `run_terminal`, `lease_held`,
+`not_an_approver`, `already_answered` or `owner_pending`. Clients branch on
+the reason, never the message.
 
 `factory/run_changed` (`{ runId, initiativeId, stage, overlay }`) and
 `factory/decision_created` (`{ decisionId, runId }`) are transient refetch

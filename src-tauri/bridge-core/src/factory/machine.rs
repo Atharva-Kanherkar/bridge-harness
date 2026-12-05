@@ -119,6 +119,10 @@ pub enum Rejection {
     InvalidTaskTransition { from: TaskState, to: TaskState },
     #[error("The task used all {max_attempts} attempts.")]
     AttemptsExhausted { attempt: u32, max_attempts: u32 },
+    #[error("At {tier} a person moves the run between stages.")]
+    StageNeedsPerson { tier: AutonomyTier },
+    #[error("Only a person can resume a paused run.")]
+    ResumeNeedsPerson,
 }
 
 impl Rejection {
@@ -136,6 +140,8 @@ impl Rejection {
             Self::HumanApprovalRequired => "human_approval_required",
             Self::InvalidTaskTransition { .. } => "invalid_task_transition",
             Self::AttemptsExhausted { .. } => "attempts_exhausted",
+            Self::StageNeedsPerson { .. } => "stage_needs_person",
+            Self::ResumeNeedsPerson => "resume_needs_person",
         }
     }
 }
@@ -175,6 +181,12 @@ pub fn start(
     })
 }
 
+/// Whether only a person may approve this run's Blueprint: policy says so, or
+/// the tier is L2 or lower, where a person approves the Blueprint.
+pub fn needs_person_to_approve(run: &RunSnapshot) -> bool {
+    run.require_human_blueprint_approval || run.autonomy_tier <= AutonomyTier::L2
+}
+
 /// Apply `command` from `actor` to `run`. Pure and total: every input either
 /// yields the next snapshot or a rejection.
 pub fn reduce(run: &RunSnapshot, command: &RunCommand, actor: &Actor) -> Result<RunSnapshot, Rejection> {
@@ -193,6 +205,10 @@ pub fn reduce(run: &RunSnapshot, command: &RunCommand, actor: &Actor) -> Result<
             if to == RunStage::Build && !run.blueprint_approved {
                 return Err(Rejection::BlueprintNotApproved);
             }
+            // L0 and L1 wait for a person at every stage.
+            if run.autonomy_tier <= AutonomyTier::L1 && !actor.is_person() {
+                return Err(Rejection::StageNeedsPerson { tier: run.autonomy_tier });
+            }
             next.stage = to;
         }
         RunCommand::Pause => {
@@ -204,6 +220,10 @@ pub fn reduce(run: &RunSnapshot, command: &RunCommand, actor: &Actor) -> Result<
         RunCommand::Resume => {
             if run.overlay != RunOverlay::Paused {
                 return Err(Rejection::InvalidOverlayTransition { from: run.overlay, to: RunOverlay::Running });
+            }
+            // A pause is how a person stops a runaway run; nothing else undoes it.
+            if !actor.is_person() {
+                return Err(Rejection::ResumeNeedsPerson);
             }
             next.overlay = RunOverlay::Running;
         }
@@ -224,10 +244,13 @@ pub fn reduce(run: &RunSnapshot, command: &RunCommand, actor: &Actor) -> Result<
             if run.stage != RunStage::Blueprint {
                 return Err(Rejection::WrongStage { expected: RunStage::Blueprint, actual: run.stage });
             }
+            if run.overlay != RunOverlay::Running {
+                return Err(Rejection::RunNotRunning { overlay: run.overlay });
+            }
             if run.blueprint_approved {
                 return Err(Rejection::BlueprintAlreadyApproved);
             }
-            if run.require_human_blueprint_approval && !actor.is_person() {
+            if needs_person_to_approve(run) && !actor.is_person() {
                 return Err(Rejection::HumanApprovalRequired);
             }
             next.blueprint_approved = true;
@@ -236,8 +259,14 @@ pub fn reduce(run: &RunSnapshot, command: &RunCommand, actor: &Actor) -> Result<
     Ok(next)
 }
 
-/// The task edges. A failed task goes back to ready only while it has
-/// attempts left; merged and cancelled are terminal.
+/// Whether moving a task from `from` to `to` starts a new attempt.
+pub fn starts_attempt(from: TaskState, to: TaskState) -> bool {
+    matches!((from, to), (TaskState::Ready, TaskState::Running) | (TaskState::Verifying, TaskState::Running))
+}
+
+/// The task edges. A failed task goes back to ready, and a verifying task
+/// back to running for rework, only while it has attempts left. Any task that
+/// has not merged can be cancelled. Merged and cancelled are terminal.
 pub fn task_transition(from: TaskState, to: TaskState, attempt: u32, max_attempts: u32) -> Result<(), Rejection> {
     use TaskState::*;
     let allowed = matches!(
@@ -252,15 +281,18 @@ pub fn task_transition(from: TaskState, to: TaskState, attempt: u32, max_attempt
             | (Verifying, PrOpen)
             | (Verifying, Failed)
             | (Verifying, Running)
+            | (Verifying, Cancelled)
             | (PrOpen, Merged)
             | (PrOpen, Failed)
             | (PrOpen, Cancelled)
             | (Failed, Ready)
+            | (Failed, Cancelled)
     );
     if !allowed {
         return Err(Rejection::InvalidTaskTransition { from, to });
     }
-    if (from, to) == (Failed, Ready) && attempt >= max_attempts {
+    // A retry and a rework both start a new attempt, so both spend the budget.
+    if matches!((from, to), (Failed, Ready) | (Verifying, Running)) && attempt >= max_attempts {
         return Err(Rejection::AttemptsExhausted { attempt, max_attempts });
     }
     Ok(())

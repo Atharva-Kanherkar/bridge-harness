@@ -180,14 +180,19 @@ fn approve_blueprint_outside_blueprint_stage_or_twice_is_rejected() {
     }
     let mut paused = drafting;
     paused.overlay = RunOverlay::Paused;
-    assert!(reduce(&paused, &RunCommand::ApproveBlueprint, &person()).unwrap().blueprint_approved);
+    assert_eq!(
+        reduce(&paused, &RunCommand::ApproveBlueprint, &person()),
+        Err(Rejection::RunNotRunning { overlay: RunOverlay::Paused }),
+        "a paused run expands no tasks"
+    );
 }
 
 #[test]
 fn policy_can_require_a_person_to_approve() {
     let mut drafting = run(RunStage::Blueprint);
     drafting.blueprint_approved = false;
-    assert!(reduce(&drafting, &RunCommand::ApproveBlueprint, &agent()).is_ok());
+    drafting.autonomy_tier = AutonomyTier::L3;
+    assert!(reduce(&drafting, &RunCommand::ApproveBlueprint, &agent()).is_ok(), "L3 without the policy flag");
     drafting.require_human_blueprint_approval = true;
     assert_eq!(reduce(&drafting, &RunCommand::ApproveBlueprint, &agent()), Err(Rejection::HumanApprovalRequired));
     assert_eq!(
@@ -208,10 +213,12 @@ const TASK_EDGES: &[(TaskState, TaskState)] = &[
     (TaskState::Verifying, TaskState::PrOpen),
     (TaskState::Verifying, TaskState::Failed),
     (TaskState::Verifying, TaskState::Running),
+    (TaskState::Verifying, TaskState::Cancelled),
     (TaskState::PrOpen, TaskState::Merged),
     (TaskState::PrOpen, TaskState::Failed),
     (TaskState::PrOpen, TaskState::Cancelled),
     (TaskState::Failed, TaskState::Ready),
+    (TaskState::Failed, TaskState::Cancelled),
 ];
 
 #[test]
@@ -239,8 +246,84 @@ fn failed_task_retries_only_below_max_attempts() {
         task_transition(TaskState::Failed, TaskState::Ready, 4, 3),
         Err(Rejection::AttemptsExhausted { attempt: 4, max_attempts: 3 })
     );
-    // The attempt budget only gates the retry edge.
+    // The attempt budget gates retries and reworks, not a first start.
     assert_eq!(task_transition(TaskState::Ready, TaskState::Running, 9, 3), Ok(()));
+}
+
+#[test]
+fn rework_spends_an_attempt_and_stops_at_the_budget() {
+    assert_eq!(task_transition(TaskState::Verifying, TaskState::Running, 2, 3), Ok(()));
+    assert_eq!(
+        task_transition(TaskState::Verifying, TaskState::Running, 3, 3),
+        Err(Rejection::AttemptsExhausted { attempt: 3, max_attempts: 3 })
+    );
+    assert!(starts_attempt(TaskState::Ready, TaskState::Running));
+    assert!(starts_attempt(TaskState::Verifying, TaskState::Running));
+    for &from in TaskState::ALL {
+        for &to in TaskState::ALL {
+            let expected = matches!((from, to), (TaskState::Ready, TaskState::Running) | (TaskState::Verifying, TaskState::Running));
+            assert_eq!(starts_attempt(from, to), expected, "{from} -> {to}");
+        }
+    }
+    // Everything short of merged can be cancelled when a run stops.
+    for from in [TaskState::Pending, TaskState::Ready, TaskState::Running, TaskState::Verifying, TaskState::PrOpen, TaskState::Failed] {
+        assert_eq!(task_transition(from, TaskState::Cancelled, 3, 3), Ok(()), "{from}");
+    }
+}
+
+#[test]
+fn l0_and_l1_wait_for_a_person_at_every_stage() {
+    for tier in [AutonomyTier::L0, AutonomyTier::L1] {
+        let mut snapshot = run(RunStage::Build);
+        snapshot.autonomy_tier = tier;
+        for actor in [agent(), Actor::System("s".into())] {
+            assert_eq!(
+                reduce(&snapshot, &RunCommand::Advance { to: RunStage::Verify }, &actor),
+                Err(Rejection::StageNeedsPerson { tier }),
+                "{tier}"
+            );
+        }
+        assert_eq!(reduce(&snapshot, &RunCommand::Advance { to: RunStage::Verify }, &person()).unwrap().stage, RunStage::Verify);
+    }
+    for tier in [AutonomyTier::L2, AutonomyTier::L3, AutonomyTier::L4] {
+        let mut snapshot = run(RunStage::Build);
+        snapshot.autonomy_tier = tier;
+        assert!(reduce(&snapshot, &RunCommand::Advance { to: RunStage::Verify }, &agent()).is_ok(), "{tier}");
+    }
+    // An invalid edge is still reported as such, whoever asks.
+    let mut low = run(RunStage::Build);
+    low.autonomy_tier = AutonomyTier::L0;
+    assert_eq!(
+        reduce(&low, &RunCommand::Advance { to: RunStage::Done }, &agent()),
+        Err(Rejection::InvalidStageTransition { from: RunStage::Build, to: RunStage::Done })
+    );
+}
+
+#[test]
+fn only_a_person_resumes_a_paused_run() {
+    let paused = reduce(&run(RunStage::Build), &RunCommand::Pause, &agent()).unwrap();
+    for actor in [agent(), Actor::System("s".into())] {
+        assert_eq!(reduce(&paused, &RunCommand::Resume, &actor), Err(Rejection::ResumeNeedsPerson));
+    }
+    assert_eq!(reduce(&paused, &RunCommand::Resume, &person()).unwrap().overlay, RunOverlay::Running);
+}
+
+#[test]
+fn up_to_l2_only_a_person_approves_the_blueprint() {
+    for tier in AutonomyTier::ALL.iter().copied() {
+        let mut drafting = run(RunStage::Blueprint);
+        drafting.blueprint_approved = false;
+        drafting.autonomy_tier = tier;
+        let by_agent = reduce(&drafting, &RunCommand::ApproveBlueprint, &agent());
+        if tier <= AutonomyTier::L2 {
+            assert_eq!(by_agent, Err(Rejection::HumanApprovalRequired), "{tier}");
+            assert!(needs_person_to_approve(&drafting));
+        } else {
+            assert!(by_agent.is_ok(), "{tier}");
+            assert!(!needs_person_to_approve(&drafting));
+        }
+        assert!(reduce(&drafting, &RunCommand::ApproveBlueprint, &person()).is_ok(), "{tier}");
+    }
 }
 
 #[test]
@@ -258,6 +341,8 @@ fn rejection_codes_are_stable_and_unique() {
         Rejection::HumanApprovalRequired,
         Rejection::InvalidTaskTransition { from: TaskState::Merged, to: TaskState::Ready },
         Rejection::AttemptsExhausted { attempt: 3, max_attempts: 3 },
+        Rejection::StageNeedsPerson { tier: AutonomyTier::L1 },
+        Rejection::ResumeNeedsPerson,
     ];
     let codes: HashSet<&str> = all.iter().map(Rejection::code).collect();
     assert_eq!(codes.len(), all.len());

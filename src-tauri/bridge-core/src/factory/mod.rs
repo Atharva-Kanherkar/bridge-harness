@@ -16,7 +16,7 @@ pub mod policy_merge;
 pub mod store;
 
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use bridge_protocol::messages as wire;
 use chrono::{DateTime, Duration, Utc};
@@ -35,50 +35,58 @@ pub const LOCAL_PERSONAL_OWNER: &str = "local:person";
 pub const LOCAL_PERSON: &str = "local";
 const OUTBOX_LEASE_SECONDS: i64 = 60;
 const OUTBOX_BATCH: usize = 32;
+/// Batches one drain takes before yielding, so a backlog drains without one
+/// pass holding the worker forever.
+const OUTBOX_MAX_BATCHES: usize = 16;
+/// How long an idle worker waits before looking for rows whose lease ran out.
 const OUTBOX_POLL_SECONDS: u64 = 5;
+/// How long finished rows are kept before they are pruned.
+const OUTBOX_KEEP_DONE_DAYS: i64 = 7;
 /// The Notes actor a materialized revision is written as.
 const NOTES_ACTOR: &str = "agent:factory";
 
 /// Whose rows a person's solo runs are: the personal owner Bridge Cloud gave
 /// the signed-in person (its organization when the company manages them),
-/// or [`LOCAL_PERSONAL_OWNER`] with no organization while signed out.
-pub fn personal_scope(db: &Connection) -> Result<(OwnerScope, Actor), BridgeError> {
+/// or [`LOCAL_PERSONAL_OWNER`] with no organization while signed out. A
+/// signed-in person whose personal owner has not synced yet gets
+/// `owner_pending` rather than the signed-out owner, so their runs never land
+/// where another account would see them.
+pub fn personal_scope(db: &Connection) -> Result<(OwnerScope, Actor), FactoryError> {
     let Some(user) = crate::bridge_account::stored_user(db)? else {
         return Ok((OwnerScope::new(LOCAL_PERSONAL_OWNER, None), Actor::Person(LOCAL_PERSON.into())));
     };
     let personal = crate::cloud_sync::store::list_owners(db, &user.id)?.into_iter().find(|owner| owner.kind == "person");
-    let scope = match personal {
-        Some(owner) => OwnerScope::new(owner.owner_id, owner.org_id),
-        None => OwnerScope::new(LOCAL_PERSONAL_OWNER, None),
+    let Some(owner) = personal else {
+        return Err(FactoryError::OwnerPending);
     };
-    Ok((scope, Actor::Person(user.id)))
+    Ok((OwnerScope::new(owner.owner_id, owner.org_id), Actor::Person(user.id)))
 }
 
 fn lock(core: &BridgeCore) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Run `body` with the database and the caller's personal scope, then drain
-/// the outbox so the change's events go out now rather than on the next tick.
+/// Run `body` with the database and the caller's personal scope, then wake
+/// the outbox worker. The worker performs the change's side effects on its
+/// own thread, so a call never waits on them.
 fn with_personal<T>(
     core: &BridgeCore,
     body: impl FnOnce(&Connection, &OwnerScope, &Actor) -> Result<T, FactoryError>,
-) -> Result<T, BridgeError> {
+) -> Result<T, FactoryError> {
     let result = {
         let db = lock(core);
         let (scope, actor) = personal_scope(&db)?;
         body(&db, &scope, &actor)
     };
-    if result.is_ok() {
-        drain_logged(core);
-    }
-    Ok(result?)
+    // A refusal is audited and may queue nothing, but waking costs one read.
+    core.factory_outbox.wake();
+    result
 }
 
-fn read_personal<T>(core: &BridgeCore, body: impl FnOnce(&Connection, &OwnerScope) -> Result<T, FactoryError>) -> Result<T, BridgeError> {
+fn read_personal<T>(core: &BridgeCore, body: impl FnOnce(&Connection, &OwnerScope) -> Result<T, FactoryError>) -> Result<T, FactoryError> {
     let db = lock(core);
     let (scope, _) = personal_scope(&db)?;
-    Ok(body(&db, &scope)?)
+    body(&db, &scope)
 }
 
 fn require<T>(value: Option<T>, what: &'static str) -> Result<T, FactoryError> {
@@ -88,7 +96,7 @@ fn require<T>(value: Option<T>, what: &'static str) -> Result<T, FactoryError> {
 pub fn create_initiative(
     core: &BridgeCore,
     params: &wire::InitiativeCreateParams,
-) -> Result<wire::InitiativeCreateResult, BridgeError> {
+) -> Result<wire::InitiativeCreateResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
         let initiative = store::create_initiative(db, scope, actor, &params.title, &params.goal, params.budget_usd_cents, Utc::now())?;
         Ok(wire::InitiativeCreateResult { initiative })
@@ -98,7 +106,7 @@ pub fn create_initiative(
 pub fn list_initiatives(
     core: &BridgeCore,
     params: &wire::InitiativeListParams,
-) -> Result<wire::InitiativeListResult, BridgeError> {
+) -> Result<wire::InitiativeListResult, FactoryError> {
     read_personal(core, |db, scope| {
         Ok(wire::InitiativeListResult { initiatives: store::list_initiatives(db, scope, params.include_archived)? })
     })
@@ -107,7 +115,7 @@ pub fn list_initiatives(
 pub fn read_initiative(
     core: &BridgeCore,
     params: &wire::InitiativeGetParams,
-) -> Result<wire::InitiativeGetResult, BridgeError> {
+) -> Result<wire::InitiativeGetResult, FactoryError> {
     read_personal(core, |db, scope| {
         let initiative = require(store::get_initiative(db, scope, &params.initiative_id)?, "initiative")?;
         let runs = store::list_runs(db, scope, Some(&initiative.id), true)?;
@@ -117,7 +125,7 @@ pub fn read_initiative(
 
 /// Start a solo run under the platform policy. Organization, team and repo
 /// layers join the merge when those policies exist.
-pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
         let request = store::StartRun {
             initiative_id: params.initiative_id.clone(),
@@ -132,7 +140,7 @@ pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wir
     })
 }
 
-pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::RunGetResult, BridgeError> {
+pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::RunGetResult, FactoryError> {
     read_personal(core, |db, scope| {
         let run = require(store::get_run(db, scope, &params.run_id)?, "run")?;
         Ok(wire::RunGetResult {
@@ -144,7 +152,7 @@ pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::
     })
 }
 
-pub fn list_runs(core: &BridgeCore, params: &wire::RunListParams) -> Result<wire::RunListResult, BridgeError> {
+pub fn list_runs(core: &BridgeCore, params: &wire::RunListParams) -> Result<wire::RunListResult, FactoryError> {
     read_personal(core, |db, scope| {
         Ok(wire::RunListResult {
             runs: store::list_runs(db, scope, params.initiative_id.as_deref(), params.include_finished)?,
@@ -152,28 +160,28 @@ pub fn list_runs(core: &BridgeCore, params: &wire::RunListParams) -> Result<wire
     })
 }
 
-fn command(core: &BridgeCore, run_id: &str, command: RunCommand) -> Result<wire::FactoryRunResult, BridgeError> {
+fn command(core: &BridgeCore, run_id: &str, command: RunCommand) -> Result<wire::FactoryRunResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
-        Ok(wire::FactoryRunResult { run: store::apply_command(db, scope, run_id, actor, &command, None, Utc::now())? })
+        Ok(wire::FactoryRunResult { run: store::apply_command(db, scope, run_id, actor, &command, Utc::now())? })
     })
 }
 
-pub fn pause_run(core: &BridgeCore, params: &wire::RunPauseParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn pause_run(core: &BridgeCore, params: &wire::RunPauseParams) -> Result<wire::FactoryRunResult, FactoryError> {
     command(core, &params.run_id, RunCommand::Pause)
 }
 
-pub fn resume_run(core: &BridgeCore, params: &wire::RunResumeParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn resume_run(core: &BridgeCore, params: &wire::RunResumeParams) -> Result<wire::FactoryRunResult, FactoryError> {
     command(core, &params.run_id, RunCommand::Resume)
 }
 
-pub fn stop_run(core: &BridgeCore, params: &wire::RunStopParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn stop_run(core: &BridgeCore, params: &wire::RunStopParams) -> Result<wire::FactoryRunResult, FactoryError> {
     command(core, &params.run_id, RunCommand::Stop)
 }
 
 pub fn approve_blueprint(
     core: &BridgeCore,
     params: &wire::BlueprintApproveParams,
-) -> Result<wire::BlueprintApproveResult, BridgeError> {
+) -> Result<wire::BlueprintApproveResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
         let (run, tasks) =
             store::approve_blueprint(db, scope, &params.run_id, &params.revision_id, &params.expected_sha256, actor, Utc::now())?;
@@ -184,7 +192,7 @@ pub fn approve_blueprint(
 pub fn resolve_decision(
     core: &BridgeCore,
     params: &wire::DecisionResolveParams,
-) -> Result<wire::DecisionResolveResult, BridgeError> {
+) -> Result<wire::DecisionResolveResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
         Ok(wire::DecisionResolveResult {
             decision: store::resolve_decision(db, scope, &params.decision_id, &params.answer, actor, Utc::now())?,
@@ -201,7 +209,7 @@ pub fn record_agent_reply(
     agent_id: &str,
     kind: wire::FactoryRevisionKind,
     reply: &str,
-) -> Result<wire::FactoryRevision, BridgeError> {
+) -> Result<wire::FactoryRevision, FactoryError> {
     with_personal(core, |db, scope, _| {
         let agent = Actor::Agent(agent_id.to_owned());
         match kind {
@@ -223,6 +231,9 @@ pub trait OutboxEffects {
     fn find_note(&self, tag: &str) -> Result<Option<String>, BridgeError>;
     /// Create a Notes page carrying `tag`; returns its id.
     fn create_note(&self, title: &str, markdown: &str, tag: &str) -> Result<String, BridgeError>;
+    /// Remove a page this worker created but could not record, because its
+    /// claim was taken over or another attempt recorded a page first.
+    fn discard_note(&self, page_id: &str) -> Result<(), BridgeError>;
 }
 
 struct CoreEffects<'a>(&'a BridgeCore);
@@ -255,6 +266,10 @@ impl OutboxEffects for CoreEffects<'_> {
         };
         Ok(self.0.notes.create(page, NOTES_ACTOR)?.id)
     }
+
+    fn discard_note(&self, page_id: &str) -> Result<(), BridgeError> {
+        self.0.notes.delete(page_id, NOTES_ACTOR)
+    }
 }
 
 /// The tag that marks a revision's Notes page, so a retry finds the page a
@@ -265,7 +280,8 @@ pub fn note_tag(revision_id: &str) -> String {
 
 /// A page title from a revision's Markdown heading, at most 80 characters.
 pub fn note_title(markdown: &str) -> String {
-    let heading = markdown.lines().next().unwrap_or_default().trim_start_matches('#').trim();
+    let line = markdown.lines().next().unwrap_or_default();
+    let heading = line.trim_start_matches('#').trim().replace("\\#", "#");
     let title: String = heading.chars().take(80).collect();
     if title.is_empty() {
         "Factory revision".to_owned()
@@ -274,19 +290,21 @@ pub fn note_title(markdown: &str) -> String {
     }
 }
 
-fn payload_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, BridgeError> {
+fn payload_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, FactoryError> {
     payload
         .get(field)
         .and_then(Value::as_str)
-        .ok_or_else(|| BridgeError::Invalid(format!("outbox payload has no {field}")))
+        .ok_or_else(|| FactoryError::Invalid(format!("outbox payload has no {field}")))
 }
 
-/// Perform one claimed row's side effect. Idempotent per row.
+/// Perform one claimed row's side effect as `worker`. Idempotent per row,
+/// and fenced: a worker whose claim was taken over records nothing.
 pub fn handle_outbox_item<D: Deref<Target = Connection>>(
     lock: &dyn Fn() -> D,
     effects: &dyn OutboxEffects,
+    worker: &str,
     item: &OutboxItem,
-) -> Result<(), BridgeError> {
+) -> Result<(), FactoryError> {
     let scope = item.scope();
     match item.kind.as_str() {
         store::OUTBOX_NOTIFY_RUN_CHANGED => {
@@ -316,14 +334,20 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
                 return Ok(());
             };
             let tag = note_tag(&revision.id);
-            let page = match effects.find_note(&tag)? {
-                Some(page) => page,
-                None => effects.create_note(&note_title(&revision.markdown), &revision.markdown, &tag)?,
+            let (page, created) = match effects.find_note(&tag)? {
+                Some(page) => (page, false),
+                None => (effects.create_note(&note_title(&revision.markdown), &revision.markdown, &tag)?, true),
             };
-            store::set_revision_note(&lock(), &scope, &revision.id, &page)?;
-            Ok(())
+            let fence = store::OutboxFence { item_id: &item.id, worker, attempt: item.attempts };
+            let recorded = store::set_revision_note(&lock(), &scope, &revision.id, &page, fence);
+            // A page this attempt made that did not end up on record is an
+            // orphan: the claim moved on, or an earlier attempt won.
+            if created && !recorded.as_ref().is_ok_and(|kept| *kept == page) {
+                effects.discard_note(&page)?;
+            }
+            recorded.map(|_| ())
         }
-        other => Err(BridgeError::Invalid(format!("unknown outbox kind {other}"))),
+        other => Err(FactoryError::Invalid(format!("unknown outbox kind {other}"))),
     }
 }
 
@@ -337,36 +361,58 @@ pub struct DrainReport {
     pub lost: usize,
 }
 
-/// Claim due rows as `worker`, perform each, and ack or retry it. The lock
-/// is never held while an effect runs.
+/// Claim due rows as `worker`, perform each, and ack or retry it, batch
+/// after batch until none are due. The lock is never held while an effect
+/// runs, and each ack or retry is stamped when it happens, so a slow effect
+/// cannot shorten the next row's backoff.
 pub fn drain_outbox<D: Deref<Target = Connection>>(
     lock: &dyn Fn() -> D,
     effects: &dyn OutboxEffects,
     worker: &str,
-    now: DateTime<Utc>,
+    clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<DrainReport, FactoryError> {
-    let claimed = store::claim_due(&lock(), worker, now, Duration::seconds(OUTBOX_LEASE_SECONDS), OUTBOX_BATCH)?;
     let mut report = DrainReport::default();
-    for item in claimed {
-        let outcome = handle_outbox_item(lock, effects, &item);
-        let db = lock();
-        let settled = match outcome {
-            Ok(()) => store::ack(&db, &item.id, worker, item.attempts, now).map(|()| report.done += 1),
-            Err(error) => store::retry_later(&db, &item.id, worker, item.attempts, &error.to_string(), now).map(|status| {
-                if status == OutboxStatus::Dead {
-                    report.dead += 1;
-                } else {
-                    report.retried += 1;
-                }
-            }),
-        };
-        match settled {
-            Ok(()) => {}
-            Err(FactoryError::LeaseLost) => report.lost += 1,
-            Err(error) => return Err(error),
+    for _ in 0..OUTBOX_MAX_BATCHES {
+        let claimed = store::claim_due(&lock(), worker, clock(), Duration::seconds(OUTBOX_LEASE_SECONDS), OUTBOX_BATCH)?;
+        let full = claimed.len() == OUTBOX_BATCH;
+        for item in claimed {
+            settle(lock, worker, &item, handle_outbox_item(lock, effects, worker, &item), clock, &mut report)?;
+        }
+        if !full {
+            break;
         }
     }
     Ok(report)
+}
+
+fn settle<D: Deref<Target = Connection>>(
+    lock: &dyn Fn() -> D,
+    worker: &str,
+    item: &OutboxItem,
+    outcome: Result<(), FactoryError>,
+    clock: &dyn Fn() -> DateTime<Utc>,
+    report: &mut DrainReport,
+) -> Result<(), FactoryError> {
+    let db = lock();
+    let settled = match outcome {
+        Ok(()) => store::ack(&db, &item.id, worker, item.attempts, clock()).map(|()| report.done += 1),
+        Err(FactoryError::LeaseLost) => Err(FactoryError::LeaseLost),
+        Err(error) => store::retry_later(&db, &item.id, worker, item.attempts, &error.to_string(), clock()).map(|status| {
+            if status == OutboxStatus::Dead {
+                report.dead += 1;
+            } else {
+                report.retried += 1;
+            }
+        }),
+    };
+    match settled {
+        Ok(()) => Ok(()),
+        Err(FactoryError::LeaseLost) => {
+            report.lost += 1;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// This process's outbox worker id. A restarted daemon gets a new one, so
@@ -378,7 +424,7 @@ pub fn worker_id() -> &'static str {
 
 /// Drain the outbox for `core` once.
 pub fn drain(core: &BridgeCore) -> Result<DrainReport, FactoryError> {
-    drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), Utc::now())
+    drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), &Utc::now)
 }
 
 fn drain_logged(core: &BridgeCore) {
@@ -387,13 +433,77 @@ fn drain_logged(core: &BridgeCore) {
     }
 }
 
-/// Drain the outbox now and then every few seconds, so rows left behind by a
-/// daemon that died are finished once their leases run out.
+/// Wakes the outbox worker: a change that queued a side effect calls
+/// [`wake`](Self::wake), and shutdown calls [`close`](Self::close).
+#[derive(Debug, Default)]
+pub struct OutboxSignal {
+    state: Mutex<SignalState>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct SignalState {
+    woken: bool,
+    closed: bool,
+}
+
+impl OutboxSignal {
+    pub fn wake(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).woken = true;
+        self.changed.notify_all();
+    }
+
+    /// Stop the worker after its current pass.
+    pub fn close(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
+        self.changed.notify_all();
+    }
+
+    /// Wait for a wake or `timeout`. Returns `false` once closed.
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, timeout, |state| !state.woken && !state.closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.woken = false;
+        !state.closed
+    }
+}
+
+/// Drain the outbox now, whenever a change wakes the worker, and every few
+/// seconds otherwise, so rows left behind by a daemon that died are finished
+/// once their leases run out. Finished rows are pruned about hourly. Stops
+/// when the core's event bus closes or the signal is closed.
 pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
-    std::thread::spawn(move || loop {
-        drain_logged(&core);
-        std::thread::sleep(std::time::Duration::from_secs(OUTBOX_POLL_SECONDS));
-    });
+    let mut events = core.events.subscribe();
+    std::thread::Builder::new()
+        .name("bridge-factory-outbox".into())
+        .spawn(move || {
+            let mut last_prune: Option<std::time::Instant> = None;
+            loop {
+                drain_logged(&core);
+                if last_prune.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3600)) {
+                    let pruned = store::prune_outbox(&lock(&core), Utc::now() - Duration::days(OUTBOX_KEEP_DONE_DAYS));
+                    if let Err(error) = pruned {
+                        eprintln!("bridge factory: outbox prune failed: {error}");
+                    }
+                    last_prune = Some(std::time::Instant::now());
+                }
+                if !core.factory_outbox.wait(std::time::Duration::from_secs(OUTBOX_POLL_SECONDS)) {
+                    break;
+                }
+                // Drop events seen meanwhile; stop once the bus is gone.
+                loop {
+                    match events.poll() {
+                        Ok(Some(_)) | Err(crate::events::ReceiveError::Lagged(_)) => {}
+                        Ok(None) => break,
+                        Err(crate::events::ReceiveError::Closed) => return,
+                    }
+                }
+            }
+        })
+        .ok();
 }
 
 #[cfg(test)]

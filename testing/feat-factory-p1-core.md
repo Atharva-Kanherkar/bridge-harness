@@ -162,6 +162,54 @@ with an audit event, and side effects leave through an outbox that survives a
   `materialize_note` finds a Notes page tagged with the revision id before
   creating one, then records `notes_page_id`.
 
+### Review round 1 additions (PR #1368)
+
+These tighten the rules above after review; where they differ, they win.
+
+- Reducer: at L0 and L1 only a person advances a stage
+  (`stage_needs_person`); only a person resumes a paused run
+  (`resume_needs_person`); a Blueprint is approved only on a running run,
+  and only by a person when policy says so or the tier is L2 or lower.
+  Missing approval is reported before the person check.
+- Recording a prototype take or Blueprint moves the run into the matching
+  drafting stage at any tier, along the stage edges. The run's state (finished,
+  paused, wrong stage, lease) is checked before the reply is parsed, and
+  every recorded revision queues `notify_run_changed`.
+- Task edges add verifying → cancelled and failed → cancelled. Verifying →
+  running is a rework and spends an attempt like failed → ready. A task moves
+  forward only on a running run (any task may be cancelled after a stop or
+  pause), and pending → ready needs every dependency merged
+  (`dependencies_open`).
+- Run leases carry an epoch that changes with each new holder. A caller
+  naming a lease must hold it live at its epoch; an agent or system caller
+  naming none is refused while another worker's lease is live
+  (`lease_held`); a person may act regardless. Revisions, approvals, task
+  moves and decisions check the lease like commands do. No lease is taken on
+  a finished run, with an empty holder or a non-positive ttl.
+- Decisions: with no approvers named only a person answers; a required role
+  must be held (every role on the person's own personal owner, else the
+  synced `sync_owners.role`); finished runs take no new decisions or answers;
+  recommended answers and roles are trimmed; at most 20 well-formed
+  approvers.
+- `start_run` caps the budget by the initiative's budget too, validates
+  `projectId`, `trailId` and `workflowRef`, and every row it and later calls
+  write carries the run's own `org_id`.
+- Policy: `maxParallelTasks = 0` is refused (`zero_limit`).
+- Blueprints: repository parts start with a letter or digit and never end in
+  `.git`. Rendered pages escape structural Markdown in agent prose, so the
+  only rule on the page is the one above the real SHA-256 footer; headings
+  are not table-escaped.
+- Outbox: idempotency keys are unique per owner; an idle outbox takes no
+  write lock; spent abandoned rows are parked before the batch is chosen; a
+  drain takes batches until none are due and stamps each ack or retry when it
+  happens; done rows older than 7 days are pruned. Recording a Notes page
+  needs the live outbox claim and only fills an empty slot; a page made by an
+  attempt that lost its claim, or lost the race, is discarded.
+- Service: calls no longer drain the outbox inline; they wake a named
+  background worker that stops when the core's event bus closes. A
+  signed-in person whose personal owner has not synced is refused
+  (`owner_pending`). Wire refusals carry `data.reason` with the stable code.
+
 ## Unit Tests
 
 `factory/machine_tests.rs`

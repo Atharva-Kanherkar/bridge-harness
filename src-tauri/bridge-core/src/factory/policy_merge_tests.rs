@@ -178,6 +178,15 @@ fn negative_limits_are_refused() {
 }
 
 #[test]
+fn zero_parallel_tasks_is_refused_but_one_is_allowed() {
+    let error = merge(&[layer(PolicyLayerKind::Blueprint, PolicyConstraints { max_parallel_tasks: Some(0), ..Default::default() })]).unwrap_err();
+    assert_eq!(error, PolicyMergeError::Zero { layer: "blueprint", field: "maxParallelTasks" });
+    assert_eq!(error.code(), "zero_limit");
+    let policy = merge(&[layer(PolicyLayerKind::Agent, PolicyConstraints { max_parallel_tasks: Some(1), ..Default::default() })]).unwrap();
+    assert_eq!(policy.max_parallel_tasks, 1);
+}
+
+#[test]
 fn layers_out_of_order_or_repeated_are_rejected() {
     let error = merge(&[
         layer(PolicyLayerKind::Repo, PolicyConstraints::default()),

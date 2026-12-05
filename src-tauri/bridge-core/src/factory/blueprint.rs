@@ -268,11 +268,15 @@ pub fn is_valid_key(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-fn is_valid_repo(repo: &str) -> bool {
+/// `owner/name`. Each part starts with a letter or digit, so a value can never
+/// read as a command-line flag, and the name never ends in `.git`.
+pub fn is_valid_repo(repo: &str) -> bool {
     let mut parts = repo.split('/');
     let valid_part = |part: Option<&str>| {
         part.is_some_and(|part| {
-            !part.is_empty() && part != "." && part != ".." && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && !part.to_ascii_lowercase().ends_with(".git")
         })
     };
     repo.len() <= MAX_REPO_CHARS && valid_part(parts.next()) && valid_part(parts.next()) && parts.next().is_none()
@@ -418,14 +422,53 @@ pub fn parse_blueprint(reply: &str) -> Result<Pinned<Blueprint>, BlueprintError>
     blueprint_from_json(extract_block(reply, BLUEPRINT_FENCE)?)
 }
 
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Text for a table cell: one line, pipes escaped.
 fn cell(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "\\|")
+    one_line(text).replace('|', "\\|")
+}
+
+/// Text for a heading: one line, and a trailing `#` kept rather than read as
+/// the heading's closing sequence.
+fn heading(text: &str) -> String {
+    let line = one_line(text);
+    match line.strip_suffix('#') {
+        Some(rest) => format!("{rest}\\#"),
+        None => line,
+    }
+}
+
+/// A line that Markdown would read as page structure rather than text: a
+/// heading, a rule, a setext underline, a fence, a quote, HTML or a table row.
+fn is_structural(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let rule = trimmed.chars().filter(|c| !c.is_whitespace()).count() >= 3
+        && (trimmed.chars().all(|c| c == '-' || c.is_whitespace())
+            || trimmed.chars().all(|c| c == '*' || c.is_whitespace())
+            || trimmed.chars().all(|c| c == '_' || c.is_whitespace())
+            || trimmed.chars().all(|c| c == '=' || c.is_whitespace()));
+    rule || ["#", "```", "~~~", ">", "<", "|"].iter().any(|marker| trimmed.starts_with(marker))
+}
+
+/// Agent-written prose as plain paragraphs: lines that would add headings,
+/// rules, fences or HTML are escaped, so the prose cannot pass itself off as
+/// the page's own sections or its SHA-256 footer.
+fn prose(text: &str) -> String {
+    text.trim()
+        .lines()
+        .map(|line| if is_structural(line) { format!("\\{}", line.trim_start()) } else { line.to_owned() })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn bullets(out: &mut String, items: &[String]) {
     for item in items {
-        out.push_str("- ");
-        out.push_str(&item.split_whitespace().collect::<Vec<_>>().join(" "));
+        let item = one_line(item);
+        out.push_str(if is_structural(&item) { "- \\" } else { "- " });
+        out.push_str(&item);
         out.push('\n');
     }
 }
@@ -433,7 +476,7 @@ fn bullets(out: &mut String, items: &[String]) {
 /// The Blueprint as a Notes page.
 pub fn blueprint_markdown(pinned: &Pinned<Blueprint>) -> String {
     let blueprint = &pinned.document;
-    let mut out = format!("# {}\n\n**Goal.** {}\n\n{}\n", cell(&blueprint.title), blueprint.goal.trim(), blueprint.summary.trim());
+    let mut out = format!("# {}\n\n**Goal.** {}\n\n{}\n", heading(&blueprint.title), one_line(&blueprint.goal), prose(&blueprint.summary));
     if !blueprint.acceptance_criteria.is_empty() {
         out.push_str("\n## Acceptance criteria\n\n");
         bullets(&mut out, &blueprint.acceptance_criteria);
@@ -459,9 +502,9 @@ pub fn blueprint_markdown(pinned: &Pinned<Blueprint>) -> String {
         ));
     }
     for task in &blueprint.tasks {
-        out.push_str(&format!("\n### `{}` {}\n\n", task.key, cell(&task.title)));
+        out.push_str(&format!("\n### `{}` {}\n\n", task.key, heading(&task.title)));
         if !task.description.trim().is_empty() {
-            out.push_str(task.description.trim());
+            out.push_str(&prose(&task.description));
             out.push_str("\n\n");
         }
         bullets(&mut out, &task.acceptance);
@@ -475,9 +518,9 @@ pub fn prototype_markdown(pinned: &Pinned<PrototypeTake>) -> String {
     let take = &pinned.document;
     let mut out = format!(
         "# Prototype take: {}\n\n{}\n\n## Approach\n\n{}\n",
-        cell(&take.title),
-        take.summary.trim(),
-        take.approach.trim()
+        heading(&take.title),
+        prose(&take.summary),
+        prose(&take.approach)
     );
     if !take.tradeoffs.is_empty() {
         out.push_str("\n## Tradeoffs\n\n");

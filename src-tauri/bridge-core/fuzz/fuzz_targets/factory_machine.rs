@@ -2,12 +2,15 @@
 //! and takes an arbitrary sequence of commands from people, agents and the
 //! system. Whatever happens, the tier never exceeds the ceiling, only a person
 //! ever raises it, a run never reaches build without an approved Blueprint, a
-//! finished run never changes again, stages only move along their edges, and
-//! task retries stop at their attempt budget.
+//! finished run never changes again, stages only move along their edges, only
+//! a person moves an L0 or L1 run between stages, resumes a paused run, or
+//! approves a Blueprint up to L2, and task retries and reworks stop at their
+//! attempt budget.
 #![no_main]
 
 use bridge_core::factory::machine::{
-    reduce, stage_edge_allowed, start, task_transition, Actor, AutonomyTier, RunCommand, RunSnapshot, RunStage, TaskState,
+    reduce, stage_edge_allowed, start, starts_attempt, task_transition, Actor, AutonomyTier, RunCommand, RunOverlay, RunSnapshot,
+    RunStage, TaskState,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -43,11 +46,11 @@ fn check_tasks(data: &[u8]) {
         let to = TaskState::ALL[*byte as usize % TaskState::ALL.len()];
         if task_transition(state, to, attempt, max_attempts).is_ok() {
             assert!(!matches!(state, TaskState::Merged | TaskState::Cancelled), "terminal tasks stay put");
-            if (state, to) == (TaskState::Ready, TaskState::Running) {
-                attempt += 1;
+            if matches!((state, to), (TaskState::Failed, TaskState::Ready) | (TaskState::Verifying, TaskState::Running)) {
+                assert!(attempt < max_attempts, "retries and reworks stop at the budget");
             }
-            if (state, to) == (TaskState::Failed, TaskState::Ready) {
-                assert!(attempt < max_attempts);
+            if starts_attempt(state, to) {
+                attempt += 1;
             }
             state = to;
         }
@@ -76,13 +79,18 @@ fuzz_target!(|data: &[u8]| {
         }
         if after.stage != before.stage {
             assert!(stage_edge_allowed(before.stage, after.stage));
+            assert!(actor.is_person() || before.autonomy_tier >= AutonomyTier::L2, "L0 and L1 wait for a person");
+        }
+        if before.overlay == RunOverlay::Paused && after.overlay == RunOverlay::Running {
+            assert!(actor.is_person(), "only a person resumes");
         }
         if after.stage == RunStage::Build {
             assert!(after.blueprint_approved);
         }
         if after.blueprint_approved && !before.blueprint_approved {
             assert_eq!(before.stage, RunStage::Blueprint);
-            assert!(actor.is_person() || !before.require_human_blueprint_approval);
+            assert_eq!(before.overlay, RunOverlay::Running);
+            assert!(actor.is_person() || (!before.require_human_blueprint_approval && before.autonomy_tier >= AutonomyTier::L3));
         }
         run = after;
     }

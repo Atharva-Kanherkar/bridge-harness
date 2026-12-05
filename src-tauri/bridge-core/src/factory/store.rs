@@ -37,6 +37,8 @@ pub const DEFAULT_OUTBOX_MAX_ATTEMPTS: u32 = 8;
 const OUTBOX_BACKOFF_BASE_SECONDS: i64 = 5;
 const OUTBOX_BACKOFF_CAP_SECONDS: i64 = 15 * 60;
 const MAX_DECISION_OPTIONS: usize = 12;
+const MAX_DECISION_APPROVERS: usize = 20;
+const MAX_REF_CHARS: usize = 200;
 
 pub const OUTBOX_NOTIFY_RUN_CHANGED: &str = "notify_run_changed";
 pub const OUTBOX_NOTIFY_DECISION_CREATED: &str = "notify_decision_created";
@@ -79,6 +81,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS factory_initiatives (
             spent_tokens INTEGER NOT NULL DEFAULT 0 CHECK (spent_tokens >= 0),
             lease_holder TEXT,
             lease_expires_at TEXT,
+            lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
             created_by TEXT NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -155,7 +158,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS factory_initiatives (
             org_id TEXT,
             run_id TEXT,
             task_id TEXT,
-            idempotency_key TEXT NOT NULL UNIQUE,
+            idempotency_key TEXT NOT NULL,
             kind TEXT NOT NULL,
             payload_json TEXT NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('pending', 'claimed', 'done', 'dead')),
@@ -166,9 +169,11 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS factory_initiatives (
             lease_expires_at TEXT,
             last_error TEXT,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            UNIQUE (owner_id, idempotency_key)
         );
         CREATE INDEX IF NOT EXISTS idx_factory_outbox_due ON factory_outbox(status, next_retry_at);
+        CREATE INDEX IF NOT EXISTS idx_factory_outbox_lease ON factory_outbox(status, lease_expires_at);
 
         CREATE TABLE IF NOT EXISTS factory_audit_events (
             id TEXT PRIMARY KEY,
@@ -236,6 +241,10 @@ pub enum FactoryError {
     NotAnApprover,
     #[error("The audit log for this owner is broken at event {seq}: {reason}.")]
     AuditChainBroken { seq: i64, reason: &'static str },
+    #[error("A task can start only after {} merged.", keys.join(", "))]
+    DependenciesOpen { keys: Vec<String> },
+    #[error("Bridge is still loading your account. Try again in a moment.")]
+    OwnerPending,
     #[error(transparent)]
     Store(#[from] BridgeError),
 }
@@ -257,6 +266,8 @@ impl FactoryError {
             Self::NotAnOption { .. } => "not_an_option",
             Self::NotAnApprover => "not_an_approver",
             Self::AuditChainBroken { .. } => "audit_chain_broken",
+            Self::DependenciesOpen { .. } => "dependencies_open",
+            Self::OwnerPending => "owner_pending",
             Self::Store(_) => "store",
         }
     }
@@ -599,9 +610,13 @@ pub fn outbox_item(db: &Connection, id: &str) -> Result<Option<OutboxItem>, Fact
     Ok(db.query_row(&format!("SELECT {OUTBOX_COLUMNS} FROM factory_outbox WHERE id = ?1"), params![id], outbox_row).optional()?)
 }
 
-pub fn outbox_by_key(db: &Connection, key: &str) -> Result<Option<OutboxItem>, FactoryError> {
+pub fn outbox_by_key(db: &Connection, scope: &OwnerScope, key: &str) -> Result<Option<OutboxItem>, FactoryError> {
     Ok(db
-        .query_row(&format!("SELECT {OUTBOX_COLUMNS} FROM factory_outbox WHERE idempotency_key = ?1"), params![key], outbox_row)
+        .query_row(
+            &format!("SELECT {OUTBOX_COLUMNS} FROM factory_outbox WHERE owner_id = ?1 AND idempotency_key = ?2"),
+            params![scope.owner_id, key],
+            outbox_row,
+        )
         .optional()?)
 }
 
@@ -617,9 +632,27 @@ pub fn list_outbox(db: &Connection, run_id: &str) -> Result<Vec<OutboxItem>, Fac
 /// whose holder's lease ran out (that holder died). Each claim bumps
 /// `attempts`; a row that already used its last attempt is parked as dead.
 pub fn claim_due(db: &Connection, worker: &str, now: DateTime<Utc>, lease: Duration, limit: usize) -> Result<Vec<OutboxItem>, FactoryError> {
-    let tx = begin(db)?;
     let at = stamp(now);
+    // An idle outbox costs one indexed read, never a write lock.
+    let due: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM factory_outbox WHERE status = 'pending' AND next_retry_at <= ?1)
+             OR EXISTS(SELECT 1 FROM factory_outbox WHERE status = 'claimed' AND lease_expires_at <= ?1)",
+        params![at],
+        |row| row.get(0),
+    )?;
+    if !due {
+        return Ok(Vec::new());
+    }
+    let tx = begin(db)?;
     let expires = stamp(now + lease);
+    // Park abandoned rows that already used their last attempt first, so they
+    // never fill the batch ahead of rows that can still run.
+    tx.execute(
+        "UPDATE factory_outbox SET status = 'dead', lease_holder = NULL, lease_expires_at = NULL,
+             last_error = COALESCE(last_error, 'the last attempt never finished'), updated_at = ?1
+         WHERE status = 'claimed' AND lease_expires_at <= ?1 AND attempts >= max_attempts",
+        params![at],
+    )?;
     let candidates: Vec<OutboxItem> = {
         let mut statement = tx.prepare(&format!(
             "SELECT {OUTBOX_COLUMNS} FROM factory_outbox
@@ -633,15 +666,6 @@ pub fn claim_due(db: &Connection, worker: &str, now: DateTime<Utc>, lease: Durat
     };
     let mut claimed = Vec::new();
     for mut item in candidates {
-        if item.attempts >= item.max_attempts {
-            tx.execute(
-                "UPDATE factory_outbox SET status = 'dead', lease_holder = NULL, lease_expires_at = NULL,
-                     last_error = COALESCE(last_error, 'the last attempt never finished'), updated_at = ?2
-                 WHERE id = ?1",
-                params![item.id, at],
-            )?;
-            continue;
-        }
         item.attempts += 1;
         tx.execute(
             "UPDATE factory_outbox SET status = 'claimed', attempts = ?2, lease_holder = ?3, lease_expires_at = ?4, updated_at = ?5
@@ -669,6 +693,12 @@ pub fn ack(db: &Connection, id: &str, worker: &str, attempt: u32, now: DateTime<
         return Err(FactoryError::LeaseLost);
     }
     Ok(())
+}
+
+/// Delete rows that finished before `before`. Their keys embed the id of the
+/// change that queued them, so nothing queues the same key again.
+pub fn prune_outbox(db: &Connection, before: DateTime<Utc>) -> Result<usize, FactoryError> {
+    Ok(db.execute("DELETE FROM factory_outbox WHERE status = 'done' AND updated_at < ?1", params![stamp(before)])?)
 }
 
 /// The wait before the next try after `attempts` tries: 5s, 10s, 20s, ...
@@ -774,7 +804,7 @@ pub fn list_initiatives(db: &Connection, scope: &OwnerScope, include_archived: b
 
 const RUN_COLUMNS: &str = "r.id, r.initiative_id, r.owner_id, r.org_id, r.project_id, r.trail_id, r.workflow_ref, r.autonomy_tier, r.stage, r.overlay,
      r.blueprint_revision_id, v.sha256, r.runner_id, r.policy_hash, r.policy_json, r.budget_usd_cents, r.budget_tokens,
-     r.spent_usd_cents, r.spent_tokens, r.lease_holder, r.lease_expires_at, r.created_by, r.created_at, r.updated_at";
+     r.spent_usd_cents, r.spent_tokens, r.lease_holder, r.lease_expires_at, r.created_by, r.created_at, r.updated_at, r.lease_epoch";
 const RUN_FROM: &str = "factory_runs r LEFT JOIN factory_revisions v ON v.id = r.blueprint_revision_id";
 
 /// A run with the policy it is held to.
@@ -782,6 +812,8 @@ const RUN_FROM: &str = "factory_runs r LEFT JOIN factory_revisions v ON v.id = r
 pub struct RunRecord {
     pub run: FactoryRun,
     pub policy: EffectivePolicy,
+    /// Bumped each time a different holder takes the run lease.
+    pub lease_epoch: i64,
 }
 
 impl RunRecord {
@@ -798,6 +830,13 @@ impl RunRecord {
 
     pub fn scope(&self) -> OwnerScope {
         OwnerScope::new(self.run.owner_id.clone(), self.run.org_id.clone())
+    }
+
+    /// The live lease's holder and expiry, if a lease is live at `now`.
+    fn live_lease(&self, now: DateTime<Utc>) -> Option<(&str, &str)> {
+        let holder = self.run.lease_holder.as_deref()?;
+        let expires = self.run.lease_expires_at.as_deref()?;
+        (expires > stamp(now).as_str()).then_some((holder, expires))
     }
 }
 
@@ -831,6 +870,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
             updated_at: row.get(23)?,
         },
         policy,
+        lease_epoch: row.get(24)?,
     })
 }
 
@@ -877,6 +917,28 @@ pub struct StartRun {
     pub workflow_ref: Option<String>,
     pub budget_usd_cents: Option<i64>,
     pub budget_tokens: Option<i64>,
+}
+
+/// The tighter of two optional caps; `None` is unlimited.
+fn tighter(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// An optional reference such as a project or trail id: trimmed, non-empty,
+/// short and printable.
+fn optional_ref(field: &str, value: Option<&str>) -> Result<Option<String>, FactoryError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let value = clean_text(field, value, MAX_REF_CHARS)?;
+    if value.chars().any(char::is_control) {
+        return Err(FactoryError::Invalid(format!("A {field} cannot contain control characters.")));
+    }
+    Ok(Some(value))
 }
 
 fn within_budget(field: &'static str, requested: Option<i64>, max: Option<i64>) -> Result<Option<i64>, FactoryError> {
@@ -941,6 +1003,8 @@ pub fn start_run(
 ) -> Result<FactoryRun, FactoryError> {
     let tx = begin(db)?;
     let initiative = get_initiative(&tx, scope, &request.initiative_id)?.ok_or(FactoryError::NotFound { what: "initiative" })?;
+    // Every row the run writes carries its initiative's owner and organization.
+    let scope = &OwnerScope::new(initiative.owner_id.clone(), initiative.org_id.clone());
     if initiative.status != FactoryInitiativeStatus::Active {
         return refuse(tx, scope, None, actor, "run_start", FactoryError::Invalid("That initiative is archived.".into()), now);
     }
@@ -953,10 +1017,17 @@ pub fn start_run(
         Ok(snapshot) => snapshot,
         Err(rejection) => return refuse(tx, scope, None, actor, "run_start", rejection.into(), now),
     };
-    let budgets = within_budget("budgetUsdCents", request.budget_usd_cents, policy.max_budget_usd_cents)
-        .and_then(|usd| Ok((usd, within_budget("budgetTokens", request.budget_tokens, policy.max_budget_tokens)?)));
-    let (budget_usd_cents, budget_tokens) = match budgets {
-        Ok(budgets) => budgets,
+    // A run spends from its initiative, so the initiative's budget caps it too.
+    let usd_cap = tighter(policy.max_budget_usd_cents, initiative.budget_usd_cents);
+    let checked = within_budget("budgetUsdCents", request.budget_usd_cents, usd_cap).and_then(|usd| {
+        let tokens = within_budget("budgetTokens", request.budget_tokens, policy.max_budget_tokens)?;
+        let project_id = optional_ref("project id", request.project_id.as_deref())?;
+        let trail_id = optional_ref("trail id", request.trail_id.as_deref())?;
+        let workflow_ref = optional_ref("workflow reference", request.workflow_ref.as_deref())?;
+        Ok((usd, tokens, project_id, trail_id, workflow_ref))
+    });
+    let (budget_usd_cents, budget_tokens, project_id, trail_id, workflow_ref) = match checked {
+        Ok(checked) => checked,
         Err(error) => return refuse(tx, scope, None, actor, "run_start", error, now),
     };
     let id = new_id();
@@ -973,9 +1044,9 @@ pub fn start_run(
             initiative.id,
             initiative.owner_id,
             initiative.org_id,
-            request.project_id,
-            request.trail_id,
-            request.workflow_ref,
+            project_id,
+            trail_id,
+            workflow_ref,
             snapshot.autonomy_tier.as_str(),
             snapshot.stage.as_str(),
             snapshot.overlay.as_str(),
@@ -1019,16 +1090,47 @@ fn snapshot_json(snapshot: &RunSnapshot) -> Value {
     json!({"stage": snapshot.stage, "overlay": snapshot.overlay, "autonomyTier": snapshot.autonomy_tier})
 }
 
-fn check_lease(record: &RunRecord, lease_holder: Option<&str>, now: DateTime<Utc>) -> Result<(), FactoryError> {
-    let Some(holder) = lease_holder else {
-        return Ok(());
-    };
-    let live = record.run.lease_holder.as_deref() == Some(holder)
-        && record.run.lease_expires_at.as_deref().is_some_and(|expires| expires > stamp(now).as_str());
-    if live {
-        Ok(())
-    } else {
-        Err(FactoryError::LeaseLost)
+/// A run lease as its holder sees it. `epoch` is the fence: it changes each
+/// time a different holder takes the lease, so a holder that lost it and
+/// later sees its own name again still cannot act.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLease {
+    pub holder: String,
+    pub epoch: i64,
+    pub expires_at: String,
+}
+
+/// Who is acting on a run, and the lease they act under, if any.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller<'a> {
+    pub actor: &'a Actor,
+    pub lease: Option<&'a RunLease>,
+}
+
+impl<'a> From<&'a Actor> for Caller<'a> {
+    fn from(actor: &'a Actor) -> Self {
+        Self { actor, lease: None }
+    }
+}
+
+impl<'a> From<(&'a Actor, &'a RunLease)> for Caller<'a> {
+    fn from((actor, lease): (&'a Actor, &'a RunLease)) -> Self {
+        Self { actor, lease: Some(lease) }
+    }
+}
+
+/// A caller naming a lease must hold it, live, at its epoch. A caller naming
+/// none may act only if it is a person, or if nobody holds a live lease: an
+/// agent or system actor never acts around another worker's lease.
+fn check_lease(record: &RunRecord, caller: &Caller<'_>, now: DateTime<Utc>) -> Result<(), FactoryError> {
+    let live = record.live_lease(now);
+    match (caller.lease, live) {
+        (Some(lease), Some((holder, _))) if holder == lease.holder && record.lease_epoch == lease.epoch => Ok(()),
+        (Some(_), _) => Err(FactoryError::LeaseLost),
+        (None, Some((holder, expires))) if !caller.actor.is_person() => {
+            Err(FactoryError::LeaseHeld { holder: holder.to_owned(), expires_at: expires.to_owned() })
+        }
+        (None, _) => Ok(()),
     }
 }
 
@@ -1038,17 +1140,18 @@ pub type Applied = Result<RunRecord, FactoryError>;
 
 /// Apply `command` inside `tx`, which the caller commits. A refusal writes
 /// its audit event and returns `Ok(Err(..))` so the caller can commit it.
-#[allow(clippy::too_many_arguments)]
-pub fn apply_command_in(
+pub fn apply_command_in<'c>(
     tx: &Connection,
     scope: &OwnerScope,
     run_id: &str,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     command: &RunCommand,
-    lease_holder: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<Applied, FactoryError> {
+    let caller = caller.into();
+    let actor = caller.actor;
     let record = require_run(tx, scope, run_id)?;
+    let scope = &record.scope();
     let refused = |error: FactoryError| -> Result<Applied, FactoryError> {
         let mut payload = command_json(command);
         payload["code"] = json!(error.code());
@@ -1059,7 +1162,7 @@ pub fn apply_command_in(
     if matches!(command, RunCommand::ApproveBlueprint) {
         return refused(FactoryError::Invalid("Approve a Blueprint with its revision and SHA-256.".into()));
     }
-    if let Err(error) = check_lease(&record, lease_holder, now) {
+    if let Err(error) = check_lease(&record, &caller, now) {
         return refused(error);
     }
     let before = record.snapshot();
@@ -1079,25 +1182,25 @@ pub fn apply_command_in(
     Ok(Ok(require_run(tx, scope, run_id)?))
 }
 
-/// Apply `command` to a run in its own transaction. `lease_holder` names the
-/// worker driving the run; a person's command passes `None`.
-pub fn apply_command(
+/// Apply `command` to a run in its own transaction. A worker driving the run
+/// passes `(actor, lease)`; a person passes just the actor.
+pub fn apply_command<'c>(
     db: &Connection,
     scope: &OwnerScope,
     run_id: &str,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     command: &RunCommand,
-    lease_holder: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<FactoryRun, FactoryError> {
     let tx = begin(db)?;
-    let applied = apply_command_in(&tx, scope, run_id, actor, command, lease_holder, now)?;
+    let applied = apply_command_in(&tx, scope, run_id, caller, command, now)?;
     tx.commit()?;
     applied.map(|record| record.run)
 }
 
 /// Take, renew or take over the run's lease. A live lease held by another
-/// worker is refused; an expired one is taken over and audited.
+/// worker is refused; an expired one is taken over and audited. A new holder
+/// gets a new epoch; a renewal keeps it.
 pub fn acquire_run_lease(
     db: &Connection,
     scope: &OwnerScope,
@@ -1105,20 +1208,31 @@ pub fn acquire_run_lease(
     holder: &str,
     now: DateTime<Utc>,
     ttl: Duration,
-) -> Result<FactoryRun, FactoryError> {
+) -> Result<(FactoryRun, RunLease), FactoryError> {
+    let holder = holder.trim();
+    if holder.is_empty() || holder.chars().count() > MAX_REF_CHARS {
+        return Err(FactoryError::Invalid(format!("A lease holder is 1 to {MAX_REF_CHARS} characters.")));
+    }
+    if ttl <= Duration::zero() {
+        return Err(FactoryError::Invalid("A lease must last longer than zero.".into()));
+    }
     let tx = begin(db)?;
     let record = require_run(&tx, scope, run_id)?;
-    let at = stamp(now);
-    let previous = record.run.lease_holder.clone().filter(|current| current != holder);
-    if let (Some(current), Some(expires)) = (&previous, &record.run.lease_expires_at) {
-        if expires.as_str() > at.as_str() {
-            return Err(FactoryError::LeaseHeld { holder: current.clone(), expires_at: expires.clone() });
-        }
+    let scope = &record.scope();
+    if record.snapshot().is_terminal() {
+        return Err(Rejection::RunTerminal.into());
     }
+    if let Some((current, expires)) = record.live_lease(now).filter(|(current, _)| *current != holder) {
+        return Err(FactoryError::LeaseHeld { holder: current.to_owned(), expires_at: expires.to_owned() });
+    }
+    let renewing = record.live_lease(now).is_some_and(|(current, _)| current == holder);
+    let epoch = if renewing { record.lease_epoch } else { record.lease_epoch + 1 };
+    let expires_at = stamp(now + ttl);
     tx.execute(
-        "UPDATE factory_runs SET lease_holder = ?2, lease_expires_at = ?3, runner_id = ?2 WHERE id = ?1",
-        params![run_id, holder, stamp(now + ttl)],
+        "UPDATE factory_runs SET lease_holder = ?2, lease_expires_at = ?3, runner_id = ?2, lease_epoch = ?4 WHERE id = ?1",
+        params![run_id, holder, expires_at, epoch],
     )?;
+    let previous = record.run.lease_holder.clone().filter(|current| current != holder);
     if let Some(previous) = previous {
         append_audit_event(
             &tx,
@@ -1127,19 +1241,21 @@ pub fn acquire_run_lease(
             None,
             &format!("system:{holder}"),
             "lease_takeover",
-            &json!({"previousHolder": previous, "previousExpiresAt": record.run.lease_expires_at}),
+            &json!({"previousHolder": previous, "previousExpiresAt": record.run.lease_expires_at, "epoch": epoch}),
             now,
         )?;
     }
     tx.commit()?;
-    Ok(require_run(db, scope, run_id)?.run)
+    let lease = RunLease { holder: holder.to_owned(), epoch, expires_at };
+    Ok((require_run(db, scope, run_id)?.run, lease))
 }
 
-/// Give the lease up. Refused unless `holder` has it.
-pub fn release_run_lease(db: &Connection, scope: &OwnerScope, run_id: &str, holder: &str) -> Result<(), FactoryError> {
+/// Give the lease up. Refused unless `lease` is still the current one.
+pub fn release_run_lease(db: &Connection, scope: &OwnerScope, run_id: &str, lease: &RunLease) -> Result<(), FactoryError> {
     let changed = db.execute(
-        "UPDATE factory_runs SET lease_holder = NULL, lease_expires_at = NULL WHERE id = ?1 AND owner_id = ?2 AND lease_holder = ?3",
-        params![run_id, scope.owner_id, holder],
+        "UPDATE factory_runs SET lease_holder = NULL, lease_expires_at = NULL
+         WHERE id = ?1 AND owner_id = ?2 AND lease_holder = ?3 AND lease_epoch = ?4",
+        params![run_id, scope.owner_id, lease.holder, lease.epoch],
     )?;
     if changed == 0 {
         return Err(FactoryError::LeaseLost);
@@ -1186,91 +1302,110 @@ pub fn list_revisions(db: &Connection, scope: &OwnerScope, run_id: &str) -> Resu
     Ok(rows)
 }
 
-/// Record the Notes page a revision was written to.
-pub fn set_revision_note(db: &Connection, scope: &OwnerScope, revision_id: &str, page_id: &str) -> Result<(), FactoryError> {
-    let changed = db.execute(
-        "UPDATE factory_revisions SET notes_page_id = ?3 WHERE id = ?1 AND owner_id = ?2",
+/// The outbox claim a side effect runs under: the row, its worker and the
+/// attempt that worker claimed it at.
+#[derive(Debug, Clone, Copy)]
+pub struct OutboxFence<'a> {
+    pub item_id: &'a str,
+    pub worker: &'a str,
+    pub attempt: u32,
+}
+
+/// Record the Notes page a revision was written to, if no page is recorded
+/// yet and `fence` still holds its outbox claim. Returns the page now on
+/// record: `page_id`, or the one an earlier attempt recorded first. A worker
+/// whose claim was taken over records nothing and gets `LeaseLost`.
+pub fn set_revision_note(
+    db: &Connection,
+    scope: &OwnerScope,
+    revision_id: &str,
+    page_id: &str,
+    fence: OutboxFence<'_>,
+) -> Result<String, FactoryError> {
+    let tx = begin(db)?;
+    let holds: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM factory_outbox WHERE id = ?1 AND status = 'claimed' AND lease_holder = ?2 AND attempts = ?3)",
+        params![fence.item_id, fence.worker, fence.attempt],
+        |row| row.get(0),
+    )?;
+    if !holds {
+        return Err(FactoryError::LeaseLost);
+    }
+    tx.execute(
+        "UPDATE factory_revisions SET notes_page_id = ?3 WHERE id = ?1 AND owner_id = ?2 AND notes_page_id IS NULL",
         params![revision_id, scope.owner_id, page_id],
     )?;
-    if changed == 0 {
-        return Err(FactoryError::NotFound { what: "revision" });
-    }
-    Ok(())
+    let recorded: Option<Option<String>> = tx
+        .query_row(
+            "SELECT notes_page_id FROM factory_revisions WHERE id = ?1 AND owner_id = ?2",
+            params![revision_id, scope.owner_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    tx.commit()?;
+    recorded.flatten().ok_or(FactoryError::NotFound { what: "revision" })
 }
 
-struct ParsedRevision {
-    kind: FactoryRevisionKind,
-    markdown: String,
-    canonical_json: String,
-    sha256: String,
-    /// The stage the run must be in once the revision is recorded.
-    stage: RunStage,
-    /// The stages a revision of this kind may be recorded from.
-    allowed_from: &'static [RunStage],
-}
-
+#[allow(clippy::too_many_arguments)]
 fn record_revision(
     db: &Connection,
     scope: &OwnerScope,
     run_id: &str,
-    actor: &Actor,
+    caller: Caller<'_>,
     reply: &str,
     kind: FactoryRevisionKind,
     now: DateTime<Utc>,
 ) -> Result<FactoryRevision, FactoryError> {
+    let actor = caller.actor;
     let tx = begin(db)?;
     let record = require_run(&tx, scope, run_id)?;
-    let attempted = match kind {
-        FactoryRevisionKind::PrototypeTake => "record_prototype_take",
-        FactoryRevisionKind::Blueprint => "record_blueprint",
+    let scope = &record.scope();
+    let (attempted, target, allowed_from): (&str, RunStage, &[RunStage]) = match kind {
+        FactoryRevisionKind::PrototypeTake => ("record_prototype_take", RunStage::Prototyping, &[RunStage::Shaping, RunStage::Prototyping]),
+        FactoryRevisionKind::Blueprint => {
+            ("record_blueprint", RunStage::Blueprint, &[RunStage::Shaping, RunStage::Prototyping, RunStage::Blueprint])
+        }
     };
+    // The run's state is checked before the reply, so a reply to a finished
+    // or paused run is refused for that, whatever the reply says. Recording
+    // a proposal moves the run into the matching drafting stage at any tier:
+    // drafting is proposing, and every step that acts needs its own approval.
+    let snapshot = record.snapshot();
+    let gate = check_lease(&record, &caller, now).and_then(|()| {
+        if snapshot.is_terminal() {
+            Err(Rejection::RunTerminal.into())
+        } else if snapshot.overlay != RunOverlay::Running {
+            Err(Rejection::RunNotRunning { overlay: snapshot.overlay }.into())
+        } else if !allowed_from.contains(&snapshot.stage) {
+            Err(Rejection::WrongStage { expected: target, actual: snapshot.stage }.into())
+        } else if kind == FactoryRevisionKind::Blueprint && snapshot.blueprint_approved {
+            Err(Rejection::BlueprintAlreadyApproved.into())
+        } else if snapshot.stage != target && !machine::stage_edge_allowed(snapshot.stage, target) {
+            Err(Rejection::InvalidStageTransition { from: snapshot.stage, to: target }.into())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(error) = gate {
+        return refuse(tx, scope, Some(run_id), actor, attempted, error, now);
+    }
     let parsed = match kind {
-        FactoryRevisionKind::PrototypeTake => blueprint::parse_prototype(reply).map(|pinned| ParsedRevision {
-            kind,
-            markdown: blueprint::prototype_markdown(&pinned),
-            canonical_json: pinned.canonical_json,
-            sha256: pinned.sha256,
-            stage: RunStage::Prototyping,
-            allowed_from: &[RunStage::Shaping, RunStage::Prototyping],
-        }),
-        FactoryRevisionKind::Blueprint => blueprint::parse_blueprint(reply).map(|pinned| ParsedRevision {
-            kind,
-            markdown: blueprint::blueprint_markdown(&pinned),
-            canonical_json: pinned.canonical_json,
-            sha256: pinned.sha256,
-            stage: RunStage::Blueprint,
-            allowed_from: &[RunStage::Shaping, RunStage::Prototyping, RunStage::Blueprint],
-        }),
+        FactoryRevisionKind::PrototypeTake => blueprint::parse_prototype(reply)
+            .map(|pinned| (blueprint::prototype_markdown(&pinned), pinned.canonical_json, pinned.sha256)),
+        FactoryRevisionKind::Blueprint => blueprint::parse_blueprint(reply)
+            .map(|pinned| (blueprint::blueprint_markdown(&pinned), pinned.canonical_json, pinned.sha256)),
     };
-    let parsed = match parsed {
+    let (markdown, canonical_json, sha256) = match parsed {
         Ok(parsed) => parsed,
         Err(error) => return refuse(tx, scope, Some(run_id), actor, attempted, error.into(), now),
-    };
-    let snapshot = record.snapshot();
-    let gate = if snapshot.is_terminal() {
-        Err(Rejection::RunTerminal)
-    } else if snapshot.overlay != RunOverlay::Running {
-        Err(Rejection::RunNotRunning { overlay: snapshot.overlay })
-    } else if !parsed.allowed_from.contains(&snapshot.stage) {
-        Err(Rejection::WrongStage { expected: parsed.stage, actual: snapshot.stage })
-    } else if kind == FactoryRevisionKind::Blueprint && snapshot.blueprint_approved {
-        Err(Rejection::BlueprintAlreadyApproved)
-    } else if snapshot.stage != parsed.stage {
-        machine::reduce(&snapshot, &RunCommand::Advance { to: parsed.stage }, actor).map(Some)
-    } else {
-        Ok(None)
-    };
-    let moved = match gate {
-        Ok(moved) => moved,
-        Err(rejection) => return refuse(tx, scope, Some(run_id), actor, attempted, rejection.into(), now),
     };
     let id = new_id();
     let at = stamp(now);
     tx.execute(
         &format!("INSERT INTO factory_revisions({REVISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, ?7, ?8, ?9)"),
-        params![id, run_id, parsed.kind.as_str(), parsed.markdown, parsed.canonical_json, parsed.sha256, at, record.run.owner_id, record.run.org_id],
+        params![id, run_id, kind.as_str(), markdown, canonical_json, sha256, at, record.run.owner_id, record.run.org_id],
     )?;
-    tx.execute("UPDATE factory_runs SET stage = ?2, updated_at = ?3 WHERE id = ?1", params![run_id, parsed.stage.as_str(), at])?;
+    tx.execute("UPDATE factory_runs SET stage = ?2, updated_at = ?3 WHERE id = ?1", params![run_id, target.as_str(), at])?;
     let event = append_audit_event(
         &tx,
         scope,
@@ -1278,7 +1413,7 @@ fn record_revision(
         None,
         &actor.label(),
         "revision_recorded",
-        &json!({"revisionId": id, "kind": parsed.kind, "sha256": parsed.sha256, "stageFrom": snapshot.stage, "stageTo": parsed.stage}),
+        &json!({"revisionId": id, "kind": kind, "sha256": sha256, "stageFrom": snapshot.stage, "stageTo": target}),
         now,
     )?;
     enqueue(
@@ -1294,37 +1429,36 @@ fn record_revision(
         },
         now,
     )?;
-    if moved.is_some() {
-        notify_run_changed(&tx, scope, run_id, &event, now)?;
-    }
+    // Every new revision is news, whether or not the stage moved.
+    notify_run_changed(&tx, scope, run_id, &event, now)?;
     tx.commit()?;
     get_revision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "revision" })
 }
 
 /// Record a prototype take from an agent's reply. The first take moves a
 /// shaping run to prototyping; any number of takes may follow.
-pub fn record_prototype_take(
+pub fn record_prototype_take<'c>(
     db: &Connection,
     scope: &OwnerScope,
     run_id: &str,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     reply: &str,
     now: DateTime<Utc>,
 ) -> Result<FactoryRevision, FactoryError> {
-    record_revision(db, scope, run_id, actor, reply, FactoryRevisionKind::PrototypeTake, now)
+    record_revision(db, scope, run_id, caller.into(), reply, FactoryRevisionKind::PrototypeTake, now)
 }
 
 /// Record a Blueprint draft from an agent's reply. Moves the run to the
 /// blueprint stage if it was still shaping or prototyping.
-pub fn record_blueprint(
+pub fn record_blueprint<'c>(
     db: &Connection,
     scope: &OwnerScope,
     run_id: &str,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     reply: &str,
     now: DateTime<Utc>,
 ) -> Result<FactoryRevision, FactoryError> {
-    record_revision(db, scope, run_id, actor, reply, FactoryRevisionKind::Blueprint, now)
+    record_revision(db, scope, run_id, caller.into(), reply, FactoryRevisionKind::Blueprint, now)
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,17 +1507,23 @@ pub fn get_task(db: &Connection, scope: &OwnerScope, id: &str) -> Result<Option<
 /// Approve a Blueprint revision: check it still hashes to what the person
 /// reviewed, pin it on the run, and expand its tasks, all or nothing.
 #[allow(clippy::too_many_arguments)]
-pub fn approve_blueprint(
+pub fn approve_blueprint<'c>(
     db: &Connection,
     scope: &OwnerScope,
     run_id: &str,
     revision_id: &str,
     expected_sha256: &str,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     now: DateTime<Utc>,
 ) -> Result<(FactoryRun, Vec<FactoryTask>), FactoryError> {
+    let caller = caller.into();
+    let actor = caller.actor;
     let tx = begin(db)?;
     let record = require_run(&tx, scope, run_id)?;
+    let scope = &record.scope();
+    if let Err(error) = check_lease(&record, &caller, now) {
+        return refuse(tx, scope, Some(run_id), actor, "approve_blueprint", error, now);
+    }
     let revision = match get_revision(&tx, scope, revision_id)? {
         Some(revision) if revision.run_id == run_id => revision,
         _ => return refuse(tx, scope, Some(run_id), actor, "approve_blueprint", FactoryError::NotFound { what: "revision" }, now),
@@ -1454,33 +1594,77 @@ pub fn approve_blueprint(
     Ok((require_run(db, scope, run_id)?.run, list_tasks(db, scope, run_id)?))
 }
 
-/// Move a task along its edges. Starting a task (ready to running) uses an
-/// attempt.
-pub fn transition_task(
+/// Commit a refused task change's audit event, then return the refusal.
+fn refuse_task<T>(
+    tx: Transaction<'_>,
+    scope: &OwnerScope,
+    task: &FactoryTask,
+    to: TaskState,
+    actor: &Actor,
+    error: FactoryError,
+    now: DateTime<Utc>,
+) -> Result<T, FactoryError> {
+    append_audit_event(
+        &tx,
+        scope,
+        Some(&task.run_id),
+        Some(&task.id),
+        &actor.label(),
+        "transition_rejected",
+        &json!({"attempted": "task_transition", "from": task.state, "to": to, "code": error.code(), "message": error.to_string()}),
+        now,
+    )?;
+    tx.commit()?;
+    Err(error)
+}
+
+/// Why `task` may not move to `to` on `record`'s run, if it may not. Only
+/// cancelling is allowed once the run stopped or paused; a task becomes ready
+/// only once every task it depends on merged.
+fn task_gate(db: &Connection, scope: &OwnerScope, record: &RunRecord, task: &FactoryTask, to: TaskState) -> Result<(), FactoryError> {
+    let snapshot = record.snapshot();
+    if to != TaskState::Cancelled {
+        if snapshot.is_terminal() {
+            return Err(Rejection::RunTerminal.into());
+        }
+        if snapshot.overlay != RunOverlay::Running {
+            return Err(Rejection::RunNotRunning { overlay: snapshot.overlay }.into());
+        }
+    }
+    machine::task_transition(task.state, to, task.attempt, task.max_attempts)?;
+    if (task.state, to) == (TaskState::Pending, TaskState::Ready) {
+        let open: Vec<String> = list_tasks(db, scope, &task.run_id)?
+            .into_iter()
+            .filter(|other| task.depends_on.contains(&other.key) && other.state != TaskState::Merged)
+            .map(|other| other.key)
+            .collect();
+        if !open.is_empty() {
+            return Err(FactoryError::DependenciesOpen { keys: open });
+        }
+    }
+    Ok(())
+}
+
+/// Move a task along its edges. Starting a task, or sending it back from
+/// verification for rework, uses an attempt.
+pub fn transition_task<'c>(
     db: &Connection,
     scope: &OwnerScope,
     task_id: &str,
     to: TaskState,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     now: DateTime<Utc>,
 ) -> Result<FactoryTask, FactoryError> {
+    let caller = caller.into();
+    let actor = caller.actor;
     let tx = begin(db)?;
     let task = get_task(&tx, scope, task_id)?.ok_or(FactoryError::NotFound { what: "task" })?;
-    if let Err(rejection) = machine::task_transition(task.state, to, task.attempt, task.max_attempts) {
-        append_audit_event(
-            &tx,
-            scope,
-            Some(&task.run_id),
-            Some(task_id),
-            &actor.label(),
-            "transition_rejected",
-            &json!({"attempted": "task_transition", "from": task.state, "to": to, "code": rejection.code()}),
-            now,
-        )?;
-        tx.commit()?;
-        return Err(rejection.into());
+    let record = require_run(&tx, scope, &task.run_id)?;
+    let scope = &record.scope();
+    if let Err(error) = check_lease(&record, &caller, now).and_then(|()| task_gate(&tx, scope, &record, &task, to)) {
+        return refuse_task(tx, scope, &task, to, actor, error, now);
     }
-    let attempt = if (task.state, to) == (TaskState::Ready, TaskState::Running) { task.attempt + 1 } else { task.attempt };
+    let attempt = if machine::starts_attempt(task.state, to) { task.attempt + 1 } else { task.attempt };
     tx.execute(
         "UPDATE factory_tasks SET state = ?2, attempt = ?3, updated_at = ?4 WHERE id = ?1",
         params![task_id, to.as_str(), attempt, stamp(now)],
@@ -1533,8 +1717,8 @@ pub struct NewDecision {
     pub options: Vec<String>,
     pub recommended: Option<String>,
     pub required_role: Option<String>,
-    /// Actor labels (`person:<id>`) allowed to answer; empty means anyone in
-    /// the owner's scope.
+    /// Actor labels (`person:<id>`) allowed to answer; empty means any person
+    /// in the owner's scope.
     pub required_approvers: Vec<String>,
 }
 
@@ -1556,14 +1740,17 @@ pub fn list_decisions(db: &Connection, scope: &OwnerScope, run_id: &str) -> Resu
     Ok(rows)
 }
 
-pub fn create_decision(
-    db: &Connection,
-    scope: &OwnerScope,
-    run_id: &str,
-    actor: &Actor,
-    decision: &NewDecision,
-    now: DateTime<Utc>,
-) -> Result<FactoryDecision, FactoryError> {
+/// A decision's validated fields: trimmed, bounded, and consistent.
+struct CleanDecision {
+    kind: String,
+    question: String,
+    options: Vec<String>,
+    recommended: Option<String>,
+    required_role: Option<String>,
+    required_approvers: Vec<String>,
+}
+
+fn clean_decision(decision: &NewDecision) -> Result<CleanDecision, FactoryError> {
     let kind = clean_text("decision kind", &decision.kind, 64)?;
     let question = clean_text("question", &decision.question, MAX_FACTORY_GOAL_CHARS)?;
     if decision.options.is_empty() || decision.options.len() > MAX_DECISION_OPTIONS {
@@ -1577,13 +1764,56 @@ pub fn create_decision(
         }
         options.push(option);
     }
-    if let Some(recommended) = &decision.recommended {
+    let recommended = decision.recommended.as_deref().map(str::trim).map(str::to_owned);
+    if let Some(recommended) = &recommended {
         if !options.contains(recommended) {
             return Err(FactoryError::NotAnOption { answer: recommended.clone() });
         }
     }
+    let required_role = decision.required_role.as_deref().map(|role| clean_text("required role", role, 64)).transpose()?;
+    if decision.required_approvers.len() > MAX_DECISION_APPROVERS {
+        return Err(FactoryError::Invalid(format!("A decision names at most {MAX_DECISION_APPROVERS} approvers.")));
+    }
+    let mut required_approvers = Vec::with_capacity(decision.required_approvers.len());
+    for approver in &decision.required_approvers {
+        let approver = clean_text("approver", approver, MAX_REF_CHARS)?;
+        let well_formed = approver
+            .split_once(':')
+            .is_some_and(|(kind, id)| matches!(kind, "person" | "agent" | "system") && !id.is_empty());
+        if !well_formed {
+            return Err(FactoryError::Invalid(format!("{approver:?} is not an actor such as person:<id>.")));
+        }
+        if !required_approvers.contains(&approver) {
+            required_approvers.push(approver);
+        }
+    }
+    Ok(CleanDecision { kind, question, options, recommended, required_role, required_approvers })
+}
+
+pub fn create_decision<'c>(
+    db: &Connection,
+    scope: &OwnerScope,
+    run_id: &str,
+    caller: impl Into<Caller<'c>>,
+    decision: &NewDecision,
+    now: DateTime<Utc>,
+) -> Result<FactoryDecision, FactoryError> {
+    let caller = caller.into();
+    let actor = caller.actor;
+    let clean = clean_decision(decision)?;
     let tx = begin(db)?;
     let record = require_run(&tx, scope, run_id)?;
+    let scope = &record.scope();
+    let gate = check_lease(&record, &caller, now).and_then(|()| {
+        if record.snapshot().is_terminal() {
+            Err(Rejection::RunTerminal.into())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(error) = gate {
+        return refuse(tx, scope, Some(run_id), actor, "create_decision", error, now);
+    }
     if let Some(task_id) = &decision.task_id {
         match get_task(&tx, scope, task_id)? {
             Some(task) if task.run_id == run_id => {}
@@ -1591,20 +1821,20 @@ pub fn create_decision(
         }
     }
     let id = new_id();
-    let options_json = serde_json::to_string(&options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let options_json = serde_json::to_string(&clean.options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
     let approvers_json =
-        serde_json::to_string(&decision.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+        serde_json::to_string(&clean.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
     tx.execute(
         &format!("INSERT INTO factory_decisions({DECISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12)"),
         params![
             id,
             run_id,
             decision.task_id,
-            kind,
-            question,
+            clean.kind,
+            clean.question,
             options_json,
-            decision.recommended,
-            decision.required_role,
+            clean.recommended,
+            clean.required_role,
             approvers_json,
             stamp(now),
             record.run.owner_id,
@@ -1618,7 +1848,7 @@ pub fn create_decision(
         decision.task_id.as_deref(),
         &actor.label(),
         "decision_created",
-        &json!({"decisionId": id, "kind": kind, "options": options}),
+        &json!({"decisionId": id, "kind": clean.kind, "options": clean.options}),
         now,
     )?;
     enqueue(
@@ -1638,21 +1868,67 @@ pub fn create_decision(
     get_decision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }
 
-pub fn resolve_decision(
+/// Whether `actor` holds `role` on `scope`'s owner. A person holds every role
+/// on their own personal owner, signed in or not; elsewhere the role Bridge
+/// Cloud synced for them must match.
+fn holds_role(db: &Connection, scope: &OwnerScope, actor: &Actor, role: &str) -> Result<bool, FactoryError> {
+    let Actor::Person(person_id) = actor else {
+        return Ok(false);
+    };
+    if scope.owner_id == super::LOCAL_PERSONAL_OWNER {
+        return Ok(person_id == super::LOCAL_PERSON);
+    }
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT kind, role FROM sync_owners WHERE person_id = ?1 AND owner_id = ?2",
+            params![person_id, scope.owner_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.is_some_and(|(kind, held)| kind == "person" || held == role))
+}
+
+/// Who may answer: the named approvers when there are any, otherwise a
+/// person; and when a role is required, only someone holding it.
+fn may_answer(db: &Connection, scope: &OwnerScope, decision: &FactoryDecision, actor: &Actor) -> Result<bool, FactoryError> {
+    let named = if decision.required_approvers.is_empty() {
+        actor.is_person()
+    } else {
+        decision.required_approvers.contains(&actor.label())
+    };
+    if !named {
+        return Ok(false);
+    }
+    match &decision.required_role {
+        Some(role) => holds_role(db, scope, actor, role),
+        None => Ok(true),
+    }
+}
+
+pub fn resolve_decision<'c>(
     db: &Connection,
     scope: &OwnerScope,
     decision_id: &str,
     answer: &str,
-    actor: &Actor,
+    caller: impl Into<Caller<'c>>,
     now: DateTime<Utc>,
 ) -> Result<FactoryDecision, FactoryError> {
+    let caller = caller.into();
+    let actor = caller.actor;
     let tx = begin(db)?;
     let decision = get_decision(&tx, scope, decision_id)?.ok_or(FactoryError::NotFound { what: "decision" })?;
-    let refusal = if decision.answer.is_some() {
+    let record = require_run(&tx, scope, &decision.run_id)?;
+    let scope = &record.scope();
+    let answer = answer.trim();
+    let refusal = if let Err(error) = check_lease(&record, &caller, now) {
+        Some(error)
+    } else if record.snapshot().is_terminal() {
+        Some(Rejection::RunTerminal.into())
+    } else if decision.answer.is_some() {
         Some(FactoryError::AlreadyAnswered)
     } else if !decision.options.iter().any(|option| option == answer) {
         Some(FactoryError::NotAnOption { answer: answer.to_owned() })
-    } else if !decision.required_approvers.is_empty() && !decision.required_approvers.contains(&actor.label()) {
+    } else if !may_answer(&tx, scope, &decision, actor)? {
         Some(FactoryError::NotAnApprover)
     } else {
         None

@@ -145,6 +145,8 @@ pub enum PolicyMergeError {
     },
     #[error("The {layer} policy sets {field} to a negative number.")]
     Negative { layer: &'static str, field: &'static str },
+    #[error("The {layer} policy sets {field} to 0, so no task could ever run.")]
+    Zero { layer: &'static str, field: &'static str },
 }
 
 impl PolicyMergeError {
@@ -153,6 +155,7 @@ impl PolicyMergeError {
             Self::LayerOutOfOrder { .. } => "layer_out_of_order",
             Self::Loosening { .. } => "loosening",
             Self::Negative { .. } => "negative_limit",
+            Self::Zero { .. } => "zero_limit",
         }
     }
 }
@@ -227,6 +230,9 @@ impl Merger {
             }
         }
         if let Some(parallel) = c.max_parallel_tasks {
+            if parallel == 0 {
+                return Err(PolicyMergeError::Zero { layer: layer.kind.as_str(), field: PolicyField::MaxParallelTasks.as_str() });
+            }
             if self.tighten_max(layer, PolicyField::MaxParallelTasks, Some(self.policy.max_parallel_tasks), parallel)? {
                 self.policy.max_parallel_tasks = parallel;
                 self.policy.provenance.insert(PolicyField::MaxParallelTasks, layer.kind);

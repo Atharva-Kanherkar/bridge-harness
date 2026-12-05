@@ -179,47 +179,47 @@ pub fn dispatch(
         }
         MethodName::CreateFactoryInitiative => {
             let p: wire::InitiativeCreateParams = decode(method, params)?;
-            reply(api::factory_initiative_create(core, &p))
+            reply_factory(api::factory_initiative_create(core, &p))
         }
         MethodName::ListFactoryInitiatives => {
             let p: wire::InitiativeListParams = decode(method, params)?;
-            reply(api::factory_initiative_list(core, &p))
+            reply_factory(api::factory_initiative_list(core, &p))
         }
         MethodName::ReadFactoryInitiative => {
             let p: wire::InitiativeGetParams = decode(method, params)?;
-            reply(api::factory_initiative_get(core, &p))
+            reply_factory(api::factory_initiative_get(core, &p))
         }
         MethodName::StartFactoryRun => {
             let p: wire::RunStartParams = decode(method, params)?;
-            reply(api::factory_run_start(core, &p))
+            reply_factory(api::factory_run_start(core, &p))
         }
         MethodName::ReadFactoryRun => {
             let p: wire::RunGetParams = decode(method, params)?;
-            reply(api::factory_run_get(core, &p))
+            reply_factory(api::factory_run_get(core, &p))
         }
         MethodName::ListFactoryRuns => {
             let p: wire::RunListParams = decode(method, params)?;
-            reply(api::factory_run_list(core, &p))
+            reply_factory(api::factory_run_list(core, &p))
         }
         MethodName::PauseFactoryRun => {
             let p: wire::RunPauseParams = decode(method, params)?;
-            reply(api::factory_run_pause(core, &p))
+            reply_factory(api::factory_run_pause(core, &p))
         }
         MethodName::ResumeFactoryRun => {
             let p: wire::RunResumeParams = decode(method, params)?;
-            reply(api::factory_run_resume(core, &p))
+            reply_factory(api::factory_run_resume(core, &p))
         }
         MethodName::StopFactoryRun => {
             let p: wire::RunStopParams = decode(method, params)?;
-            reply(api::factory_run_stop(core, &p))
+            reply_factory(api::factory_run_stop(core, &p))
         }
         MethodName::ApproveFactoryBlueprint => {
             let p: wire::BlueprintApproveParams = decode(method, params)?;
-            reply(api::factory_blueprint_approve(core, &p))
+            reply_factory(api::factory_blueprint_approve(core, &p))
         }
         MethodName::ResolveFactoryDecision => {
             let p: wire::DecisionResolveParams = decode(method, params)?;
-            reply(api::factory_decision_resolve(core, &p))
+            reply_factory(api::factory_decision_resolve(core, &p))
         }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
@@ -1764,6 +1764,19 @@ fn reply<T: Serialize>(result: Result<T, BridgeError>) -> Result<Value, RpcError
     }
 }
 
+/// Serialize a Factory result. A refusal keeps its stable reason code in the
+/// error's `data.reason` (`self_promotion`, `sha_mismatch`, `lease_held`, ...)
+/// under the generic `invalid` code; a storage failure keeps its own code.
+fn reply_factory<T: Serialize>(result: Result<T, bridge_core::factory::store::FactoryError>) -> Result<Value, RpcError> {
+    match result {
+        Ok(value) => encode(value),
+        Err(bridge_core::factory::store::FactoryError::Store(error)) => {
+            Err(RpcError::new(ErrorCode::from(&error), error.to_string()))
+        }
+        Err(error) => Err(RpcError::with_data(ErrorCode::Invalid, error.to_string(), serde_json::json!({ "reason": error.code() }))),
+    }
+}
+
 /// Serialize a managed-agent result, preserving its stable domain code.
 ///
 /// A parallel of [`reply`] rather than a reuse of it: the seven managed-agent
@@ -1958,7 +1971,9 @@ mod tests {
         assert_eq!(read["decisions"], json!([]));
         let paused = dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).unwrap();
         assert_eq!(paused["run"]["overlay"], "paused");
-        assert!(dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).is_err(), "already paused");
+        let again = dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).unwrap_err();
+        assert_eq!(again.code, ErrorCode::Invalid.code());
+        assert_eq!(again.data, Some(json!({"reason": "invalid_overlay_transition"})), "a refusal keeps its stable reason");
         let resumed = dispatch(&core, MethodName::ResumeFactoryRun, Some(json!({"runId": run_id}))).unwrap();
         assert_eq!(resumed["run"]["overlay"], "running");
         let listed = dispatch(&core, MethodName::ListFactoryRuns, Some(json!({}))).unwrap();
@@ -1972,10 +1987,19 @@ mod tests {
             MethodName::ApproveFactoryBlueprint,
             Some(json!({"runId": run_id, "revisionId": "nope", "expectedSha256": "0"})),
         );
-        assert!(approve.is_err(), "no such revision");
+        assert_eq!(approve.unwrap_err().data, Some(json!({"reason": "not_found"})), "no such revision");
         assert!(dispatch(&core, MethodName::ResolveFactoryDecision, Some(json!({"decisionId": "nope", "answer": "yes"}))).is_err());
+        let over_budget = dispatch(
+            &core,
+            MethodName::StartFactoryRun,
+            Some(json!({"initiativeId": initiative_id, "autonomyTier": "l1", "budgetUsdCents": -1})),
+        )
+        .unwrap_err();
+        assert_eq!(over_budget.data, Some(json!({"reason": "invalid"})));
         let stopped = dispatch(&core, MethodName::StopFactoryRun, Some(json!({"runId": run_id}))).unwrap();
         assert_eq!(stopped["run"]["overlay"], "stopped");
+        let finished = dispatch(&core, MethodName::ResumeFactoryRun, Some(json!({"runId": run_id}))).unwrap_err();
+        assert_eq!(finished.data, Some(json!({"reason": "run_terminal"})));
         for (method, params) in [
             (MethodName::StartFactoryRun, json!({"initiativeId": initiative_id, "autonomyTier": "l1", "ownerId": "someone-else"})),
             (MethodName::CreateFactoryInitiative, json!({"title": "t", "goal": "g", "orgId": "org"})),

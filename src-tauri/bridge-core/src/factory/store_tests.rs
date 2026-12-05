@@ -183,13 +183,15 @@ fn another_owner_sees_nothing() {
     assert!(list_revisions(&db, &theirs, &run.id).unwrap().is_empty());
     assert!(list_decisions(&db, &theirs, &run.id).unwrap().is_empty());
     assert!(list_audit_events(&db, &theirs, None).unwrap().is_empty());
+    let claim = claim_due(&db, "w", at(3), Duration::seconds(30), 1).unwrap().remove(0);
+    let fence = OutboxFence { item_id: &claim.id, worker: "w", attempt: claim.attempts };
     for result in [
-        apply_command(&db, &theirs, &run.id, &person(), &RunCommand::Pause, None, at(3)).map(|_| ()),
+        apply_command(&db, &theirs, &run.id, &person(), &RunCommand::Pause, at(3)).map(|_| ()),
         approve_blueprint(&db, &theirs, &run.id, &revision.id, &revision.sha256, &person(), at(3)).map(|_| ()),
         resolve_decision(&db, &theirs, &decision.id, "yes", &person(), at(3)).map(|_| ()),
         record_blueprint(&db, &theirs, &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(3)).map(|_| ()),
         acquire_run_lease(&db, &theirs, &run.id, "w", at(3), Duration::seconds(30)).map(|_| ()),
-        set_revision_note(&db, &theirs, &revision.id, "page"),
+        set_revision_note(&db, &theirs, &revision.id, "page", fence).map(|_| ()),
         start_run(&db, &theirs, &person(), &StartRun { initiative_id: run.initiative_id.clone(), ..Default::default() }, &[], at(3)).map(|_| ()),
     ] {
         assert_eq!(result.unwrap_err().code(), "not_found");
@@ -289,10 +291,11 @@ fn multiple_prototype_takes_are_stored() {
     assert!(revisions.iter().all(|revision| revision.approved_at.is_none()));
     assert!(first.markdown.starts_with("# Prototype take: Wizard"));
     assert_eq!(first.sha256, sha256_hex(first.structured_json.as_bytes()));
-    // One note to write per take; only the first take moved the stage.
+    // One note to write per take, and every take is announced, not only the
+    // first one that moved the stage.
     let outbox = list_outbox(&db, &run.id).unwrap();
     assert_eq!(outbox.iter().filter(|item| item.kind == OUTBOX_MATERIALIZE_NOTE).count(), 3);
-    assert_eq!(outbox.iter().filter(|item| item.kind == OUTBOX_NOTIFY_RUN_CHANGED).count(), 2);
+    assert_eq!(outbox.iter().filter(|item| item.kind == OUTBOX_NOTIFY_RUN_CHANGED).count(), 4, "start and three takes");
     // A Blueprint ends prototyping; takes are refused after it.
     record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(4)).unwrap();
     let error = record_prototype_take(&db, &solo(), &run.id, &agent(), &prototype_reply("Late"), at(5)).unwrap_err();
@@ -315,10 +318,10 @@ fn a_bad_reply_is_refused_audited_and_changes_nothing() {
     assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().stage, RunStage::Shaping);
     assert_eq!(kinds(&db, &solo(), &run.id), vec!["run_started", "transition_rejected", "transition_rejected", "transition_rejected"]);
     // A paused run takes no revisions.
-    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, None, at(4)).unwrap();
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(4)).unwrap();
     let paused = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(5)).unwrap_err();
     assert_eq!(paused.code(), "run_not_running");
-    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, None, at(6)).unwrap();
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(6)).unwrap();
     let stopped = record_prototype_take(&db, &solo(), &run.id, &agent(), &prototype_reply("x"), at(7)).unwrap_err();
     assert_eq!(stopped.code(), "run_terminal");
 }
@@ -354,7 +357,7 @@ fn approving_pins_the_sha_and_expands_tasks() {
     assert!(tasks.iter().all(|task| task.risk_class == machine::RiskClass::Medium && task.run_id == run.id));
     assert_eq!(tasks[0].title, "Do db");
     // Now build is allowed, and a second approval is refused.
-    let built = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, None, at(4)).unwrap();
+    let built = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, at(4)).unwrap();
     assert_eq!(built.stage, RunStage::Build);
     let again = approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(5)).unwrap_err();
     assert_eq!(again.code(), "wrong_stage");
@@ -448,17 +451,17 @@ fn rejected_transition_is_audited_and_leaves_the_run_unchanged() {
     let run = started(&db, &solo(), AutonomyTier::L1);
     let before = get_run(&db, &solo(), &run.id).unwrap().unwrap();
     // Straight to build, no Blueprint.
-    let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, None, at(1)).unwrap_err();
+    let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, at(1)).unwrap_err();
     assert_eq!(error.code(), "invalid_stage_transition");
     record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(2)).unwrap();
-    let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, None, at(3)).unwrap_err();
+    let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, at(3)).unwrap_err();
     assert_eq!(error.code(), "blueprint_not_approved");
     // The agent tries to promote itself.
     let error =
-        apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L3 }, None, at(4)).unwrap_err();
+        apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L3 }, at(4)).unwrap_err();
     assert_eq!(error.code(), "self_promotion");
     // Approval only goes through approve_blueprint.
-    let error = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::ApproveBlueprint, None, at(5)).unwrap_err();
+    let error = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::ApproveBlueprint, at(5)).unwrap_err();
     assert_eq!(error.code(), "invalid");
     let after = get_run(&db, &solo(), &run.id).unwrap().unwrap();
     assert_eq!(after.stage, RunStage::Blueprint);
@@ -490,14 +493,14 @@ fn rejected_transition_is_audited_and_leaves_the_run_unchanged() {
 fn accepted_transitions_audit_both_sides_and_notify() {
     let db = memory_db();
     let run = started(&db, &solo(), AutonomyTier::L2);
-    let paused = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, None, at(1)).unwrap();
+    let paused = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(1)).unwrap();
     assert_eq!(paused.overlay, RunOverlay::Paused);
     assert_eq!(paused.updated_at, stamp(at(1)));
-    let resumed = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, None, at(2)).unwrap();
+    let resumed = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(2)).unwrap();
     assert_eq!(resumed.overlay, RunOverlay::Running);
-    let lowered = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L0 }, None, at(3)).unwrap();
+    let lowered = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L0 }, at(3)).unwrap();
     assert_eq!(lowered.autonomy_tier, AutonomyTier::L0);
-    let raised = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L4 }, None, at(4)).unwrap();
+    let raised = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L4 }, at(4)).unwrap();
     assert_eq!(raised.autonomy_tier, AutonomyTier::L4);
     let events = list_audit_events(&db, &solo(), Some(&run.id)).unwrap();
     let paused_event = events.iter().find(|event| event.event_kind == "run_paused").unwrap();
@@ -507,7 +510,7 @@ fn accepted_transitions_audit_both_sides_and_notify() {
     assert_eq!(payload["command"], "pause");
     let notifications = list_outbox(&db, &run.id).unwrap().into_iter().filter(|item| item.kind == OUTBOX_NOTIFY_RUN_CHANGED).count();
     assert_eq!(notifications, 5, "start plus four changes");
-    let stopped = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, None, at(5)).unwrap();
+    let stopped = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(5)).unwrap();
     assert_eq!(stopped.overlay, RunOverlay::Stopped);
     assert!(list_runs(&db, &solo(), None, false).unwrap().is_empty());
     assert_eq!(list_runs(&db, &solo(), None, true).unwrap().len(), 1);
@@ -520,7 +523,7 @@ fn audit_chain_verifies_and_detects_edits_deletes_and_reorders() {
     let db = memory_db();
     let run = started(&db, &solo(), AutonomyTier::L1);
     for (seconds, command) in [(1, RunCommand::Pause), (2, RunCommand::Resume), (3, RunCommand::Pause)] {
-        apply_command(&db, &solo(), &run.id, &person(), &command, None, at(seconds)).unwrap();
+        apply_command(&db, &solo(), &run.id, &person(), &command, at(seconds)).unwrap();
     }
     // Another owner's chain is separate and starts at the genesis hash.
     started(&db, &OwnerScope::new("owner-b", None), AutonomyTier::L0);
@@ -642,14 +645,14 @@ fn outbox_enqueue_is_idempotent_by_key() {
     assert!(enqueue(&db, &solo(), &item, t0()).unwrap());
     let again = NewOutboxItem { payload: json!({"different": true}), ..item.clone() };
     assert!(!enqueue(&db, &solo(), &again, at(1)).unwrap());
-    let stored = outbox_by_key(&db, &item.idempotency_key).unwrap().unwrap();
+    let stored = outbox_by_key(&db, &solo(), &item.idempotency_key).unwrap().unwrap();
     assert_eq!(stored.payload, json!({"a": 2, "b": 1}), "the first payload stays");
     assert_eq!((stored.status, stored.attempts, stored.max_attempts), (OutboxStatus::Pending, 0, 3));
     let count: i64 = db.query_row("SELECT COUNT(*) FROM factory_outbox", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 1);
     let floor = NewOutboxItem { idempotency_key: "zero".into(), max_attempts: 0, ..item };
     enqueue(&db, &solo(), &floor, t0()).unwrap();
-    assert_eq!(outbox_by_key(&db, "zero").unwrap().unwrap().max_attempts, 1);
+    assert_eq!(outbox_by_key(&db, &solo(), "zero").unwrap().unwrap().max_attempts, 1);
 }
 
 fn queue(db: &Connection, key: &str, max_attempts: u32, now: DateTime<Utc>) -> String {
@@ -660,7 +663,7 @@ fn queue(db: &Connection, key: &str, max_attempts: u32, now: DateTime<Utc>) -> S
         now,
     )
     .unwrap();
-    outbox_by_key(db, key).unwrap().unwrap().id
+    outbox_by_key(db, &solo(), key).unwrap().unwrap().id
 }
 
 #[test]
@@ -746,41 +749,71 @@ fn retry_backs_off_then_parks_dead() {
 #[test]
 fn run_lease_refuses_a_live_holder_and_takes_over_an_expired_one() {
     let db = memory_db();
-    let run = started(&db, &solo(), AutonomyTier::L1);
+    let run = started(&db, &solo(), AutonomyTier::L2);
     let ttl = Duration::seconds(60);
-    let held = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", t0(), ttl).unwrap();
+    let (held, lease_a) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", t0(), ttl).unwrap();
     assert_eq!(held.lease_holder.as_deref(), Some("daemon-a"));
     assert_eq!(held.runner_id.as_deref(), Some("daemon-a"));
     assert_eq!(held.lease_expires_at, Some(stamp(at(60))));
+    assert_eq!((lease_a.epoch, lease_a.expires_at.clone()), (1, stamp(at(60))));
     match acquire_run_lease(&db, &solo(), &run.id, "daemon-b", at(59), ttl).unwrap_err() {
         FactoryError::LeaseHeld { holder, expires_at } => assert_eq!((holder.as_str(), expires_at), ("daemon-a", stamp(at(60)))),
         other => panic!("{other:?}"),
     }
-    // The holder renews.
-    let renewed = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(30), ttl).unwrap();
+    // The holder renews and keeps its epoch.
+    let (renewed, lease_a) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(30), ttl).unwrap();
     assert_eq!(renewed.lease_expires_at, Some(stamp(at(90))));
+    assert_eq!(lease_a.epoch, 1);
     assert!(!kinds(&db, &solo(), &run.id).contains(&"lease_takeover".to_owned()));
-    // A transition driven under the lease needs the live lease.
-    apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Pause, Some("daemon-a"), at(40)).unwrap();
-    let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Resume, Some("daemon-b"), at(41)).unwrap_err();
+    // A transition driven under the lease needs the live lease at its epoch.
+    let a = agent();
+    apply_command(&db, &solo(), &run.id, (&a, &lease_a), &RunCommand::Advance { to: RunStage::Blueprint }, at(40)).unwrap();
+    let forged = RunLease { holder: "daemon-b".into(), epoch: 1, expires_at: stamp(at(90)) };
+    let error = apply_command(&db, &solo(), &run.id, (&a, &forged), &RunCommand::Stop, at(41)).unwrap_err();
     assert_eq!(error.code(), "lease_lost");
-    let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Resume, Some("daemon-a"), at(90)).unwrap_err();
+    // An agent naming no lease cannot act around a live one; a person can.
+    let error = apply_command(&db, &solo(), &run.id, &a, &RunCommand::Stop, at(42)).unwrap_err();
+    assert_eq!(error.code(), "lease_held");
+    let error = record_blueprint(&db, &solo(), &run.id, &a, &blueprint_reply(&[("x", &[])]), at(42)).unwrap_err();
+    assert_eq!(error.code(), "lease_held", "revisions respect the lease too");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(43)).unwrap();
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(44)).unwrap();
+    let error = apply_command(&db, &solo(), &run.id, (&a, &lease_a), &RunCommand::Stop, at(90)).unwrap_err();
     assert_eq!(error.code(), "lease_lost", "an expired lease drives nothing");
-    // After expiry another daemon takes over, and that is audited.
-    let taken = acquire_run_lease(&db, &solo(), &run.id, "daemon-b", at(90), ttl).unwrap();
+    // After expiry another daemon takes over with a new epoch, audited.
+    let (taken, lease_b) = acquire_run_lease(&db, &solo(), &run.id, "daemon-b", at(90), ttl).unwrap();
     assert_eq!(taken.lease_holder.as_deref(), Some("daemon-b"));
+    assert_eq!(lease_b.epoch, 2);
     let takeover = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().into_iter().find(|event| event.event_kind == "lease_takeover").unwrap();
     let payload: Value = serde_json::from_str(&takeover.payload_json).unwrap();
     assert_eq!(payload["previousHolder"], "daemon-a");
+    assert_eq!(payload["epoch"], 2);
     assert_eq!(takeover.actor_id, "system:daemon-b");
-    apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Resume, Some("daemon-b"), at(91)).unwrap();
-    assert_eq!(release_run_lease(&db, &solo(), &run.id, "daemon-a").unwrap_err().code(), "lease_lost");
-    release_run_lease(&db, &solo(), &run.id, "daemon-b").unwrap();
+    record_blueprint(&db, &solo(), &run.id, (&a, &lease_b), &blueprint_reply(&[("x", &[])]), at(91)).unwrap();
+    assert_eq!(release_run_lease(&db, &solo(), &run.id, &lease_a).unwrap_err().code(), "lease_lost");
+    release_run_lease(&db, &solo(), &run.id, &lease_b).unwrap();
     let free = get_run(&db, &solo(), &run.id).unwrap().unwrap();
     assert_eq!((free.lease_holder, free.lease_expires_at), (None, None));
-    assert!(acquire_run_lease(&db, &solo(), &run.id, "daemon-c", at(92), ttl).is_ok());
-    // A person's command needs no lease.
-    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, None, at(93)).unwrap();
+}
+
+#[test]
+fn a_lease_is_fenced_by_epoch_and_never_taken_on_a_finished_run() {
+    let db = memory_db();
+    let run = started(&db, &solo(), AutonomyTier::L2);
+    let ttl = Duration::seconds(60);
+    let a = agent();
+    let (_, first) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", t0(), ttl).unwrap();
+    release_run_lease(&db, &solo(), &run.id, &first).unwrap();
+    // The same name taking the lease again is a new holder: the old claim is fenced off.
+    let (_, again) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(1), ttl).unwrap();
+    assert_eq!((first.epoch, again.epoch), (1, 2));
+    assert_eq!(apply_command(&db, &solo(), &run.id, (&a, &first), &RunCommand::Stop, at(2)).unwrap_err().code(), "lease_lost");
+    assert_eq!(release_run_lease(&db, &solo(), &run.id, &first).unwrap_err().code(), "lease_lost");
+    // Bad requests, and finished runs, take no lease.
+    assert_eq!(acquire_run_lease(&db, &solo(), &run.id, " ", at(3), ttl).unwrap_err().code(), "invalid");
+    assert_eq!(acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(3), Duration::zero()).unwrap_err().code(), "invalid");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(4)).unwrap();
+    assert_eq!(acquire_run_lease(&db, &solo(), &run.id, "daemon-c", at(200), ttl).unwrap_err().code(), "run_terminal");
 }
 
 #[test]
@@ -812,6 +845,165 @@ fn tasks_follow_their_edges_and_count_attempts() {
 }
 
 #[test]
+fn role_gated_decisions_need_the_role_and_finished_runs_take_none() {
+    let db = memory_db();
+    let run = started(&db, &solo(), AutonomyTier::L2);
+    let ask = |role: Option<&str>| NewDecision {
+        kind: "merge".into(),
+        question: "Merge?".into(),
+        options: vec!["yes".into(), "no".into()],
+        recommended: Some("  yes ".into()),
+        required_role: role.map(str::to_owned),
+        ..Default::default()
+    };
+    let gated = create_decision(&db, &solo(), &run.id, &agent(), &ask(Some(" maintainer ")), at(1)).unwrap();
+    assert_eq!(gated.required_role.as_deref(), Some("maintainer"), "trimmed");
+    assert_eq!(gated.recommended.as_deref(), Some("yes"), "trimmed like the options");
+    assert_eq!(resolve_decision(&db, &solo(), &gated.id, "yes", &person(), at(2)).unwrap_err().code(), "not_an_approver");
+    db.execute(
+        "INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, role, updated_at) VALUES('p1', 'owner-solo', 'team', 'Team', NULL, 'member', 'now')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(resolve_decision(&db, &solo(), &gated.id, "yes", &person(), at(3)).unwrap_err().code(), "not_an_approver");
+    db.execute("UPDATE sync_owners SET role = 'maintainer' WHERE person_id = 'p1'", []).unwrap();
+    assert_eq!(resolve_decision(&db, &solo(), &gated.id, " yes ", &person(), at(4)).unwrap().answer.as_deref(), Some("yes"));
+    // A person holds every role on their own personal owner.
+    let personal = OwnerScope::new("owner-me", None);
+    let mine = started(&db, &personal, AutonomyTier::L2);
+    db.execute(
+        "INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, role, updated_at) VALUES('p1', 'owner-me', 'person', 'Me', NULL, 'owner', 'now')",
+        [],
+    )
+    .unwrap();
+    let own = create_decision(&db, &personal, &mine.id, &agent(), &ask(Some("release-manager")), at(5)).unwrap();
+    assert!(resolve_decision(&db, &personal, &own.id, "no", &person(), at(6)).is_ok());
+    let local = OwnerScope::new(crate::factory::LOCAL_PERSONAL_OWNER, None);
+    let signed_out = started(&db, &local, AutonomyTier::L2);
+    let local_gated = create_decision(&db, &local, &signed_out.id, &agent(), &ask(Some("anything")), at(7)).unwrap();
+    let local_person = Actor::Person(crate::factory::LOCAL_PERSON.into());
+    assert!(resolve_decision(&db, &local, &local_gated.id, "yes", &local_person, at(8)).is_ok());
+    // Approver lists are bounded and well formed.
+    let bad = NewDecision { required_approvers: vec!["lead".into()], ..ask(None) };
+    assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &bad, at(9)).unwrap_err().code(), "invalid");
+    let many = NewDecision { required_approvers: (0..21).map(|index| format!("person:{index}")).collect(), ..ask(None) };
+    assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &many, at(9)).unwrap_err().code(), "invalid");
+    // A finished run takes no new decisions and no answers.
+    let open = create_decision(&db, &solo(), &run.id, &agent(), &ask(None), at(10)).unwrap();
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(11)).unwrap();
+    assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &ask(None), at(12)).unwrap_err().code(), "run_terminal");
+    assert_eq!(resolve_decision(&db, &solo(), &open.id, "yes", &person(), at(13)).unwrap_err().code(), "run_terminal");
+    assert!(get_decision(&db, &solo(), &open.id).unwrap().unwrap().answer.is_none());
+}
+
+#[test]
+fn tasks_respect_the_run_their_dependencies_and_the_rework_budget() {
+    let db = memory_db();
+    let run = started(&db, &solo(), AutonomyTier::L2);
+    let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[]), ("b", &["a"])]), at(1)).unwrap();
+    let (_, tasks) = approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
+    let (a, b) = (&tasks[0].id, &tasks[1].id);
+    // b waits for a to merge.
+    let error = transition_task(&db, &solo(), b, TaskState::Ready, &agent(), at(3)).unwrap_err();
+    assert!(matches!(&error, FactoryError::DependenciesOpen { keys } if keys == &vec!["a".to_owned()]), "{error:?}");
+    // Rework spends attempts: running, verifying, running again...
+    let step = |id: &str, to: TaskState, second: i64| transition_task(&db, &solo(), id, to, &agent(), at(second));
+    assert_eq!(step(a, TaskState::Running, 4).unwrap().attempt, 1);
+    step(a, TaskState::Verifying, 5).unwrap();
+    assert_eq!(step(a, TaskState::Running, 6).unwrap().attempt, 2);
+    step(a, TaskState::Verifying, 7).unwrap();
+    assert_eq!(step(a, TaskState::Running, 8).unwrap().attempt, 3);
+    step(a, TaskState::Verifying, 9).unwrap();
+    assert_eq!(step(a, TaskState::Running, 10).unwrap_err().code(), "attempts_exhausted", "no endless rework");
+    // A paused run moves no task forward, but a person can still cancel.
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(11)).unwrap();
+    assert_eq!(step(a, TaskState::PrOpen, 12).unwrap_err().code(), "run_not_running");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(13)).unwrap();
+    step(a, TaskState::PrOpen, 14).unwrap();
+    step(a, TaskState::Merged, 15).unwrap();
+    assert_eq!(step(b, TaskState::Ready, 16).unwrap().state, TaskState::Ready);
+    // Once the run stops, only cancelling remains, even from verifying.
+    step(b, TaskState::Running, 17).unwrap();
+    step(b, TaskState::Verifying, 18).unwrap();
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(19)).unwrap();
+    assert_eq!(step(b, TaskState::PrOpen, 20).unwrap_err().code(), "run_terminal");
+    assert_eq!(step(b, TaskState::Cancelled, 21).unwrap().state, TaskState::Cancelled);
+}
+
+#[test]
+fn a_reply_to_a_finished_run_is_refused_for_the_run_not_the_reply() {
+    let db = memory_db();
+    let run = started(&db, &solo(), AutonomyTier::L1);
+    let first = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+    let second = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[]), ("b", &[])]), at(2)).unwrap();
+    assert_ne!(first.sha256, second.sha256);
+    // The second draft did not move the stage, but it is still announced.
+    let notified = list_outbox(&db, &run.id).unwrap().into_iter().filter(|item| item.kind == OUTBOX_NOTIFY_RUN_CHANGED).count();
+    assert_eq!(notified, 3, "start and both drafts");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(3)).unwrap();
+    for reply in ["no block at all", &blueprint_reply(&[("c", &[])])] {
+        assert_eq!(record_blueprint(&db, &solo(), &run.id, &agent(), reply, at(4)).unwrap_err().code(), "run_terminal");
+        assert_eq!(record_prototype_take(&db, &solo(), &run.id, &agent(), reply, at(4)).unwrap_err().code(), "run_terminal");
+    }
+    assert_eq!(list_revisions(&db, &solo(), &run.id).unwrap().len(), 2);
+}
+
+#[test]
+fn a_run_is_capped_by_its_initiative_and_writes_one_org_everywhere() {
+    let db = memory_db();
+    let org = OwnerScope::new("owner-team", Some("org-1".into()));
+    let initiative = create_initiative(&db, &org, &person(), "Ship", "Goal", Some(1000), t0()).unwrap();
+    let start = |request: StartRun| start_run(&db, &org, &person(), &request, &[], at(1));
+    let base = StartRun { initiative_id: initiative.id.clone(), autonomy_tier: Some(AutonomyTier::L1), ..Default::default() };
+    let error = start(StartRun { budget_usd_cents: Some(1001), ..base.clone() }).unwrap_err();
+    assert!(matches!(error, FactoryError::BudgetAbovePolicy { max: 1000, .. }), "{error:?}");
+    let inherited = start(base.clone()).unwrap();
+    assert_eq!(inherited.budget_usd_cents, Some(1000), "no budget asked: the initiative's applies");
+    for (field, value) in [("project", "  "), ("trail", "x\u{7}y"), ("workflow", &"w".repeat(201))] {
+        let request = match field {
+            "project" => StartRun { project_id: Some(value.to_owned()), ..base.clone() },
+            "trail" => StartRun { trail_id: Some(value.to_owned()), ..base.clone() },
+            _ => StartRun { workflow_ref: Some(value.to_owned()), ..base.clone() },
+        };
+        assert_eq!(start(request).unwrap_err().code(), "invalid", "{field}");
+    }
+    let trimmed = start(StartRun { project_id: Some("  proj-1 ".into()), ..base.clone() }).unwrap();
+    assert_eq!(trimmed.project_id.as_deref(), Some("proj-1"));
+    // A caller whose scope names another org still writes the run's org.
+    let stale = OwnerScope::new("owner-team", Some("org-stale".into()));
+    apply_command(&db, &stale, &inherited.id, &person(), &RunCommand::Pause, at(2)).unwrap();
+    let orgs: Vec<Option<String>> = db
+        .prepare("SELECT org_id FROM factory_audit_events WHERE run_id = ?1 UNION ALL SELECT org_id FROM factory_outbox WHERE run_id = ?1")
+        .unwrap()
+        .query_map(params![inherited.id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(orgs.len() >= 4);
+    assert!(orgs.iter().all(|org| org.as_deref() == Some("org-1")), "{orgs:?}");
+}
+
+#[test]
+fn outbox_keys_are_per_owner_and_notes_are_recorded_once_under_a_live_claim() {
+    let db = memory_db();
+    let item = NewOutboxItem { run_id: None, task_id: None, idempotency_key: "same".into(), kind: "effect", payload: json!({}), max_attempts: 3 };
+    assert!(enqueue(&db, &solo(), &item, t0()).unwrap());
+    assert!(enqueue(&db, &OwnerScope::new("owner-other", None), &item, t0()).unwrap(), "another owner's key never collides");
+    assert!(!enqueue(&db, &solo(), &item, t0()).unwrap());
+
+    let run = started(&db, &solo(), AutonomyTier::L2);
+    let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+    let claimed = claim_due(&db, "w1", at(2), Duration::seconds(10), 100).unwrap();
+    let note = claimed.iter().find(|item| item.kind == OUTBOX_MATERIALIZE_NOTE).unwrap();
+    let stale = OutboxFence { item_id: &note.id, worker: "w1", attempt: note.attempts + 1 };
+    assert_eq!(set_revision_note(&db, &solo(), &revision.id, "page-x", stale).unwrap_err().code(), "lease_lost");
+    let fence = OutboxFence { item_id: &note.id, worker: "w1", attempt: note.attempts };
+    assert_eq!(set_revision_note(&db, &solo(), &revision.id, "page-1", fence).unwrap(), "page-1");
+    assert_eq!(set_revision_note(&db, &solo(), &revision.id, "page-2", fence).unwrap(), "page-1", "the first page stays");
+    assert_eq!(get_revision(&db, &solo(), &revision.id).unwrap().unwrap().notes_page_id.as_deref(), Some("page-1"));
+}
+
+#[test]
 fn decision_answer_must_be_an_option_and_only_once() {
     let db = memory_db();
     let run = started(&db, &solo(), AutonomyTier::L1);
@@ -821,7 +1013,7 @@ fn decision_answer_must_be_an_option_and_only_once() {
         question: "Merge the API task?".into(),
         options: options.into_iter().map(str::to_owned).collect(),
         recommended: recommended.map(str::to_owned),
-        required_role: Some("maintainer".into()),
+        required_role: None,
         required_approvers: approvers.into_iter().map(str::to_owned).collect(),
     };
     assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &new(vec![], None, vec![]), t0()).unwrap_err().code(), "invalid");
@@ -832,8 +1024,10 @@ fn decision_answer_must_be_an_option_and_only_once() {
     let decision = create_decision(&db, &solo(), &run.id, &agent(), &new(vec!["merge", "hold"], Some("merge"), vec![]), at(1)).unwrap();
     assert_eq!(decision.options, vec!["merge", "hold"]);
     assert_eq!(decision.recommended.as_deref(), Some("merge"));
-    assert_eq!(decision.required_role.as_deref(), Some("maintainer"));
-    let queued = outbox_by_key(&db, &format!("decision:{}:{OUTBOX_NOTIFY_DECISION_CREATED}", decision.id)).unwrap().unwrap();
+    assert_eq!(decision.required_role, None);
+    // With no approvers named, any person may answer, but no agent.
+    assert_eq!(resolve_decision(&db, &solo(), &decision.id, "hold", &agent(), at(2)).unwrap_err().code(), "not_an_approver");
+    let queued = outbox_by_key(&db, &solo(), &format!("decision:{}:{OUTBOX_NOTIFY_DECISION_CREATED}", decision.id)).unwrap().unwrap();
     assert_eq!(queued.payload, json!({"decisionId": decision.id, "runId": run.id}));
     assert_eq!(resolve_decision(&db, &solo(), &decision.id, "ship it", &person(), at(2)).unwrap_err().code(), "not_an_option");
     let answered = resolve_decision(&db, &solo(), &decision.id, "hold", &person(), at(3)).unwrap();
@@ -853,7 +1047,7 @@ fn decision_answer_must_be_an_option_and_only_once() {
         .filter(|event| event.event_kind == "transition_rejected")
         .map(|event| serde_json::from_str::<Value>(&event.payload_json).unwrap()["code"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(codes, vec!["not_an_option", "already_answered", "not_an_approver"]);
+    assert_eq!(codes, vec!["not_an_approver", "not_an_option", "already_answered", "not_an_approver"]);
     assert_eq!(list_decisions(&db, &solo(), &run.id).unwrap().len(), 2);
 }
 

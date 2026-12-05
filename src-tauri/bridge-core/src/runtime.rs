@@ -561,6 +561,8 @@ pub struct BridgeCore {
     pub notes: Arc<crate::notes::service::NotesService>,
     /// Trail GitHub reads that failed, and when each is due again.
     pub trail_reads: crate::trails::issues::ReadBackoff,
+    /// Wakes the Factory outbox worker when a change queues a side effect.
+    pub factory_outbox: crate::factory::OutboxSignal,
     /// Sessions with an exclusive lifecycle operation in flight (adapter
     /// start, model switch), mapped to the operation name for error messages.
     /// Lifecycle flows span host-run blocking steps, so this claim — not the
@@ -907,6 +909,7 @@ impl BridgeCore {
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             trail_reads: Default::default(),
+            factory_outbox: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
@@ -1114,6 +1117,7 @@ impl BridgeCore {
             events,
             notes,
             trail_reads: Default::default(),
+            factory_outbox: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
