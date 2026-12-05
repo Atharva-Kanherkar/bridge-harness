@@ -44,7 +44,8 @@ screen over the same API the desktop uses and adds no power of its own.
 - A preflight (`OPTIONS` with `Access-Control-Request-Method`) from
   `ADMIN_ORIGIN` to a path that matches a route answers 204 with the methods
   that path accepts, `Access-Control-Allow-Headers: authorization,
-  content-type, x-bridge-device`, and `Access-Control-Max-Age: 600`.
+  content-type, x-bridge-device, x-bridge-profile`, and
+  `Access-Control-Max-Age: 600`.
 - Any other origin, or no origin, gets no CORS header, and its preflight is
   the existing 405 or 404. Phone routes and the WorkOS webhook never get CORS
   headers.
@@ -103,7 +104,9 @@ screen over the same API the desktop uses and adds no power of its own.
 
 ### Shell (console)
 
-- After sign-in the console reads `GET /v1/me`. The organizations it offers
+- After sign-in the console reads `GET /v1/me`, sending the signed-in
+  person's email and name from WorkOS as `X-Bridge-Profile` display hints, as
+  the desktop does, so People shows a name. The organizations it offers
   are the `org` owners where the caller is `org_owner` or `org_admin`.
 - None: a page that says the console is for organization admins, with sign
   out, and no organization data (no further API call).
