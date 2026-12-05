@@ -79,7 +79,7 @@ Provenance Attestation). Part of #1351. Stacked on #1361.
   with unknown fields refused; paths are relative and contained.
 - Holdouts run only in the verifier sandbox, written under the sandbox's
   scratch home, never into the repository tree, with
-  `BRIDGE_HOLDOUT_DIR` pointing at them and the repository as the workdir.
+  `HOLDOUT_DIR` pointing at them and the repository as the workdir.
 - What goes back to the builder is only the owner-written `symptom`. A
   sanitizer drops any line holding a holdout file line (8+ characters),
   the runner command or the holdout name, as a second guard.
