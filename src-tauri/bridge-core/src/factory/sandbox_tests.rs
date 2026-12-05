@@ -263,7 +263,7 @@ fn a_local_worktree_runs_with_a_cleared_environment_and_cleans_up() {
     assert!(worktree.exists());
     provider.teardown(&handle).unwrap();
     assert!(!worktree.exists());
-    let listed = Command::new("git").args(["worktree", "list"]).current_dir(&repo).output().unwrap();
+    let listed = crate::git::git_command(&repo).args(["worktree", "list"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&listed.stdout).contains(&handle.id));
     provider.teardown(&handle).unwrap();
     assert_eq!(provider.exec(&handle, &spec(&["true"])).unwrap_err().code(), "sandbox_not_found");

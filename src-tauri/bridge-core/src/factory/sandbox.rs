@@ -641,11 +641,10 @@ fn host_path() -> String {
 }
 
 fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<ProcessOutput, SandboxError> {
-    let mut command = Command::new("git");
+    let mut command = crate::git::git_command(dir);
     command
         .args(["-c", "credential.helper="])
         .args(args)
-        .current_dir(dir)
         .env_clear()
         .env("PATH", host_path())
         .env("GIT_TERMINAL_PROMPT", "0")

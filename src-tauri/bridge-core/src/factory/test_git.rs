@@ -2,14 +2,13 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 pub fn git(dir: &Path, home: &Path, args: &[&str]) -> std::process::Output {
-    Command::new("git")
+    crate::git::git_command(dir)
         .args(["-c", "credential.helper=", "-c", "protocol.version=2", "-c", "init.defaultBranch=main"])
         .args(args)
-        .current_dir(dir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", home)
@@ -40,7 +39,7 @@ pub fn git_backend(root: PathBuf, home: PathBuf) -> (String, Arc<Mutex<Vec<Optio
             let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
             let mut body = Vec::new();
             request.as_reader().read_to_end(&mut body).unwrap();
-            let mut child = Command::new("git")
+            let mut child = crate::git::git_command(&root)
                 .arg("http-backend")
                 .env_clear()
                 .env("PATH", std::env::var("PATH").unwrap_or_default())

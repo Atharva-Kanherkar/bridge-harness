@@ -138,6 +138,7 @@ fn private_networks_are_closed_until_an_org_cidr_opens_them() {
         assert_eq!(closed.check_address(ip(address)), Ok(()), "{address}");
     }
     let staging = policy(&["example.com"], &["10.20.0.0/16"]);
+    assert_eq!(staging.private_networks().iter().map(ToString::to_string).collect::<Vec<_>>(), ["10.20.0.0/16"]);
     assert_eq!(staging.check_address(ip("10.20.3.4")), Ok(()));
     assert_eq!(staging.check_address(ip("::ffff:10.20.3.4")), Ok(()));
     assert_eq!(staging.check_address(ip("10.21.0.1")), Err(Denial::PrivateAddress));
