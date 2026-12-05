@@ -30,7 +30,9 @@ Part of #1351. Stacked on #1363.
 ### CODEOWNERS (`factory/codeowners.rs`)
 
 - `parse(text)` keeps valid rules (pattern plus owners), skips comments,
-  blank lines and invalid lines (`!`, `[`, no owners).
+  blank lines and invalid lines (`!`, `[`, an owner that is not `@name`,
+  `@org/team` or an email). A pattern with no owners is valid and leaves
+  its paths unowned, as on GitHub.
 - `owners_for(rules, path)` returns the owners of the last matching rule.
   Pattern rules: a leading `/` or a `/` in the middle anchors at the root;
   otherwise the pattern matches at any depth; `*` stays within a segment,
