@@ -403,10 +403,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// the transient `factory/run_changed` and `factory/decision_created` hints.
 /// Additive: a 1.84 client pairs and never calls them; a 1.84 daemon refuses
 /// a 1.85 client, which needs the new methods.
+///
+/// **1.86 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
+/// complete, ask, activity, assists, work sessions, history, the dashboard
+/// overview and the harness connectors). Additive: a 1.85 client still pairs
+/// and never calls them; a 1.85 daemon refuses a 1.86 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_MINOR,
+    minor: EVERYWHERE_MINOR,
 };
+
+/// The first minor with the `everywhere/*` methods.
+pub const EVERYWHERE_MINOR: u32 = 86;
 
 /// The first minor with the `factory/*` methods.
 pub const FACTORY_MINOR: u32 = 85;
@@ -1028,6 +1036,17 @@ mod tests {
     }
 
     #[test]
+    fn everywhere_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1403,7 +1422,7 @@ mod tests {
     fn the_factory_methods_are_additive_over_1_84() {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
         let factory = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
-        assert_eq!(PROTOCOL_VERSION, factory);
+        assert!(PROTOCOL_VERSION.accepts(factory), "later minors keep the factory methods");
         assert!(factory.accepts(before), "a 1.84 client never calls the factory methods");
         assert!(!before.accepts(factory), "a 1.85 client needs them");
         for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {

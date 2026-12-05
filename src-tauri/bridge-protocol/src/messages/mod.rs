@@ -41,6 +41,7 @@ mod config;
 mod chat_defaults;
 mod chat_tools;
 mod connectors;
+mod everywhere;
 mod factory;
 mod failure;
 mod forest;
@@ -92,6 +93,7 @@ pub use config::*;
 pub use chat_defaults::*;
 pub use chat_tools::*;
 pub use connectors::*;
+pub use everywhere::*;
 pub use factory::*;
 pub use failure::*;
 pub use forest::*;
@@ -579,6 +581,17 @@ typed_methods![
     (GetSuggestionSettings, _, SuggestionSettingsSnapshot),
     (SaveSuggestionSettings, SaveSuggestionSettingsParams, SuggestionSettingsSnapshot),
     (SuggestCompletion, SuggestCompletionParams, SuggestCompletionResult),
+    // Bridge Everywhere: autocomplete in every app, Ask, and work sessions
+    (GetEverywhereSettings, _, EverywhereSettingsSnapshot),
+    (SaveEverywhereSettings, SaveEverywhereSettingsParams, EverywhereSettingsSnapshot),
+    (EverywhereComplete, EverywhereCompleteParams, EverywhereCompleteResult),
+    (EverywhereAsk, EverywhereAskParams, EverywhereAskResult),
+    (RecordEverywhereActivity, RecordEverywhereActivityParams, RecordEverywhereActivityResult),
+    (RecordEverywhereAssist, RecordEverywhereAssistParams, UnitResult),
+    (ListEverywhereSessions, ListEverywhereSessionsParams, ListEverywhereSessionsResult),
+    (DeleteEverywhereHistory, DeleteEverywhereHistoryParams, DeleteEverywhereHistoryResult),
+    (GetEverywhereOverview, _, EverywhereOverview),
+    (ListEverywhereConnectors, ListEverywhereConnectorsParams, ListEverywhereConnectorsResult),
     // configuration
     (GetConfigState, _, ConfigState),
     (SaveHarnessConfig, SaveHarnessConfigParams, ConfigState),

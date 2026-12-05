@@ -111,6 +111,7 @@ pub mod early_compaction;
 mod early_compaction_eval;
 pub mod early_compaction_settings;
 pub mod events;
+pub mod everywhere;
 pub mod external_import;
 pub mod factory;
 pub mod import_bundle;

@@ -604,6 +604,9 @@ pub struct BridgeCore {
     /// being started fresh per request: process-start latency on every
     /// keystroke pause would make the feature unusable.
     pub suggestion_engine: SuggestionEngine,
+    /// Bridge Everywhere's warm sessions: typeahead, writer and naming.
+    /// Started on first use; stopped when Everywhere is turned off.
+    pub everywhere: crate::everywhere::Engines,
     pub usage_overview: crate::usage_overview::UsageOverviewService,
     /// The early compaction switch in memory and the marks of the trigger.
     /// Only `early_compaction_settings` sets the switch, after a write.
@@ -919,6 +922,7 @@ impl BridgeCore {
             limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
             suggestion_engine: SuggestionEngine::new(),
+            everywhere: crate::everywhere::Engines::default(),
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
@@ -1127,6 +1131,7 @@ impl BridgeCore {
             limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
             suggestion_engine: SuggestionEngine::new(),
+            everywhere: crate::everywhere::Engines::default(),
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),

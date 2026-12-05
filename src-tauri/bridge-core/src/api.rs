@@ -8047,6 +8047,87 @@ pub fn suggest_completion(
     suggestion_engine::suggest_completion(core, &params.text)
 }
 
+// --- Bridge Everywhere -------------------------------------------------------------
+
+/// Everywhere's settings, the policy the native layer applies, and the apps
+/// seen so far.
+pub fn get_everywhere_settings(core: &Arc<BridgeCore>) -> Result<wire::EverywhereSettingsSnapshot, BridgeError> {
+    crate::everywhere::settings_snapshot(core)
+}
+
+/// Save Everywhere's settings. A model the provider's catalog does not offer
+/// is refused here, where the adapter registry is in reach.
+pub fn save_everywhere_settings(
+    core: &Arc<BridgeCore>,
+    params: &wire::SaveEverywhereSettingsParams,
+) -> Result<wire::EverywhereSettingsSnapshot, BridgeError> {
+    let descriptors = core.adapter_registry.descriptors();
+    if let Some(descriptor) = descriptors.iter().find(|descriptor| descriptor.id == params.settings.provider) {
+        if !descriptor.models.is_empty() && !descriptor.models.iter().any(|model| model.id == params.settings.model) {
+            return Err(BridgeError::Invalid(format!(
+                "{} is not a model {} offers",
+                params.settings.model, descriptor.label
+            )));
+        }
+    }
+    crate::everywhere::save_settings(core, &params.settings)
+}
+
+/// A suggestion, a written reply, an expansion or a rewrite for the focused field.
+pub fn everywhere_complete(
+    core: &Arc<BridgeCore>,
+    params: &wire::EverywhereCompleteParams,
+) -> Result<wire::EverywhereCompleteResult, BridgeError> {
+    crate::everywhere::complete(core, &crate::everywhere::Deps::production(), params)
+}
+
+/// An answer to a question asked over any app.
+pub fn everywhere_ask(core: &Arc<BridgeCore>, params: &wire::EverywhereAskParams) -> Result<wire::EverywhereAskResult, BridgeError> {
+    crate::everywhere::ask(core, &crate::everywhere::Deps::production(), params)
+}
+
+pub fn record_everywhere_activity(
+    core: &Arc<BridgeCore>,
+    params: &wire::RecordEverywhereActivityParams,
+) -> Result<wire::RecordEverywhereActivityResult, BridgeError> {
+    crate::everywhere::record_activity(core, &crate::everywhere::Deps::production(), params)
+}
+
+pub fn record_everywhere_assist(
+    core: &Arc<BridgeCore>,
+    params: &wire::RecordEverywhereAssistParams,
+) -> Result<wire::UnitResult, BridgeError> {
+    crate::everywhere::record_assist(core, &crate::everywhere::Deps::production(), params)?;
+    Ok(wire::UnitResult(()))
+}
+
+pub fn list_everywhere_sessions(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListEverywhereSessionsParams,
+) -> Result<wire::ListEverywhereSessionsResult, BridgeError> {
+    crate::everywhere::list_sessions(core, &crate::everywhere::Deps::production(), params)
+}
+
+pub fn delete_everywhere_history(
+    core: &Arc<BridgeCore>,
+    params: &wire::DeleteEverywhereHistoryParams,
+) -> Result<wire::DeleteEverywhereHistoryResult, BridgeError> {
+    crate::everywhere::delete_history(core, &params.scope)
+}
+
+/// The dashboard, from the local database only.
+pub fn get_everywhere_overview(core: &Arc<BridgeCore>) -> Result<wire::EverywhereOverview, BridgeError> {
+    crate::everywhere::get_overview(core, &crate::everywhere::Deps::production())
+}
+
+/// Every connector the person's harnesses hold, and whether Everywhere can read it.
+pub fn list_everywhere_connectors(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListEverywhereConnectorsParams,
+) -> Result<wire::ListEverywhereConnectorsResult, BridgeError> {
+    crate::everywhere::list_connectors(core, &crate::everywhere::Deps::production(), params)
+}
+
 // --- configuration ----------------------------------------------------------------
 
 fn opencode_directory(directory: Option<String>) -> Result<String, BridgeError> {

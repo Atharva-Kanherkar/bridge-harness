@@ -91,11 +91,19 @@ pub struct WarmProfile {
     pub label: &'static str,
     pub title: &'static str,
     pub instructions: &'static str,
+    /// Completions one warm session serves before it is recycled. A session's
+    /// own history grows with every turn, so a profile whose turns carry other
+    /// apps' text keeps this short.
+    pub max_turns: u32,
 }
 
 /// The composer typeahead's profile.
-pub const COMPOSER_PROFILE: WarmProfile =
-    WarmProfile { label: "Suggestions", title: "Inline suggestions", instructions: SUGGESTION_INSTRUCTIONS };
+pub const COMPOSER_PROFILE: WarmProfile = WarmProfile {
+    label: "Suggestions",
+    title: "Inline suggestions",
+    instructions: SUGGESTION_INSTRUCTIONS,
+    max_turns: MAX_WARM_TURNS,
+};
 
 /// How much one turn may produce and how long it may run. Per call, because
 /// one warm session serves requests of different sizes (a phrase, a reply).
@@ -389,7 +397,9 @@ impl SuggestionEngine {
         let mut state = self.state.lock().unwrap();
         let needs_fresh = match &state.session {
             Some(session) => {
-                session.provider != provider || session.model != model || session.turns_used >= MAX_WARM_TURNS
+                session.provider != provider
+                    || session.model != model
+                    || session.turns_used >= self.profile.max_turns.max(1)
             }
             None => true,
         };
@@ -951,7 +961,7 @@ mod tests {
         registry.register(Box::new(InstructionsAdapter { seen: seen.clone() })).unwrap();
         core.adapter_registry = Arc::new(registry);
         let core = Arc::new(core);
-        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules" };
+        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 3 };
         let engine = SuggestionEngine::with_profile(profile);
         let (text, fallback) = engine
             .complete_with_fallback(&core, "instructions-test", "m", "draft", COMPOSER_LIMITS)
