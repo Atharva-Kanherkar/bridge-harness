@@ -36,7 +36,8 @@ flowchart LR
   H -- embedded --> C[bridge-core]
   H -- daemon --> D[bridged] --> C
   C --> M[Harness model, warm and toolless]
-  C --> K[Connectors, read-only]
+  C --> K[Claude Code connectors, read-only]
+  C -. Ask only, if you allow it .-> X[Codex connectors, any tool]
   C -- text and sources --> N
   N -- ghost text and chip --> A
 ```
@@ -72,10 +73,19 @@ edge handle pauses, and both the native layer and the dashboard reread.
   kept.
 - **Model turns** run on the harness you already signed in to, in warm
   sessions with no tools and no transcript on disk.
-- **Connectors** come from every harness. Lookups are read-only, at most four
-  tool calls per answer, only through connectors you leave on, and only when
-  you ask (or also when you write). Codex connectors are listed but not used,
-  because Codex cannot be held to read-only tools.
+- **Connectors** come from every harness, at most four tool calls per answer,
+  only through connectors you switch on, and only when you ask (or also when
+  you write). Claude Code's lookups are read-only.
+- **Codex connectors, at your own risk.** Codex cannot be held to read-only
+  tools, so its connectors start off. Turning on "Codex connectors" (it asks
+  first) lets Ask, never typing, use any tool of the Codex connectors you
+  switch on. A Codex lookup starts Codex with every other MCP server, apps,
+  its shell, browser, web search and other agents off, on a read-only,
+  ephemeral thread; it refuses to start unless Codex's own config shows each
+  of those switches. It stops on anything but a call to a switched-on
+  connector, after four calls or 45 seconds, and declines every request Codex
+  sends. The Ask panel names every call it made ("Codex ran Linear
+  search_issues"), even when the answer came from elsewhere or failed.
 - **Hide in screen shares** (on by default) sets `sharingType = .none` on every
   panel. This is best effort: on macOS 15 and later, ScreenCaptureKit can still
   capture such windows, so some sharing apps may show them.
