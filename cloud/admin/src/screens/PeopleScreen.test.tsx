@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonRow } from "../api";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, ORG, refusal, render, type } from "../test/harness";
-import { DIRECTORY_NOTE, PeopleScreen } from "./PeopleScreen";
+import { act } from "react";
+import { DIRECTORY_NOTE, MANAGED_NOTE, PeopleScreen } from "./PeopleScreen";
 
 const row = (id: string, name: string, extra: Partial<PersonRow> = {}): PersonRow => ({
   person_id: id,
@@ -63,6 +64,31 @@ describe("people", () => {
       expect([...rowOf(name).querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Remove");
     }
     expect(rowOf("Cy").textContent).toContain(DIRECTORY_NOTE);
+  });
+
+  it("lets a role change but not a removal for someone the company's sign-in manages", async () => {
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/people", { people: [...PEOPLE, row("p_dee", "Dee", { managed: true })] })
+      .on("GET /v1/organizations/org_1/teams", { teams: [] })
+      .on("PATCH /v1/owners/own_org1/members/p_dee", { member: { role: "org_admin" } });
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    expect([...rowOf("Dee").querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Remove");
+    expect(rowOf("Dee").textContent).toContain(MANAGED_NOTE);
+    await choose("Role for Dee", "Admin");
+    expect(fake.writes().map((sent) => [sent.method, sent.path])).toEqual([["PATCH", "/v1/owners/own_org1/members/p_dee"]]);
+  });
+
+  it("offers an org admin no Owner role and leaves an owner's row alone", async () => {
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/people", { people: [row("p_ann", "Ann", { role: "org_owner" }), ...PEOPLE.slice(1)] })
+      .on("GET /v1/organizations/org_1/teams", { teams: [] });
+    await render(<PeopleScreen api={apiFor(fake)} org={{ ...ORG, role: "org_admin" }} selfId="p_self" />);
+    expect(rowOf("Ann").querySelector('[aria-label="Role for Ann"]')).toBeNull();
+    expect([...rowOf("Ann").querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Remove");
+    const trigger = document.querySelector<HTMLElement>('[aria-label="Role for Bob"]');
+    await act(async () => trigger?.click());
+    const options = [...document.querySelectorAll('[role="option"]')].map((item) => item.textContent);
+    expect(options).toEqual(["Admin", "Member"]);
   });
 
   it("invites with the fields chosen and says it was sent", async () => {

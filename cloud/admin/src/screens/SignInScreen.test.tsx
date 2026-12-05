@@ -35,6 +35,11 @@ describe("sign-in and directory", () => {
     ]) {
       await click(byText(label));
       expect(open).toHaveBeenLastCalledWith(`https://setup.workos.test/${intent}`, "_blank", "noopener,noreferrer");
+      // A blocked tab cannot be detected, so the link is always there to click.
+      const fallback = host.querySelector<HTMLAnchorElement>('[role="status"] a');
+      expect(fallback?.href).toBe(`https://setup.workos.test/${intent}`);
+      expect(fallback?.target).toBe("_blank");
+      expect(fallback?.rel).toBe("noopener noreferrer");
     }
     expect(fake.writes().map((sent) => sent.body)).toEqual([
       { intent: "sso" },

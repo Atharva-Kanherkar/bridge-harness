@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_ACTIONS, dayBound } from "../audit";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, ORG, render, type } from "../test/harness";
+import { act } from "react";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, ORG, render, settle, type } from "../test/harness";
 import { AuditScreen, filtersFor } from "./AuditScreen";
 
 const event = (id: string, action = "policy.update", target_kind = "organization", target_id = "org_1") => ({
@@ -68,6 +69,31 @@ describe("audit log", () => {
     expect(on).toEqual(["Acme", "Acme", "Region East", "Cy", "owner own_gone"]);
   });
 
+  it("shows only the latest filter's answer, and drops Load more until it arrives", async () => {
+    const held: ((value: unknown) => void)[] = [];
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/people", { people: [] })
+      .on("GET /v1/organizations/org_1/teams", { teams: [] })
+      .on("GET /v1/organizations/org_1/audit", (sent) =>
+        sent.url.includes("action=team.create")
+          ? new Promise((done) => held.push(done))
+          : { events: [event("aud_all")], next_after: "cursor_all" },
+      );
+    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    expect(byText("Load more")).toBeTruthy();
+    await choose("Action", "Created a team");
+    // The new first page is on its way: the old cursor must not be followed with the new filter.
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Load more");
+    await choose("Action", "Changed the policy");
+    const ids = () => [...host.querySelectorAll("tbody tr[data-audit-id]")].map((row) => row.getAttribute("data-audit-id"));
+    expect(ids()).toEqual(["aud_all"]);
+    // The answer for the older filter arrives last and is dropped.
+    await act(async () => held[0]?.({ events: [event("aud_old", "team.create")], next_after: null }));
+    await settle();
+    expect(ids()).toEqual(["aud_all"]);
+    expect(host.textContent).not.toContain("Created a team2026");
+  });
+
   it("filters, loads more, and exports the same filter as a file named by the API, then reloads", async () => {
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/people", { people: [{ person_id: "p_ada", name: "Ada", email: "ada@acme.test", teams: [] }] })
@@ -84,7 +110,8 @@ describe("audit log", () => {
           }),
       );
     const created = vi.fn(() => "blob:audit");
-    Object.assign(URL, { createObjectURL: created, revokeObjectURL: vi.fn() });
+    const released = vi.fn();
+    Object.assign(URL, { createObjectURL: created, revokeObjectURL: released });
     const clicked: string[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
       clicked.push(this.download);
@@ -116,6 +143,10 @@ describe("audit log", () => {
       from: "2026-12-01T00:00:00.000Z",
     });
     expect(clicked).toEqual(["bridge-audit-2026-12-05.csv"]);
+    // Released after the download has had time to start, not during the click.
+    expect(released).not.toHaveBeenCalled();
+    await new Promise((done) => setTimeout(done, 1_100));
+    expect(released).toHaveBeenCalledWith("blob:audit");
     expect(fake.sent.filter((sent) => sent.path.endsWith("/audit")).length).toBe(before + 1);
   });
 });

@@ -22,6 +22,7 @@ const ORG_ROLES: Role[] = ["org_owner", "org_admin", "member"];
 const NO_TEAM = "";
 
 export const DIRECTORY_NOTE = "Your company's directory manages this person. Change their role in your identity provider.";
+export const MANAGED_NOTE = "Your company's sign-in manages this person. Remove them in your identity provider.";
 
 function InviteDialog({ api, orgId, teams, onClose, onSent }: {
   api: Api;
@@ -154,6 +155,8 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
     void load();
   }, [load]);
 
+  const roleChoices = org.role === "org_owner" ? ORG_ROLES : ORG_ROLES.filter((role) => role !== "org_owner");
+
   const changeRole = async (person: PersonRow, role: Role) => {
     if (role === person.role || busy) return;
     setBusy(person.person_id);
@@ -189,6 +192,10 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
           {(people ?? []).map((person) => {
             const label = person.name || person.email || person.person_id;
             const self = person.person_id === selfId;
+            // Only an owner grants, changes or removes an owner (the API answers 403 otherwise).
+            const ownerOnly = person.role === "org_owner" && org.role !== "org_owner";
+            const roleLocked = self || person.directory_managed || ownerOnly;
+            const removable = !self && !person.directory_managed && !person.managed && !ownerOnly;
             return (
               <li key={person.person_id} className="flex flex-wrap items-start gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1 basis-64">
@@ -204,26 +211,30 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
                       ? person.teams.map((team) => `${team.name} (${ROLE_LABELS[team.role] ?? team.role})`).join(", ")
                       : "No team"}
                   </p>
-                  {person.directory_managed ? <p className="text-meta text-muted-foreground">{DIRECTORY_NOTE}</p> : null}
+                  {person.directory_managed ? (
+                    <p className="text-meta text-muted-foreground">{DIRECTORY_NOTE}</p>
+                  ) : person.managed && !self ? (
+                    <p className="text-meta text-muted-foreground">{MANAGED_NOTE}</p>
+                  ) : null}
                   {rowError?.person === person.person_id ? <Notice error={rowError.error} /> : null}
                 </div>
                 <div className={cn("flex items-center gap-2", pendingClass(busy === person.person_id))}>
-                  {person.directory_managed || self ? (
+                  {roleLocked ? (
                     <span className="text-ui text-muted-foreground">{ROLE_LABELS[person.role] ?? person.role}</span>
                   ) : (
-                    <>
-                      <SelectField
-                        label={`Role for ${label}`}
-                        value={person.role}
-                        onChange={(next) => void changeRole(person, next as Role)}
-                        options={ORG_ROLES.map((role) => ({ value: role, label: ROLE_LABELS[role] ?? role }))}
-                        size="sm"
-                      />
-                      <Button variant="destructive-quiet" size="sm" onClick={() => setRemoving(person)}>
-                        Remove
-                      </Button>
-                    </>
+                    <SelectField
+                      label={`Role for ${label}`}
+                      value={person.role}
+                      onChange={(next) => void changeRole(person, next as Role)}
+                      options={roleChoices.map((role) => ({ value: role, label: ROLE_LABELS[role] ?? role }))}
+                      size="sm"
+                    />
                   )}
+                  {removable ? (
+                    <Button variant="destructive-quiet" size="sm" onClick={() => setRemoving(person)}>
+                      Remove
+                    </Button>
+                  ) : null}
                 </div>
               </li>
             );

@@ -13,6 +13,8 @@ const PORTAL: { intent: PortalIntent; label: string }[] = [
 ];
 
 export const UNAVAILABLE = "WorkOS did not report this just now. Reload to try again.";
+/** How long an Admin Portal link works. */
+const LINK_LIFETIME_MS = 5 * 60_000;
 
 function StatusList({ title, empty, items }: { title: string; empty: string; items: SetupStatus[] | null }) {
   return (
@@ -42,6 +44,14 @@ export function SignInScreen({ api, org }: ScreenProps) {
   const [error, setError] = useState<unknown>(null);
   const [opening, setOpening] = useState<PortalIntent | null>(null);
   const [portalError, setPortalError] = useState<unknown>(null);
+  // The link stays on screen as well: Safari blocks a tab opened after a round trip.
+  const [link, setLink] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!link) return;
+    const timer = setTimeout(() => setLink(null), LINK_LIFETIME_MS);
+    return () => clearTimeout(timer);
+  }, [link]);
 
   useEffect(() => {
     let live = true;
@@ -58,9 +68,11 @@ export function SignInScreen({ api, org }: ScreenProps) {
     if (opening) return;
     setOpening(intent);
     setPortalError(null);
+    setLink(null);
     try {
-      const link = await api.portalLink(org.id, intent);
-      window.open(link, "_blank", "noopener,noreferrer");
+      const url = await api.portalLink(org.id, intent);
+      setLink(url);
+      window.open(url, "_blank", "noopener,noreferrer");
     } catch (failure) {
       setPortalError(failure);
     } finally {
@@ -91,6 +103,21 @@ export function SignInScreen({ api, org }: ScreenProps) {
       <p className="mb-4 text-meta text-muted-foreground">
         Each button opens the WorkOS setup page in a new tab. The link works for five minutes.
       </p>
+      {link ? (
+        <p className="mb-4 text-ui" role="status">
+          If no tab opened,{" "}
+          <a
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-2 hover:text-foreground"
+            onClick={() => setLink(null)}
+          >
+            open the WorkOS setup page
+          </a>
+          .
+        </p>
+      ) : null}
       <div className="mb-4 flex flex-col gap-2">
         <Notice error={portalError} />
         <Notice error={error} />

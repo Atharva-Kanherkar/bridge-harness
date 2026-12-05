@@ -242,10 +242,22 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             <Button variant="ghost" disabled={!changed} onClick={() => setDraft(saved)}>
               Discard
             </Button>
-            <Button variant="destructive-outline" className="ml-auto" onClick={() => setRemovingRecords(true)}>
+            {/* It acts on the saved policy, so unsaved edits would make it misleading. */}
+            <Button
+              variant="destructive-outline"
+              className="ml-auto"
+              disabled={changed}
+              aria-describedby={changed ? "policy-unsaved" : undefined}
+              onClick={() => setRemovingRecords(true)}
+            >
               Remove records the policy forbids
             </Button>
           </div>
+          {changed ? (
+            <p id="policy-unsaved" className="mt-2 text-right text-meta text-muted-foreground">
+              Save or discard your changes before removing records.
+            </p>
+          ) : null}
         </>
       ) : null}
       <ConfirmDialog

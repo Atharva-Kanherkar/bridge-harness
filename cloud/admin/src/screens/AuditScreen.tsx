@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,7 +33,10 @@ export function filtersFor(chosen: Chosen): AuditFilters {
 
 const when = (at: string) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
 
-/** Save a file the browser already holds, then let it go. */
+/** How long the file's URL outlives the click: WebKit starts the download later. */
+const RELEASE_AFTER_MS = 1_000;
+
+/** Save a file the browser already holds, then let it go once the download has started. */
 function saveFile(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -43,7 +46,7 @@ function saveFile(blob: Blob, filename: string): void {
   document.body.append(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), RELEASE_AFTER_MS);
 }
 
 export function AuditScreen({ api, org }: ScreenProps) {
@@ -55,6 +58,8 @@ export function AuditScreen({ api, org }: ScreenProps) {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<"more" | "csv" | "jsonl" | null>(null);
   const filters = useMemo(() => filtersFor(chosen), [chosen]);
+  // Each first-page load gets a number; an answer for an older one is dropped.
+  const generation = useRef(0);
 
   useEffect(() => {
     api.people(org.id).then(setPeople, () => setPeople([]));
@@ -62,18 +67,22 @@ export function AuditScreen({ api, org }: ScreenProps) {
   }, [api, org.id]);
 
   const loadFirst = useCallback(async () => {
+    generation.current += 1;
+    const mine = generation.current;
     try {
       const page = await api.audit(org.id, filters);
+      if (mine !== generation.current) return;
       setEvents(page.events);
       setNext(page.next_after);
       setError(null);
     } catch (failure) {
-      setError(failure);
+      if (mine === generation.current) setError(failure);
     }
   }, [api, org.id, filters]);
 
   useEffect(() => {
     setEvents(null);
+    setNext(null);
     void loadFirst();
   }, [loadFirst]);
 
@@ -96,12 +105,14 @@ export function AuditScreen({ api, org }: ScreenProps) {
   const more = async () => {
     if (!next || busy) return;
     setBusy("more");
+    const mine = generation.current;
     try {
       const page = await api.audit(org.id, filters, next);
+      if (mine !== generation.current) return;
       setEvents((current) => [...(current ?? []), ...page.events]);
       setNext(page.next_after);
     } catch (failure) {
-      setError(failure);
+      if (mine === generation.current) setError(failure);
     } finally {
       setBusy(null);
     }

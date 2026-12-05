@@ -44,7 +44,8 @@ export class FakeCloud {
     this.sent.push(sent);
     const answer = this.answers.get(`${sent.method} ${sent.path}`);
     if (answer === undefined) throw new Error(`unexpected request ${sent.method} ${sent.url}`);
-    const value = typeof answer === "function" ? (answer as (s: Sent) => unknown)(sent) : answer;
+    // An answer may be a promise, so a test can hold it back and answer out of order.
+    const value = await (typeof answer === "function" ? (answer as (s: Sent) => unknown)(sent) : answer);
     if (value instanceof Response) return value;
     return Response.json(value);
   };

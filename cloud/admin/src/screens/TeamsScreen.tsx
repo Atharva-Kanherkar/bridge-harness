@@ -127,7 +127,8 @@ export function TeamsScreen({ api, org }: ScreenProps) {
   }, [load]);
 
   const tree = useMemo(() => teamTree(teams ?? [], org.ownerId), [teams, org.ownerId]);
-  const tops = tree.filter((row) => row.depth === 0).map((row) => row.team);
+  // The API refuses a child team under a team the directory owns.
+  const tops = tree.filter((row) => row.depth === 0 && !row.team.directory_managed).map((row) => row.team);
   const membersOf = (teamId: string) => people.filter((person) => person.teams.some((team) => team.owner_id === teamId)).length;
 
   const close = () => {
@@ -138,7 +139,8 @@ export function TeamsScreen({ api, org }: ScreenProps) {
 
   const deleting = editing?.kind === "delete" ? editing.team : null;
   const children = deleting ? (teams ?? []).filter((team) => team.parent_owner_id === deleting.id) : [];
-  const memberCount = deleting ? membersOf(deleting.id) : 0;
+  // The cascade ends the memberships of the team and of each child team.
+  const memberCount = deleting ? [deleting.id, ...children.map((team) => team.id)].reduce((sum, id) => sum + membersOf(id), 0) : 0;
   const cascade = children.length > 0 || memberCount > 0;
 
   return (

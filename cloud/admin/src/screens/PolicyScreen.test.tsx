@@ -35,7 +35,11 @@ describe("policy", () => {
       .on("PATCH /v1/organizations/org_1/policy", (sent) => ({ policy: { ...OPEN, ...(sent.body as object) } }));
     await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(byText<HTMLButtonElement>("Remove records the policy forbids").disabled).toBe(false);
     await click(document.querySelector<HTMLElement>('[aria-label="People the organization manages may sync their own data"]')!);
+    // Removal acts on the saved policy, so it waits until the edit is saved or discarded.
+    expect(byText<HTMLButtonElement>("Remove records the policy forbids").disabled).toBe(true);
+    expect(document.querySelector("#policy-unsaved")?.textContent).toBe("Save or discard your changes before removing records.");
     await click(byText("Review changes"));
     const items = [...document.querySelectorAll('[aria-label="What changes"] li')].map((li) => li.textContent);
     expect(items).toEqual([
@@ -45,6 +49,7 @@ describe("policy", () => {
     await click(inDialog("Save policy"));
     expect(fake.writes().map((sent) => [sent.method, sent.body])).toEqual([["PATCH", { personal_sync: "off" }]]);
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(byText<HTMLButtonElement>("Remove records the policy forbids").disabled).toBe(false);
   });
 
   it("removes what the policy forbids after a confirm, and says what went", async () => {
