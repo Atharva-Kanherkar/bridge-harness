@@ -24,6 +24,10 @@ use crate::tool_selection::CODEX_CONNECTOR_FEATURES;
 /// Codex's own tools that reach the machine, the web or other agents, and the
 /// person's hooks, which run commands. A name an older Codex does not know is
 /// harmless: it is still set, and the config read must show it off.
+///
+/// `code_mode` (tools called from code the model writes) is off, but
+/// `code_mode_host` stays on: it hosts the MCP servers' tools themselves, and
+/// with it off Codex offers the model none (checked on Codex 0.172).
 pub const TOOLS_OFF: &[&str] = &[
     "shell_tool",
     "unified_exec",
@@ -36,7 +40,6 @@ pub const TOOLS_OFF: &[&str] = &[
     "multi_agent",
     "multi_agent_v2",
     "code_mode",
-    "code_mode_host",
     "hooks",
     "memories",
     "goals",
@@ -163,6 +166,8 @@ mod tests {
         for feature in ["apps", "plugins", "remote_plugin", "skill_mcp_dependency_install", "shell_tool", "unified_exec", "computer_use", "browser_use", "in_app_browser", "hooks"] {
             assert!(values.contains(&format!("features.{feature}=false")), "{feature}");
         }
+        assert!(values.contains(&"features.code_mode=false".to_owned()), "the model writes no code");
+        assert!(!values.iter().any(|value| value.contains("code_mode_host")), "the host of the MCP tools stays on");
         assert_eq!(values.last().map(String::as_str), Some("web_search=\"disabled\""));
         assert!(values.iter().all(|value| !value.ends_with("=true")), "nothing is turned on");
     }
