@@ -806,6 +806,7 @@ fn mutation_answer<D: Deref<Target = Connection>>(context: &Context<'_, D>, reco
             recommended: Some(ANSWER_REWORK.into()),
             required_role: None,
             required_approvers: Vec::new(),
+            codeowners: Vec::new(),
         };
         store::open_card_in(&tx, record, &Actor::System(ACTOR.into()).label(), &card, now)?;
         tx.commit()?;
@@ -927,6 +928,7 @@ fn rework_or_fail<D: Deref<Target = Connection>>(
                 recommended: None,
                 required_role: None,
                 required_approvers: Vec::new(),
+                codeowners: Vec::new(),
             };
             store::open_card_in(&tx, record, &Actor::System(ACTOR.into()).label(), &card, now)?;
             tx.commit()?;
@@ -951,6 +953,7 @@ fn refuse_cross_family<D: Deref<Target = Connection>>(context: &Context<'_, D>, 
         recommended: Some("retry".into()),
         required_role: None,
         required_approvers: Vec::new(),
+        codeowners: Vec::new(),
     };
     store::open_card_in(&tx, record, &Actor::System(ACTOR.into()).label(), &card, now)?;
     tx.commit()?;

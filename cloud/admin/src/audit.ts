@@ -28,6 +28,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "policy.update": "Changed the policy",
   "policy.remove_records": "Removed records the policy forbids",
   "audit.export": "Exported the audit log",
+  "factory.decision": "Answered, snoozed or escalated a Factory card",
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);

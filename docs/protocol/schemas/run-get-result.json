@@ -62,8 +62,24 @@
             "null"
           ]
         },
+        "codeowners": {
+          "default": [],
+          "description": "CODEOWNERS entries for the paths the card is about; only a member of a matching `@org/team` may answer.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "createdAt": {
           "type": "string"
+        },
+        "escalatedAt": {
+          "default": null,
+          "description": "When the card was raised to admins, by hand or past its SLA.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"

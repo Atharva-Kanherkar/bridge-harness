@@ -366,6 +366,35 @@ never the values. New refusal reasons: `evidence_expired`,
 `evidence_unscrubbed` (still secret-shaped after scrubbing, so not stored)
 and `evidence_local_only` (not in Bridge Cloud, so no link).
 
+## Bridge Factory team inbox and analytics (1.91)
+
+One queue of everything waiting on a person, and what the Factory spent and
+how its work fared (`bridge_core::factory::{store_inbox, analytics,
+codeowners, roles}`; contract in
+`testing/feat-factory-p6-team-analytics.md`). A card may require a role
+(`member`, `maintainer`, `admin`; Bridge Cloud's `team_admin` holds
+`maintainer`, `org_admin` and `org_owner` hold `admin`) and carry the
+CODEOWNERS owners of its paths: then only a member of a matching `@org/team`
+(a Bridge team of that name in the same organization) may answer. A card
+unanswered for 24 hours escalates once to admins; a snoozed card comes back
+when due. With Bridge Cloud in use, the desktop syncs its cards with the
+owner's coordinator once a minute (`cloud/README.md`, Factory coordinator)
+and applies answers, snoozes and escalations made there.
+
+| Method | Answers |
+| --- | --- |
+| `factory/inbox` | `{ repoId? }` → `{ cards: [{ group, runId, title, taskId?, taskTitle?, repoId?, decision?, blueprintRevisionId?, blueprintSha256?, prNumber?, prUrl?, canResolve, blockedReason?, since }] }`, escalated first, then longest waiting |
+| `factory/decision_snooze` | `{ decisionId, until }` → `{ decision }`: hidden until `until`, at most 7 days ahead; only someone who may answer it |
+| `factory/decision_escalate` | `{ decisionId }` → `{ decision }`: raised to admins; anyone in the owner; repeating it changes nothing |
+| `factory/analytics_get` | `{ repoId?, since?, until? }` → `{ runs, tasks, pullRequests, costCents, tokens, costPerPrCents?, firstPassRate?, holdoutCatchRate?, averageAttempts?, meanSecondsToAttested?, failuresByDimension, spendByStage, spendByModel, repos }` over runs created in the window |
+
+`group` is one of `needsApproval`, `blocked` (budget, verification, rebase and
+cross-family cards), `readyToMerge` (an open pull request whose head carries a
+fresh attestation) and `snoozed`. Decisions gain `codeowners` and
+`escalatedAt`. New audit events: `decision_snoozed`, `decision_escalated`,
+`decision_resurfaced`; an answer, snooze or escalation from Bridge Cloud is
+audited with `via: "cloud"` (escalations with reason `cloud`).
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

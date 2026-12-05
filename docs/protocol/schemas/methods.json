@@ -1843,6 +1843,34 @@
       "resultSchema": "evidence-link-result.json"
     },
     {
+      "command": "inbox",
+      "domain": "factory",
+      "method": "factory/inbox",
+      "paramsSchema": "inbox-params.json",
+      "resultSchema": "inbox-result.json"
+    },
+    {
+      "command": "decision_snooze",
+      "domain": "factory",
+      "method": "factory/decision_snooze",
+      "paramsSchema": "decision-snooze-params.json",
+      "resultSchema": "factory-decision-result.json"
+    },
+    {
+      "command": "decision_escalate",
+      "domain": "factory",
+      "method": "factory/decision_escalate",
+      "paramsSchema": "decision-escalate-params.json",
+      "resultSchema": "factory-decision-result.json"
+    },
+    {
+      "command": "analytics_get",
+      "domain": "factory",
+      "method": "factory/analytics_get",
+      "paramsSchema": "analytics-get-params.json",
+      "resultSchema": "analytics-get-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3280,7 +3308,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 90
+    "minor": 91
   },
   "reserved": {
     "cancel": "$/cancel",

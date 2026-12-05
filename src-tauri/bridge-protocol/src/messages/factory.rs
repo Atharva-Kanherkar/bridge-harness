@@ -395,6 +395,13 @@ pub struct FactoryDecision {
     pub answered_by: Option<String>,
     pub answered_at: Option<String>,
     pub created_at: String,
+    /// CODEOWNERS entries for the paths the card is about; only a member of
+    /// a matching `@org/team` may answer.
+    #[serde(default)]
+    pub codeowners: Vec<String>,
+    /// When the card was raised to admins, by hand or past its SLA.
+    #[serde(default)]
+    pub escalated_at: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,6 +1180,157 @@ pub struct EvidenceLinkResult {
     /// A Bridge Cloud link that works without signing in, until `expiresAt`.
     pub url: String,
     pub expires_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Team inbox and analytics (1.91)
+
+wire_enum! {
+    /// Where a card sits in the Factory inbox.
+    FactoryInboxGroup {
+        /// A Blueprint to approve or a card asking a person to sign off.
+        NeedsApproval => "needsApproval",
+        /// A run held by its budget, policy, verification or a conflict.
+        Blocked => "blocked",
+        /// A pull request with a fresh attestation on its head.
+        ReadyToMerge => "readyToMerge",
+        /// A card someone snoozed, until its time comes.
+        Snoozed => "snoozed",
+    }
+}
+
+/// One card in the Factory inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryInboxCard {
+    pub group: FactoryInboxGroup,
+    pub run_id: String,
+    /// The initiative's title.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    /// The card to answer; absent for a Blueprint approval or a pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<FactoryDecision>,
+    /// The Blueprint waiting for approval, with the digest to approve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint_revision_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    /// Whether the person asking may act on the card.
+    pub can_resolve: bool,
+    /// Why they may not, for the disabled control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+    /// When the card started waiting.
+    pub since: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InboxParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxResult {
+    /// Escalated cards first, then the longest waiting.
+    pub cards: Vec<FactoryInboxCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionSnoozeParams {
+    pub decision_id: String,
+    /// RFC 3339, after now and at most 7 days ahead.
+    pub until: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionEscalateParams {
+    pub decision_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryDecisionResult {
+    pub decision: FactoryDecision,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnalyticsGetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    /// RFC 3339; runs created at or after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// RFC 3339; runs created before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// Spend in one bucket: a stage or a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySpendBucket {
+    pub key: String,
+    pub cost_cents: i64,
+    pub tokens: i64,
+    pub turns: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryDimensionFailures {
+    pub dimension: FactoryVerificationDimension,
+    pub failures: i64,
+}
+
+/// What the Factory spent and how its work fared, for one owner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsGetResult {
+    pub runs: i64,
+    pub tasks: i64,
+    /// Tasks that opened a pull request.
+    pub pull_requests: i64,
+    pub cost_cents: i64,
+    pub tokens: i64,
+    /// Absent when no pull request was opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_per_pr_cents: Option<i64>,
+    /// Of tasks with a verified commit, the share whose first verified
+    /// commit was attested. Absent with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pass_rate: Option<f64>,
+    /// Of commits where holdouts ran, the share where one failed while every
+    /// gate passed. Absent with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout_catch_rate: Option<f64>,
+    /// Build attempts per task that started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_attempts: Option<f64>,
+    /// From Blueprint approval to a task's first attestation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_seconds_to_attested: Option<i64>,
+    /// Failed or errored checks per dimension, in matrix order.
+    pub failures_by_dimension: Vec<FactoryDimensionFailures>,
+    pub spend_by_stage: Vec<FactorySpendBucket>,
+    pub spend_by_model: Vec<FactorySpendBucket>,
+    /// The repositories with tasks, for the filter.
+    pub repos: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

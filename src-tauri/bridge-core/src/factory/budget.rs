@@ -259,6 +259,7 @@ fn exceeded_card(exceeded: &Exceeded, task_id: Option<&str>) -> NewDecision {
         recommended: None,
         required_role: None,
         required_approvers: Vec::new(),
+        codeowners: Vec::new(),
     }
 }
 
@@ -273,6 +274,7 @@ fn unpriced_card(model: &str, task_id: Option<&str>) -> NewDecision {
         recommended: None,
         required_role: None,
         required_approvers: Vec::new(),
+        codeowners: Vec::new(),
     }
 }
 

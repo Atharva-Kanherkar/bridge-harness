@@ -49,7 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AttestationVerifyResult, EvidenceGetResult, EvidenceLinkResult, FactoryRunResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
+import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, BlueprintApproveResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -2729,6 +2729,22 @@ export const bridgeApi = {
   /** A short-lived Bridge Cloud link to an uploaded artifact. */
   factoryEvidenceLink: (artifactId: string): Promise<EvidenceLinkResult> =>
     hasBackend() ? call("factory/evidence_link", { artifactId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Everything waiting on a person, grouped, with what the caller may do. */
+  factoryInbox: (repoId?: string): Promise<InboxResult> =>
+    hasBackend() ? call("factory/inbox", { repoId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  factoryDecisionResolve: (decisionId: string, answer: string): Promise<DecisionResolveResult> =>
+    hasBackend() ? call("factory/decision_resolve", { decisionId, answer }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Hide a card until `until` (RFC 3339), at most 7 days ahead. */
+  factoryDecisionSnooze: (decisionId: string, until: string): Promise<FactoryDecisionResult> =>
+    hasBackend() ? call("factory/decision_snooze", { decisionId, until }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Raise a card to admins. */
+  factoryDecisionEscalate: (decisionId: string): Promise<FactoryDecisionResult> =>
+    hasBackend() ? call("factory/decision_escalate", { decisionId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  factoryBlueprintApprove: (runId: string, revisionId: string, expectedSha256: string): Promise<BlueprintApproveResult> =>
+    hasBackend() ? call("factory/blueprint_approve", { runId, revisionId, expectedSha256 }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** What the Factory spent and how its work fared over runs created in the window. */
+  factoryAnalytics: (params: AnalyticsGetParams): Promise<AnalyticsGetResult> =>
+    hasBackend() ? call("factory/analytics_get", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunPause: (runId: string): Promise<FactoryRunResult> =>
     hasBackend() ? call("factory/run_pause", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunResume: (runId: string): Promise<FactoryRunResult> =>

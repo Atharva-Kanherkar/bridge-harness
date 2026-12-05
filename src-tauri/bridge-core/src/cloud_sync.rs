@@ -18,6 +18,7 @@ pub mod collection;
 mod config;
 mod devices;
 pub mod evidence;
+pub mod factory_sync;
 pub mod effective;
 pub(crate) mod engine;
 pub(crate) mod memory;

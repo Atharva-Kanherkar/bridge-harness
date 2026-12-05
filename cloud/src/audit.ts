@@ -39,6 +39,7 @@ export const AUDIT_ACTIONS = [
   "policy.update",
   "policy.remove_records",
   "audit.export",
+  "factory.decision",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

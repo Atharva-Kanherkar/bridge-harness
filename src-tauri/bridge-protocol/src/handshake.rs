@@ -439,10 +439,23 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// Cloud link to an uploaded one. Policies gain `evidenceRetentionDays`.
 /// Additive: a 1.89 client pairs and never calls them; a 1.89 daemon refuses
 /// a 1.90 client.
+///
+/// **1.91 adds the Factory team inbox and analytics**: `factory/inbox`
+/// answers everything waiting on a person (cards needing approval, blocked
+/// runs, pull requests ready to merge, snoozed cards) with what the caller
+/// may do, `factory/decision_snooze` and `factory/decision_escalate` hold or
+/// raise a card, and `factory/analytics_get` answers cost per pull request,
+/// first-pass and holdout catch rates, attempts, time to an attested pull
+/// request, failures by dimension and spend by stage and model. Decisions
+/// gain `codeowners` and `escalatedAt`. Additive: a 1.90 client pairs and
+/// never calls them; a 1.90 daemon refuses a 1.91 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_EVIDENCE_MINOR,
+    minor: FACTORY_TEAM_MINOR,
 };
+
+/// The first minor with the Factory team inbox and analytics methods.
+pub const FACTORY_TEAM_MINOR: u32 = 91;
 
 /// The first minor with the Factory evidence and proof methods.
 pub const FACTORY_EVIDENCE_MINOR: u32 = 90;
@@ -1521,10 +1534,21 @@ mod tests {
     fn factory_evidence_is_additive_over_1_89() {
         let before = ProtocolVersion { major: 1, minor: FACTORY_VERIFY_MINOR };
         let evidence = ProtocolVersion { major: 1, minor: FACTORY_EVIDENCE_MINOR };
-        assert_eq!(PROTOCOL_VERSION, evidence);
         assert!(evidence.accepts(before), "a 1.89 client never calls the evidence methods");
         assert!(!before.accepts(evidence), "a 1.90 client needs them");
         for method in ["factory/proof_get", "factory/evidence_get", "factory/evidence_link"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn factory_team_is_additive_over_1_90() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_EVIDENCE_MINOR };
+        let team = ProtocolVersion { major: 1, minor: FACTORY_TEAM_MINOR };
+        assert_eq!(PROTOCOL_VERSION, team);
+        assert!(team.accepts(before), "a 1.90 client never calls the inbox or analytics");
+        assert!(!before.accepts(team), "a 1.91 client needs them");
+        for method in ["factory/inbox", "factory/decision_snooze", "factory/decision_escalate", "factory/analytics_get"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

@@ -868,7 +868,7 @@ fn role_gated_decisions_need_the_role_and_finished_runs_take_none() {
     )
     .unwrap();
     assert_eq!(resolve_decision(&db, &solo(), &gated.id, "yes", &person(), at(3)).unwrap_err().code(), "not_an_approver");
-    db.execute("UPDATE sync_owners SET role = 'maintainer' WHERE person_id = 'p1'", []).unwrap();
+    db.execute("UPDATE sync_owners SET role = 'team_admin' WHERE person_id = 'p1'", []).unwrap();
     assert_eq!(resolve_decision(&db, &solo(), &gated.id, " yes ", &person(), at(4)).unwrap().answer.as_deref(), Some("yes"));
     // A person holds every role on their own personal owner.
     let personal = OwnerScope::new("owner-me", None);
@@ -878,11 +878,11 @@ fn role_gated_decisions_need_the_role_and_finished_runs_take_none() {
         [],
     )
     .unwrap();
-    let own = create_decision(&db, &personal, &mine.id, &agent(), &ask(Some("release-manager")), at(5)).unwrap();
+    let own = create_decision(&db, &personal, &mine.id, &agent(), &ask(Some("admin")), at(5)).unwrap();
     assert!(resolve_decision(&db, &personal, &own.id, "no", &person(), at(6)).is_ok());
     let local = OwnerScope::new(crate::factory::LOCAL_PERSONAL_OWNER, None);
     let signed_out = started(&db, &local, AutonomyTier::L2);
-    let local_gated = create_decision(&db, &local, &signed_out.id, &agent(), &ask(Some("anything")), at(7)).unwrap();
+    let local_gated = create_decision(&db, &local, &signed_out.id, &agent(), &ask(Some("admin")), at(7)).unwrap();
     let local_person = Actor::Person(crate::factory::LOCAL_PERSON.into());
     assert!(resolve_decision(&db, &local, &local_gated.id, "yes", &local_person, at(8)).is_ok());
     // Approver lists are bounded and well formed.
@@ -1022,6 +1022,7 @@ fn decision_answer_must_be_an_option_and_only_once() {
         recommended: recommended.map(str::to_owned),
         required_role: None,
         required_approvers: approvers.into_iter().map(str::to_owned).collect(),
+        codeowners: Vec::new(),
     };
     assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &new(vec![], None, vec![]), t0()).unwrap_err().code(), "invalid");
     assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &new(vec!["a", "a"], None, vec![]), t0()).unwrap_err().code(), "invalid");
