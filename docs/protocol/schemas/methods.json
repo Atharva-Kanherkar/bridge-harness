@@ -1871,6 +1871,13 @@
       "resultSchema": "analytics-get-result.json"
     },
     {
+      "command": "audit_export",
+      "domain": "factory",
+      "method": "factory/audit_export",
+      "paramsSchema": "audit-export-params.json",
+      "resultSchema": "audit-export-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3308,7 +3315,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 91
+    "minor": 92
   },
   "reserved": {
     "cancel": "$/cancel",

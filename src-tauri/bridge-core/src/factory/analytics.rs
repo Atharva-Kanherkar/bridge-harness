@@ -43,7 +43,7 @@ fn parse(at: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&Utc))
 }
 
-fn bound(value: Option<&str>, what: &str) -> Result<Option<String>, FactoryError> {
+pub(super) fn bound(value: Option<&str>, what: &str) -> Result<Option<String>, FactoryError> {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(None),
         Some(value) => parse(value)

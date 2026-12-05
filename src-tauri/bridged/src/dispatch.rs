@@ -297,6 +297,10 @@ pub fn dispatch(
             let p: wire::AnalyticsGetParams = decode(method, params)?;
             reply_factory(api::factory_analytics_get(core, &p))
         }
+        MethodName::ExportFactoryAudit => {
+            let p: wire::AuditExportParams = decode(method, params)?;
+            reply_factory(api::factory_audit_export(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -2333,6 +2337,29 @@ mod tests {
         assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
         assert!(dispatch(&core, MethodName::ReadFactoryProof, Some(json!({"taskId": task_id, "commitSha": "HEAD"}))).is_err());
         assert!(dispatch(&core, MethodName::ReadFactoryEvidence, Some(json!({"artifactId": artifact_id, "extra": 1}))).is_err());
+    }
+
+    #[test]
+    fn the_audit_export_verifies_the_callers_chain_and_refuses_a_tampered_one() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Audit", "goal": "Prove it"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": "l1"}))).unwrap();
+
+        let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
+        let verified = exported["verified"].as_u64().unwrap();
+        assert!(verified >= 1, "{exported}");
+        assert_eq!(exported["events"].as_u64(), Some(verified));
+        assert_eq!(exported["data"].as_str().unwrap().lines().count() as u64, verified);
+        let siem = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "siem", "since": "2000-01-01T00:00:00Z"}))).unwrap();
+        assert_eq!(siem["verified"].as_u64(), Some(verified + 1), "the first export was audited");
+        assert!(dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "xml"}))).is_err());
+        assert!(dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "csv", "since": "soon"}))).is_err());
+
+        core.db.lock().unwrap().execute("UPDATE factory_audit_events SET payload_json = '{}' WHERE seq = 1", []).unwrap();
+        let refused = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "csv"}))).unwrap_err();
+        assert!(format!("{refused:?}").contains("audit_chain_broken"), "{refused:?}");
     }
 
     #[test]

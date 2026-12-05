@@ -12,6 +12,7 @@
 pub mod admission;
 pub mod analytics;
 pub mod attestation;
+pub mod audit_export;
 pub mod blueprint;
 pub mod budget;
 pub mod cockpit;
@@ -464,6 +465,12 @@ pub fn inbox(core: &BridgeCore, params: &wire::InboxParams) -> Result<wire::Inbo
 
 pub fn analytics_get(core: &BridgeCore, params: &wire::AnalyticsGetParams) -> Result<wire::AnalyticsGetResult, FactoryError> {
     read_personal(core, |db, scope| analytics::analytics(db, scope, params))
+}
+
+/// The person's audit log, verified end to end, in the format asked for.
+/// The export is itself audited.
+pub fn audit_export(core: &BridgeCore, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, FactoryError> {
+    with_personal(core, |db, scope, actor| audit_export::export(db, scope, &actor.label(), params, Utc::now()))
 }
 
 /// Record an agent's reply on one of the person's runs: a prototype take or
