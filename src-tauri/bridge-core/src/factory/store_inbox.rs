@@ -240,30 +240,32 @@ struct RunInfo {
     overlay: String,
 }
 
-/// Everything in `scope` waiting on a person, as `actor` sees it.
-pub fn inbox(db: &Connection, scope: &OwnerScope, actor: &Actor, repo_id: Option<&str>, now: DateTime<Utc>) -> Result<Vec<FactoryInboxCard>, FactoryError> {
-    let now_stamp = stamp(now);
-    let mut runs: std::collections::HashMap<String, RunInfo> = std::collections::HashMap::new();
-    {
-        let mut statement = db.prepare(
-            "SELECT r.id, i.title, r.stage, r.overlay FROM factory_runs r JOIN factory_initiatives i ON i.id = r.initiative_id
-              WHERE r.owner_id = ?1 AND r.stage != 'done' AND r.overlay NOT IN ('stopped', 'failed')",
-        )?;
-        let rows = statement.query_map(params![scope.owner_id], |row| {
-            Ok((row.get::<_, String>(0)?, RunInfo { title: row.get(1)?, stage: row.get(2)?, overlay: row.get(3)? }))
-        })?;
-        for row in rows {
-            let (id, info) = row?;
-            runs.insert(id, info);
-        }
-    }
-    let member = membership(db, scope, actor)?;
-    let mut cards = Vec::new();
+/// The live runs in `scope`, by id.
+fn live_runs(db: &Connection, scope: &OwnerScope) -> Result<std::collections::HashMap<String, RunInfo>, FactoryError> {
+    let mut statement = db.prepare(
+        "SELECT r.id, i.title, r.stage, r.overlay FROM factory_runs r JOIN factory_initiatives i ON i.id = r.initiative_id
+          WHERE r.owner_id = ?1 AND r.stage != 'done' AND r.overlay NOT IN ('stopped', 'failed')",
+    )?;
+    let rows = statement.query_map(params![scope.owner_id], |row| {
+        Ok((row.get::<_, String>(0)?, RunInfo { title: row.get(1)?, stage: row.get(2)?, overlay: row.get(3)? }))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
 
+/// Open decision cards on live runs.
+fn decision_cards(
+    db: &Connection,
+    scope: &OwnerScope,
+    actor: &Actor,
+    runs: &std::collections::HashMap<String, RunInfo>,
+    repo_id: Option<&str>,
+    now_stamp: &str,
+) -> Result<Vec<FactoryInboxCard>, FactoryError> {
     let mut statement = db.prepare(&format!(
         "SELECT {DECISION_COLUMNS} FROM factory_decisions WHERE owner_id = ?1 AND answered_at IS NULL ORDER BY created_at, id"
     ))?;
     let decisions = statement.query_map(params![scope.owner_id], decision_row)?.collect::<Result<Vec<_>, _>>()?;
+    let mut cards = Vec::new();
     for decision in decisions {
         let Some(run) = runs.get(&decision.run_id) else { continue };
         let task = match &decision.task_id {
@@ -275,7 +277,7 @@ pub fn inbox(db: &Connection, scope: &OwnerScope, actor: &Actor, repo_id: Option
         }
         let can = may_answer(db, scope, &decision, actor)?;
         cards.push(FactoryInboxCard {
-            group: group_of(&decision, &now_stamp),
+            group: group_of(&decision, now_stamp),
             run_id: decision.run_id.clone(),
             title: run.title.clone(),
             task_id: decision.task_id.clone(),
@@ -287,49 +289,64 @@ pub fn inbox(db: &Connection, scope: &OwnerScope, actor: &Actor, repo_id: Option
             pr_url: task.as_ref().and_then(|task| task.pr_url.clone()),
             can_resolve: can,
             blocked_reason: (!can).then(|| blocked_reason(&decision)),
-            since: decision.snooze_until.clone().filter(|until| until.as_str() <= now_stamp.as_str()).unwrap_or_else(|| decision.created_at.clone()),
+            since: decision.snooze_until.clone().filter(|until| until.as_str() <= now_stamp).unwrap_or_else(|| decision.created_at.clone()),
             decision: Some(decision),
         });
     }
+    Ok(cards)
+}
 
-    // Blueprints waiting for approval; repository filters do not apply, as a
-    // Blueprint has no tasks yet.
-    if repo_id.is_none() {
-        let can = member.is_some();
-        for (run_id, run) in &runs {
-            if run.stage != "blueprint" || run.overlay != "running" {
-                continue;
-            }
-            let waiting: Option<(String, String, String)> = db
-                .query_row(
-                    "SELECT id, sha256, created_at FROM factory_revisions
-                      WHERE run_id = ?1 AND owner_id = ?2 AND kind = 'blueprint' AND approved_at IS NULL
-                      ORDER BY created_at DESC, id DESC LIMIT 1",
-                    params![run_id, scope.owner_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            let Some((revision_id, sha256, created_at)) = waiting else { continue };
-            cards.push(FactoryInboxCard {
-                group: FactoryInboxGroup::NeedsApproval,
-                run_id: run_id.clone(),
-                title: run.title.clone(),
-                task_id: None,
-                task_title: None,
-                repo_id: None,
-                decision: None,
-                blueprint_revision_id: Some(revision_id),
-                blueprint_sha256: Some(sha256),
-                pr_number: None,
-                pr_url: None,
-                can_resolve: can,
-                blocked_reason: (!can).then(|| "Only people in this workspace can approve a Blueprint.".to_owned()),
-                since: created_at,
-            });
+/// Blueprints waiting for approval. A Blueprint has no tasks yet, so a
+/// repository filter leaves none.
+fn blueprint_cards(
+    db: &Connection,
+    scope: &OwnerScope,
+    runs: &std::collections::HashMap<String, RunInfo>,
+    member: bool,
+) -> Result<Vec<FactoryInboxCard>, FactoryError> {
+    let mut cards = Vec::new();
+    for (run_id, run) in runs {
+        if run.stage != "blueprint" || run.overlay != "running" {
+            continue;
         }
+        let waiting: Option<(String, String, String)> = db
+            .query_row(
+                "SELECT id, sha256, created_at FROM factory_revisions
+                  WHERE run_id = ?1 AND owner_id = ?2 AND kind = 'blueprint' AND approved_at IS NULL
+                  ORDER BY created_at DESC, id DESC LIMIT 1",
+                params![run_id, scope.owner_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((revision_id, sha256, created_at)) = waiting else { continue };
+        cards.push(FactoryInboxCard {
+            group: FactoryInboxGroup::NeedsApproval,
+            run_id: run_id.clone(),
+            title: run.title.clone(),
+            task_id: None,
+            task_title: None,
+            repo_id: None,
+            decision: None,
+            blueprint_revision_id: Some(revision_id),
+            blueprint_sha256: Some(sha256),
+            pr_number: None,
+            pr_url: None,
+            can_resolve: member,
+            blocked_reason: (!member).then(|| "Only people in this workspace can approve a Blueprint.".to_owned()),
+            since: created_at,
+        });
     }
+    Ok(cards)
+}
 
-    // Pull requests whose head carries a fresh attestation.
+/// Open pull requests whose head carries a fresh attestation.
+fn ready_cards(
+    db: &Connection,
+    scope: &OwnerScope,
+    runs: &std::collections::HashMap<String, RunInfo>,
+    repo_id: Option<&str>,
+    member: bool,
+) -> Result<Vec<FactoryInboxCard>, FactoryError> {
     let mut statement = db.prepare(
         "SELECT t.id, t.run_id, t.title, t.repo_id, t.pr_number, t.pr_url, a.created_at FROM factory_tasks t
            JOIN factory_attestations a ON a.task_id = t.id AND a.commit_sha = t.head_sha AND a.stale = 0
@@ -349,6 +366,7 @@ pub fn inbox(db: &Connection, scope: &OwnerScope, actor: &Actor, repo_id: Option
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut cards = Vec::new();
     for (task_id, run_id, task_title, repo, pr_number, pr_url, attested_at) in ready {
         let Some(run) = runs.get(&run_id) else { continue };
         cards.push(FactoryInboxCard {
@@ -363,13 +381,25 @@ pub fn inbox(db: &Connection, scope: &OwnerScope, actor: &Actor, repo_id: Option
             blueprint_sha256: None,
             pr_number: pr_number.and_then(|number| u64::try_from(number).ok()),
             pr_url,
-            can_resolve: member.is_some(),
+            can_resolve: member,
             blocked_reason: None,
             since: attested_at,
         });
     }
+    Ok(cards)
+}
 
-    // Escalated first, then the longest waiting.
+/// Everything in `scope` waiting on a person, as `actor` sees it: escalated
+/// cards first, then the longest waiting.
+pub fn inbox(db: &Connection, scope: &OwnerScope, actor: &Actor, repo_id: Option<&str>, now: DateTime<Utc>) -> Result<Vec<FactoryInboxCard>, FactoryError> {
+    let now_stamp = stamp(now);
+    let runs = live_runs(db, scope)?;
+    let member = membership(db, scope, actor)?.is_some();
+    let mut cards = decision_cards(db, scope, actor, &runs, repo_id, &now_stamp)?;
+    if repo_id.is_none() {
+        cards.extend(blueprint_cards(db, scope, &runs, member)?);
+    }
+    cards.extend(ready_cards(db, scope, &runs, repo_id, member)?);
     cards.sort_by(|a, b| {
         let escalated = |card: &FactoryInboxCard| card.decision.as_ref().is_some_and(|decision| decision.escalated_at.is_some());
         escalated(b).cmp(&escalated(a)).then_with(|| a.since.cmp(&b.since)).then_with(|| a.run_id.cmp(&b.run_id))
