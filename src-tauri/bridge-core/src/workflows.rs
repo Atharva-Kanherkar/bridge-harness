@@ -106,12 +106,17 @@ pub fn install_people(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
          SELECT id, ?1, approved_at FROM workflow_revisions WHERE approved_at IS NOT NULL",
         params![person],
     )?;
-    let current: Vec<(String, String)> = {
+    // The definition is read as raw bytes: one stored as a blob, or as text
+    // that is not UTF-8, must not fail the upgrade either.
+    let current: Vec<(String, Vec<u8>)> = {
         let mut statement = transaction.prepare(
             "SELECT w.id, r.definition FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id",
         )?;
         let rows = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([], |row| {
+                let definition = row.get_ref(1)?.as_bytes_or_null().ok().flatten().map(<[u8]>::to_vec).unwrap_or_default();
+                Ok((row.get(0)?, definition))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         rows
     };
@@ -119,7 +124,7 @@ pub fn install_people(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     for (workflow_id, definition) in current {
         // Read loosely: a revision this version cannot parse keeps no grant
         // rather than failing the upgrade.
-        let identities = serde_json::from_str::<serde_json::Value>(&definition)
+        let identities = serde_json::from_slice::<serde_json::Value>(&definition)
             .ok()
             .and_then(|value| value.get("alwaysAllow").cloned())
             .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
@@ -1773,6 +1778,59 @@ mod tests {
                 .query_row("SELECT cloud_owner_id FROM workflows WHERE id=?1", params![approved.id], |row| row.get(0))
                 .unwrap();
             assert!(owner.is_none(), "every existing workflow is personal");
+        }
+    }
+
+    /// Found by fuzzing: a current revision whose definition is a blob, or
+    /// text that is not UTF-8, failed migration 124 and so the whole upgrade.
+    /// The backfill reads it as bytes; anything it cannot read as a list of
+    /// strings grants nothing.
+    #[test]
+    fn migration_124_survives_any_stored_always_allow() {
+        enum Stored {
+            Text(&'static str),
+            Blob(&'static [u8]),
+            RawText(&'static [u8]),
+        }
+        let cases: [(Stored, &[&str]); 7] = [
+            (Stored::Blob(br#"{"alwaysAllow":["mcp__a__b"]}"#), &["mcp__a__b"]),
+            (Stored::RawText(b"{\"alwaysAllow\":[\"mcp__a__\xffb\"]}"), &[]),
+            (Stored::RawText(br#"{"alwaysAllow":["mcp__a__b"]}"#), &["mcp__a__b"]),
+            (Stored::Text(r#"{"alwaysAllow":["mcp__a__b",1]}"#), &[]),
+            (Stored::Text(r#"{"alwaysAllow":42}"#), &[]),
+            (Stored::Text(r#"{"alwaysAllow":["x","x",""]}"#), &["", "x"]),
+            (Stored::Text("not json"), &[]),
+        ];
+        for (stored, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            let db = crate::store::open(&path).unwrap();
+            let saved = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+            db.execute_batch(
+                "DROP TABLE IF EXISTS bridge_last_person;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+                 DROP TABLE workflow_approvals;
+                 DROP TABLE workflow_grants;
+                 ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
+                 ALTER TABLE workflows DROP COLUMN cloud_owner_id;
+                 DELETE FROM schema_version WHERE version>=124;",
+            )
+            .unwrap();
+            let update = "UPDATE workflow_revisions SET definition=?2 WHERE id=?1";
+            match stored {
+                Stored::Text(text) => db.execute(update, params![saved.revision_id, text]),
+                Stored::Blob(bytes) => db.execute(update, params![saved.revision_id, bytes]),
+                Stored::RawText(bytes) => db.execute(
+                    "UPDATE workflow_revisions SET definition=CAST(?2 AS TEXT) WHERE id=?1",
+                    params![saved.revision_id, bytes],
+                ),
+            }
+            .unwrap();
+            drop(db);
+
+            let db = crate::store::open(&path).expect("the upgrade never fails on a stored definition");
+            assert_eq!(grants_of(&db, &saved.id, LOCAL_PERSON).unwrap(), expected);
         }
     }
 
