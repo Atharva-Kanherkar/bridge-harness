@@ -396,6 +396,22 @@ pub fn install_p5(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// Migration 131: CODEOWNERS on decision cards, and who snoozed and when a
+/// card escalated.
+const COLUMNS_P6: [(&str, &str, &str); 3] = [
+    ("factory_decisions", "codeowners_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("factory_decisions", "escalated_at", "TEXT"),
+    ("factory_decisions", "snoozed_by", "TEXT"),
+];
+
+pub fn install_p6(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    for (table, column, definition) in COLUMNS_P6 {
+        crate::store::add_column_if_missing(transaction, table, column, definition)?;
+    }
+    transaction.execute_batch("CREATE INDEX IF NOT EXISTS idx_factory_decisions_snooze ON factory_decisions(snooze_until) WHERE answered_at IS NULL")?;
+    Ok(())
+}
+
 pub fn install_p4(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     for (table, column, definition) in COLUMNS_P4 {
         crate::store::add_column_if_missing(transaction, table, column, definition)?;
@@ -1983,7 +1999,7 @@ pub fn transition_task<'c>(
 // Decisions
 
 const DECISION_COLUMNS: &str = "id, run_id, task_id, kind, question, options_json, recommended, required_role, required_approvers_json,
-     snooze_until, answer, answered_by, answered_at, created_at";
+     snooze_until, answer, answered_by, answered_at, created_at, codeowners_json, escalated_at";
 
 fn decision_row(row: &Row<'_>) -> rusqlite::Result<FactoryDecision> {
     Ok(FactoryDecision {
@@ -2001,6 +2017,8 @@ fn decision_row(row: &Row<'_>) -> rusqlite::Result<FactoryDecision> {
         answered_by: row.get(11)?,
         answered_at: row.get(12)?,
         created_at: row.get(13)?,
+        codeowners: json_column(14, row.get(14)?)?,
+        escalated_at: row.get(15)?,
     })
 }
 
@@ -2015,6 +2033,9 @@ pub struct NewDecision {
     /// Actor labels (`person:<id>`) allowed to answer; empty means any person
     /// in the owner's scope.
     pub required_approvers: Vec<String>,
+    /// CODEOWNERS entries for the paths the card is about. Only a member of
+    /// a matching `@org/team` may answer; see `codeowners`.
+    pub codeowners: Vec<String>,
 }
 
 pub fn get_decision(db: &Connection, scope: &OwnerScope, id: &str) -> Result<Option<FactoryDecision>, FactoryError> {
@@ -2043,6 +2064,7 @@ struct CleanDecision {
     recommended: Option<String>,
     required_role: Option<String>,
     required_approvers: Vec<String>,
+    codeowners: Vec<String>,
 }
 
 fn clean_decision(decision: &NewDecision) -> Result<CleanDecision, FactoryError> {
@@ -2066,6 +2088,24 @@ fn clean_decision(decision: &NewDecision) -> Result<CleanDecision, FactoryError>
         }
     }
     let required_role = decision.required_role.as_deref().map(|role| clean_text("required role", role, 64)).transpose()?;
+    if let Some(role) = &required_role {
+        if super::roles::required_rank(role).is_none() {
+            return Err(FactoryError::Invalid(format!("{role:?} is not a role a card can require: use {}.", super::roles::REQUIRED.join(", "))));
+        }
+    }
+    if decision.codeowners.len() > MAX_DECISION_APPROVERS {
+        return Err(FactoryError::Invalid(format!("A decision names at most {MAX_DECISION_APPROVERS} code owners.")));
+    }
+    let mut codeowners: Vec<String> = Vec::with_capacity(decision.codeowners.len());
+    for owner in &decision.codeowners {
+        let owner = owner.trim();
+        if !super::codeowners::is_owner(owner) {
+            return Err(FactoryError::Invalid(format!("{owner:?} is not a code owner such as @org/team.")));
+        }
+        if !codeowners.iter().any(|known| known == owner) {
+            codeowners.push(owner.to_owned());
+        }
+    }
     if decision.required_approvers.len() > MAX_DECISION_APPROVERS {
         return Err(FactoryError::Invalid(format!("A decision names at most {MAX_DECISION_APPROVERS} approvers.")));
     }
@@ -2082,7 +2122,7 @@ fn clean_decision(decision: &NewDecision) -> Result<CleanDecision, FactoryError>
             required_approvers.push(approver);
         }
     }
-    Ok(CleanDecision { kind, question, options, recommended, required_role, required_approvers })
+    Ok(CleanDecision { kind, question, options, recommended, required_role, required_approvers, codeowners })
 }
 
 /// Insert a cleaned decision on `record`'s run with its audit event and its
@@ -2107,8 +2147,11 @@ fn insert_decision(
     let options_json = serde_json::to_string(&clean.options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
     let approvers_json =
         serde_json::to_string(&clean.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let codeowners_json = serde_json::to_string(&clean.codeowners).map_err(|error| FactoryError::Invalid(error.to_string()))?;
     tx.execute(
-        &format!("INSERT INTO factory_decisions({DECISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12)"),
+        "INSERT INTO factory_decisions(id, run_id, task_id, kind, question, options_json, recommended, required_role,
+             required_approvers_json, created_at, owner_id, org_id, codeowners_json)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             run_id,
@@ -2121,7 +2164,8 @@ fn insert_decision(
             approvers_json,
             stamp(now),
             record.run.owner_id,
-            record.run.org_id
+            record.run.org_id,
+            codeowners_json
         ],
     )?;
     append_audit_event(
@@ -2203,15 +2247,20 @@ pub fn create_decision<'c>(
     get_decision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }
 
-/// Whether `actor` holds `role` on `scope`'s owner. A person holds every role
-/// on their own personal owner, signed in or not; elsewhere the role Bridge
-/// Cloud synced for them must match.
-fn holds_role(db: &Connection, scope: &OwnerScope, actor: &Actor, role: &str) -> Result<bool, FactoryError> {
+/// How `actor` belongs to `scope`'s owner: the owner's kind (`person` for
+/// their own personal owner) and their membership role. `None` for anyone
+/// who is not a person in it.
+struct Membership {
+    own: bool,
+    role: String,
+}
+
+fn membership(db: &Connection, scope: &OwnerScope, actor: &Actor) -> Result<Option<Membership>, FactoryError> {
     let Actor::Person(person_id) = actor else {
-        return Ok(false);
+        return Ok(None);
     };
     if scope.owner_id == super::LOCAL_PERSONAL_OWNER {
-        return Ok(person_id == super::LOCAL_PERSON);
+        return Ok((person_id == super::LOCAL_PERSON).then(|| Membership { own: true, role: String::new() }));
     }
     let row: Option<(String, String)> = db
         .query_row(
@@ -2220,12 +2269,41 @@ fn holds_role(db: &Connection, scope: &OwnerScope, actor: &Actor, role: &str) ->
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    Ok(row.is_some_and(|(kind, held)| kind == "person" || held == role))
+    Ok(row.map(|(kind, role)| Membership { own: kind == "person", role }))
 }
 
-/// Who may answer: the named approvers when there are any, otherwise a
-/// person; and when a role is required, only someone holding it.
-fn may_answer(db: &Connection, scope: &OwnerScope, decision: &FactoryDecision, actor: &Actor) -> Result<bool, FactoryError> {
+/// Whether `membership` holds `role`. A person holds every role on their
+/// own personal owner.
+fn holds(membership: Option<&Membership>, role: &str) -> bool {
+    membership.is_some_and(|held| held.own || super::roles::satisfies(&held.role, role))
+}
+
+/// The Bridge teams `person_id` belongs to in `scope`'s organization.
+fn team_names(db: &Connection, scope: &OwnerScope, person_id: &str) -> Result<Vec<String>, FactoryError> {
+    let Some(org_id) = &scope.org_id else {
+        return Ok(Vec::new());
+    };
+    let mut statement = db.prepare("SELECT name FROM sync_owners WHERE person_id = ?1 AND kind = 'team' AND org_id = ?2")?;
+    let names = statement.query_map(params![person_id, org_id], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(names)
+}
+
+/// The role a card asks for: its own, or `admin` when its code owners are
+/// all people Bridge cannot verify.
+pub fn effective_role(decision: &FactoryDecision) -> Option<String> {
+    decision.required_role.clone().or_else(|| {
+        (!decision.codeowners.is_empty() && !super::codeowners::has_team(&decision.codeowners)).then(|| super::roles::ADMIN.to_owned())
+    })
+}
+
+/// Who may answer: on an escalated card, an admin; otherwise the named
+/// approvers when there are any (else a person), who must hold the card's
+/// role, and belong to one of its CODEOWNERS teams when it names any.
+pub(super) fn may_answer(db: &Connection, scope: &OwnerScope, decision: &FactoryDecision, actor: &Actor) -> Result<bool, FactoryError> {
+    let member = membership(db, scope, actor)?;
+    if decision.escalated_at.is_some() && holds(member.as_ref(), super::roles::ADMIN) {
+        return Ok(true);
+    }
     let named = if decision.required_approvers.is_empty() {
         actor.is_person()
     } else {
@@ -2234,10 +2312,21 @@ fn may_answer(db: &Connection, scope: &OwnerScope, decision: &FactoryDecision, a
     if !named {
         return Ok(false);
     }
-    match &decision.required_role {
-        Some(role) => holds_role(db, scope, actor, role),
-        None => Ok(true),
+    if let Some(role) = effective_role(decision) {
+        if !holds(member.as_ref(), &role) {
+            return Ok(false);
+        }
     }
+    if super::codeowners::has_team(&decision.codeowners) && !member.as_ref().is_some_and(|held| held.own) {
+        let Actor::Person(person_id) = actor else {
+            return Ok(false);
+        };
+        let teams = team_names(db, scope, person_id)?;
+        if !super::codeowners::team_approves(&decision.codeowners, teams.iter().map(String::as_str)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn resolve_decision<'c>(
@@ -2297,6 +2386,10 @@ pub use scheduling::*;
 #[path = "store_verify.rs"]
 mod verification;
 pub use verification::*;
+
+#[path = "store_inbox.rs"]
+mod inbox;
+pub use inbox::*;
 
 #[path = "store_evidence.rs"]
 mod evidence;

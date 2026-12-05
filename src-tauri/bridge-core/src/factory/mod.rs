@@ -10,11 +10,13 @@
 //! drains the outbox.
 
 pub mod admission;
+pub mod analytics;
 pub mod attestation;
 pub mod blueprint;
 pub mod budget;
 pub mod cockpit;
 pub mod canonical;
+pub mod codeowners;
 pub mod dag;
 pub mod egress;
 pub mod evidence_scrub;
@@ -29,6 +31,7 @@ pub mod scheduler;
 pub mod machine;
 pub mod policy_merge;
 pub mod proof;
+pub mod roles;
 pub mod routing;
 pub mod sandbox;
 pub mod sandbox_container;
@@ -421,6 +424,38 @@ pub fn resolve_decision(
     })
 }
 
+fn parse_time(value: &str, what: &str) -> Result<chrono::DateTime<Utc>, FactoryError> {
+    chrono::DateTime::parse_from_rfc3339(value.trim())
+        .map(|at| at.with_timezone(&Utc))
+        .map_err(|_| FactoryError::Invalid(format!("{what} is not an RFC 3339 time.")))
+}
+
+pub fn snooze_decision(core: &BridgeCore, params: &wire::DecisionSnoozeParams) -> Result<wire::FactoryDecisionResult, FactoryError> {
+    let until = parse_time(&params.until, "until")?;
+    with_personal(core, |db, scope, actor| {
+        Ok(wire::FactoryDecisionResult { decision: store::snooze_decision(db, scope, &params.decision_id, until, actor, Utc::now())? })
+    })
+}
+
+pub fn escalate_decision(core: &BridgeCore, params: &wire::DecisionEscalateParams) -> Result<wire::FactoryDecisionResult, FactoryError> {
+    with_personal(core, |db, scope, actor| {
+        Ok(wire::FactoryDecisionResult { decision: store::escalate_decision(db, scope, &params.decision_id, actor, Utc::now())? })
+    })
+}
+
+/// Everything waiting on the person: decision cards, Blueprints and pull
+/// requests ready to merge.
+pub fn inbox(core: &BridgeCore, params: &wire::InboxParams) -> Result<wire::InboxResult, FactoryError> {
+    let db = lock(core);
+    let (scope, actor) = personal_scope(&db)?;
+    let repo = params.repo_id.as_deref().map(str::trim).filter(|repo| !repo.is_empty());
+    Ok(wire::InboxResult { cards: store::inbox(&db, &scope, &actor, repo, Utc::now())? })
+}
+
+pub fn analytics_get(core: &BridgeCore, params: &wire::AnalyticsGetParams) -> Result<wire::AnalyticsGetResult, FactoryError> {
+    read_personal(core, |db, scope| analytics::analytics(db, scope, params))
+}
+
 /// Record an agent's reply on one of the person's runs: a prototype take or
 /// a Blueprint, whichever `kind` names. Prose without the one fenced block
 /// is refused and audited; it never moves the run.
@@ -708,8 +743,10 @@ pub fn worker_id() -> &'static str {
     ID.get_or_init(|| format!("outbox:{}:{}", std::process::id(), uuid::Uuid::now_v7()))
 }
 
-/// Drain the outbox for `core` once.
+/// Drain the outbox for `core` once, after bringing back snoozed cards and
+/// escalating overdue ones (which may queue notifications).
 pub fn drain(core: &Arc<BridgeCore>) -> Result<DrainReport, FactoryError> {
+    store::sweep_decisions(&lock(core), Utc::now())?;
     drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), &Utc::now)
 }
 

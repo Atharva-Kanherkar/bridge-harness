@@ -526,6 +526,7 @@ fn conflict_card(task: &FactoryTask, files: &[String]) -> NewDecision {
         recommended: None,
         required_role: None,
         required_approvers: Vec::new(),
+        codeowners: Vec::new(),
     }
 }
 
@@ -541,6 +542,7 @@ fn moved_card(task: &FactoryTask, recorded: &str, remote: &str) -> NewDecision {
         recommended: None,
         required_role: None,
         required_approvers: Vec::new(),
+        codeowners: Vec::new(),
     }
 }
 
