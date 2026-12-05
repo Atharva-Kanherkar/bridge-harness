@@ -54,21 +54,61 @@ themselves, and learning or sharing can never grant one.
 - Backfill: each `approved_at` becomes an approval and each `always_allow` entry becomes a
   grant, under the signed-in person's id or `local`. `approved_at` and `always_allow` stay
   readable for one release and are no longer written.
+- Migration 125 (team step): the `workflows` change-log triggers fire only for
+  `cloud_owner_id IS NULL`, and the `workflow_grants` triggers only for a personal workflow, so a
+  shared workflow's writes and a member's grants on it never enter `sync_local_changes`. Runs,
+  effects, steps and transcripts have no trigger at all.
 
 ## Wire contract
 
 Protocol bump to 1.82, additive only. Step 1 (local per-person approvals and grants) ships
 `approvedByMe` and `myAlwaysAllow`; `approved` answers for the current person too, for older
-clients.
+clients. Step 2 (sharing with a team) bumps to 1.83, additive: the two new methods and the
+optional `owner` and `readOnly`.
 
 | Method or field | Change |
 | --- | --- |
-| `workflows/share` | New. Params `{ workflowId, teamOwnerId }`. Shares the current revision without grants. |
-| `Workflow.owner` | New optional `{ id, kind, name }` for shared workflows. |
-| `Workflow.readOnly` | New. True when `can_write_owner` refuses. |
+| `workflows/share_workflow` | New (1.83; named like every other `workflows/*` method rather than `workflows/share`). Params `{ workflowId, teamOwnerId }`, `deny_unknown_fields`. Answers `{ workflowId, teamOwnerId, teamName }`, `workflowId` being the team copy's id. Shares the current revision without grants or approvals. |
+| `workflows/copy_workflow_to_personal` | New (1.83). Params `{ workflowId }`. "Copy to personal": saves the current definition as a new personal workflow, approved by nobody, no grants; answers like `save_workflow`. |
+| `Workflow.owner` | New optional `{ id, kind, name }` for shared workflows (also on `WorkflowSummary`). |
+| `Workflow.readOnly` | New optional bool, always sent: true when `can_write_owner` refuses (also on `WorkflowSummary`). |
 | `Workflow.approvedByMe` | New. Whether the current person approved the current revision. |
 | `Workflow.myAlwaysAllow` | New. The current person's grants; `alwaysAllow` on a definition is ignored for decisions. |
 | `WorkflowRunEffect.decidedByPerson` | Deferred to the UI step: there is no effect type on the wire yet. Stored now in `workflow_run_effects.decided_by_person`; the UI step adds the effect type with this field and a display name when the person is known. |
+
+## Step 2 decisions (sharing with a team)
+
+- **How a share travels.** `share_workflow` reuses `records:share`, which copies the person's
+  personal record into the team. That record carries the person's own grants (personal sync), so
+  the desktop cannot strip them from what the cloud copies. Deviation from T3's "the desktop strips
+  it before sharing": Bridge Cloud strips `always_allow`/`alwaysAllow` from a `workflow` copy on
+  share, and its owner store refuses any team or org `workflow` change that carries a non-empty one
+  (`workflow_grants_not_shared`), on share and on direct push alike. The desktop strips them from
+  everything it pushes to a team itself (a writer's edit), and ignores them on every pulled shared
+  record, so a shared payload can never create a grant on any side. Personal owners still accept
+  them.
+- **Refusals before any request.** Sharing needs Workflows sync on, a personal workflow (a team's
+  copy cannot be shared again) and the existing portability refusals, worded "cannot be shared"
+  (a project-bound workflow is refused). Cloud refusals map like the taste-rule path
+  (`approval_required` names a team admin, `source_changed`, `role_required`, `not_found`).
+- **Where shared copies live.** Each team or org `workflow` record mirrored in
+  `sync_shared_records` becomes a local workflow with the record's id and `cloud_owner_id` set,
+  made by one reconcile pass (`cloud_sync::workflows::reconcile_shared`) that runs after a shared
+  page that wrote records, after `drop_departed` forgets an owner, after an owner answers 404, and
+  after leaving. It arrives off (`synced`), unapproved for everyone, project-free, with no grants;
+  an update adds a revision (widening lapses each person's approval, narrowing keeps each); a
+  removed record or a forgotten owner deletes the copy like `delete_synced_workflow`, stopping
+  its live runs. Personal sync never gathers a shared workflow, a personal tombstone never removes
+  one, and a record whose id is held here by another owner is left alone.
+- **Editing.** For a member the definition is read-only: `save` refuses with
+  `workflows::SHARED_READ_ONLY`. A writer (`can_write_owner`, and not locked) edits through
+  `cloud_sync::edit_shared_workflow`, which pushes the new definition (no grants, `shared_from`
+  kept) to the team owner at the revision this Mac saw, then applies it locally through the same
+  reconcile; editing approves it for nobody. Deleting a shared workflow here is refused for
+  everyone (`SHARED_NOT_DELETABLE`): turn it off or leave the team. Approving, enabling and
+  "always allow" stay per person and are always allowed for a member.
+- **Open for step 3.** Shared copies are not hidden from a second person signing in on the same
+  Mac; the membership refresh before every run (T9) is what stops them running.
 
 ## Tests
 
