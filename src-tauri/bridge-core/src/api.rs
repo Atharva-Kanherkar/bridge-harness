@@ -1073,6 +1073,53 @@ pub fn set_app_enabled(core: &Arc<BridgeCore>, params: &wire::SetAppEnabledParam
     list_apps(core)
 }
 
+// ---------------------------------------------------------------------------
+// Bridge Factory. Bodies live in `crate::factory`; see its module docs.
+
+pub fn factory_initiative_create(core: &Arc<BridgeCore>, params: &wire::InitiativeCreateParams) -> Result<wire::InitiativeCreateResult, crate::factory::store::FactoryError> {
+    crate::factory::create_initiative(core, params)
+}
+
+pub fn factory_initiative_list(core: &Arc<BridgeCore>, params: &wire::InitiativeListParams) -> Result<wire::InitiativeListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_initiatives(core, params)
+}
+
+pub fn factory_initiative_get(core: &Arc<BridgeCore>, params: &wire::InitiativeGetParams) -> Result<wire::InitiativeGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_initiative(core, params)
+}
+
+pub fn factory_run_start(core: &Arc<BridgeCore>, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::start_run(core, params)
+}
+
+pub fn factory_run_get(core: &Arc<BridgeCore>, params: &wire::RunGetParams) -> Result<wire::RunGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_run(core, params)
+}
+
+pub fn factory_run_list(core: &Arc<BridgeCore>, params: &wire::RunListParams) -> Result<wire::RunListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_runs(core, params)
+}
+
+pub fn factory_run_pause(core: &Arc<BridgeCore>, params: &wire::RunPauseParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::pause_run(core, params)
+}
+
+pub fn factory_run_resume(core: &Arc<BridgeCore>, params: &wire::RunResumeParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::resume_run(core, params)
+}
+
+pub fn factory_run_stop(core: &Arc<BridgeCore>, params: &wire::RunStopParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::stop_run(core, params)
+}
+
+pub fn factory_blueprint_approve(core: &Arc<BridgeCore>, params: &wire::BlueprintApproveParams) -> Result<wire::BlueprintApproveResult, crate::factory::store::FactoryError> {
+    crate::factory::approve_blueprint(core, params)
+}
+
+pub fn factory_decision_resolve(core: &Arc<BridgeCore>, params: &wire::DecisionResolveParams) -> Result<wire::DecisionResolveResult, crate::factory::store::FactoryError> {
+    crate::factory::resolve_decision(core, params)
+}
+
 /// Every trail, needs-you first. Follows new links before reading.
 pub fn list_trails(core: &Arc<BridgeCore>, include_archived: bool) -> Result<wire::ListTrailsResult, BridgeError> {
     crate::trails::live::sweep_and_publish(core, false);

@@ -103,6 +103,14 @@
     },
     {
       "delivery": "transient",
+      "notification": "factory/run_changed"
+    },
+    {
+      "delivery": "transient",
+      "notification": "factory/decision_created"
+    },
+    {
+      "delivery": "transient",
       "notification": "apps/changed"
     },
     {

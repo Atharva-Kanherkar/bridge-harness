@@ -212,6 +212,41 @@ claude.ai synced items stay with the account.
 | `config/get_shared_capabilities` | `{ harness }` → `{ harness, sharedHome, shared: [{ kind, name }], accounts: [{ id, label, home, layout, onlyHere: [{ kind, name, status }], kept }] }`. Reads only. `claude` and `codex`; other harnesses answer invalid params |
 | `config/adopt_shared_capability` | `{ harness, account, kind, name }` adds an item only that account has (`status: adoptable`) to the shared set, shares it into every account, and answers the fresh view. A conflict is refused |
 
+## Bridge Factory (1.85)
+
+Initiatives and runs that turn a goal into shipped work
+(`bridge_core::factory`; contract in `testing/feat-factory-p1-core.md`). Every
+row belongs to one owner, the signed-in person's own Bridge Cloud owner or
+`local:person` while signed out, and carries that owner's `orgId` (null for a
+solo person). The daemon resolves the owner; params never name it. A
+signed-in person whose owner has not synced yet is refused with
+`owner_pending` until it has. Models
+propose through fenced JSON blocks and Rust decides: a refused call changes
+nothing but the hash-chained audit log.
+
+| Method | Answers |
+| --- | --- |
+| `factory/initiative_create` | `{ title, goal, budgetUsdCents? }` → `{ initiative }` |
+| `factory/initiative_list` | `{ includeArchived? }` → `{ initiatives }`, newest first |
+| `factory/initiative_get` | `{ initiativeId }` → `{ initiative, runs }`, finished runs included |
+| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens? }` → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
+| `factory/run_get` | `{ runId }` → `{ run, revisions, tasks, decisions }` |
+| `factory/run_list` | `{ initiativeId?, includeFinished? }` → `{ runs }`; done, stopped and failed runs only with `includeFinished` |
+| `factory/run_pause`, `run_resume`, `run_stop` | `{ runId }` → `{ run }`; pausing a paused run, resuming a running one or touching a finished one is refused. Only a person resumes |
+| `factory/blueprint_approve` | `{ runId, revisionId, expectedSha256 }` → `{ run, tasks }`: pins the Blueprint and expands its tasks, only on a running run and only if the stored document still hashes to `expectedSha256`. Up to L2, or when policy says so, only a person approves |
+| `factory/decision_resolve` | `{ decisionId, answer }` → `{ decision }`; the answer must be one of its options, once, from a named approver (any person when none are named) holding the decision's role, on a run that has not finished |
+
+A refusal is error code `invalid` (1000) with a stable reason in
+`data.reason`, for example `self_promotion`, `tier_above_policy`,
+`blueprint_not_approved`, `stage_needs_person`, `resume_needs_person`,
+`human_approval_required`, `sha_mismatch`, `run_terminal`, `lease_held`,
+`not_an_approver`, `already_answered` or `owner_pending`. Clients branch on
+the reason, never the message.
+
+`factory/run_changed` (`{ runId, initiativeId, stage, overlay }`) and
+`factory/decision_created` (`{ decisionId, runId }`) are transient refetch
+hints, published by the run's outbox at least once.
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:
