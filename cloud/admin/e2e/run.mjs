@@ -121,6 +121,11 @@ async function seed(fake, persist) {
   return { orgId, orgOwner };
 }
 
+async function settled(page) {
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.waitForTimeout(300);
+}
+
 const SCREENS = [
   ['teams', 'Teams'],
   ['people', 'People'],
@@ -163,9 +168,9 @@ async function main() {
     async function open(colorScheme) {
       const context = await browser.newContext({ colorScheme, viewport: { width: 1280, height: 860 }, acceptDownloads: true });
       await context.addInitScript(() => {
-        window.__csp = [];
+        window.bridgeCsp = [];
         document.addEventListener('securitypolicyviolation', (event) => {
-          window.__csp.push(`${event.violatedDirective} ${event.blockedURI}`);
+          window.bridgeCsp.push(`${event.violatedDirective} ${event.blockedURI}`);
         });
       });
       const page = await context.newPage();
@@ -184,11 +189,6 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
     }
 
-    async function settled(page) {
-      await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
-      await page.waitForTimeout(300);
-    }
-
     async function axe(page, label) {
       await page.evaluate(axeSource);
       const result = await page.evaluate(() =>
@@ -199,7 +199,7 @@ async function main() {
     }
 
     async function csp(page, label) {
-      const seen = await page.evaluate(() => window.__csp);
+      const seen = await page.evaluate(() => window.bridgeCsp);
       check(seen.length === 0, `CSP ${label}: no violation${seen.length ? ` (${seen.join(', ')})` : ''}`);
     }
 
@@ -210,18 +210,18 @@ async function main() {
       await settled(page);
     }
 
-    // A member sees the admins-only page and nothing else.
-    {
-      const { context, page } = await open('light');
+    // A member sees the admins-only page and nothing else, in both themes.
+    for (const scheme of ['light', 'dark']) {
+      const { context, page } = await open(scheme);
       const calls = [];
       page.on('request', (request) => {
         if (new URL(request.url()).origin === API && request.method() !== 'OPTIONS') calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       await signIn(page, 'Dee');
-      check((await page.locator('h1').textContent()) === 'This console is for organization admins', 'a member sees the admins-only page');
+      check((await page.locator('h1').textContent()) === 'This console is for organization admins', `a member sees the admins-only page (${scheme})`);
       check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `a member's console asks for nothing else (${calls.join(', ')})`);
-      await axe(page, 'admins-only (light)');
-      await csp(page, 'admins-only');
+      await axe(page, `admins-only (${scheme})`);
+      await csp(page, `admins-only (${scheme})`);
       await context.close();
     }
 
@@ -330,6 +330,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  process.stderr.write(`${error?.stack ?? error}\n`);
   process.exit(1);
 });

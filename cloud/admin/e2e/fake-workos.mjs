@@ -10,6 +10,18 @@ import { createServer } from 'node:http';
 const b64url = (buffer) => Buffer.from(buffer).toString('base64url');
 const KID = 'e2e-key';
 
+async function body(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : {};
+}
+
+function send(res, status, value, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
+  res.end(JSON.stringify(value));
+}
+
 export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', use: 'sig' };
@@ -55,18 +67,6 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
           vary: 'Origin',
         }
       : {};
-
-  async function body(req) {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const text = Buffer.concat(chunks).toString('utf8');
-    return text ? JSON.parse(text) : {};
-  }
-
-  const send = (res, status, value, headers = {}) => {
-    res.writeHead(status, { 'content-type': 'application/json', ...headers });
-    res.end(JSON.stringify(value));
-  };
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, base);
