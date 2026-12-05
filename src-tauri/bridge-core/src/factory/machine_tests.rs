@@ -214,6 +214,7 @@ const TASK_EDGES: &[(TaskState, TaskState)] = &[
     (TaskState::Verifying, TaskState::Failed),
     (TaskState::Verifying, TaskState::Running),
     (TaskState::Verifying, TaskState::Cancelled),
+    (TaskState::PrOpen, TaskState::Verifying),
     (TaskState::PrOpen, TaskState::Merged),
     (TaskState::PrOpen, TaskState::Failed),
     (TaskState::PrOpen, TaskState::Cancelled),
@@ -269,6 +270,12 @@ fn rework_spends_an_attempt_and_stops_at_the_budget() {
     for from in [TaskState::Pending, TaskState::Ready, TaskState::Running, TaskState::Verifying, TaskState::PrOpen, TaskState::Failed] {
         assert_eq!(task_transition(from, TaskState::Cancelled, 3, 3), Ok(()), "{from}");
     }
+}
+
+#[test]
+fn a_rebased_pull_request_is_verified_again_without_using_an_attempt() {
+    assert_eq!(task_transition(TaskState::PrOpen, TaskState::Verifying, 3, 3), Ok(()), "even with no attempts left");
+    assert!(!starts_attempt(TaskState::PrOpen, TaskState::Verifying));
 }
 
 #[test]

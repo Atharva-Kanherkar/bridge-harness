@@ -403,6 +403,8 @@ fn service_run(core: &BridgeCore) -> (wire::FactoryInitiative, wire::FactoryRun)
             workflow_ref: Some("factory/default".into()),
             budget_usd_cents: Some(2500),
             budget_tokens: None,
+            budget_runtime_seconds: None,
+            base_branch: None,
         },
     )
     .unwrap()

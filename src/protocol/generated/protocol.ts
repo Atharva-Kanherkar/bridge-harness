@@ -3019,6 +3019,8 @@ export interface FactoryInitiative {
 
 export type FactoryInitiativeStatus = "active" | "archived";
 
+export type FactoryIntegrationState = "none" | "pending" | "conflict";
+
 export interface FactoryRevision {
   approvedAt?: string | null;
   approvedBy?: string | null;
@@ -3039,8 +3041,10 @@ export type FactoryRiskClass = "low" | "medium" | "high" | "critical";
 export interface FactoryRun {
   autonomyCeiling: FactoryAutonomyTier;
   autonomyTier: FactoryAutonomyTier;
+  baseBranch?: string;
   blueprintRevisionId?: string | null;
   blueprintSha256?: string | null;
+  budgetRuntimeSeconds?: number | null;
   budgetTokens?: number | null;
   budgetUsdCents?: number | null;
   createdAt: string;
@@ -3055,6 +3059,10 @@ export interface FactoryRun {
   policyHash: string;
   projectId?: string | null;
   runnerId?: string | null;
+  spentInputTokens?: number;
+  spentMicrousd?: number;
+  spentOutputTokens?: number;
+  spentRuntimeMs?: number;
   spentTokens: number;
   spentUsdCents: number;
   stage: FactoryRunStage;
@@ -3100,24 +3108,33 @@ export interface FactorySnapshotCacheStatus {
 
 export interface FactoryTask {
   attempt: number;
+  baseSha?: string | null;
   branch?: string | null;
   builderChatId?: string | null;
   dependsOn: string[];
   headSha?: string | null;
   id: string;
+  integrationAttempts?: number;
+  integrationState?: FactoryIntegrationState;
   key: string;
   laneId?: string | null;
   maxAttempts: number;
+  prBaseBranch?: string | null;
   prNumber?: number | null;
   prUrl?: string | null;
   repoId?: string | null;
   riskClass: FactoryRiskClass;
   runId: string;
   sandboxId?: string | null;
+  spentInputTokens?: number;
+  spentMicrousd?: number;
+  spentOutputTokens?: number;
   stackBaseBranch?: string | null;
+  stackedOn?: string | null;
   state: FactoryTaskState;
   title: string;
   updatedAt: string;
+  verifiedSha?: string | null;
 }
 
 export type FactoryTaskState = "ready" | "running" | "verifying" | "prOpen" | "merged" | "failed" | "cancelled" | "pending";
@@ -7366,6 +7383,8 @@ export interface InitiativeGetResult {
 
 export interface RunStartParams {
   autonomyTier: FactoryAutonomyTier;
+  baseBranch?: string | null;
+  budgetRuntimeSeconds?: number | null;
   budgetTokens?: number | null;
   budgetUsdCents?: number | null;
   initiativeId: string;

@@ -12,6 +12,7 @@
 pub mod admission;
 pub mod blueprint;
 pub mod canonical;
+pub mod dag;
 pub mod egress;
 pub mod egress_proxy;
 pub mod git_gateway;
@@ -145,6 +146,8 @@ pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wir
             workflow_ref: params.workflow_ref.clone(),
             budget_usd_cents: params.budget_usd_cents,
             budget_tokens: params.budget_tokens,
+            budget_runtime_seconds: params.budget_runtime_seconds,
+            base_branch: params.base_branch.clone(),
         };
         Ok(wire::FactoryRunResult { run: store::start_run(db, scope, actor, &request, &[], Utc::now())? })
     })

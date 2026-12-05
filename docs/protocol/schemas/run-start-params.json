@@ -48,6 +48,21 @@
     "autonomyTier": {
       "$ref": "#/definitions/FactoryAutonomyTier"
     },
+    "baseBranch": {
+      "description": "The branch task pull requests target. `main` when absent.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "budgetRuntimeSeconds": {
+      "description": "Wall-clock seconds of model turns the run may use.",
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "budgetTokens": {
       "format": "int64",
       "type": [

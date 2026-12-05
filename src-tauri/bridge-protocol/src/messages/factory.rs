@@ -140,6 +140,18 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// Whether a task's branch must be rebased onto a base that moved.
+    FactoryIntegrationState {
+        /// Up to date with its base.
+        None => "none",
+        /// Its base moved, or its parent merged: the integrator rebases it.
+        Pending => "pending",
+        /// The rebase hit conflicts Bridge could not resolve: a person must.
+        Conflict => "conflict",
+    }
+}
+
+wire_enum! {
     FactoryInitiativeStatus {
         Active => "active",
         Archived => "archived",
@@ -191,8 +203,24 @@ pub struct FactoryRun {
     pub autonomy_ceiling: FactoryAutonomyTier,
     pub budget_usd_cents: Option<i64>,
     pub budget_tokens: Option<i64>,
+    /// Shown in whole cents, rounded up from `spent_microusd`.
     pub spent_usd_cents: i64,
+    /// Input plus output tokens.
     pub spent_tokens: i64,
+    /// The branch task pull requests target, in every repository of the run.
+    #[serde(default = "default_base_branch")]
+    pub base_branch: String,
+    /// Wall-clock seconds of model turns the run may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_runtime_seconds: Option<i64>,
+    #[serde(default)]
+    pub spent_microusd: i64,
+    #[serde(default)]
+    pub spent_input_tokens: i64,
+    #[serde(default)]
+    pub spent_output_tokens: i64,
+    #[serde(default)]
+    pub spent_runtime_ms: i64,
     pub lease_holder: Option<String>,
     pub lease_expires_at: Option<String>,
     pub created_by: String,
@@ -240,7 +268,39 @@ pub struct FactoryTask {
     pub head_sha: Option<String>,
     pub pr_number: Option<u64>,
     pub pr_url: Option<String>,
+    /// The parent task this one is stacked on, while the parent's pull
+    /// request is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked_on: Option<String>,
+    /// The branch this task's pull request targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_base_branch: Option<String>,
+    /// The commit of the base this task's branch sits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    /// The head that last passed verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_sha: Option<String>,
+    #[serde(default = "default_integration_state")]
+    pub integration_state: FactoryIntegrationState,
+    /// Conflict-resolution attempts the last rebase used.
+    #[serde(default)]
+    pub integration_attempts: u32,
+    #[serde(default)]
+    pub spent_microusd: i64,
+    #[serde(default)]
+    pub spent_input_tokens: i64,
+    #[serde(default)]
+    pub spent_output_tokens: i64,
     pub updated_at: String,
+}
+
+fn default_base_branch() -> String {
+    "main".to_owned()
+}
+
+fn default_integration_state() -> FactoryIntegrationState {
+    FactoryIntegrationState::None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -322,6 +382,12 @@ pub struct RunStartParams {
     pub budget_usd_cents: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_tokens: Option<i64>,
+    /// Wall-clock seconds of model turns the run may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_runtime_seconds: Option<i64>,
+    /// The branch task pull requests target. `main` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
 }
 
 /// One run, after a method changed it.

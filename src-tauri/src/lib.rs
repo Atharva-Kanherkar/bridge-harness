@@ -401,9 +401,10 @@ async fn initiative_get(initiative_id: String, state: State<'_, Arc<BridgeCore>>
 }
 
 #[tauri::command]
-async fn run_start(initiative_id: String, autonomy_tier: wire::FactoryAutonomyTier, project_id: Option<String>, trail_id: Option<String>, workflow_ref: Option<String>, budget_usd_cents: Option<i64>, budget_tokens: Option<i64>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryRunResult, BridgeError> {
+async fn run_start(initiative_id: String, autonomy_tier: wire::FactoryAutonomyTier, project_id: Option<String>, trail_id: Option<String>, workflow_ref: Option<String>, budget_usd_cents: Option<i64>, budget_tokens: Option<i64>, budget_runtime_seconds: Option<i64>, base_branch: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryRunResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("start a factory run", move || api::factory_run_start(&core, &wire::RunStartParams { initiative_id, autonomy_tier, project_id, trail_id, workflow_ref, budget_usd_cents, budget_tokens }).map_err(BridgeError::from)).await
+    let params = wire::RunStartParams { initiative_id, autonomy_tier, project_id, trail_id, workflow_ref, budget_usd_cents, budget_tokens, budget_runtime_seconds, base_branch };
+    blocking("start a factory run", move || api::factory_run_start(&core, &params).map_err(BridgeError::from)).await
 }
 
 #[tauri::command]
