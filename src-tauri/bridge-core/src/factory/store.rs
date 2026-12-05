@@ -332,6 +332,8 @@ pub enum FactoryError {
     DependenciesOpen { keys: Vec<String> },
     #[error("A task needs a pushed head before its pull request opens.")]
     HeadMissing,
+    #[error("No model is set up for {stage} work. Finish model setup, or pick a model for that profile.")]
+    NoProfile { stage: bridge_protocol::messages::FactoryWorkStage },
     #[error("Bridge is still loading your account. Try again in a moment.")]
     OwnerPending,
     #[error(transparent)]
@@ -357,6 +359,7 @@ impl FactoryError {
             Self::AuditChainBroken { .. } => "audit_chain_broken",
             Self::DependenciesOpen { .. } => "dependencies_open",
             Self::HeadMissing => "head_missing",
+            Self::NoProfile { .. } => "no_profile",
             Self::OwnerPending => "owner_pending",
             Self::Store(_) => "store",
         }

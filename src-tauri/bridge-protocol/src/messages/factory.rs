@@ -152,6 +152,20 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// The kind of work a model turn does, which decides its model profile.
+    FactoryWorkStage {
+        Shaping => "shaping",
+        Blueprint => "blueprint",
+        SecurityReview => "securityReview",
+        ArchitectureReview => "architectureReview",
+        Build => "build",
+        LintFix => "lintFix",
+        RebaseConflict => "rebaseConflict",
+        Verify => "verify",
+    }
+}
+
+wire_enum! {
     /// Who wrote a task log line.
     FactoryLogStream {
         Builder => "builder",

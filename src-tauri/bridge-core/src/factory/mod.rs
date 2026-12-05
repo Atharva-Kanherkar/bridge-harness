@@ -19,6 +19,7 @@ pub mod git_gateway;
 pub mod git_tokens;
 pub mod machine;
 pub mod policy_merge;
+pub mod routing;
 pub mod sandbox;
 pub mod sandbox_container;
 pub mod sandbox_service;
