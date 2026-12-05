@@ -391,9 +391,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `policyReason` on each `SyncCollectionStatus`. Additive: a 1.82 client
 /// still pairs and ignores the field; a 1.82 daemon refuses a 1.83 client,
 /// which reads it to disable the switch.
+///
+/// **1.84 adds Bridge Factory**: `factory/initiative_create`, `initiative_list`,
+/// `initiative_get`, `run_start`, `run_get`, `run_list`, `run_pause`,
+/// `run_resume`, `run_stop`, `blueprint_approve` and `decision_resolve`, and
+/// the transient `factory/run_changed` and `factory/decision_created` hints.
+/// Additive: a 1.83 client pairs and never calls them; a 1.83 daemon refuses
+/// a 1.84 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 83,
+    minor: 84,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -1360,7 +1367,6 @@ mod tests {
     fn the_policy_reason_is_additive_over_1_82() {
         let before = ProtocolVersion { major: 1, minor: 82 };
         let policy = ProtocolVersion { major: 1, minor: 83 };
-        assert_eq!(PROTOCOL_VERSION, policy);
         assert!(policy.accepts(before), "a 1.82 client ignores the optional policyReason");
         assert!(!before.accepts(policy), "a 1.83 client reads policyReason to disable a switch");
         let status: crate::messages::SyncCollectionStatus =
@@ -1368,5 +1374,17 @@ mod tests {
         assert_eq!(status.policy_reason, None, "a 1.82 daemon's status still reads");
         let held = crate::messages::SyncCollectionStatus { policy_reason: Some("Set by Acme, which manages this account.".into()), ..status };
         assert_eq!(serde_json::to_value(&held).unwrap()["policyReason"], "Set by Acme, which manages this account.");
+    }
+
+    #[test]
+    fn the_factory_methods_are_additive_over_1_83() {
+        let before = ProtocolVersion { major: 1, minor: 83 };
+        let factory = ProtocolVersion { major: 1, minor: 84 };
+        assert_eq!(PROTOCOL_VERSION, factory);
+        assert!(factory.accepts(before), "a 1.83 client never calls the factory methods");
+        assert!(!before.accepts(factory), "a 1.84 client needs them");
+        for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

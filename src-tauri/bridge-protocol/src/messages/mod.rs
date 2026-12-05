@@ -443,6 +443,17 @@ typed_methods![
     (PreviewTrailBrief, PreviewTrailBriefParams, PreviewTrailBriefResult),
     (CarryTrailBrief, CarryTrailBriefParams, CarryTrailBriefResult),
     (ListTrailCandidates, ListTrailCandidatesParams, ListTrailCandidatesResult),
+    (CreateFactoryInitiative, InitiativeCreateParams, InitiativeCreateResult),
+    (ListFactoryInitiatives, InitiativeListParams, InitiativeListResult),
+    (ReadFactoryInitiative, InitiativeGetParams, InitiativeGetResult),
+    (StartFactoryRun, RunStartParams, FactoryRunResult),
+    (ReadFactoryRun, RunGetParams, RunGetResult),
+    (ListFactoryRuns, RunListParams, RunListResult),
+    (PauseFactoryRun, RunPauseParams, FactoryRunResult),
+    (ResumeFactoryRun, RunResumeParams, FactoryRunResult),
+    (StopFactoryRun, RunStopParams, FactoryRunResult),
+    (ApproveFactoryBlueprint, BlueprintApproveParams, BlueprintApproveResult),
+    (ResolveFactoryDecision, DecisionResolveParams, DecisionResolveResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

@@ -305,6 +305,18 @@ methods![
     (PreviewTrailBrief, "trails", "preview_trail_brief"),
     (CarryTrailBrief, "trails", "carry_trail_brief"),
     (ListTrailCandidates, "trails", "list_trail_candidates"),
+    // Bridge Factory: initiatives, runs, Blueprint approval and decisions
+    (CreateFactoryInitiative, "factory", "initiative_create"),
+    (ListFactoryInitiatives, "factory", "initiative_list"),
+    (ReadFactoryInitiative, "factory", "initiative_get"),
+    (StartFactoryRun, "factory", "run_start"),
+    (ReadFactoryRun, "factory", "run_get"),
+    (ListFactoryRuns, "factory", "run_list"),
+    (PauseFactoryRun, "factory", "run_pause"),
+    (ResumeFactoryRun, "factory", "run_resume"),
+    (StopFactoryRun, "factory", "run_stop"),
+    (ApproveFactoryBlueprint, "factory", "blueprint_approve"),
+    (ResolveFactoryDecision, "factory", "decision_resolve"),
     // outgoing: messages a chat drafts for a person or a place
     (ListOutgoing, "outgoing", "list_outgoing"),
     (UpdateOutgoing, "outgoing", "update_outgoing"),

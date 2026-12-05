@@ -256,7 +256,7 @@ pub struct FactoryDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateFactoryInitiativeParams {
+pub struct InitiativeCreateParams {
     pub title: String,
     pub goal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,39 +265,39 @@ pub struct CreateFactoryInitiativeParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateFactoryInitiativeResult {
+pub struct InitiativeCreateResult {
     pub initiative: FactoryInitiative,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ListFactoryInitiativesParams {
+pub struct InitiativeListParams {
     #[serde(default)]
     pub include_archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ListFactoryInitiativesResult {
+pub struct InitiativeListResult {
     pub initiatives: Vec<FactoryInitiative>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReadFactoryInitiativeParams {
+pub struct InitiativeGetParams {
     pub initiative_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ReadFactoryInitiativeResult {
+pub struct InitiativeGetResult {
     pub initiative: FactoryInitiative,
     pub runs: Vec<FactoryRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct StartFactoryRunParams {
+pub struct RunStartParams {
     pub initiative_id: String,
     pub autonomy_tier: FactoryAutonomyTier,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,13 +321,13 @@ pub struct FactoryRunResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReadFactoryRunParams {
+pub struct RunGetParams {
     pub run_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ReadFactoryRunResult {
+pub struct RunGetResult {
     pub run: FactoryRun,
     pub revisions: Vec<FactoryRevision>,
     pub tasks: Vec<FactoryTask>,
@@ -336,7 +336,7 @@ pub struct ReadFactoryRunResult {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ListFactoryRunsParams {
+pub struct RunListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiative_id: Option<String>,
     /// Include done, stopped and failed runs.
@@ -346,31 +346,31 @@ pub struct ListFactoryRunsParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ListFactoryRunsResult {
+pub struct RunListResult {
     pub runs: Vec<FactoryRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PauseFactoryRunParams {
+pub struct RunPauseParams {
     pub run_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResumeFactoryRunParams {
+pub struct RunResumeParams {
     pub run_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct StopFactoryRunParams {
+pub struct RunStopParams {
     pub run_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ApproveFactoryBlueprintParams {
+pub struct BlueprintApproveParams {
     pub run_id: String,
     pub revision_id: String,
     /// The SHA-256 the person reviewed. Approval fails if the stored
@@ -380,14 +380,14 @@ pub struct ApproveFactoryBlueprintParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ApproveFactoryBlueprintResult {
+pub struct BlueprintApproveResult {
     pub run: FactoryRun,
     pub tasks: Vec<FactoryTask>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResolveFactoryDecisionParams {
+pub struct DecisionResolveParams {
     pub decision_id: String,
     /// One of the decision's options.
     pub answer: String,
@@ -395,7 +395,7 @@ pub struct ResolveFactoryDecisionParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ResolveFactoryDecisionResult {
+pub struct DecisionResolveResult {
     pub decision: FactoryDecision,
 }
 
@@ -452,16 +452,16 @@ mod tests {
 
     #[test]
     fn params_refuse_unknown_fields() {
-        let refused = serde_json::from_value::<StartFactoryRunParams>(serde_json::json!({
+        let refused = serde_json::from_value::<RunStartParams>(serde_json::json!({
             "initiativeId": "i", "autonomyTier": "l1", "bogus": 1
         }));
         assert!(refused.is_err());
-        let accepted = serde_json::from_value::<StartFactoryRunParams>(serde_json::json!({
+        let accepted = serde_json::from_value::<RunStartParams>(serde_json::json!({
             "initiativeId": "i", "autonomyTier": "l1"
         }))
         .unwrap();
         assert_eq!(accepted.autonomy_tier, FactoryAutonomyTier::L1);
-        assert!(serde_json::from_value::<ApproveFactoryBlueprintParams>(serde_json::json!({
+        assert!(serde_json::from_value::<BlueprintApproveParams>(serde_json::json!({
             "runId": "r", "revisionId": "v", "expectedSha256": "x", "approvedBy": "me"
         }))
         .is_err());

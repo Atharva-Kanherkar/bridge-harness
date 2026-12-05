@@ -177,6 +177,50 @@ pub fn dispatch(
             let p: wire::SetAppEnabledParams = decode(method, params)?;
             reply(api::set_app_enabled(core, &p))
         }
+        MethodName::CreateFactoryInitiative => {
+            let p: wire::InitiativeCreateParams = decode(method, params)?;
+            reply(api::factory_initiative_create(core, &p))
+        }
+        MethodName::ListFactoryInitiatives => {
+            let p: wire::InitiativeListParams = decode(method, params)?;
+            reply(api::factory_initiative_list(core, &p))
+        }
+        MethodName::ReadFactoryInitiative => {
+            let p: wire::InitiativeGetParams = decode(method, params)?;
+            reply(api::factory_initiative_get(core, &p))
+        }
+        MethodName::StartFactoryRun => {
+            let p: wire::RunStartParams = decode(method, params)?;
+            reply(api::factory_run_start(core, &p))
+        }
+        MethodName::ReadFactoryRun => {
+            let p: wire::RunGetParams = decode(method, params)?;
+            reply(api::factory_run_get(core, &p))
+        }
+        MethodName::ListFactoryRuns => {
+            let p: wire::RunListParams = decode(method, params)?;
+            reply(api::factory_run_list(core, &p))
+        }
+        MethodName::PauseFactoryRun => {
+            let p: wire::RunPauseParams = decode(method, params)?;
+            reply(api::factory_run_pause(core, &p))
+        }
+        MethodName::ResumeFactoryRun => {
+            let p: wire::RunResumeParams = decode(method, params)?;
+            reply(api::factory_run_resume(core, &p))
+        }
+        MethodName::StopFactoryRun => {
+            let p: wire::RunStopParams = decode(method, params)?;
+            reply(api::factory_run_stop(core, &p))
+        }
+        MethodName::ApproveFactoryBlueprint => {
+            let p: wire::BlueprintApproveParams = decode(method, params)?;
+            reply(api::factory_blueprint_approve(core, &p))
+        }
+        MethodName::ResolveFactoryDecision => {
+            let p: wire::DecisionResolveParams = decode(method, params)?;
+            reply(api::factory_decision_resolve(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -1884,6 +1928,59 @@ mod tests {
         assert!(missing.is_err());
         let refused = dispatch(&core, MethodName::ListTrails, Some(json!({"bogus": true})));
         assert!(refused.is_err(), "unknown fields are refused");
+    }
+
+    #[test]
+    fn factory_methods_round_trip_and_refuse_unknown_fields() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(
+            &core,
+            MethodName::CreateFactoryInitiative,
+            Some(json!({"title": "Ship onboarding", "goal": "First chat in 60s"})),
+        )
+        .unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["initiative"]["ownerId"], "local:person");
+        assert_eq!(created["initiative"]["orgId"], Value::Null);
+        let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": "l1"}))).unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(started["run"]["stage"], "shaping");
+        assert_eq!(started["run"]["overlay"], "running");
+        assert_eq!(started["run"]["autonomyCeiling"], "l4");
+        let read = dispatch(&core, MethodName::ReadFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(read["revisions"], json!([]));
+        assert_eq!(read["tasks"], json!([]));
+        assert_eq!(read["decisions"], json!([]));
+        let paused = dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(paused["run"]["overlay"], "paused");
+        assert!(dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).is_err(), "already paused");
+        let resumed = dispatch(&core, MethodName::ResumeFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(resumed["run"]["overlay"], "running");
+        let listed = dispatch(&core, MethodName::ListFactoryRuns, Some(json!({}))).unwrap();
+        assert_eq!(listed["runs"][0]["id"], run_id);
+        let initiatives = dispatch(&core, MethodName::ListFactoryInitiatives, None).unwrap();
+        assert_eq!(initiatives["initiatives"][0]["id"], initiative_id);
+        let initiative = dispatch(&core, MethodName::ReadFactoryInitiative, Some(json!({"initiativeId": initiative_id}))).unwrap();
+        assert_eq!(initiative["runs"][0]["id"], run_id);
+        let approve = dispatch(
+            &core,
+            MethodName::ApproveFactoryBlueprint,
+            Some(json!({"runId": run_id, "revisionId": "nope", "expectedSha256": "0"})),
+        );
+        assert!(approve.is_err(), "no such revision");
+        assert!(dispatch(&core, MethodName::ResolveFactoryDecision, Some(json!({"decisionId": "nope", "answer": "yes"}))).is_err());
+        let stopped = dispatch(&core, MethodName::StopFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(stopped["run"]["overlay"], "stopped");
+        for (method, params) in [
+            (MethodName::StartFactoryRun, json!({"initiativeId": initiative_id, "autonomyTier": "l1", "ownerId": "someone-else"})),
+            (MethodName::CreateFactoryInitiative, json!({"title": "t", "goal": "g", "orgId": "org"})),
+            (MethodName::ApproveFactoryBlueprint, json!({"runId": run_id, "revisionId": "r", "expectedSha256": "x", "approvedBy": "agent"})),
+            (MethodName::ListFactoryRuns, json!({"bogus": true})),
+            (MethodName::StartFactoryRun, json!({"initiativeId": initiative_id, "autonomyTier": "l9"})),
+        ] {
+            assert!(dispatch(&core, method, Some(params.clone())).is_err(), "{} refuses {params}", method.as_str());
+        }
     }
 
     #[test]

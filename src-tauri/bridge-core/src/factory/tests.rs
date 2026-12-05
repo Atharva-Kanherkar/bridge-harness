@@ -278,7 +278,7 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     let mut events = core.events.subscribe();
     let initiative = create_initiative(
         &core,
-        &wire::CreateFactoryInitiativeParams { title: "Ship onboarding".into(), goal: "First chat in 60s".into(), budget_usd_cents: Some(5000) },
+        &wire::InitiativeCreateParams { title: "Ship onboarding".into(), goal: "First chat in 60s".into(), budget_usd_cents: Some(5000) },
     )
     .unwrap()
     .initiative;
@@ -287,7 +287,7 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     assert_eq!(initiative.created_by, "person:local");
     let run = start_run(
         &core,
-        &wire::StartFactoryRunParams {
+        &wire::RunStartParams {
             initiative_id: initiative.id.clone(),
             autonomy_tier: wire::FactoryAutonomyTier::L2,
             project_id: None,
@@ -307,7 +307,7 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     let revision =
         record_agent_reply(&core, &run.id, "planner", wire::FactoryRevisionKind::Blueprint, &blueprint_reply(&[("db", &[]), ("api", &["db"])]))
             .unwrap();
-    let read = read_run(&core, &wire::ReadFactoryRunParams { run_id: run.id.clone() }).unwrap();
+    let read = read_run(&core, &wire::RunGetParams { run_id: run.id.clone() }).unwrap();
     assert_eq!(read.run.stage, wire::FactoryRunStage::Blueprint);
     assert_eq!(read.revisions.len(), 1);
     let page_id = read.revisions[0].notes_page_id.clone().expect("the call drained the outbox and wrote the page");
@@ -317,21 +317,21 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
 
     let wrong = approve_blueprint(
         &core,
-        &wire::ApproveFactoryBlueprintParams { run_id: run.id.clone(), revision_id: revision.id.clone(), expected_sha256: "0".repeat(64) },
+        &wire::BlueprintApproveParams { run_id: run.id.clone(), revision_id: revision.id.clone(), expected_sha256: "0".repeat(64) },
     );
     assert!(wrong.is_err());
     let approved = approve_blueprint(
         &core,
-        &wire::ApproveFactoryBlueprintParams { run_id: run.id.clone(), revision_id: revision.id.clone(), expected_sha256: revision.sha256.clone() },
+        &wire::BlueprintApproveParams { run_id: run.id.clone(), revision_id: revision.id.clone(), expected_sha256: revision.sha256.clone() },
     )
     .unwrap();
     assert_eq!(approved.run.blueprint_sha256.as_deref(), Some(revision.sha256.as_str()));
     assert_eq!(approved.tasks.iter().map(|task| task.key.as_str()).collect::<Vec<_>>(), vec!["db", "api"]);
 
-    let paused = pause_run(&core, &wire::PauseFactoryRunParams { run_id: run.id.clone() }).unwrap().run;
+    let paused = pause_run(&core, &wire::RunPauseParams { run_id: run.id.clone() }).unwrap().run;
     assert_eq!(paused.overlay, wire::FactoryRunOverlay::Paused);
-    assert!(pause_run(&core, &wire::PauseFactoryRunParams { run_id: run.id.clone() }).is_err());
-    assert_eq!(resume_run(&core, &wire::ResumeFactoryRunParams { run_id: run.id.clone() }).unwrap().run.overlay, wire::FactoryRunOverlay::Running);
+    assert!(pause_run(&core, &wire::RunPauseParams { run_id: run.id.clone() }).is_err());
+    assert_eq!(resume_run(&core, &wire::RunResumeParams { run_id: run.id.clone() }).unwrap().run.overlay, wire::FactoryRunOverlay::Running);
 
     let mut changes = Vec::new();
     while let Ok(event) = events.try_recv() {
@@ -351,15 +351,15 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
         .unwrap();
     assert_eq!(tagged.len(), 1);
 
-    let listed = list_runs(&core, &wire::ListFactoryRunsParams { initiative_id: Some(initiative.id.clone()), include_finished: false }).unwrap();
+    let listed = list_runs(&core, &wire::RunListParams { initiative_id: Some(initiative.id.clone()), include_finished: false }).unwrap();
     assert_eq!(listed.runs.len(), 1);
-    let stopped = stop_run(&core, &wire::StopFactoryRunParams { run_id: run.id.clone() }).unwrap().run;
+    let stopped = stop_run(&core, &wire::RunStopParams { run_id: run.id.clone() }).unwrap().run;
     assert_eq!(stopped.overlay, wire::FactoryRunOverlay::Stopped);
-    assert!(list_runs(&core, &wire::ListFactoryRunsParams::default()).unwrap().runs.is_empty());
-    let initiative_read = read_initiative(&core, &wire::ReadFactoryInitiativeParams { initiative_id: initiative.id.clone() }).unwrap();
+    assert!(list_runs(&core, &wire::RunListParams::default()).unwrap().runs.is_empty());
+    let initiative_read = read_initiative(&core, &wire::InitiativeGetParams { initiative_id: initiative.id.clone() }).unwrap();
     assert_eq!(initiative_read.runs.len(), 1, "an initiative lists its finished runs too");
-    assert_eq!(list_initiatives(&core, &wire::ListFactoryInitiativesParams::default()).unwrap().initiatives.len(), 1);
-    assert!(read_run(&core, &wire::ReadFactoryRunParams { run_id: "missing".into() }).is_err());
+    assert_eq!(list_initiatives(&core, &wire::InitiativeListParams::default()).unwrap().initiatives.len(), 1);
+    assert!(read_run(&core, &wire::RunGetParams { run_id: "missing".into() }).is_err());
     let db = core.db.lock().unwrap();
     assert!(store::verify_audit_chain(&db, LOCAL_PERSONAL_OWNER).unwrap() >= 8);
 }
@@ -421,8 +421,8 @@ fn decisions_resolve_through_the_service_and_announce_once_created() {
         }
     }
     assert_eq!(announced, vec![wire::FactoryDecisionCreated { decision_id: decision.id.clone(), run_id: run.id.clone() }]);
-    let resolved = resolve_decision(&core, &wire::ResolveFactoryDecisionParams { decision_id: decision.id.clone(), answer: "yes".into() }).unwrap();
+    let resolved = resolve_decision(&core, &wire::DecisionResolveParams { decision_id: decision.id.clone(), answer: "yes".into() }).unwrap();
     assert_eq!(resolved.decision.answer.as_deref(), Some("yes"));
     assert_eq!(resolved.decision.answered_by.as_deref(), Some("person:local"));
-    assert!(resolve_decision(&core, &wire::ResolveFactoryDecisionParams { decision_id: decision.id, answer: "no".into() }).is_err());
+    assert!(resolve_decision(&core, &wire::DecisionResolveParams { decision_id: decision.id, answer: "no".into() }).is_err());
 }

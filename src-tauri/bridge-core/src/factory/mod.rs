@@ -87,37 +87,37 @@ fn require<T>(value: Option<T>, what: &'static str) -> Result<T, FactoryError> {
 
 pub fn create_initiative(
     core: &BridgeCore,
-    params: &wire::CreateFactoryInitiativeParams,
-) -> Result<wire::CreateFactoryInitiativeResult, BridgeError> {
+    params: &wire::InitiativeCreateParams,
+) -> Result<wire::InitiativeCreateResult, BridgeError> {
     with_personal(core, |db, scope, actor| {
         let initiative = store::create_initiative(db, scope, actor, &params.title, &params.goal, params.budget_usd_cents, Utc::now())?;
-        Ok(wire::CreateFactoryInitiativeResult { initiative })
+        Ok(wire::InitiativeCreateResult { initiative })
     })
 }
 
 pub fn list_initiatives(
     core: &BridgeCore,
-    params: &wire::ListFactoryInitiativesParams,
-) -> Result<wire::ListFactoryInitiativesResult, BridgeError> {
+    params: &wire::InitiativeListParams,
+) -> Result<wire::InitiativeListResult, BridgeError> {
     read_personal(core, |db, scope| {
-        Ok(wire::ListFactoryInitiativesResult { initiatives: store::list_initiatives(db, scope, params.include_archived)? })
+        Ok(wire::InitiativeListResult { initiatives: store::list_initiatives(db, scope, params.include_archived)? })
     })
 }
 
 pub fn read_initiative(
     core: &BridgeCore,
-    params: &wire::ReadFactoryInitiativeParams,
-) -> Result<wire::ReadFactoryInitiativeResult, BridgeError> {
+    params: &wire::InitiativeGetParams,
+) -> Result<wire::InitiativeGetResult, BridgeError> {
     read_personal(core, |db, scope| {
         let initiative = require(store::get_initiative(db, scope, &params.initiative_id)?, "initiative")?;
         let runs = store::list_runs(db, scope, Some(&initiative.id), true)?;
-        Ok(wire::ReadFactoryInitiativeResult { initiative, runs })
+        Ok(wire::InitiativeGetResult { initiative, runs })
     })
 }
 
 /// Start a solo run under the platform policy. Organization, team and repo
 /// layers join the merge when those policies exist.
-pub fn start_run(core: &BridgeCore, params: &wire::StartFactoryRunParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, BridgeError> {
     with_personal(core, |db, scope, actor| {
         let request = store::StartRun {
             initiative_id: params.initiative_id.clone(),
@@ -132,10 +132,10 @@ pub fn start_run(core: &BridgeCore, params: &wire::StartFactoryRunParams) -> Res
     })
 }
 
-pub fn read_run(core: &BridgeCore, params: &wire::ReadFactoryRunParams) -> Result<wire::ReadFactoryRunResult, BridgeError> {
+pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::RunGetResult, BridgeError> {
     read_personal(core, |db, scope| {
         let run = require(store::get_run(db, scope, &params.run_id)?, "run")?;
-        Ok(wire::ReadFactoryRunResult {
+        Ok(wire::RunGetResult {
             revisions: store::list_revisions(db, scope, &run.id)?,
             tasks: store::list_tasks(db, scope, &run.id)?,
             decisions: store::list_decisions(db, scope, &run.id)?,
@@ -144,9 +144,9 @@ pub fn read_run(core: &BridgeCore, params: &wire::ReadFactoryRunParams) -> Resul
     })
 }
 
-pub fn list_runs(core: &BridgeCore, params: &wire::ListFactoryRunsParams) -> Result<wire::ListFactoryRunsResult, BridgeError> {
+pub fn list_runs(core: &BridgeCore, params: &wire::RunListParams) -> Result<wire::RunListResult, BridgeError> {
     read_personal(core, |db, scope| {
-        Ok(wire::ListFactoryRunsResult {
+        Ok(wire::RunListResult {
             runs: store::list_runs(db, scope, params.initiative_id.as_deref(), params.include_finished)?,
         })
     })
@@ -158,35 +158,35 @@ fn command(core: &BridgeCore, run_id: &str, command: RunCommand) -> Result<wire:
     })
 }
 
-pub fn pause_run(core: &BridgeCore, params: &wire::PauseFactoryRunParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn pause_run(core: &BridgeCore, params: &wire::RunPauseParams) -> Result<wire::FactoryRunResult, BridgeError> {
     command(core, &params.run_id, RunCommand::Pause)
 }
 
-pub fn resume_run(core: &BridgeCore, params: &wire::ResumeFactoryRunParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn resume_run(core: &BridgeCore, params: &wire::RunResumeParams) -> Result<wire::FactoryRunResult, BridgeError> {
     command(core, &params.run_id, RunCommand::Resume)
 }
 
-pub fn stop_run(core: &BridgeCore, params: &wire::StopFactoryRunParams) -> Result<wire::FactoryRunResult, BridgeError> {
+pub fn stop_run(core: &BridgeCore, params: &wire::RunStopParams) -> Result<wire::FactoryRunResult, BridgeError> {
     command(core, &params.run_id, RunCommand::Stop)
 }
 
 pub fn approve_blueprint(
     core: &BridgeCore,
-    params: &wire::ApproveFactoryBlueprintParams,
-) -> Result<wire::ApproveFactoryBlueprintResult, BridgeError> {
+    params: &wire::BlueprintApproveParams,
+) -> Result<wire::BlueprintApproveResult, BridgeError> {
     with_personal(core, |db, scope, actor| {
         let (run, tasks) =
             store::approve_blueprint(db, scope, &params.run_id, &params.revision_id, &params.expected_sha256, actor, Utc::now())?;
-        Ok(wire::ApproveFactoryBlueprintResult { run, tasks })
+        Ok(wire::BlueprintApproveResult { run, tasks })
     })
 }
 
 pub fn resolve_decision(
     core: &BridgeCore,
-    params: &wire::ResolveFactoryDecisionParams,
-) -> Result<wire::ResolveFactoryDecisionResult, BridgeError> {
+    params: &wire::DecisionResolveParams,
+) -> Result<wire::DecisionResolveResult, BridgeError> {
     with_personal(core, |db, scope, actor| {
-        Ok(wire::ResolveFactoryDecisionResult {
+        Ok(wire::DecisionResolveResult {
             decision: store::resolve_decision(db, scope, &params.decision_id, &params.answer, actor, Utc::now())?,
         })
     })

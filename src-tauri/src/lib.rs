@@ -382,6 +382,72 @@ async fn set_app_enabled(id: String, enabled: bool, state: State<'_, Arc<BridgeC
 }
 
 #[tauri::command]
+async fn initiative_create(title: String, goal: String, budget_usd_cents: Option<i64>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::InitiativeCreateResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("create a factory initiative", move || api::factory_initiative_create(&core, &wire::InitiativeCreateParams { title, goal, budget_usd_cents })).await
+}
+
+#[tauri::command]
+async fn initiative_list(include_archived: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::InitiativeListResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("list factory initiatives", move || api::factory_initiative_list(&core, &wire::InitiativeListParams { include_archived: include_archived.unwrap_or_default() })).await
+}
+
+#[tauri::command]
+async fn initiative_get(initiative_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::InitiativeGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory initiative", move || api::factory_initiative_get(&core, &wire::InitiativeGetParams { initiative_id })).await
+}
+
+#[tauri::command]
+async fn run_start(initiative_id: String, autonomy_tier: wire::FactoryAutonomyTier, project_id: Option<String>, trail_id: Option<String>, workflow_ref: Option<String>, budget_usd_cents: Option<i64>, budget_tokens: Option<i64>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryRunResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("start a factory run", move || api::factory_run_start(&core, &wire::RunStartParams { initiative_id, autonomy_tier, project_id, trail_id, workflow_ref, budget_usd_cents, budget_tokens })).await
+}
+
+#[tauri::command]
+async fn run_get(run_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::RunGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory run", move || api::factory_run_get(&core, &wire::RunGetParams { run_id })).await
+}
+
+#[tauri::command]
+async fn run_list(initiative_id: Option<String>, include_finished: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::RunListResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("list factory runs", move || api::factory_run_list(&core, &wire::RunListParams { initiative_id, include_finished: include_finished.unwrap_or_default() })).await
+}
+
+#[tauri::command]
+async fn run_pause(run_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryRunResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("pause a factory run", move || api::factory_run_pause(&core, &wire::RunPauseParams { run_id })).await
+}
+
+#[tauri::command]
+async fn run_resume(run_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryRunResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("resume a factory run", move || api::factory_run_resume(&core, &wire::RunResumeParams { run_id })).await
+}
+
+#[tauri::command]
+async fn run_stop(run_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryRunResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("stop a factory run", move || api::factory_run_stop(&core, &wire::RunStopParams { run_id })).await
+}
+
+#[tauri::command]
+async fn blueprint_approve(run_id: String, revision_id: String, expected_sha256: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::BlueprintApproveResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("approve a factory blueprint", move || api::factory_blueprint_approve(&core, &wire::BlueprintApproveParams { run_id, revision_id, expected_sha256 })).await
+}
+
+#[tauri::command]
+async fn decision_resolve(decision_id: String, answer: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::DecisionResolveResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("resolve a factory decision", move || api::factory_decision_resolve(&core, &wire::DecisionResolveParams { decision_id, answer })).await
+}
+
+#[tauri::command]
 async fn list_trails(include_archived: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTrailsResult, BridgeError> {
     let include_archived = include_archived.unwrap_or_default();
     let core = state.inner().clone();
@@ -4563,6 +4629,17 @@ pub fn run() -> i32 {
             delete_personal_app,
             open_personal_app_surface,
             close_personal_app_surface,
+            initiative_create,
+            initiative_list,
+            initiative_get,
+            run_start,
+            run_get,
+            run_list,
+            run_pause,
+            run_resume,
+            run_stop,
+            blueprint_approve,
+            decision_resolve,
             list_trails,
             read_trail,
             create_trail,
