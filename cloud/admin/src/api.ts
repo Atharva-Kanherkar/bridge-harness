@@ -16,6 +16,8 @@ export interface Policy {
   about_me_memory: "allowed" | "off";
   personal_sync: "allowed" | "off";
   share_needs_team_admin: boolean;
+  /** Factory evidence retention; the console does not set it yet. */
+  evidence_retention_days?: 30 | 90 | 365;
 }
 
 export type PolicyPatch = Partial<Omit<Policy, "version">>;

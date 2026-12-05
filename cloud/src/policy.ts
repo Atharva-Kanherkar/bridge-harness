@@ -20,6 +20,16 @@ export interface PublicPolicy {
   personal_sync: "allowed" | "off";
   /** Default for teams that have no `share_requires_approval` of their own. */
   share_needs_team_admin: boolean;
+  /** How long Factory evidence (verifier logs, screenshots) is kept: 30, 90 or 365 days. */
+  evidence_retention_days: EvidenceRetentionDays;
+}
+
+export const EVIDENCE_RETENTION_CHOICES = [30, 90, 365] as const;
+export type EvidenceRetentionDays = (typeof EVIDENCE_RETENTION_CHOICES)[number];
+export const DEFAULT_EVIDENCE_RETENTION_DAYS: EvidenceRetentionDays = 30;
+
+export function isEvidenceRetention(value: unknown): value is EvidenceRetentionDays {
+  return EVIDENCE_RETENTION_CHOICES.includes(value as EvidenceRetentionDays);
 }
 
 /** The keys a `PATCH` may change. */
@@ -28,6 +38,7 @@ export const POLICY_KEYS = [
   "about_me_memory",
   "personal_sync",
   "share_needs_team_admin",
+  "evidence_retention_days",
 ] as const;
 
 export type PolicyPatch = Partial<Omit<PublicPolicy, "version">>;
@@ -42,6 +53,9 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
     about_me_memory: stored.about_me_memory === "off" ? "off" : "allowed",
     personal_sync: stored.personal_sync === "off" ? "off" : "allowed",
     share_needs_team_admin: stored.share_needs_team_admin === true,
+    evidence_retention_days: isEvidenceRetention(stored.evidence_retention_days)
+      ? stored.evidence_retention_days
+      : DEFAULT_EVIDENCE_RETENTION_DAYS,
   };
 }
 

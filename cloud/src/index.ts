@@ -2,8 +2,9 @@ import { parseAllowlist, verifyCaller } from "./auth";
 import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
 import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
+import { purgeExpiredEvidence } from "./evidence-vault";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
-import { logRequest } from "./log";
+import { logCron, logRequest } from "./log";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
@@ -120,5 +121,12 @@ export default {
       ms: Date.now() - started,
     });
     return response;
+  },
+
+  /** The daily cron (wrangler.jsonc `triggers`): delete evidence past its retention. */
+  async scheduled(controller, env): Promise<void> {
+    const started = Date.now();
+    const deleted = await purgeExpiredEvidence(env, controller.scheduledTime);
+    logCron({ job: "evidence_purge", deleted, ms: Date.now() - started });
   },
 } satisfies ExportedHandler<Env>;

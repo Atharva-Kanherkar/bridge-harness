@@ -284,6 +284,7 @@ interface PolicyView {
   about_me_memory: "allowed" | "off";
   personal_sync: "allowed" | "off";
   share_needs_team_admin: boolean;
+  evidence_retention_days: 30 | 90 | 365;
 }
 
 const DEFAULT_POLICY: PolicyView = {
@@ -292,6 +293,7 @@ const DEFAULT_POLICY: PolicyView = {
   about_me_memory: "allowed",
   personal_sync: "allowed",
   share_needs_team_admin: false,
+  evidence_retention_days: 30,
 };
 
 function readPolicy(org: Org, who: Person) {

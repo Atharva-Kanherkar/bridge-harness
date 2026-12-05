@@ -34,6 +34,7 @@ export default defineConfig({
           APNS_TOPIC: "dev.bridge.companion",
           APNS_PRIVATE_KEY: apnsKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
           TEST_APNS_PUBLIC_KEY: apnsKey.publicKey.export({ type: "spki", format: "pem" }).toString(),
+          EVIDENCE_LINK_SECRET: "evidence-link-test-secret",
           ADMIN_ORIGIN: "https://admin.test",
           API_ORIGIN: "https://cloud.test",
         },

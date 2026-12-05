@@ -161,6 +161,7 @@ Missing keys read as their defaults, which allow everything.
 | `about_me_memory` | `allowed` or `off`: `off` keeps `memory` out of a managed person's own owner | `allowed` |
 | `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
 | `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
+| `evidence_retention_days` | `30`, `90` or `365`: how long Factory evidence uploaded to an owner in the organization is kept (see Evidence) | `30` |
 
 | Route | Does |
 | --- | --- |
@@ -302,6 +303,42 @@ console's own device first, which also ends that WorkOS session for Bridge
 Cloud, and lands on a page that waits for "Sign in" rather than starting
 AuthKit again.
 
+## Evidence
+
+Factory verifier artifacts (gate logs, test reports, screenshots, traces),
+scrubbed of secrets and personal data on the desktop before upload, stored in
+the `EVIDENCE` R2 bucket at `ttl-<days>/<owner_id>/<sha256>` with
+`expiresAt`, `orgId` and `kind` as object metadata. Retention is the
+organization's `evidence_retention_days`, and 30 days for an owner outside an
+organization. Unset `EVIDENCE` or `EVIDENCE_LINK_SECRET`, these routes answer
+`503 evidence_unavailable`.
+
+| Route | Does |
+| --- | --- |
+| `PUT /v1/owners/{owner_id}/evidence/{sha256}` | Registered device that may write to the owner. Body up to 25 MiB, `content-type` one of `text/plain`, `application/json`, `application/xml`, `text/xml`, `application/x-asciicast`, `image/png`, `image/jpeg`, `video/webm`, `video/mp4`, `application/zip`, and `x-bridge-evidence-kind` (`log`, `junit`, `sast`, `trace`, `har`, `cast`, `screenshot`, `video`, `archive`). The body's SHA-256 must be the path's (`400 digest_mismatch`). Answers `{sha256, size, retention_days, expires_at}` |
+| `POST /v1/owners/{owner_id}/evidence/{sha256}/link` | Any member: `{url, expires_at}`, a link valid for at most 15 minutes and never past the object's expiry. `410 evidence_expired` once the object expired |
+| `GET /v1/evidence/{owner_id}/{sha256}?exp=&sig=` | No token: the bytes with `cache-control: private, no-store`. `403 invalid_signature` for a bad or missing signature, `410 link_expired` or `410 evidence_expired`, `404` when absent |
+
+Anyone outside the owner gets the same 404 as for an owner that does not
+exist. Links are HMAC-SHA256 over the owner, the digest and the expiry with
+`EVIDENCE_LINK_SECRET` (`wrangler secret put EVIDENCE_LINK_SECRET --env
+<env>`); rotating it voids every outstanding link.
+
+Expiry runs twice: the daily cron (`17 3 * * *`) deletes objects past
+`expiresAt`, and one R2 lifecycle rule per prefix deletes them in case the
+cron falls behind. Once per bucket (`bridge-evidence-staging`,
+`bridge-evidence-production`):
+
+```bash
+npx wrangler r2 bucket create bridge-evidence-staging
+npx wrangler r2 bucket lifecycle add bridge-evidence-staging evidence-30 ttl-30/ --expire-days 31
+npx wrangler r2 bucket lifecycle add bridge-evidence-staging evidence-90 ttl-90/ --expire-days 91
+npx wrangler r2 bucket lifecycle add bridge-evidence-staging evidence-365 ttl-365/ --expire-days 366
+```
+
+The rules run a day past the retention because an object's `expiresAt`, not
+its upload time, is what reads check; the cron removes it on time.
+
 ## Environments
 
 `wrangler.jsonc` keeps local development at the top level. Staging and
@@ -328,7 +365,8 @@ the console (`bun run admin:build`), then
 CSP and config, that its hostname never serves `/v1`, and that CORS admits
 only the console. It needs
 `CLOUDFLARE_API_TOKEN` in each GitHub environment (Account: Workers Scripts
-Edit and D1 Edit; Zone `agentclash.dev`: Workers Routes Edit) and the
+Edit, D1 Edit and Workers R2 Storage Edit; Zone `agentclash.dev`: Workers
+Routes Edit) and the
 `CLOUDFLARE_ACCOUNT_ID` repository variable.
 
 ```bash

@@ -38,6 +38,10 @@
           { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
         ]
   },
+  // Factory evidence (src/evidence-vault.ts). Objects expire by prefix through
+  // lifecycle rules (README "Evidence retention") and the daily cron below.
+  "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "bridge-evidence-dev" }],
+  "triggers": { "crons": ["17 3 * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["OwnerStore"] },
     { "tag": "v2", "new_sqlite_classes": ["CompanionHub"] }
@@ -72,6 +76,8 @@
           "migrations_dir": "migrations"
         }
       ],
+      "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "bridge-evidence-staging" }],
+      "triggers": { "crons": ["17 3 * * *"] },
       "durable_objects": {
         "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
@@ -106,6 +112,8 @@
           "migrations_dir": "migrations"
         }
       ],
+      "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "bridge-evidence-production" }],
+      "triggers": { "crons": ["17 3 * * *"] },
       "durable_objects": {
         "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },

@@ -1,5 +1,5 @@
 import { badRequest, HttpError } from "./http";
-import { POLICY_KEYS, type PolicyPatch, type PolicyRefusal } from "./policy";
+import { isEvidenceRetention, POLICY_KEYS, type PolicyPatch, type PolicyRefusal } from "./policy";
 
 /**
  * Input rules. A request whose JSON has the wrong shape (a missing or unknown
@@ -521,6 +521,11 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
   }
   if ("share_needs_team_admin" in obj) {
     out.share_needs_team_admin = boolean(obj.share_needs_team_admin, "body.share_needs_team_admin");
+  }
+  if ("evidence_retention_days" in obj) {
+    const days = obj.evidence_retention_days;
+    if (!isEvidenceRetention(days)) throw badRequest("body.evidence_retention_days: 30, 90 or 365");
+    out.evidence_retention_days = days;
   }
   return out;
 }
