@@ -272,12 +272,10 @@ fn personal_scope_is_the_signed_in_personal_owner_or_local() {
     }
 }
 
-#[test]
-fn the_service_runs_a_goal_to_an_approved_blueprint() {
-    let (_scratch, core) = core();
-    let mut events = core.events.subscribe();
+/// An initiative and an L2 run under it, both through the service.
+fn service_run(core: &BridgeCore) -> (wire::FactoryInitiative, wire::FactoryRun) {
     let initiative = create_initiative(
-        &core,
+        core,
         &wire::InitiativeCreateParams { title: "Ship onboarding".into(), goal: "First chat in 60s".into(), budget_usd_cents: Some(5000) },
     )
     .unwrap()
@@ -286,7 +284,7 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     assert_eq!(initiative.org_id, None);
     assert_eq!(initiative.created_by, "person:local");
     let run = start_run(
-        &core,
+        core,
         &wire::RunStartParams {
             initiative_id: initiative.id.clone(),
             autonomy_tier: wire::FactoryAutonomyTier::L2,
@@ -301,6 +299,25 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     .run;
     assert_eq!((run.owner_id.as_str(), run.org_id.as_deref()), (LOCAL_PERSONAL_OWNER, None));
     assert_eq!(run.workflow_ref.as_deref(), Some("factory/default"));
+    (initiative, run)
+}
+
+/// Every `FactoryRunChanged` published so far.
+fn run_changes(events: &mut crate::events::EventReceiver) -> Vec<wire::FactoryRunChanged> {
+    let mut changes = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::FactoryRunChanged(changed) = event {
+            changes.push(changed);
+        }
+    }
+    changes
+}
+
+#[test]
+fn the_service_runs_a_goal_to_an_approved_blueprint() {
+    let (_scratch, core) = core();
+    let mut events = core.events.subscribe();
+    let (initiative, run) = service_run(&core);
 
     let prose = record_agent_reply(&core, &run.id, "planner", wire::FactoryRevisionKind::Blueprint, "Sounds good, building now!");
     assert!(prose.unwrap_err().to_string().contains("bridge-factory-blueprint"));
@@ -333,12 +350,7 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     assert!(pause_run(&core, &wire::RunPauseParams { run_id: run.id.clone() }).is_err());
     assert_eq!(resume_run(&core, &wire::RunResumeParams { run_id: run.id.clone() }).unwrap().run.overlay, wire::FactoryRunOverlay::Running);
 
-    let mut changes = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        if let CoreEvent::FactoryRunChanged(changed) = event {
-            changes.push(changed);
-        }
-    }
+    let changes = run_changes(&mut events);
     assert!(changes.len() >= 5, "start, blueprint, approval, pause, resume: {changes:?}");
     assert!(changes.iter().all(|changed| changed.run_id == run.id && changed.initiative_id == initiative.id));
     assert_eq!(changes.last().unwrap().overlay, wire::FactoryRunOverlay::Running);

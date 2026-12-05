@@ -725,7 +725,7 @@ fn retry_backs_off_then_parks_dead() {
         assert_eq!(item.last_error.as_deref(), Some("network down"));
         assert_eq!(item.next_retry_at, stamp(now + outbox_backoff(attempt)));
         assert!(claim_due(&db, "w", now + outbox_backoff(attempt) - Duration::milliseconds(1), Duration::seconds(30), 10).unwrap().is_empty());
-        now = now + outbox_backoff(attempt);
+        now += outbox_backoff(attempt);
     }
     let claimed = claim_due(&db, "w", now, Duration::seconds(30), 10).unwrap();
     assert_eq!(claimed[0].attempts, 3);
