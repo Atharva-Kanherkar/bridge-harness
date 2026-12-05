@@ -22,6 +22,7 @@ import { NotificationsPage } from "./settings/NotificationsPage";
 import type { UpdateInfo } from "../updater";
 import { PermissionsSection } from "./settings/PermissionsPage";
 import { ComposerPage } from "./settings/ComposerPage";
+import { EverywherePage } from "./settings/EverywherePage";
 import { HarnessesPage, type HarnessDraft } from "./settings/HarnessesPage";
 import { PresetsPage, newAgent } from "./settings/PresetsPage";
 import { ModelsPage } from "./settings/ModelsPage";
@@ -338,6 +339,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       />}
 
       {section === "composer" && <ComposerPage adapters={adapters} onChange={onSuggestionSettingsChange} onError={onError} />}
+      {section === "everywhere" && <EverywherePage adapters={adapters} onError={onError} />}
       {section === "voice" && <VoiceSettingsPage onError={onError} onChanged={onVoiceChanged} />}
 
       {section === "prompts" && <PromptStudio />}

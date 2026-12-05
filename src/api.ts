@@ -8,6 +8,9 @@ import type { AccountStatus, BeginAccountSignIn, CloudOwners, ShareTasteRuleResu
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
+import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
+import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
+import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
 import { mockAcknowledgeManagedNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
@@ -3297,6 +3300,36 @@ export const bridgeApi = {
     if (hasBackend()) return call("models/save_suggestion_settings", { settings });
     mockSuggestionSettings = { configured: true, settings: structuredClone(settings) };
     return Promise.resolve(structuredClone(mockSuggestionSettings));
+  },
+  // Bridge Everywhere. The settings, dashboard, connectors and history are
+  // protocol methods; the native layer (Accessibility, the practice field) is
+  // the Mac app's own, so a browser tab reports it unsupported.
+  getEverywhereSettings: (): Promise<EverywhereSettingsSnapshot> =>
+    hasBackend() ? call("everywhere/get_everywhere_settings") : Promise.resolve(mockEverywhereSettings()),
+  saveEverywhereSettings: (settings: EverywhereSettings): Promise<EverywhereSettingsSnapshot> =>
+    hasBackend() ? call("everywhere/save_everywhere_settings", { settings }) : Promise.resolve(mockSaveEverywhereSettings(settings)),
+  getEverywhereOverview: (): Promise<EverywhereOverview> =>
+    hasBackend() ? call("everywhere/get_everywhere_overview") : Promise.resolve(mockEverywhereOverview()),
+  listEverywhereConnectors: (refresh = false): Promise<ListEverywhereConnectorsResult> =>
+    hasBackend() ? call("everywhere/list_everywhere_connectors", { refresh }) : Promise.resolve(mockEverywhereConnectors()),
+  listEverywhereSessions: (query?: string, limit?: number): Promise<ListEverywhereSessionsResult> =>
+    hasBackend()
+      ? call("everywhere/list_everywhere_sessions", { query: query?.trim() || null, limit: limit ?? null })
+      : Promise.resolve(mockEverywhereSessions(query)),
+  deleteEverywhereHistory: (scope: EverywhereHistoryScope): Promise<DeleteEverywhereHistoryResult> =>
+    hasBackend() ? call("everywhere/delete_everywhere_history", { scope }) : Promise.resolve(mockDeleteEverywhereHistory(scope)),
+  everywhereNativeStatus: async (): Promise<EverywhereNativeStatus> => {
+    if (isTauri()) return invoke<EverywhereNativeStatus>("everywhere_native_status");
+    return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** Shows macOS's Accessibility prompt, and answers the status after it. */
+  requestEverywhereAccess: async (): Promise<EverywhereNativeStatus> => {
+    if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_access");
+    return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** A Bridge window with a text field to try Everywhere in. */
+  openEverywherePractice: async (): Promise<void> => {
+    if (isTauri()) await invoke<null>("open_everywhere_practice");
   },
   // Ask the typeahead engine to continue the composer's current draft. The
   // caller is expected to gate this on the setting being enabled and the

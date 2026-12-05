@@ -5,7 +5,7 @@ describe("settings pages", () => {
   it("puts every page in the rail, grouped, with Updates in the footer", () => {
     expect(RAIL_GROUPS.map(group => group.label)).toEqual(["Basics", "Agents & models", "Data", "Advanced"]);
     expect(RAIL_GROUPS.map(group => group.pages)).toEqual([
-      ["account", "general", "notifications", "voice", "composer", "menuBar", "iphone"],
+      ["account", "general", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone"],
       ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys"],
       ["import", "archives", "data"],
       ["workers", "prompts", "work"],
@@ -27,6 +27,7 @@ describe("settings pages", () => {
   it("names pages the way the rail does", () => {
     expect(sectionLabel("composer")).toBe("Typing & search");
     expect(sectionLabel("menuBar")).toBe("Menu bar");
+    expect(sectionLabel("everywhere")).toBe("Everywhere");
     expect(sectionLabel("work")).toBe("Daily briefing");
     expect(sectionLabel("storage")).toBe("Storage");
     expect(PAGES.general.description).not.toBe(PAGES.composer.description);

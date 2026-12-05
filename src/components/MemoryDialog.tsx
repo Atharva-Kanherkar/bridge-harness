@@ -19,6 +19,7 @@ import { relative } from "./UsageInsights";
 import { MemoryInsights } from "./MemoryInsights";
 import { DreamRun } from "./MemoryDreams";
 import { TasteRules } from "./TasteRules";
+import { MemorySessions } from "./MemorySessions";
 import type {
   AdapterDescriptor,
   MemoryCapabilities,
@@ -132,7 +133,7 @@ export function MemoryDialog({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
-  const [tab, setTab] = useState<"pins" | "queue" | "taste" | "activity" | "insights">("pins");
+  const [tab, setTab] = useState<"pins" | "queue" | "taste" | "sessions" | "activity" | "insights">("pins");
   // Learned taste rules waiting for the person, for the tab's count.
   const [tasteWaiting, setTasteWaiting] = useState(0);
   useEffect(() => {
@@ -453,6 +454,7 @@ export function MemoryDialog({
         <SegmentedItem active={tab === "taste"} onClick={() => setTab("taste")}>
           Taste{tasteWaiting > 0 && <span className="ml-1.5 tabular-nums text-faint">{tasteWaiting}</span>}
         </SegmentedItem>
+        <SegmentedItem active={tab === "sessions"} onClick={() => setTab("sessions")}>Sessions</SegmentedItem>
         <SegmentedItem active={tab === "activity"} onClick={() => setTab("activity")}>Activity</SegmentedItem>
         <SegmentedItem active={tab === "insights"} onClick={() => setTab("insights")}>Insights</SegmentedItem>
       </SegmentedGroup>
@@ -857,6 +859,7 @@ export function MemoryDialog({
         </section>
       </div>}
       {tab === "insights" && <MemoryInsights onError={onError} />}
+      {tab === "sessions" && <MemorySessions onError={onError} />}
       {tab === "taste" && <TasteRules onError={onError} onCount={setTasteWaiting} />}
     </div>
   </div>;
