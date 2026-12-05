@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, FileUp, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon, X } from "lucide-react";
-import { MAX_WORKFLOW_IMPORT_BYTES, bridgeApi } from "../api";
+import { MAX_WORKFLOW_IMPORT_BYTES, WORKFLOW_IMPORT_TOO_LARGE, bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { ForkSessionResult, Project, Workflow, WorkflowDefinition, WorkflowDraft, WorkflowImportResult, WorkflowOptions, WorkflowRun, WorkflowSettingsSnapshot, WorkflowSummary, WorkflowTemplate } from "../protocol/generated/protocol";
 import { openExternalUrl } from "../externalLinks";
@@ -178,7 +178,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     setError(null);
     setImported(null);
     if (file.size > MAX_WORKFLOW_IMPORT_BYTES) {
-      setError("This file is larger than 2 MiB. Export fewer workflows at a time and import each file.");
+      setError(WORKFLOW_IMPORT_TOO_LARGE);
       return;
     }
     setImporting(true);

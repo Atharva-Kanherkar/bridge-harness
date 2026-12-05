@@ -2051,12 +2051,12 @@ const mockWorkflowDefinition: WorkflowDefinition = {
 };
 
 /** The largest export the import reads, as Rust's `MAX_IMPORT_BYTES`. */
-export const MAX_WORKFLOW_IMPORT_BYTES = 2 * 1024 * 1024;
+export const MAX_WORKFLOW_IMPORT_BYTES = 900 * 1024;
+export const WORKFLOW_IMPORT_TOO_LARGE = "This file is larger than 900 KiB. Export fewer workflows at a time and import each file.";
 const NOT_AN_EXPORT = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
 
 /** Mock mode cannot translate: one draft per workflow, named, with a note. */
 function mockWorkflowImport(content: string, projectId: string | null): WorkflowImportResult {
-  if (new TextEncoder().encode(content).length > MAX_WORKFLOW_IMPORT_BYTES) throw new Error("This file is larger than 2 MiB. Export fewer workflows at a time and import each file.");
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
@@ -2973,6 +2973,9 @@ export const bridgeApi = {
   // Draft from an n8n or Zapier export: Rust translates it without a model
   // and without reading its credentials. Nothing is saved.
   draftWorkflowFromImport: async (content: string, projectId: string | null = null): Promise<WorkflowImportResult> => {
+    if (new TextEncoder().encode(content).length > MAX_WORKFLOW_IMPORT_BYTES) {
+      throw new Error(WORKFLOW_IMPORT_TOO_LARGE);
+    }
     if (hasBackend()) return call("workflows/draft_workflow_from_import", { content, projectId });
     return mockWorkflowImport(content, projectId);
   },

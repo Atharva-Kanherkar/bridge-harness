@@ -1270,3 +1270,30 @@ fn e13_an_n8n_export_imports_as_a_draft_that_saves_only_when_asked() {
     assert_eq!(rpc.call("workflows/list_workflows", Value::Null)["workflows"].as_array().unwrap().len(), 1, "saved once the person saves");
     running.stop();
 }
+
+#[test]
+fn e14_an_oversized_export_gets_an_import_error_and_keeps_the_connection() {
+    fake_model();
+    let fixture = tempfile::tempdir().unwrap();
+    seed_data_dir(fixture.path());
+    let running = RunningDaemon::start(fixture.path());
+    let mut rpc = running.rpc();
+
+    let mut export: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures().join("workflow-import/n8n-standup.json")).unwrap(),
+    )
+    .unwrap();
+    export["staticData"] = json!({ "cachedData": "x".repeat(1536 * 1024) });
+    let result = rpc.request(
+        "workflows/draft_workflow_from_import",
+        json!({ "content": export.to_string() }),
+    );
+    let workflows = rpc.call("workflows/list_workflows", Value::Null);
+    running.stop();
+
+    let error = result.expect_err("the daemon must refuse a 1.5 MiB export");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("larger than 900 KiB"), "{error}");
+    assert!(message.contains("Export fewer workflows"), "{error}");
+    assert_eq!(workflows["workflows"], json!([]));
+}

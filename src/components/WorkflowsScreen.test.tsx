@@ -180,23 +180,22 @@ describe("importing", () => {
     expect(container.textContent).toContain("This isn't an n8n or Zapier export");
   });
 
-  it("refuses a file over 2 MiB without sending it", async () => {
+  it("refuses a file over 900 KiB without sending it", async () => {
     const importer = vi.spyOn(bridgeApi, "draftWorkflowFromImport");
     await render();
-    await choose("x".repeat(2 * 1024 * 1024 + 1));
-    expect(container.textContent).toContain("larger than 2 MiB");
+    await choose("x".repeat(900 * 1024 + 1));
+    expect(container.textContent).toContain("larger than 900 KiB");
     expect(importer).not.toHaveBeenCalled();
   });
 
-  it("sends a file of exactly 2 MiB, and the mock counts bytes rather than characters", async () => {
+  it("sends a file of exactly 900 KiB, and the API counts bytes rather than characters", async () => {
     const importer = vi.spyOn(bridgeApi, "draftWorkflowFromImport");
     await render();
-    await choose("x".repeat(2 * 1024 * 1024));
+    await choose("x".repeat(900 * 1024));
     expect(importer).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain("larger than 2 MiB");
-    // "é" is two bytes in UTF-8: just over 2 MiB in bytes, half that in characters.
-    await expect(bridgeApi.draftWorkflowFromImport("é".repeat(1024 * 1024 + 1))).rejects.toThrow("larger than 2 MiB");
-    await expect(bridgeApi.draftWorkflowFromImport("x".repeat(2 * 1024 * 1024 + 1))).rejects.toThrow("larger than 2 MiB");
+    expect(container.textContent).not.toContain("larger than 900 KiB");
+    // "é" takes two bytes in UTF-8.
+    await expect(bridgeApi.draftWorkflowFromImport("é".repeat(450 * 1024 + 1))).rejects.toThrow("larger than 900 KiB");
   });
 
   it("clears the last error and list on the next file, and is ready again after a refusal", async () => {

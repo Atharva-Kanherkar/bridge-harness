@@ -13,14 +13,14 @@ could not translate, and saves nothing. No model call: like
 | params | `DraftWorkflowFromImportParams { content: String, projectId?: string \| null }` (`deny_unknown_fields`, camelCase) |
 | result | `WorkflowImportResult { format: "n8n" \| "zapier", drafts: ImportedWorkflowDraft[] }` |
 | draft | `ImportedWorkflowDraft { sourceName: String, draft: WorkflowDraft }` |
-| protocol | 1.82, additive: a 1.81 client still pairs and never calls it; a 1.81 daemon refuses a 1.82 client. |
+| protocol | 1.84 is additive. A 1.83 client still pairs and never calls it. A 1.83 daemon refuses a 1.84 client. |
 | client | `bridgeApi.draftWorkflowFromImport(content, projectId)`, with a mock-mode answer outside the desktop app. |
 
 ## Reading the file
 
 | ID | Expectation |
 |----|-------------|
-| I1 | Content over 2 MiB is refused before parsing ("larger than 2 MiB"). The client checks the same size before sending. |
+| I1 | Content over 900 KiB is refused before parsing ("larger than 900 KiB"). The client checks the same size before sending. |
 | I2 | The file is parsed only to `serde_json::Value` and walked by hand; no typed serde touches the export. Invalid JSON is refused with its line and column only, never with a quoted value. |
 | I3 | n8n: an object with `nodes[]` and `connections`, whose nodes carry types beginning `n8n-nodes-base.` or `@n8n/`; also a top-level array of such workflows (`n8n export:workflow --all`). Zapier: an object with `zaps[]` whose nodes (a map or an array) carry `selected_api`. Anything else is refused: "This isn't an n8n or Zapier export". |
 | I4 | Refusals, each with a specific reason: invalid JSON, too large, not an export, a workflow with zero nodes, a connection cycle, more than 50 workflows in one file, a connection from or to a node that does not exist, a connection whose `node` is not a string (never dropped silently), a Zapier step whose `parent_id` is not a step id or names a missing step, duplicate Zapier step ids. A refusal never quotes the export, not even a workflow or node name: it says "Workflow 2 in this n8n file" or "Zap 1 in this file", and "node 3", 1-based. |
@@ -50,7 +50,7 @@ could not translate, and saves nothing. No model call: like
 
 | ID | Expectation |
 |----|-------------|
-| U1 | The Workflows page has an "Import" button beside "Draft it" that opens a file picker for `.json`. A file over 2 MiB is refused in the page. One draft opens the editor prefilled with its notes. Several drafts list by name; each row opens its draft. A refusal shows its reason. Nothing is saved until Save. |
+| U1 | The Workflows page has an "Import" button beside "Draft it" that opens a file picker for `.json`. A file over 900 KiB is refused in the page. One draft opens the editor prefilled with its notes. Several drafts list by name; each row opens its draft. A refusal shows its reason. Nothing is saved until Save. |
 | U2 | An import that answers after the person opened an editor (New workflow, another draft, Edit), chose a workflow or tab, or started another import is dropped: it neither replaces the open editor nor lists drafts nor shows an error. |
 
 ## Fixtures
@@ -96,7 +96,8 @@ fills the notes ask for.
 
 - `bridge-core`: `workflow_import/tests.rs` — fixture-driven cases (I3–I13), acceptance, over-grant gate, secret canary (I14), malformed refusals (I1, I2, I4), no-database (I15), scrubber units, catalog units.
 - `bridge-core` fuzz target `workflow_import`: arbitrary bytes and structure-aware JSON (including IFs of up to 1,020 comparisons, some on headers); no panic, deterministic, no over-grant, no canary emitted, every draft within the save limits.
-- `bridge-protocol`: method registry, round trip, handshake 1.82.
+- `bridge-protocol`: method registry, round trip, handshake 1.84.
+- Daemon journeys E13 and E14 verify draft import and a workflow-specific refusal of a 1.5 MiB export on a connection that stays usable.
 - Vitest: `WorkflowsScreen.test.tsx` — import one, import many, refusal, nothing saved until Save (U1); a late import dropped after New workflow, a late list dropped, a newer import winning over an older one (U2).
 - Mutation testing (`cargo mutants` on `workflow_import*`) until non-equivalent mutants are killed.
 - Gates: `bun run build`, `bun run lint`, `bun run check`, clippy ratchet, `cargo test -p bridge-core workflow_import`, `-p bridge-protocol`, `-p bridged`.

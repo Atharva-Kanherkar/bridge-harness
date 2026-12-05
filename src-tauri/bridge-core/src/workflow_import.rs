@@ -33,7 +33,7 @@ mod zapier;
 use catalog::{Access, App};
 
 /// The largest export Bridge reads.
-pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_IMPORT_BYTES: usize = 900 * 1024;
 /// The most workflows one file may hold.
 pub const MAX_WORKFLOWS: usize = 50;
 /// The most nodes one workflow may hold.
@@ -205,7 +205,7 @@ pub(crate) fn and_also(outer: Option<&str>, inner: Option<String>) -> Option<Str
 /// network, no logging.
 pub(crate) fn plan_import(content: &str) -> Result<(wire::WorkflowImportFormat, Vec<ImportPlan>), String> {
     if content.len() > MAX_IMPORT_BYTES {
-        return Err("This file is larger than 2 MiB. Export fewer workflows at a time and import each file.".into());
+        return Err("This file is larger than 900 KiB. Export fewer workflows at a time and import each file.".into());
     }
     let content = content.trim_start_matches('\u{feff}');
     if content.trim().is_empty() {
