@@ -311,6 +311,7 @@ test('gate before migrations before deploy before smoke', () => {
     'run: npm test',
     'run: bun install --frozen-lockfile',
     'run: bun run admin:build',
+    'run: bun run admin:test',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
     'run: npx wrangler deploy --env "$TARGET"',
     'run: node scripts/smoke.mjs "$URL"',

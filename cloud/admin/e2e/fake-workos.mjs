@@ -133,7 +133,9 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
         return send(res, 400, { error: 'unsupported_grant_type' }, headers);
       }
       if (req.method === 'GET' && path === '/user_management/sessions/logout') {
-        res.writeHead(302, { location: url.searchParams.get('return_to') ?? consoleOrigin });
+        // WorkOS only returns to a sign-out redirect it was given; this is the one the PR asks for.
+        if (url.searchParams.get('return_to') !== `${consoleOrigin}/signed-out`) return send(res, 400, { message: 'return_to not allowed' });
+        res.writeHead(302, { location: `${consoleOrigin}/signed-out` });
         return res.end();
       }
       // The Worker's server-key calls.

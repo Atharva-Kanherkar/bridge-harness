@@ -114,6 +114,10 @@ jobs:
         working-directory: .
         run: bun run admin:build
 
+      - name: Test the admin console
+        working-directory: .
+        run: bun run admin:test
+
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote
         env:

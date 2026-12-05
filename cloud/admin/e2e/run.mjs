@@ -118,7 +118,7 @@ async function seed(fake, persist) {
       },
     ],
   });
-  return { orgId, orgOwner };
+  return { orgId, orgOwner, ada: who.ada };
 }
 
 async function settled(page) {
@@ -159,7 +159,7 @@ async function main() {
   let browser;
   try {
     await waitFor(`${API}/v1/me`);
-    const { orgId } = await seed(fake, persist);
+    const { orgId, ada } = await seed(fake, persist);
     const axeSource = readFileSync(createRequire(join(ROOT, 'package.json')).resolve('axe-core/axe.min.js'), 'utf8');
     const { chromium } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? 'playwright');
     browser = await chromium.launch();
@@ -308,6 +308,20 @@ async function main() {
       await page.screenshot({ path: join(OUT, 'teams-dark.png'), fullPage: true });
       await visit(page, 'policy', 'Policy');
       await page.screenshot({ path: join(OUT, 'policy-dark.png'), fullPage: true });
+
+      // Sign out: the console's device is revoked, and the page waits for the person.
+      const consoleDevice = await page.evaluate(() => JSON.parse(sessionStorage.getItem('bridge-admin-device') ?? '{}').id);
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await page.waitForURL(`${CONSOLE}/signed-out`);
+      await page.getByText('You are signed out.').waitFor();
+      await page.waitForTimeout(500);
+      check(page.url() === `${CONSOLE}/signed-out`, 'sign-out lands on the signed-out page and stays there');
+      check(await page.getByRole('button', { name: 'Sign in', exact: true }).isVisible(), 'the signed-out page offers Sign in');
+      const { devices } = await apiCall('GET', '/v1/devices', ada);
+      const revoked = devices.find((device) => device.id === consoleDevice);
+      check(Boolean(revoked?.revoked_at), `sign-out revoked the console's device (${consoleDevice})`);
+      await axe(page, 'signed out (dark)');
+      await csp(page, 'signed out (dark)');
       await context.close();
     }
 
