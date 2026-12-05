@@ -2539,9 +2539,10 @@ async fn get_everywhere_overview(
 #[tauri::command]
 async fn list_everywhere_connectors(
     state: State<'_, Arc<BridgeCore>>,
-    refresh: bool,
+    refresh: Option<bool>,
 ) -> Result<bridge_protocol::messages::ListEverywhereConnectorsResult, BridgeError> {
     let core = state.inner().clone();
+    let refresh = refresh.unwrap_or_default();
     blocking("Everywhere connectors", move || {
         api::list_everywhere_connectors(&core, &bridge_protocol::messages::ListEverywhereConnectorsParams { refresh })
     })
