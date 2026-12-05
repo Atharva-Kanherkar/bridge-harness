@@ -119,10 +119,9 @@ pub fn detect(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Intercept a turn while retaining captured values solely for the in-process
-/// credential broker. Captures are deliberately neither serializable nor
-/// debug-printable and their buffers are zeroized on drop.
-pub fn intercept(text: &str) -> InterceptedTurn {
+/// Every detector match in `text`, the widest first where they overlap,
+/// left to right.
+fn selected_matches(text: &str) -> Vec<Match> {
     let mut matches = Vec::new();
     for detector in DETECTORS.iter() {
         for captures in detector.pattern.captures_iter(text) {
@@ -135,17 +134,6 @@ pub fn intercept(text: &str) -> InterceptedTurn {
             }
         }
     }
-    if matches.is_empty() {
-        return InterceptedTurn {
-            sanitized: SanitizedTurn {
-                text: text.to_owned(),
-                interceptions: Vec::new(),
-            },
-            captured: Vec::new(),
-        };
-    }
-
-    // Prefer the widest match when detectors overlap, then process left-to-right.
     matches.sort_by(|left, right| {
         left.start
             .cmp(&right.start)
@@ -160,6 +148,40 @@ pub fn intercept(text: &str) -> InterceptedTurn {
             continue;
         }
         selected.push(candidate);
+    }
+    selected
+}
+
+/// Replace every credential-shaped value with `label(detector)`, keeping
+/// nothing. Returns the text and the detector of each replaced value.
+pub fn redact(text: &str, label: impl Fn(&'static str) -> String) -> (String, Vec<&'static str>) {
+    let selected = selected_matches(text);
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut detectors = Vec::with_capacity(selected.len());
+    for matched in selected {
+        output.push_str(&text[cursor..matched.start]);
+        output.push_str(&label(matched.detector));
+        detectors.push(matched.detector);
+        cursor = matched.end;
+    }
+    output.push_str(&text[cursor..]);
+    (output, detectors)
+}
+
+/// Intercept a turn while retaining captured values solely for the in-process
+/// credential broker. Captures are deliberately neither serializable nor
+/// debug-printable and their buffers are zeroized on drop.
+pub fn intercept(text: &str) -> InterceptedTurn {
+    let selected = selected_matches(text);
+    if selected.is_empty() {
+        return InterceptedTurn {
+            sanitized: SanitizedTurn {
+                text: text.to_owned(),
+                interceptions: Vec::new(),
+            },
+            captured: Vec::new(),
+        };
     }
 
     let mut references: HashMap<&str, (String, &'static str)> = HashMap::new();

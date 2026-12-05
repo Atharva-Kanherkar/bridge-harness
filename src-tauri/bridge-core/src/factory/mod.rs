@@ -17,6 +17,7 @@ pub mod cockpit;
 pub mod canonical;
 pub mod dag;
 pub mod egress;
+pub mod evidence_scrub;
 pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
