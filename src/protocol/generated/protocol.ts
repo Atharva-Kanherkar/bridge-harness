@@ -3296,7 +3296,7 @@ export interface FactorySandboxCheck {
   ok: boolean;
 }
 
-export type FactorySandboxProvider = "container" | "localWorktree";
+export type FactorySandboxProvider = "container" | "localWorktree" | "vpcRunner" | "cloudMicrovm";
 
 export interface FactorySandboxStatus {
   admission?: FactorySandboxAdmission | null;

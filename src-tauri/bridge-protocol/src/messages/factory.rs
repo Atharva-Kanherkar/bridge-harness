@@ -127,6 +127,11 @@ wire_enum! {
         /// A plain git worktree on the host. No egress control, so only for a
         /// person's own runs at L0 or L1, by explicit choice.
         LocalWorktree => "localWorktree",
+        /// A runner the organization hosts in its own network, reached
+        /// through the Factory coordinator. Detected, not yet dispatched to.
+        VpcRunner => "vpcRunner",
+        /// A Firecracker or Kata microVM. Detected, not yet driven.
+        CloudMicrovm => "cloudMicrovm",
     }
 }
 

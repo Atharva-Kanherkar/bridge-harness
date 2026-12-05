@@ -19,6 +19,20 @@
             "localWorktree"
           ],
           "type": "string"
+        },
+        {
+          "description": "A runner the organization hosts in its own network, reached through the Factory coordinator. Detected, not yet dispatched to.",
+          "enum": [
+            "vpcRunner"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A Firecracker or Kata microVM. Detected, not yet driven.",
+          "enum": [
+            "cloudMicrovm"
+          ],
+          "type": "string"
         }
       ]
     }

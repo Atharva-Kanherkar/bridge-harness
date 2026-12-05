@@ -15,6 +15,7 @@ use super::canonical::sha256_hex;
 use super::egress_proxy::{EgressProxy, ProxyConfig, SystemDialer, SystemResolver};
 use super::git_tokens::{GithubAppConfig, GithubAppMinter, TokenMinter};
 use super::sandbox::{LocalWorktreeSandboxProvider, PreflightCheck, PreflightReport, PreflightRequest, SandboxProvider, SandboxProviderKind};
+use super::sandbox_remote;
 use super::sandbox_container::{proxy_bind_address, ContainerCli, ContainerConfig, ContainerSandboxProvider, ProcessCli};
 use bridge_protocol::messages as wire;
 
@@ -159,6 +160,11 @@ impl SandboxService {
                     Err(unavailable) => unavailable_status(kind, &unavailable),
                 },
                 SandboxProviderKind::LocalWorktree => report(kind, self.local.preflight(&PreflightRequest::default())),
+                SandboxProviderKind::VpcRunner => report(kind, Ok(sandbox_remote::vpc_runner_preflight())),
+                SandboxProviderKind::CloudMicrovm => {
+                    let cli = started.as_ref().map(|provider: &Arc<ContainerSandboxProvider>| provider.cli()).or_else(|| (self.detect)());
+                    report(kind, Ok(sandbox_remote::microvm_preflight(&sandbox_remote::probe_host(cli.as_deref()))))
+                }
             };
             status.admission = admission.map(|decide| match decide(kind) {
                 Ok(()) => wire::FactorySandboxAdmission { admitted: true, code: None, reason: None },
