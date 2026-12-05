@@ -89,6 +89,14 @@ pub fn retention_action_for_attributes(
 
 pub struct WorkerPool;
 
+/// Terminal queue items whose failure the parent has not been told yet.
+/// [`WorkerPool::has_terminal_queue_outcomes`] and
+/// [`WorkerPool::report_terminal_queue_outcomes`] share it, so the probe can
+/// never disagree with the pass it guards.
+const TERMINAL_UNREPORTED: &str = "FROM worker_queue q JOIN sessions s ON s.id=q.parent_session_id
+             WHERE q.queue_status IN ('expired','dead_letter','rejected') AND s.status!='cancelled'
+             AND NOT EXISTS(SELECT 1 FROM events e WHERE e.kind='worker.queue.terminal_reported' AND e.entity_id=q.id)";
+
 impl WorkerPool {
     pub fn warm_workers_due(
         db: &Connection,
@@ -159,16 +167,25 @@ impl WorkerPool {
         Ok(id)
     }
 
+    /// Whether [`Self::report_terminal_queue_outcomes`] has anything to
+    /// report. Read-only, so the once-a-second maintenance pass can ask on a
+    /// read connection and take the writer only when a row is due.
+    pub fn has_terminal_queue_outcomes(db: &Connection) -> Result<bool, BridgeError> {
+        Ok(db.query_row(
+            &format!("SELECT EXISTS(SELECT 1 {TERMINAL_UNREPORTED})"),
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Persist the visible failure and its parent notification together. The
     /// audit receipt prevents every maintenance tick from announcing it again.
     pub fn report_terminal_queue_outcomes(db: &Connection) -> Result<Vec<String>, BridgeError> {
-        let mut statement = db.prepare(
+        let mut statement = db.prepare(&format!(
             "SELECT q.id,q.parent_session_id,q.turn_id,q.queue_status,COALESCE(q.last_error,'worker launch failed')
-             FROM worker_queue q JOIN sessions s ON s.id=q.parent_session_id
-             WHERE q.queue_status IN ('expired','dead_letter','rejected') AND s.status!='cancelled'
-             AND NOT EXISTS(SELECT 1 FROM events e WHERE e.kind='worker.queue.terminal_reported' AND e.entity_id=q.id)
-             ORDER BY q.sequence",
-        )?;
+             {TERMINAL_UNREPORTED}
+             ORDER BY q.sequence"
+        ))?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
             row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -673,6 +690,39 @@ mod tests {
         assert_eq!(value["queueId"], id);
         assert_eq!(value["status"], "expired");
         assert_eq!(crate::session_input::pending_count(&db, "parent").unwrap(), 1);
+    }
+
+    #[test]
+    fn the_probe_agrees_with_the_locked_pass() {
+        let db = store::open(std::path::Path::new(":memory:")).unwrap();
+        // Asks the probe, runs the pass, and checks they agree.
+        let report = |db: &Connection| {
+            let due = WorkerPool::has_terminal_queue_outcomes(db).unwrap();
+            let reported = WorkerPool::report_terminal_queue_outcomes(db).unwrap();
+            assert_eq!(due, !reported.is_empty(), "probe {due}, reported {reported:?}");
+            reported
+        };
+        assert!(report(&db).is_empty(), "an empty queue");
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/probe','now')", []).unwrap();
+        db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task','/tmp/probe','idle','now')", []).unwrap();
+        for parent in ["a", "b", "gone"] {
+            db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES(?1,'w','codex','Parent','ready','reported')", [parent]).unwrap();
+        }
+        let first = WorkerPool::enqueue(&db, "a", "w", "turn-a", &request(), "model").unwrap();
+        let second = WorkerPool::enqueue(&db, "b", "w", "turn-b", &request(), "model").unwrap();
+        let orphaned = WorkerPool::enqueue(&db, "gone", "w", "turn-c", &request(), "model").unwrap();
+        assert!(report(&db).is_empty(), "queued rows are not terminal");
+        db.execute("UPDATE sessions SET status='cancelled' WHERE id='gone'", []).unwrap();
+        db.execute("UPDATE worker_queue SET queue_status='expired' WHERE id IN (?1,?2)", [&first, &orphaned]).unwrap();
+        db.execute("UPDATE worker_queue SET queue_status='cancelled' WHERE id=?1", [&second]).unwrap();
+        assert_eq!(report(&db), vec!["a"], "a cancelled row and a cancelled parent are not reported");
+        assert!(report(&db).is_empty(), "reported once");
+        for status in ["dead_letter", "rejected"] {
+            db.execute("DELETE FROM events WHERE entity_id=?1", [&second]).unwrap();
+            db.execute("UPDATE worker_queue SET queue_status=?2 WHERE id=?1", [&second, status]).unwrap();
+            assert_eq!(report(&db), vec!["b"], "{status}");
+            assert!(report(&db).is_empty(), "{status} reported once");
+        }
     }
 
     #[test]

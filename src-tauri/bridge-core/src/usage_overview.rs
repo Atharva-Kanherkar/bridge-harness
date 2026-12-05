@@ -394,7 +394,7 @@ fn refresh_reset_provider(core: &BridgeCore, provider: &str) -> Result<(), Bridg
     state.completed_at = None;
     state.manual_completed_at = None;
     drop(state);
-    let settings = crate::menu_bar::load(&core.db.lock().unwrap())?;
+    let settings = core.with_read(crate::menu_bar::load)?;
     refresh_provider(core, bridge_protocol::messages::MenuBarProvider::Claude, &settings, 0, true)
 }
 
@@ -421,7 +421,7 @@ fn refresh_codex(core: &BridgeCore, interactive: bool) -> Result<(), BridgeError
     if last.should_skip(interactive, requested_at) {
         return Ok(());
     }
-    let prior = load_cache(&core.db.lock().unwrap())?;
+    let prior = core.with_read(load_cache)?;
     let cache = match crate::codex_adapter::account::read(interactive) {
         Ok(quota) => CachedQuota {
             quota: Some(quota),
@@ -1197,7 +1197,7 @@ fn refresh_provider(
     if last.should_skip_within(interactive, requested_at, background_floor(provider)) {
         return Ok(());
     }
-    let prior = load_provider(&core.db.lock().unwrap(), provider.id())?;
+    let prior = core.with_read(|db| load_provider(db, provider.id()))?;
     let result = if interactive {
         crate::provider_usage::read_interactive(core, provider, settings)
     } else {
@@ -1239,7 +1239,7 @@ const ANTIGRAVITY_BACKGROUND_SECONDS: u64 = 15 * 60;
 /// History uses the same Cursor collector and refresh gate as the Menu Bar.
 /// The provider preference is authoritative; listing sources never authenticates.
 pub(crate) fn refresh_cursor_history(core: &BridgeCore) -> Result<(), BridgeError> {
-    let settings = crate::menu_bar::load(&core.db.lock().unwrap())?;
+    let settings = core.with_read(crate::menu_bar::load)?;
     let provider = bridge_protocol::messages::MenuBarProvider::Cursor;
     if settings.provider_enabled(provider) {
         refresh_provider(core, provider, &settings, 1, false)?;
@@ -1250,7 +1250,7 @@ pub fn refresh_providers(
     core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {
     use bridge_protocol::messages::MenuBarProvider;
-    let settings = crate::menu_bar::load(&core.db.lock().unwrap())?;
+    let settings = core.with_read(crate::menu_bar::load)?;
     // Independent provider deadlines and caches; one rejected login cannot
     // cancel another provider. No database lock crosses a network operation.
     std::thread::scope(|scope| -> Result<(), BridgeError> {
@@ -1285,7 +1285,7 @@ pub fn refresh_providers_interactive(
     core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {
     use bridge_protocol::messages::MenuBarProvider;
-    let settings = crate::menu_bar::load(&core.db.lock().unwrap())?;
+    let settings = core.with_read(crate::menu_bar::load)?;
     std::thread::scope(|scope| -> Result<(), BridgeError> {
         let jobs: Vec<_> = MenuBarProvider::ALL
             .into_iter()

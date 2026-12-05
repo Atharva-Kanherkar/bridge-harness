@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 mod composer;
+mod contention;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -67,12 +68,22 @@ struct Fixture {
 
 impl Fixture {
     fn new(size: Size) -> TestResult<Self> {
+        Self::with_read_pool(size, false)
+    }
+
+    /// A fixture whose reads go through a real read pool over its store
+    /// file, or (`false`) under the primary lock as `BRIDGE_READ_POOL=off`.
+    fn with_read_pool(size: Size, read_pool: bool) -> TestResult<Self> {
         let scratch = tempfile::tempdir()?;
         let repo = repository(scratch.path())?;
         let mut core = BridgeCore::for_tests(scratch.path());
         let db = store::open(&core.database_path)?;
         seed(&db, &repo, size)?;
         *lock_db!(core.db)? = db;
+        let guard = lock_db!(core.db)?;
+        let reads = crate::read_pool::ReadPool::for_primary_enabled(&guard, read_pool);
+        drop(guard);
+        core.reads = reads;
 
         let script = Shared::default();
         let reader = Arc::new(Mutex::new(None));

@@ -326,6 +326,28 @@ impl DbLock {
         self.inner.is_poisoned()
     }
 
+    /// Every call site in the current window: its label, calls and longest
+    /// hold, sorted by label.
+    #[cfg(test)]
+    pub(crate) fn site_holds(&self) -> Vec<(String, u64, Duration)> {
+        let window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sites: Vec<_> = window
+            .sites
+            .iter()
+            .map(|(label, stats)| (label.display(), stats.calls, Duration::from_micros(stats.max_us)))
+            .collect();
+        sites.sort();
+        sites
+    }
+
+    /// [`Self::site_holds`], then start the window's sites afresh.
+    #[cfg(test)]
+    pub(crate) fn take_site_holds(&self) -> Vec<(String, u64, Duration)> {
+        let sites = self.site_holds();
+        self.window.lock().unwrap_or_else(PoisonError::into_inner).sites.clear();
+        sites
+    }
+
     pub fn into_inner(
         self,
     ) -> Result<rusqlite::Connection, PoisonError<rusqlite::Connection>> {
@@ -798,6 +820,26 @@ impl BridgeCore {
         )
     }
 
+    /// [`Self::for_tests`] over a store file in `scratch`, so a second
+    /// connection can open it: with `read_pool` the pooled reads are real,
+    /// without it every read takes the primary lock (`BRIDGE_READ_POOL=off`).
+    #[cfg(test)]
+    pub(crate) fn for_tests_on_disk(scratch: &std::path::Path, read_pool: bool) -> BridgeCore {
+        Self::for_tests_over_store(scratch, &scratch.join("bridge.db"), read_pool)
+    }
+
+    /// [`Self::for_tests_on_disk`] over the store file at `store_file`, which
+    /// another test core may share.
+    #[cfg(test)]
+    pub(crate) fn for_tests_over_store(scratch: &std::path::Path, store_file: &std::path::Path, read_pool: bool) -> BridgeCore {
+        let mut core = Self::for_tests(scratch);
+        let connection = store::open(store_file).unwrap();
+        core.reads = crate::read_pool::ReadPool::for_primary_enabled(&connection, read_pool);
+        core.db = DbLock::new(connection);
+        core.database_path = store_file.to_path_buf();
+        core
+    }
+
     /// A runtime around in-memory stores with no adapters, no discovery, and
     /// a dormant browser supervisor — for exercising domain methods in tests.
     #[cfg(test)]
@@ -1175,7 +1217,12 @@ mod tests {
     #[test]
     fn reads_that_do_not_need_the_writer_never_wait_on_its_lock() {
         let fixture = tempfile::tempdir().unwrap();
-        let core = Arc::new(BridgeCore::boot(seeded_config(fixture.path())).unwrap());
+        let mut core = BridgeCore::boot(seeded_config(fixture.path())).unwrap();
+        // The pool is what this test is about, whatever `BRIDGE_READ_POOL`
+        // the test process inherited.
+        let reads = crate::read_pool::ReadPool::for_primary_enabled(&core.db.lock().unwrap(), true);
+        core.reads = reads;
+        let core = Arc::new(core);
         assert!(core.reads.path().is_some());
         let chat = core
             .create_chat_id(&crate::model::Harness::Claude, None, Some("pooled read"))
