@@ -229,7 +229,7 @@ nothing but the hash-chained audit log.
 | `factory/initiative_create` | `{ title, goal, budgetUsdCents? }` → `{ initiative }` |
 | `factory/initiative_list` | `{ includeArchived? }` → `{ initiatives }`, newest first |
 | `factory/initiative_get` | `{ initiativeId }` → `{ initiative, runs }`, finished runs included |
-| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens?, budgetRuntimeSeconds?, baseBranch? }` (the last two since 1.87) → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
+| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens?, budgetRuntimeSeconds?, baseBranch? }` (the last two since 1.88) → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
 | `factory/run_get` | `{ runId }` → `{ run, revisions, tasks, decisions }` |
 | `factory/run_list` | `{ initiativeId?, includeFinished? }` → `{ runs }`; done, stopped and failed runs only with `includeFinished` |
 | `factory/run_pause`, `run_resume`, `run_stop` | `{ runId }` → `{ run }`; pausing a paused run, resuming a running one or touching a finished one is refused. Only a person resumes |
@@ -265,7 +265,7 @@ L1 only, and under an organization only when the locked org policy allows it.
 | --- | --- |
 | `factory/sandbox_preflight` | `{ provider?, runId? }` → `{ providers: [{ kind, available, engine?, version?, rootless?, vmIsolated?, egressEnforced, checks: [{ name, ok, detail }], admission? }], egressProxy: { listening, port?, error? }, githubApp: { configured, error? }, snapshots: { cached, capacity }, liveSandboxes }`. With `runId`, `admission` is `{ admitted, code?, reason? }` for that run's tier, organization and policy, for example `local_worktree_tier` or `local_worktree_org_disabled`. Nothing is audited. An engine that is missing or stopped is reported as unavailable with a failed check, not as an error. The first call that finds an engine starts the egress proxy |
 
-## Bridge Factory DAG and Run Cockpit (1.87)
+## Bridge Factory DAG and Run Cockpit (1.88)
 
 Parallel tasks, stacking and stage routing
 (`bridge_core::factory::{dag, scheduler, integrator, budget, routing,
