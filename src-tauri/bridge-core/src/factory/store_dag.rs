@@ -66,6 +66,8 @@ pub fn record_head<'c>(
         "UPDATE factory_tasks SET head_sha = ?2, base_sha = ?3, updated_at = ?4 WHERE id = ?1",
         params![task_id, head_sha, base_sha, stamp(now)],
     )?;
+    // Whatever is stacked on this branch now sits on an old head.
+    crate::factory::integrator::mark_after_head(&tx, &record, &task, head_sha, &caller.actor.label(), now)?;
     let event = append_audit_event(
         &tx,
         scope,

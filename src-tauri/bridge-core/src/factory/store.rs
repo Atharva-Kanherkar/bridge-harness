@@ -1823,6 +1823,10 @@ pub fn transition_task<'c>(
     if (task.state, to) == (TaskState::Verifying, TaskState::PrOpen) {
         tx.execute("UPDATE factory_tasks SET verified_sha = head_sha WHERE id = ?1", params![task_id])?;
     }
+    // A merged parent's stacked children move to the base branch.
+    if to == TaskState::Merged {
+        super::integrator::mark_after_merge(&tx, &record, &task, &actor.label(), now)?;
+    }
     let event = append_audit_event(
         &tx,
         scope,

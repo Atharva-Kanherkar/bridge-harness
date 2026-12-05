@@ -116,7 +116,7 @@ fn two_open_parents_or_a_cross_repository_parent_wait_for_a_merge() {
     assert_eq!(readiness(&same, &[other_repo, same.clone()]), Readiness::Ready { stacked_on: Some("a".into()) });
     // A key with no task waits.
     let orphan = task("x", TaskState::Pending, &["ghost"]);
-    assert_eq!(readiness(&orphan, &[orphan.clone()]), wait(&["ghost"]));
+    assert_eq!(readiness(&orphan, std::slice::from_ref(&orphan)), wait(&["ghost"]));
 }
 
 #[test]
