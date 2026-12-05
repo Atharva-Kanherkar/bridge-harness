@@ -92,7 +92,7 @@ function InboxCard({ card, api, now, onChanged, onOpenProof }: {
   const snoozed = card.group === "snoozed" && decision?.snoozeUntil;
   const where = [card.taskTitle, card.repoId].filter(Boolean).join(" · ");
 
-  return <Card aria-label={`${card.title}: ${cardQuestion(card)}`} className="flex flex-col gap-2 px-3 py-2.5">
+  return <Card aria-label={`${card.title}: ${cardQuestion(card)}`}><div className="flex flex-col gap-2 px-3 py-2.5">
     <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
       <span className="font-medium text-foreground">{card.title}</span>
       {where && <span className="truncate">{where}</span>}
@@ -133,5 +133,5 @@ function InboxCard({ card, api, now, onChanged, onOpenProof }: {
     </div>
     {card.blockedReason && <p className="text-caption text-muted-foreground">{card.blockedReason}</p>}
     {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
-  </Card>;
+  </div></Card>;
 }

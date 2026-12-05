@@ -32,7 +32,6 @@ export function FactoryAnalytics({ api, now = () => new Date() }: { api: Analyti
 
   useEffect(() => {
     let live = true;
-    setResult(undefined);
     api.factoryAnalytics({ since: windowSince(days, clock.current()), repoId: repo || undefined }).then(
       next => {
         if (!live) return;
@@ -70,10 +69,12 @@ export function FactoryAnalytics({ api, now = () => new Date() }: { api: Analyti
       </p>
       <ul aria-label="Headline numbers" className="grid grid-cols-2 gap-2 md:grid-cols-5">
         {statTiles(result).map(tile => <li key={tile.label}>
-          <Card className="flex h-full flex-col gap-1 px-3 py-2.5">
-            <span className="text-caption text-muted-foreground">{tile.label}</span>
-            <span className="text-heading font-medium tabular-nums">{tile.value}</span>
-            <span className="text-caption text-muted-foreground">{tile.detail}</span>
+          <Card className="h-full">
+            <div className="flex flex-col gap-1 px-3 py-2.5">
+              <span className="text-caption text-muted-foreground">{tile.label}</span>
+              <span className="text-heading font-medium tabular-nums">{tile.value}</span>
+              <span className="text-caption text-muted-foreground">{tile.detail}</span>
+            </div>
           </Card>
         </li>)}
       </ul>
@@ -94,7 +95,7 @@ function Bar({ percent }: { percent: number }) {
 
 function SpendTable({ title, buckets, label }: { title: string; buckets: FactorySpendBucket[]; label: (key: string) => string }) {
   const largest = Math.max(0, ...buckets.map(bucket => bucket.costCents));
-  return <Card aria-label={title} className="flex flex-col gap-1 px-3 py-2.5">
+  return <Card aria-label={title}><div className="flex flex-col gap-1 px-3 py-2.5">
     <h3 className="text-caption font-medium text-muted-foreground">{title}</h3>
     {buckets.length === 0 ? <p className="text-caption text-muted-foreground">No metered turns.</p>
       : <table className="w-full text-caption">
@@ -111,13 +112,13 @@ function SpendTable({ title, buckets, label }: { title: string; buckets: Factory
           </tr>)}
         </tbody>
       </table>}
-  </Card>;
+  </div></Card>;
 }
 
 function FailureTable({ result }: { result: AnalyticsGetResult }) {
   const rows = dimensionFailures(result);
   const largest = Math.max(0, ...rows.map(row => row.failures));
-  return <Card aria-label="Failures by dimension" className="flex flex-col gap-1 px-3 py-2.5">
+  return <Card aria-label="Failures by dimension"><div className="flex flex-col gap-1 px-3 py-2.5">
     <h3 className="text-caption font-medium text-muted-foreground">Failures by dimension</h3>
     {largest === 0 ? <p className="text-caption text-muted-foreground">No check failed.</p>
       : <table className="w-full text-caption">
@@ -132,5 +133,5 @@ function FailureTable({ result }: { result: AnalyticsGetResult }) {
           </tr>)}
         </tbody>
       </table>}
-  </Card>;
+  </div></Card>;
 }
