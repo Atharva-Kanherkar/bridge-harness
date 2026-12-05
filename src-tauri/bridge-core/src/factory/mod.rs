@@ -375,9 +375,12 @@ pub trait OutboxEffects {
     /// Point pull request `number` in `repo` at `base`. Repeating it is
     /// harmless: GitHub accepts the base a pull request already has.
     fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError>;
+    /// Upload a stored artifact's scrubbed bytes to Bridge Cloud under
+    /// `owner_id`. An error is retried with the outbox's backoff.
+    fn upload_evidence(&self, owner_id: &str, artifact: &wire::FactoryEvidence) -> Result<crate::cloud_sync::evidence::Upload, BridgeError>;
 }
 
-struct CoreEffects<'a>(&'a BridgeCore);
+struct CoreEffects<'a>(&'a Arc<BridgeCore>);
 
 impl OutboxEffects for CoreEffects<'_> {
     fn run_changed(&self, changed: wire::FactoryRunChanged) {
@@ -414,6 +417,12 @@ impl OutboxEffects for CoreEffects<'_> {
 
     fn verification_requested(&self, requested: wire::FactoryVerificationRequested) {
         self.0.events.publish(CoreEvent::FactoryVerificationRequested(requested));
+    }
+
+    fn upload_evidence(&self, owner_id: &str, artifact: &wire::FactoryEvidence) -> Result<crate::cloud_sync::evidence::Upload, BridgeError> {
+        let vault = evidence_vault::LocalEncryptedVault::beside(&self.0.database_path);
+        let (stored, _, bytes) = vault.read_for_upload(&lock(self.0), &artifact.id).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        crate::cloud_sync::evidence::upload(self.0, owner_id, &stored, &bytes)
     }
 
     fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError> {
@@ -518,6 +527,27 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
             effects.retarget_pull_request(&repo, number, payload_str(&item.payload, "base")?)?;
             Ok(())
         }
+        store::OUTBOX_UPLOAD_EVIDENCE => {
+            use crate::cloud_sync::evidence::Upload;
+            let id = payload_str(&item.payload, "evidenceId")?;
+            // Purged meanwhile, or already up: nothing to do.
+            let artifact = store::get_evidence(&lock(), &scope, id)?;
+            let Some(artifact) = artifact.filter(|artifact| artifact.remote != wire::FactoryEvidenceRemote::Uploaded) else {
+                return Ok(());
+            };
+            let upload = if scope.owner_id == LOCAL_PERSONAL_OWNER { Upload::KeptLocal } else { effects.upload_evidence(&scope.owner_id, &artifact)? };
+            let db = lock();
+            let remote = match upload {
+                Upload::Uploaded => wire::FactoryEvidenceRemote::Uploaded,
+                Upload::KeptLocal => wire::FactoryEvidenceRemote::Local,
+                Upload::Refused(code) => {
+                    let line = format!("Bridge Cloud refused the artifact {} ({code}); it stays on this Mac.", artifact.name);
+                    store::append_task_log(&db, &scope, &artifact.task_id, wire::FactoryLogStream::Verifier, &line, Utc::now())?;
+                    wire::FactoryEvidenceRemote::Failed
+                }
+            };
+            store::set_evidence_remote(&db, &artifact.id, remote)
+        }
         other => Err(FactoryError::Invalid(format!("unknown outbox kind {other}"))),
     }
 }
@@ -594,11 +624,11 @@ pub fn worker_id() -> &'static str {
 }
 
 /// Drain the outbox for `core` once.
-pub fn drain(core: &BridgeCore) -> Result<DrainReport, FactoryError> {
+pub fn drain(core: &Arc<BridgeCore>) -> Result<DrainReport, FactoryError> {
     drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), &Utc::now)
 }
 
-fn drain_logged(core: &BridgeCore) {
+fn drain_logged(core: &Arc<BridgeCore>) {
     if let Err(error) = drain(core) {
         eprintln!("bridge factory: outbox drain failed: {error}");
     }

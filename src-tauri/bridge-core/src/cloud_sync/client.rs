@@ -11,6 +11,8 @@ use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// An evidence upload carries up to 25 MiB.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const PUSH_BATCH: usize = 100;
 pub(crate) const PULL_PAGE: usize = 500;
 
@@ -213,15 +215,7 @@ impl Client {
         match status {
             200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
             401 => Err(unauthorized(response)),
-            _ => {
-                let code = response
-                    .json::<serde_json::Value>()
-                    .ok()
-                    .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
-                    .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
-                    .unwrap_or_default();
-                Ok(Err(Refusal { status, code }))
-            }
+            _ => Ok(Err(refusal(status, response))),
         }
     }
 
@@ -288,6 +282,46 @@ impl Client {
         Self::parse(self.send(self.http.get(url), token, device_id)?)
     }
 
+    /// Upload one scrubbed Factory artifact by its SHA-256. A 4xx comes back
+    /// as a [`Refusal`]; 429 and 5xx as `Server`, to try again later.
+    #[allow(clippy::too_many_arguments)] // One request's headers.
+    pub fn put_evidence(
+        &self,
+        token: &str,
+        device_id: &str,
+        owner_id: &str,
+        sha256: &str,
+        kind: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<Result<(), Refusal>, CallError> {
+        let url = format!("{}/v1/owners/{}/evidence/{}", self.base, path_segment(owner_id)?, digest_segment(sha256)?);
+        let response = self
+            .http
+            .put(url)
+            .timeout(UPLOAD_TIMEOUT)
+            .bearer_auth(token)
+            .header("x-bridge-device", device_id)
+            .header("content-type", content_type)
+            .header("x-bridge-evidence-kind", kind)
+            .body(bytes.to_vec())
+            .send()
+            .map_err(|_| CallError::Unreachable)?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => Ok(Ok(())),
+            401 => Err(unauthorized(response)),
+            429 | 500..=599 => Err(CallError::Server(status)),
+            _ => Ok(Err(refusal(status, response))),
+        }
+    }
+
+    /// A short-lived link to an uploaded artifact: `{url, expires_at}`.
+    pub fn evidence_link(&self, token: &str, device_id: &str, owner_id: &str, sha256: &str) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        let path = format!("/v1/owners/{}/evidence/{}/link", path_segment(owner_id)?, digest_segment(sha256)?);
+        self.json_call(reqwest::Method::POST, &path, token, device_id, None)
+    }
+
     /// Leave an organization or team owner. Returns `Ok(Err(Refusal))` for
     /// 4xx refusals like `last_org_owner` or `not_leavable`.
     pub fn leave_owner(&self, token: &str, device_id: &str, owner_id: &str) -> Result<Result<(), Refusal>, CallError> {
@@ -334,6 +368,26 @@ pub(crate) struct SharedRecordAnswer {
 
 /// A 401, told apart only by the API's fixed error code. The body is read
 /// for that code and dropped.
+/// A refusal's status and stable code, never its detail.
+fn refusal(status: u16, response: reqwest::blocking::Response) -> Refusal {
+    let code = response
+        .json::<serde_json::Value>()
+        .ok()
+        .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
+        .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+        .unwrap_or_default();
+    Refusal { status, code }
+}
+
+/// A SHA-256 goes into a path only as 64 lowercase hex digits.
+fn digest_segment(sha256: &str) -> Result<&str, CallError> {
+    if sha256.len() == 64 && sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(sha256)
+    } else {
+        Err(CallError::Rejected(400))
+    }
+}
+
 fn unauthorized(response: reqwest::blocking::Response) -> CallError {
     let code = response.json::<serde_json::Value>().ok().and_then(|body| body.get("error")?.as_str().map(str::to_owned));
     if code.as_deref() == Some("device_revoked") {

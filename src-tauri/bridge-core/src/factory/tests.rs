@@ -29,6 +29,10 @@ pub(crate) struct Recorder {
     /// Runs once, inside the next `create_note`, before the page exists: a
     /// stand-in for another worker acting while this one is between steps.
     before_create: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// Uploads asked for, as (owner, artifact id).
+    pub(crate) uploads: RefCell<Vec<(String, String)>>,
+    /// What the next uploads answer: `None` uploads, `Some(Err)` fails.
+    upload_answer: RefCell<Option<Result<crate::cloud_sync::evidence::Upload, String>>>,
 }
 
 impl OutboxEffects for Recorder {
@@ -66,6 +70,14 @@ impl OutboxEffects for Recorder {
 
     fn verification_requested(&self, requested: wire::FactoryVerificationRequested) {
         self.verifications.borrow_mut().push(requested);
+    }
+
+    fn upload_evidence(&self, owner_id: &str, artifact: &wire::FactoryEvidence) -> Result<crate::cloud_sync::evidence::Upload, BridgeError> {
+        self.uploads.borrow_mut().push((owner_id.to_owned(), artifact.id.clone()));
+        match self.upload_answer.borrow().clone() {
+            None => Ok(crate::cloud_sync::evidence::Upload::Uploaded),
+            Some(answer) => answer.map_err(BridgeError::Invalid),
+        }
     }
 
     fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError> {
@@ -612,4 +624,89 @@ fn decisions_resolve_through_the_service_and_announce_once_created() {
     assert_eq!(resolved.decision.answer.as_deref(), Some("yes"));
     assert_eq!(resolved.decision.answered_by.as_deref(), Some("person:local"));
     assert!(resolve_decision(&core, &wire::DecisionResolveParams { decision_id: decision.id, answer: "no".into() }).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Evidence uploads
+
+fn stored_artifact(db: &Connection, scope: &OwnerScope, dir: &Path) -> wire::FactoryEvidence {
+    let run = started(db, scope, machine::AutonomyTier::L2);
+    let revision = store::record_blueprint(db, scope, &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+    let (_, tasks) = store::approve_blueprint(db, scope, &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
+    let vault = evidence_vault::LocalEncryptedVault::beside(&dir.join("bridge.db"));
+    let put = evidence_vault::PutArtifact {
+        run: &run,
+        retention_days: 30,
+        task_id: &tasks[0].id,
+        commit_sha: &"a".repeat(40),
+        kind: wire::FactoryEvidenceKind::Log,
+        name: "gate-unit.log",
+        content_type: "text/plain",
+        bytes: b"ok\n",
+        actor: "system:verifier",
+    };
+    vault.put_scrubbed(db, &evidence_scrub::Scrubber::new(Vec::new()), &put, at(3)).unwrap()
+}
+
+fn remote(db: &Connection, scope: &OwnerScope, id: &str) -> wire::FactoryEvidenceRemote {
+    store::get_evidence(db, scope, id).unwrap().unwrap().remote
+}
+
+#[test]
+fn a_stored_artifact_is_uploaded_once_by_the_outbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Mutex::new(file_db(dir.path()));
+    let scope = OwnerScope::new("own_cloud", None);
+    let artifact = stored_artifact(&db.lock().unwrap(), &scope, dir.path());
+    assert_eq!(artifact.remote, wire::FactoryEvidenceRemote::Pending);
+    let effects = Recorder::default();
+    let lock = || db.lock().unwrap();
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(10)).unwrap();
+    assert_eq!(report.dead, 0);
+    assert_eq!(effects.uploads.borrow().as_slice(), [("own_cloud".to_owned(), artifact.id.clone())]);
+    assert_eq!(remote(&lock(), &scope, &artifact.id), wire::FactoryEvidenceRemote::Uploaded);
+    drain_outbox(&lock, &effects, "w1", &|| at(20)).unwrap();
+    assert_eq!(effects.uploads.borrow().len(), 1, "an acked row is not sent again");
+}
+
+#[test]
+fn signed_out_artifacts_stay_local_and_refusals_are_logged_not_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Mutex::new(file_db(dir.path()));
+    let lock = || db.lock().unwrap();
+    let local = OwnerScope::new(LOCAL_PERSONAL_OWNER, None);
+    let artifact = stored_artifact(&lock(), &local, dir.path());
+    let effects = Recorder::default();
+    drain_outbox(&lock, &effects, "w1", &|| at(10)).unwrap();
+    assert!(effects.uploads.borrow().is_empty(), "a signed-out run never calls the cloud");
+    assert_eq!(remote(&lock(), &local, &artifact.id), wire::FactoryEvidenceRemote::Local);
+
+    let cloud = OwnerScope::new("own_cloud", None);
+    let refused = stored_artifact(&lock(), &cloud, dir.path());
+    *effects.upload_answer.borrow_mut() = Some(Ok(crate::cloud_sync::evidence::Upload::Refused("role_required".into())));
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(11)).unwrap();
+    assert_eq!((report.retried, report.dead), (0, 0), "a refusal is not retried");
+    assert_eq!(remote(&lock(), &cloud, &refused.id), wire::FactoryEvidenceRemote::Failed);
+    let lines = store::task_log(&lock(), &cloud, &refused.task_id, 0, 50).unwrap();
+    assert!(lines.iter().any(|line| line.text.contains("refused the artifact gate-unit.log (role_required)")));
+}
+
+#[test]
+fn an_unreachable_cloud_retries_with_backoff_and_a_purged_artifact_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Mutex::new(file_db(dir.path()));
+    let lock = || db.lock().unwrap();
+    let scope = OwnerScope::new("own_cloud", None);
+    let artifact = stored_artifact(&lock(), &scope, dir.path());
+    let effects = Recorder::default();
+    *effects.upload_answer.borrow_mut() = Some(Err("Bridge Cloud is unreachable.".into()));
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(10)).unwrap();
+    assert_eq!(report.retried, 1);
+    assert_eq!(remote(&lock(), &scope, &artifact.id), wire::FactoryEvidenceRemote::Pending);
+
+    lock().execute("DELETE FROM factory_evidence WHERE id = ?1", params![artifact.id]).unwrap();
+    *effects.upload_answer.borrow_mut() = None;
+    let report = drain_outbox(&lock, &effects, "w1", &|| at(10) + Duration::hours(1)).unwrap();
+    assert_eq!(report.done, 1);
+    assert_eq!(effects.uploads.borrow().len(), 1, "the purged artifact was not sent");
 }
