@@ -11,7 +11,7 @@ import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
 
 /** The daily trigger in wrangler.jsonc; the other runs every 15 minutes. */
-export const DAILY_CRON = "17 3 * * *";
+const DAILY_CRON = "17 3 * * *";
 
 export { CompanionHub } from "./companion-hub";
 export { OwnerStore } from "./owner-store";
