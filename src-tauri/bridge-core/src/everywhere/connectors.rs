@@ -14,7 +14,6 @@
 //! claims, or one that failed or was denied, is never cited.
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::BufRead;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration as StdDuration, Instant};
 
@@ -108,8 +107,11 @@ impl Inventory for HarnessInventory {
     }
 }
 
-fn codex_list() -> &'static Mutex<Option<(Instant, Vec<Found>)>> {
-    static LIST: OnceLock<Mutex<Option<(Instant, Vec<Found>)>>> = OnceLock::new();
+/// Codex's last connector list and when it was read.
+type CodexList = Mutex<Option<(Instant, Vec<Found>)>>;
+
+fn codex_list() -> &'static CodexList {
+    static LIST: OnceLock<CodexList> = OnceLock::new();
     LIST.get_or_init(|| Mutex::new(None))
 }
 
@@ -822,16 +824,22 @@ impl LookupRunner for HarnessLookup {
     }
 }
 
-fn read_only_lookup(core: &Arc<BridgeCore>, harness: &str, servers: &[String], prompt: &str) -> Result<LookupTranscript, String> {
-    adapter_may_brief(harness).map_err(|unsupported| unsupported.reason())?;
-    let policy = lookup_policy(servers)?;
+/// A lookup's hidden session: the harness's fast model, a folder of its own,
+/// and a session row that `settle` closes when the run ends.
+struct LookupSession {
+    id: String,
+    model: String,
+    cwd: String,
+}
+
+fn open_lookup_session(core: &Arc<BridgeCore>, harness: &str, folder: &str) -> Result<LookupSession, String> {
     let model = core
         .adapter_registry
         .resolve_model(harness, crate::model::CapabilityTier::Fast, None)
         .map(|model| model.actual_model)
         .map_err(|error| format!("{harness} has no fast model for a lookup: {error}"))?;
-    let session_id = Uuid::new_v4().to_string();
-    let folder = core.chat_scratch_dir("everywhere-lookups").join(scope_folder(servers));
+    let id = Uuid::new_v4().to_string();
+    let folder = core.chat_scratch_dir("everywhere-lookups").join(folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let cwd = folder.to_string_lossy().to_string();
     core.try_db()
@@ -839,11 +847,38 @@ fn read_only_lookup(core: &Arc<BridgeCore>, harness: &str, servers: &[String], p
             db.execute(
                 "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,kind,title,cwd,depth)
                  VALUES(?1,NULL,?2,'Everywhere','working','reported',?3,?4,'Everywhere lookup',?5,0)",
-                params![session_id, harness, model, LOOKUP_SESSION_KIND, cwd],
+                params![id, harness, model, LOOKUP_SESSION_KIND, cwd],
             )
             .map_err(BridgeError::from)
         })
         .map_err(|error| error.to_string())?;
+    Ok(LookupSession { id, model, cwd })
+}
+
+/// Every line the harness writes, sent from a thread of its own.
+fn lines_of(mut reader: impl std::io::BufRead + Send + 'static) -> mpsc::Receiver<String> {
+    let (sender, lines) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if sender.send(line.trim_end().to_owned()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    lines
+}
+
+fn read_only_lookup(core: &Arc<BridgeCore>, harness: &str, servers: &[String], prompt: &str) -> Result<LookupTranscript, String> {
+    adapter_may_brief(harness).map_err(|unsupported| unsupported.reason())?;
+    let policy = lookup_policy(servers)?;
+    let LookupSession { id: session_id, model, cwd } = open_lookup_session(core, harness, &scope_folder(servers))?;
     let started = core.adapter_registry.start(
         harness,
         StartRequest {
@@ -869,22 +904,7 @@ fn read_only_lookup(core: &Arc<BridgeCore>, harness: &str, servers: &[String], p
         }
     };
     let mut runtime = started.runtime;
-    let (sender, lines) = mpsc::channel::<String>();
-    let mut reader = started.reader;
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if sender.send(line.trim_end().to_owned()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let lines = lines_of(started.reader);
     if let Err(error) = runtime.send_turn(prompt) {
         runtime.stop(ShutdownReason::Failed);
         settle(core, &session_id, "failed");
@@ -937,25 +957,8 @@ fn unrestricted_lookup(core: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str
         return Err(format!("{} connectors are not turned on", harness_label(harness)));
     }
     let deadline = Instant::now() + StdDuration::from_secs(LOOKUP_WALL_SECONDS as u64);
-    let model = core
-        .adapter_registry
-        .resolve_model(harness, crate::model::CapabilityTier::Fast, None)
-        .map(|model| model.actual_model)
-        .map_err(|error| format!("{harness} has no fast model for a lookup: {error}"))?;
-    let session_id = Uuid::new_v4().to_string();
-    let folder = core.chat_scratch_dir("everywhere-lookups").join(format!("{harness}-{}", scope_folder(&scope.servers)));
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let cwd = folder.to_string_lossy().to_string();
-    core.try_db()
-        .and_then(|db| {
-            db.execute(
-                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,kind,title,cwd,depth)
-                 VALUES(?1,NULL,?2,'Everywhere','working','reported',?3,?4,'Everywhere lookup',?5,0)",
-                params![session_id, harness, model, LOOKUP_SESSION_KIND, cwd],
-            )
-            .map_err(BridgeError::from)
-        })
-        .map_err(|error| error.to_string())?;
+    let LookupSession { id: session_id, model, cwd } =
+        open_lookup_session(core, harness, &format!("{harness}-{}", scope_folder(&scope.servers)))?;
     let instructions = unrestricted_instructions(&scope.servers);
     let started = crate::codex_adapter::start_lookup(
         StartRequest {
@@ -983,22 +986,7 @@ fn unrestricted_lookup(core: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str
         }
     };
     let mut runtime = started.runtime;
-    let (sender, lines) = mpsc::channel::<String>();
-    let mut reader = started.reader;
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if sender.send(line.trim_end().to_owned()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let lines = lines_of(started.reader);
     if let Err(error) = crate::adapters::AdapterRuntime::send_turn(&runtime, prompt) {
         crate::adapters::AdapterRuntime::stop(&mut runtime, ShutdownReason::Failed);
         settle(core, &session_id, "failed");
