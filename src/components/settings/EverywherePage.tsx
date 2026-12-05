@@ -18,6 +18,7 @@ import {
   PAUSE_OPTIONS, REASON_LABEL, harnessName, latencyLabel, pauseForAnHour, pausedNow, percentLabel, resume, sourceChipLabel,
   statusLine, withAppAccess, withConnector, type EverywhereNativeStatus,
 } from "../../everywhere";
+import { MAC_GLYPHS } from "../../lib/platform";
 import type { AdapterDescriptor } from "../../types";
 import type {
   EverywhereAccess, EverywhereConnector, EverywhereHistoryScope, EverywhereOverview, EverywhereRecentAssist, EverywhereSettings,
@@ -230,7 +231,7 @@ export function EverywherePage({ adapters, onError }: {
         />
         <SettingsRow
           anchor="everywhere-ask"
-          label={<span className="flex items-center gap-2">Ask <KbdGroup><Kbd>⌥</Kbd><Kbd>⌘</Kbd></KbdGroup></span>}
+          label={<span className="flex items-center gap-2">Ask <KbdGroup><Kbd>{MAC_GLYPHS.alt}</Kbd><Kbd>{MAC_GLYPHS.meta}</Kbd></KbdGroup></span>}
           description="Hold Option and Command to ask about your work: what you did today, a decision, a number."
           saved={isFlashed("askEnabled")}
           control={<Switch label="Ask" checked={settings.askEnabled} disabled={busy} onChange={next => void persist({ ...settings, askEnabled: next }, "askEnabled")} />}
