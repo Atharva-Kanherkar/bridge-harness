@@ -9,6 +9,7 @@
 //! call: it resolves whose rows a call touches, maps the wire types, and
 //! drains the outbox.
 
+pub mod admission;
 pub mod blueprint;
 pub mod canonical;
 pub mod egress;
