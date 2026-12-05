@@ -1217,7 +1217,12 @@ mod tests {
     #[test]
     fn reads_that_do_not_need_the_writer_never_wait_on_its_lock() {
         let fixture = tempfile::tempdir().unwrap();
-        let core = Arc::new(BridgeCore::boot(seeded_config(fixture.path())).unwrap());
+        let mut core = BridgeCore::boot(seeded_config(fixture.path())).unwrap();
+        // The pool is what this test is about, whatever `BRIDGE_READ_POOL`
+        // the test process inherited.
+        let reads = crate::read_pool::ReadPool::for_primary_enabled(&core.db.lock().unwrap(), true);
+        core.reads = reads;
+        let core = Arc::new(core);
         assert!(core.reads.path().is_some());
         let chat = core
             .create_chat_id(&crate::model::Harness::Claude, None, Some("pooled read"))

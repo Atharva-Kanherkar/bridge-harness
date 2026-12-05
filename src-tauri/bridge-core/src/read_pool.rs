@@ -134,9 +134,18 @@ mod tests {
     #[test]
     fn in_memory_store_falls_back_to_the_primary_lock() {
         let primary = DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
-        let pool = ReadPool::for_primary(&primary.lock().unwrap());
+        let pool = ReadPool::for_primary_enabled(&primary.lock().unwrap(), true);
         assert!(pool.path().is_none());
         pool.with(&primary, |_| assert!(primary.try_lock().is_err(), "the fallback holds the primary lock"));
+    }
+
+    #[test]
+    fn the_pool_follows_the_kill_switch_the_process_started_with() {
+        // Holds whether or not the test run exports `BRIDGE_READ_POOL`.
+        let directory = tempfile::tempdir().unwrap();
+        let primary = crate::store::open(&directory.path().join("bridge.db")).unwrap();
+        let off = switched_off(std::env::var(KILL_SWITCH).ok().as_deref());
+        assert_eq!(ReadPool::for_primary(&primary).path().is_some(), !off);
     }
 
     #[test]
@@ -169,7 +178,7 @@ mod tests {
     fn file_store_reads_committed_writes_without_the_primary_lock() {
         let directory = tempfile::tempdir().unwrap();
         let primary = DbLock::new(crate::store::open(&directory.path().join("bridge.db")).unwrap());
-        let pool = ReadPool::for_primary(&primary.lock().unwrap());
+        let pool = ReadPool::for_primary_enabled(&primary.lock().unwrap(), true);
         let writer = primary.lock().unwrap();
         writer
             .execute(
@@ -192,7 +201,7 @@ mod tests {
     fn returned_connections_are_reused_up_to_the_idle_cap() {
         let directory = tempfile::tempdir().unwrap();
         let primary = DbLock::new(crate::store::open(&directory.path().join("bridge.db")).unwrap());
-        let pool = ReadPool::for_primary(&primary.lock().unwrap());
+        let pool = ReadPool::for_primary_enabled(&primary.lock().unwrap(), true);
         fn nest(pool: &ReadPool, primary: &DbLock, depth: usize) {
             if depth > 0 {
                 pool.with(primary, |_| nest(pool, primary, depth - 1));
