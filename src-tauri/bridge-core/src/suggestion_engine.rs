@@ -276,6 +276,12 @@ struct WarmSession {
 #[derive(Default)]
 struct EngineState {
     session: Option<WarmSession>,
+    /// A private profile's next session, started while the current one
+    /// served its last turn, so recycling it costs no start-up.
+    standby: Option<WarmSession>,
+    /// Bumped by every shutdown. A standby that finishes starting after one
+    /// is stopped instead of kept.
+    epoch: u64,
     /// (provider, model) → when its cooldown started and why it was earned.
     cooldowns: HashMap<(String, String), (Instant, FallbackReason)>,
 }
@@ -285,7 +291,7 @@ struct EngineState {
 /// requests instead of paying process-start latency on every keystroke pause.
 pub struct SuggestionEngine {
     profile: WarmProfile,
-    state: Mutex<EngineState>,
+    state: Arc<Mutex<EngineState>>,
 }
 
 impl Default for SuggestionEngine {
@@ -301,13 +307,18 @@ impl SuggestionEngine {
 
     /// An engine whose warm sessions start with `profile`'s instructions.
     pub fn with_profile(profile: WarmProfile) -> Self {
-        Self { profile, state: Mutex::new(EngineState::default()) }
+        Self { profile, state: Arc::new(Mutex::new(EngineState::default())) }
     }
 
     /// Stop the warm session, if one is running. For hosts shutting down and
     /// for tests that must not leave a provider process behind.
     pub fn shutdown(&self, core: &Arc<BridgeCore>) {
-        Self::drop_session(core, &mut self.state.lock().unwrap(), ShutdownReason::Completed);
+        let mut state = self.state.lock().unwrap();
+        state.epoch += 1;
+        Self::drop_session(core, &mut state, ShutdownReason::Completed);
+        if let Some(standby) = state.standby.take() {
+            stop_warm_session(core, standby, ShutdownReason::Completed);
+        }
     }
 
     /// One completion with the same fallback discipline the composer uses: a
@@ -367,14 +378,34 @@ impl SuggestionEngine {
     }
 
     fn drop_session(core: &Arc<BridgeCore>, state: &mut EngineState, reason: ShutdownReason) {
-        if let Some(mut session) = state.session.take() {
-            let status = match reason {
-                ShutdownReason::Failed => "failed",
-                _ => "idle",
+        if let Some(session) = state.session.take() {
+            stop_warm_session(core, session, reason);
+        }
+    }
+
+    /// Start the next session in the background, for the request after this
+    /// one. Kept only if no shutdown came first and no standby is waiting.
+    fn prestart(&self, core: &Arc<BridgeCore>, provider: &str, model: &str, epoch: u64) {
+        let (state, core, profile) = (self.state.clone(), core.clone(), self.profile);
+        let (provider, model) = (provider.to_owned(), model.to_owned());
+        let spawned = std::thread::Builder::new().name("warm-session-standby".into()).spawn(move || {
+            let fresh = match start_warm_session(&core, profile, &provider, &model) {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    eprintln!("bridge: the next {} session did not start ahead: {error}", profile.label);
+                    return;
+                }
             };
-            core.adapter_registry.forget_session(&session.provider, session.runtime.provider_session_id());
-            session.runtime.stop(reason);
-            settle_hidden_session(core, &session.session_id, status);
+            let mut guard = state.lock().unwrap();
+            if guard.epoch == epoch && guard.standby.is_none() {
+                guard.standby = Some(fresh);
+            } else {
+                drop(guard);
+                stop_warm_session(&core, fresh, ShutdownReason::Completed);
+            }
+        });
+        if let Err(error) = spawned {
+            eprintln!("bridge: could not start the next {} session ahead: {error}", self.profile.label);
         }
     }
 
@@ -411,7 +442,16 @@ impl SuggestionEngine {
         };
         if needs_fresh {
             Self::drop_session(core, &mut state, ShutdownReason::Completed);
-            state.session = Some(start_warm_session(core, self.profile, provider, model)?);
+            let fresh = match state.standby.take() {
+                Some(standby) if standby.provider == provider && standby.model == model => standby,
+                other => {
+                    if let Some(other) = other {
+                        stop_warm_session(core, other, ShutdownReason::Completed);
+                    }
+                    start_warm_session(core, self.profile, provider, model)?
+                }
+            };
+            state.session = Some(fresh);
         }
         let outcome = {
             let session = state.session.as_mut().expect("a warm session was just ensured");
@@ -425,6 +465,10 @@ impl SuggestionEngine {
                     Self::drop_session(core, &mut state, ShutdownReason::Completed);
                 } else if let Some(session) = state.session.as_mut() {
                     session.turns_used += 1;
+                    let spent = session.turns_used >= self.profile.max_turns.max(1);
+                    if spent && self.profile.private && state.standby.is_none() {
+                        self.prestart(core, provider, model, state.epoch);
+                    }
                 }
                 Ok(completion.text)
             }
@@ -436,6 +480,16 @@ impl SuggestionEngine {
             }
         }
     }
+}
+
+fn stop_warm_session(core: &Arc<BridgeCore>, mut session: WarmSession, reason: ShutdownReason) {
+    let status = match reason {
+        ShutdownReason::Failed => "failed",
+        _ => "idle",
+    };
+    core.adapter_registry.forget_session(&session.provider, session.runtime.provider_session_id());
+    session.runtime.stop(reason);
+    settle_hidden_session(core, &session.session_id, status);
 }
 
 /// The toolless, transcript-free authority a private profile starts under,
@@ -474,7 +528,13 @@ fn start_warm_session(
 ) -> Result<WarmSession, BridgeError> {
     let private = private_policy(core, profile, provider)?;
     let session_id = Uuid::new_v4().to_string();
-    let scratch = core.chat_scratch_dir(&session_id);
+    // A private session touches no files. One shared folder keeps the
+    // harness from making an empty project folder for every recycle.
+    let scratch = if private.is_some() {
+        core.chat_scratch_dir(&format!("warm-{}", profile.label.to_ascii_lowercase().replace(' ', "-")))
+    } else {
+        core.chat_scratch_dir(&session_id)
+    };
     std::fs::create_dir_all(&scratch)?;
     let cwd = scratch.to_string_lossy().to_string();
     {
@@ -1032,6 +1092,54 @@ mod tests {
         assert_eq!(status, "idle");
     }
 
+    fn eventually<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(found) = probe() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_private_session_starts_its_replacement_before_it_is_needed() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(scratch.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "claude", briefings: true, seen: seen.clone() })).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        let core = Arc::new(core);
+        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 1, private: true };
+        let engine = SuggestionEngine::with_profile(profile);
+        engine.complete_with_fallback(&core, "claude", "m", "one", COMPOSER_LIMITS).unwrap();
+        let standby = eventually(|| engine.state.lock().unwrap().standby.as_ref().map(|session| session.session_id.clone()));
+        engine.complete_with_fallback(&core, "claude", "m", "two", COMPOSER_LIMITS).unwrap();
+        assert_eq!(
+            engine.state.lock().unwrap().session.as_ref().map(|session| session.session_id.clone()),
+            Some(standby),
+            "the recycle took the session started ahead"
+        );
+        engine.shutdown(&core);
+        let settled = || {
+            let state = engine.state.lock().unwrap();
+            let working: i64 =
+                core.db.lock().unwrap().query_row("SELECT count(*) FROM sessions WHERE status='working'", [], |row| row.get(0)).unwrap();
+            (state.session.is_none() && state.standby.is_none() && working == 0).then_some(())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        eventually(settled);
+
+        // The composer's profile never starts one ahead.
+        let composer = SuggestionEngine::with_profile(WarmProfile { max_turns: 1, ..COMPOSER_PROFILE });
+        composer.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(composer.state.lock().unwrap().standby.is_none());
+        composer.shutdown(&core);
+    }
+
     #[test]
     fn a_private_profile_starts_claude_with_no_tools_and_no_transcript() {
         let scratch = tempfile::tempdir().unwrap();
@@ -1052,6 +1160,18 @@ mod tests {
         assert_eq!(seen[0].1, Some((true, true)), "toolless, and nothing written to the harness's transcript folder");
         assert_eq!(seen[0].2, None, "a toolless briefing carries its own authority");
         assert_eq!(seen[1].1, None, "the composer's own session is unchanged");
+        let folders: Vec<String> = core
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT cwd FROM sessions ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(folders[0].ends_with("warm-everywhere"), "a private session works in its profile's one folder: {}", folders[0]);
+        assert!(!folders[1].ends_with("warm-everywhere"), "the composer's session keeps its own folder");
         assert_eq!(seen[1].2, Some(WriteMode::ReadOnly));
         let policy = private_policy(&core, private, "claude").unwrap().unwrap();
         assert!(policy.limits().max_turns > i64::from(private.max_turns), "the recycle lands before the turn cap");
