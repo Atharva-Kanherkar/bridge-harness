@@ -2844,6 +2844,20 @@
       "resultSchema": "workflow-snapshot.json"
     },
     {
+      "command": "share_workflow",
+      "domain": "workflows",
+      "method": "workflows/share_workflow",
+      "paramsSchema": "share-workflow-params.json",
+      "resultSchema": "share-workflow-result.json"
+    },
+    {
+      "command": "copy_workflow_to_personal",
+      "domain": "workflows",
+      "method": "workflows/copy_workflow_to_personal",
+      "paramsSchema": "copy-workflow-to-personal-params.json",
+      "resultSchema": "save-workflow-result.json"
+    },
+    {
       "command": "workflow_options",
       "domain": "workflows",
       "method": "workflows/workflow_options",
@@ -3014,7 +3028,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 82
+    "minor": 83
   },
   "reserved": {
     "cancel": "$/cancel",

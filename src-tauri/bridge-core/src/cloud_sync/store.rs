@@ -269,6 +269,54 @@ pub(crate) fn install_workflow_grant_sync(transaction: &Transaction<'_>) -> Resu
     Ok(())
 }
 
+/// Migration 125: a team's or organization's workflow (`cloud_owner_id` set)
+/// belongs to its owner, so neither its own writes nor a person's grants on it
+/// enter the change log: it is never gathered and pushed as the person's own.
+/// Runs, effects, steps and transcripts have no trigger at all.
+pub(crate) fn install_shared_workflow_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "DROP TRIGGER IF EXISTS sync_log_workflow_insert;
+        DROP TRIGGER IF EXISTS sync_log_workflow_update;
+        DROP TRIGGER IF EXISTS sync_log_workflow_delete;
+        DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
+        DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+        CREATE TRIGGER sync_log_workflow_insert AFTER INSERT ON workflows
+        WHEN NEW.cloud_owner_id IS NULL
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', NEW.id);
+        END;
+        CREATE TRIGGER sync_log_workflow_update AFTER UPDATE ON workflows
+        WHEN NEW.cloud_owner_id IS NULL AND OLD.cloud_owner_id IS NULL
+          AND (NEW.current_revision_id IS NOT OLD.current_revision_id
+            OR NEW.name IS NOT OLD.name
+            OR NEW.project_id IS NOT OLD.project_id)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = NEW.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', NEW.id);
+        END;
+        CREATE TRIGGER sync_log_workflow_delete AFTER DELETE ON workflows
+        WHEN OLD.cloud_owner_id IS NULL
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = OLD.id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', OLD.id);
+        END;
+        CREATE TRIGGER sync_log_workflow_grant_insert AFTER INSERT ON workflow_grants
+        WHEN NOT EXISTS(SELECT 1 FROM workflows WHERE id = NEW.workflow_id AND cloud_owner_id IS NOT NULL)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = NEW.workflow_id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', NEW.workflow_id);
+        END;
+        CREATE TRIGGER sync_log_workflow_grant_delete AFTER DELETE ON workflow_grants
+        WHEN EXISTS(SELECT 1 FROM workflows WHERE id = OLD.workflow_id AND cloud_owner_id IS NULL)
+        BEGIN
+            DELETE FROM sync_local_changes WHERE collection = 'workflow' AND record_id = OLD.workflow_id;
+            INSERT INTO sync_local_changes(collection, record_id) VALUES ('workflow', OLD.workflow_id);
+        END;",
+    )?;
+    Ok(())
+}
+
 /// Migration 123: organizations and teams on the device.
 ///
 /// Rebuilds `memory_records` so `visibility` accepts `'private' | 'team' | 'org'`
@@ -858,6 +906,32 @@ pub(crate) fn shared_record_by_id(db: &Connection, person_id: &str, record_id: &
              WHERE s.person_id = ?1 AND r.record_id = ?2
              LIMIT 1",
             params![person_id, record_id],
+            |row| {
+                let payload: String = row.get(8)?;
+                Ok(SharedRecord {
+                    owner_id: row.get(0)?,
+                    owner_kind: row.get(1)?,
+                    collection: row.get(2)?,
+                    record_id: row.get(3)?,
+                    scope_key: row.get(4)?,
+                    schema_version: row.get(5)?,
+                    rev: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
+                    locked: row.get(7)?,
+                    payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+                    updated_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// One mirrored record, by owner, collection and id.
+pub(crate) fn shared_record(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<SharedRecord>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT owner_id, owner_kind, collection, record_id, scope_key, schema_version, rev, locked, payload, updated_at
+             FROM sync_shared_records WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
+            params![owner_id, collection, record_id],
             |row| {
                 let payload: String = row.get(8)?;
                 Ok(SharedRecord {

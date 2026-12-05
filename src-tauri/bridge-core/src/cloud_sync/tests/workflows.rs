@@ -1068,3 +1068,334 @@ proptest::proptest! {
         }
     }
 }
+
+// --- workflows shared by a team (P4.3, step 2) ---------------------------------
+
+const TEAM: &str = "own_team_ops";
+const SLACK_POST: &str = "mcp__claude_ai_Slack__post";
+
+/// Ana and Ben, both in the Ops team, each on their own Mac with workflow sync on.
+fn team_macs() -> (FakeCloud, Mac, Mac) {
+    let cloud = cloud_with(&[("ana", "tok_a"), ("ben", "tok_b")]);
+    cloud.with(|state| state.team_owners.push(TEAM.into()));
+    (cloud, Mac::new("ana", "tok_a"), Mac::new("ben", "tok_b"))
+}
+
+/// A manual workflow that may post to Slack after asking.
+fn slack_workflow(name: &str) -> wire::WorkflowDefinition {
+    wire::WorkflowDefinition {
+        grants: vec![wire::WorkflowGrant { server: "claude.ai Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }],
+        ..portable_manual_workflow(name, "Post the daily standup summary to the team channel.")
+    }
+}
+
+impl Mac {
+    fn share(&self, cloud: &FakeCloud, workflow_id: &str) -> Result<wire::ShareWorkflowResult, crate::BridgeError> {
+        crate::cloud_sync::orgs::share_workflow_with(&self.core, Some(&cloud.config), true, &self.auth, workflow_id, TEAM)
+    }
+
+    fn edit_shared(&self, cloud: &FakeCloud, person: &str, workflow_id: &str, def: &wire::WorkflowDefinition) -> Result<wire::SaveWorkflowResult, crate::BridgeError> {
+        let record = store::shared_record(&self.db(), TEAM, "workflow", workflow_id).unwrap().expect("the team record is mirrored here");
+        crate::cloud_sync::orgs::edit_shared_workflow_with(&self.core, &cloud.config, &self.auth, person, record, def)
+    }
+
+    /// `(id, owner id)` of every local workflow, by id.
+    fn owned(&self) -> Vec<(String, Option<String>)> {
+        let db = self.db();
+        let mut statement = db.prepare("SELECT id, cloud_owner_id FROM workflows ORDER BY id").unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
+        rows
+    }
+}
+
+#[test]
+fn sharing_sends_no_grants_and_every_member_gets_it_off_unapproved_and_apart_from_their_own() {
+    let (cloud, ana, ben) = team_macs();
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let id = saved.workflow.id.clone();
+    ana.approve(&id, &saved.workflow.revision_id);
+    workflows::grant(&ana.db(), &id, "ana", SLACK_POST).unwrap();
+
+    let shared = ana.share(&cloud, &id).unwrap();
+    assert_eq!(shared.team_owner_id, TEAM);
+    assert_ne!(shared.workflow_id, id);
+
+    // The personal record still carries Ana's own grant; the team copy has none.
+    assert_eq!(payload_of(&cloud, &id)["always_allow"], json!([SLACK_POST]));
+    let team = cloud.records(TEAM);
+    let copy = &team.get(&shared.workflow_id).expect("the team copy").payload;
+    assert!(copy.get("always_allow").is_none() && copy.get("alwaysAllow").is_none(), "{copy}");
+    assert_eq!(copy["name"], "Standup");
+    assert_eq!(copy["shared_from"]["record_id"], id.as_str());
+
+    ben.sync(&cloud);
+    let arrived = ben.get(&shared.workflow_id).expect("Ben has the team's workflow");
+    assert!(!arrived.enabled);
+    assert_eq!(arrived.disabled_reason.as_deref(), Some(workflows::DISABLED_SYNCED));
+    assert!(!arrived.approved);
+    assert_eq!(arrived.approved_by_me, Some(false));
+    assert_eq!(arrived.my_always_allow, Some(Vec::new()));
+    assert!(arrived.definition.always_allow.is_empty());
+    assert_eq!(arrived.definition.project_id, None);
+    let owner = arrived.owner.expect("a shared workflow names its owner");
+    assert_eq!((owner.id.as_str(), owner.kind.as_str()), (TEAM, "team"));
+    assert_eq!(arrived.read_only, Some(true), "a plain member cannot change the team's definition");
+    let grants: i64 = ben.db().query_row("SELECT COUNT(*) FROM workflow_grants", [], |row| row.get(0)).unwrap();
+    assert_eq!(grants, 0, "sharing never hands out a grant");
+
+    // Ana gets the team copy too, beside her own workflow of the same name.
+    ana.sync(&cloud);
+    let mut both = vec![(id.clone(), None), (shared.workflow_id.clone(), Some(TEAM.to_owned()))];
+    both.sort();
+    assert_eq!(ana.owned(), both);
+    let own = ana.get(&id).unwrap();
+    assert!(own.approved && own.owner.is_none() && own.read_only == Some(false));
+    assert_eq!(own.my_always_allow, Some(vec![SLACK_POST.to_owned()]));
+    let team_copy = ana.get(&shared.workflow_id).unwrap();
+    assert!(!team_copy.approved, "her approval of her own workflow is not an approval of the team's");
+    assert_eq!(team_copy.my_always_allow, Some(Vec::new()));
+
+    // The team copy is never pushed back as anyone's own.
+    assert!(!cloud.records(&owner_of("ana")).contains_key(&shared.workflow_id));
+    assert!(!cloud.records(&owner_of("ben")).contains_key(&shared.workflow_id));
+}
+
+#[test]
+fn a_members_approval_and_grant_stay_theirs() {
+    let (cloud, ana, ben) = team_macs();
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let shared = ana.share(&cloud, &saved.workflow.id).unwrap();
+    ben.sync(&cloud);
+    let id = shared.workflow_id;
+    let revision = ben.get(&id).unwrap().revision_id;
+
+    // On Ben's Mac, Ana's approval and grant (as if she had used it) are hers only.
+    workflows::approve_as(&ben.db(), &id, &revision, "ana").unwrap();
+    workflows::grant(&ben.db(), &id, "ana", SLACK_POST).unwrap();
+    let as_ben = workflows::get_for(&ben.db(), &id, "ben").unwrap().unwrap();
+    assert!(!as_ben.approved && as_ben.approved_by_me == Some(false));
+    assert_eq!(as_ben.my_always_allow, Some(Vec::new()));
+    let as_ana = workflows::get_for(&ben.db(), &id, "ana").unwrap().unwrap();
+    assert!(as_ana.approved);
+    assert_eq!(as_ana.my_always_allow, Some(vec![SLACK_POST.to_owned()]));
+
+    // Ben approves, enables, and allows for himself: always allowed for a member.
+    let approved = ben.approve(&id, &revision);
+    assert!(approved.approved);
+    assert!(ben.set_enabled(&id, true).enabled);
+    workflows::grant(&ben.db(), &id, "ben", SLACK_POST).unwrap();
+
+    // None of it travels: no change logged, nothing pushed for the shared copy.
+    assert!(workflow_changes(&ben.db()).iter().all(|(record, _)| record != &id));
+    ben.sync(&cloud);
+    assert!(!cloud.records(&owner_of("ben")).contains_key(&id));
+    assert!(cloud.records(TEAM)[&id].payload.get("always_allow").is_none());
+}
+
+#[test]
+fn a_project_bound_or_shared_workflow_is_refused_before_any_request() {
+    let (cloud, ana, ben) = team_macs();
+    seed_project_and_workspace(&ana.db(), "proj_bridge_main", "/Users/ana/src/bridge", "ws_bridge_main_1", "/Users/ana/src/bridge-ws");
+    let bound = ana.save(None, &wire::WorkflowDefinition { project_id: Some("proj_bridge_main".into()), ..slack_workflow("Bound") });
+    let before = cloud.request_count();
+    let refused = ana.share(&cloud, &bound.workflow.id).unwrap_err();
+    assert!(refused.to_string().contains("cannot be shared: it is tied to a local project"), "{refused}");
+    assert_eq!(cloud.request_count(), before, "nothing was asked of Bridge Cloud");
+    assert!(cloud.records(TEAM).is_empty());
+
+    // A team's workflow cannot be shared again as if it were one's own.
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let shared = ana.share(&cloud, &saved.workflow.id).unwrap();
+    ben.sync(&cloud);
+    assert!(ben.share(&cloud, &shared.workflow_id).unwrap_err().to_string().contains("Only your own workflows"));
+
+    // An approval-only team refuses a plain member with the taste rules' wording.
+    cloud.with(|state| { state.approval_required_teams.insert(TEAM.into()); });
+    let denied = ana.share(&cloud, &saved.workflow.id).unwrap_err();
+    assert!(denied.to_string().contains("team admin"), "{denied}");
+}
+
+#[test]
+fn a_shared_definition_is_read_only_for_a_member_and_a_writers_edit_goes_to_the_team() {
+    let (cloud, ana, ben) = team_macs();
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let shared = ana.share(&cloud, &saved.workflow.id).unwrap();
+    ben.sync(&cloud);
+    let id = shared.workflow_id;
+    let current = ben.get(&id).unwrap();
+    ben.approve(&id, &current.revision_id);
+
+    // A member: refused locally and remotely, with nothing pushed.
+    let local = workflows::save(&ben.db(), &ben.data_dir(), Some(&id), &slack_workflow("Renamed"), CreatedBy::User).unwrap_err();
+    assert_eq!(local.to_string(), workflows::SHARED_READ_ONLY);
+    let pushes_before = pushes(&cloud);
+    let remote = ben.edit_shared(&cloud, "ben", &id, &slack_workflow("Renamed")).unwrap_err();
+    assert_eq!(remote.to_string(), workflows::SHARED_READ_ONLY);
+    assert_eq!(pushes(&cloud), pushes_before);
+    assert_eq!(workflows::delete(&ben.db(), &ben.data_dir(), &id).unwrap_err().to_string(), workflows::SHARED_NOT_DELETABLE);
+
+    // "Copy to personal": a new personal workflow, approved by nobody.
+    let copy = workflows::copy_to_personal(&ben.db(), &ben.data_dir(), &id).unwrap();
+    assert_ne!(copy.workflow.id, id);
+    assert!(copy.workflow.owner.is_none() && copy.workflow.read_only == Some(false));
+    assert!(!copy.workflow.approved && copy.needs_approval);
+    assert_eq!(copy.workflow.definition.name, "Standup");
+
+    // A team admin: a narrowing edit goes to the team and keeps Ben's approval.
+    cloud.with(|state| { state.team_admin_owners.insert(TEAM.into()); });
+    ben.sync(&cloud);
+    assert_eq!(ben.get(&id).unwrap().read_only, Some(false));
+    let narrower = wire::WorkflowDefinition { name: "Standup (quiet)".into(), ..slack_workflow("Standup") };
+    let narrowed = ben.edit_shared(&cloud, "ben", &id, &narrower).unwrap();
+    assert_eq!(narrowed.workflow.revision, current.revision + 1);
+    assert!(narrowed.workflow.approved, "a narrowing edit keeps each person's approval");
+    let team = cloud.records(TEAM);
+    assert_eq!(team[&id].payload["name"], "Standup (quiet)");
+    assert_eq!(team[&id].payload["shared_from"]["record_id"], saved.workflow.id.as_str());
+    assert!(team[&id].payload.get("always_allow").is_none());
+
+    // A widening edit lapses it, for the editor too.
+    let wider = wire::WorkflowDefinition {
+        grants: vec![
+            wire::WorkflowGrant { server: "claude.ai Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask },
+            wire::WorkflowGrant { server: "claude.ai Linear".into(), read: true, write: wire::WorkflowWriteAccess::Never },
+        ],
+        ..narrower
+    };
+    let widened = ben.edit_shared(&cloud, "ben", &id, &wider).unwrap();
+    assert!(!widened.workflow.approved && widened.needs_approval);
+
+    // Ana's Mac follows, her copy still unapproved.
+    ana.sync(&cloud);
+    let at_ana = ana.get(&id).unwrap();
+    assert_eq!(at_ana.definition.grants.len(), 2);
+    assert!(!at_ana.approved);
+}
+
+#[test]
+fn a_shared_update_lapses_each_persons_approval_only_when_it_widens() {
+    let (cloud, ana, ben) = team_macs();
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let shared = ana.share(&cloud, &saved.workflow.id).unwrap();
+    ben.sync(&cloud);
+    let id = shared.workflow_id;
+    let first = ben.get(&id).unwrap();
+    workflows::approve_as(&ben.db(), &id, &first.revision_id, "ben").unwrap();
+    workflows::approve_as(&ben.db(), &id, &first.revision_id, "ana").unwrap();
+
+    let mut payload = cloud.records(TEAM)[&id].payload.clone();
+    payload["expected_result"] = json!("Three lines.");
+    cloud.seed(TEAM, "workflow", &id, payload.clone());
+    ben.sync(&cloud);
+    let narrowed = ben.get(&id).unwrap();
+    assert_eq!(narrowed.revision, first.revision + 1);
+    assert!(workflows::get_for(&ben.db(), &id, "ben").unwrap().unwrap().approved);
+    assert!(workflows::get_for(&ben.db(), &id, "ana").unwrap().unwrap().approved);
+
+    payload["grants"] = json!([
+        { "server": "claude.ai Slack", "read": true, "write": "ask" },
+        { "server": "claude.ai Linear", "read": true, "write": "never" },
+    ]);
+    // A copy that tries to carry a grant still grants nothing.
+    payload["always_allow"] = json!([SLACK_POST]);
+    cloud.seed(TEAM, "workflow", &id, payload);
+    ben.sync(&cloud);
+    let widened = ben.get(&id).unwrap();
+    assert_eq!(widened.revision, first.revision + 2);
+    assert!(!workflows::get_for(&ben.db(), &id, "ben").unwrap().unwrap().approved);
+    assert!(!workflows::get_for(&ben.db(), &id, "ana").unwrap().unwrap().approved);
+    assert_eq!(widened.my_always_allow, Some(Vec::new()));
+    assert!(workflows::grants_of(&ben.db(), &id, "ana").unwrap().is_empty());
+}
+
+#[test]
+fn a_removed_record_or_a_forgotten_team_removes_the_local_copy_and_its_runs() {
+    let (cloud, ana, ben) = team_macs();
+    let standup = ana.save(None, &slack_workflow("Standup")).workflow.id;
+    let retro = ana.save(None, &slack_workflow("Retro")).workflow.id;
+    let first = ana.share(&cloud, &standup).unwrap().workflow_id;
+    let second = ana.share(&cloud, &retro).unwrap().workflow_id;
+    ben.sync(&cloud);
+    let own = ben.save(None, &slack_workflow("Standup")).workflow.id;
+    assert!(ben.get(&first).is_some() && ben.get(&second).is_some());
+
+    let revision = ben.get(&first).unwrap().revision_id;
+    ben.approve(&first, &revision);
+    ben.set_enabled(&first, true);
+    let claimed = workflow_trigger::claim(&ben.db(), &first, &Occasion::manual(&first, "req_shared"), false, Utc::now()).unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(_)), "{claimed:?}");
+
+    cloud.tombstone(TEAM, "workflow", &first);
+    ben.sync(&cloud);
+    assert!(ben.get(&first).is_none(), "a removed team record removes the local copy");
+    let runs: i64 = ben.db().query_row("SELECT COUNT(*) FROM workflow_runs WHERE workflow_id=?1", params![first], |row| row.get(0)).unwrap();
+    assert_eq!(runs, 0);
+    assert!(ben.get(&second).is_some());
+
+    // Leaving the team (the cloud no longer lists it) takes every copy of its workflows.
+    cloud.with(|state| state.team_owners.clear());
+    ben.sync(&cloud);
+    assert!(ben.get(&second).is_none());
+    assert_eq!(ben.owned(), vec![(own.clone(), None)], "Ben's own workflow of the same name stays");
+    assert!(cloud.records(&owner_of("ben")).contains_key(&own));
+}
+
+#[test]
+fn a_personal_tombstone_never_removes_a_shared_workflow_and_shared_ones_never_log_changes() {
+    let (cloud, ana, ben) = team_macs();
+    let standup = ana.save(None, &slack_workflow("Standup")).workflow.id;
+    let shared = ana.share(&cloud, &standup).unwrap().workflow_id;
+    ben.sync(&cloud);
+    {
+        let db = ben.db();
+        let tx = db.unchecked_transaction().unwrap();
+        assert_eq!(workflows::delete_synced_workflow(&tx, &shared, None).unwrap(), None);
+        assert_eq!(workflows::delete_synced_workflow(&tx, &shared, Some("own_other_team")).unwrap(), None);
+        tx.commit().unwrap();
+    }
+    assert!(ben.get(&shared).is_some());
+    let logged = workflow_changes(&ben.db());
+    assert!(logged.iter().all(|(record, _)| record != &shared), "{logged:?}");
+}
+
+/// Contract test 10: runs, effects, steps and transcripts of a shared
+/// workflow never enter the sync outbox or any owner in Bridge Cloud.
+#[test]
+fn a_shared_workflows_runs_effects_and_transcripts_never_sync() {
+    let (cloud, ana, ben) = team_macs();
+    let standup = ana.save(None, &slack_workflow("Standup")).workflow.id;
+    let shared = ana.share(&cloud, &standup).unwrap().workflow_id;
+    ben.sync(&cloud);
+    let revision = ben.get(&shared).unwrap().revision_id;
+    ben.approve(&shared, &revision);
+    ben.set_enabled(&shared, true);
+    workflows::grant(&ben.db(), &shared, "ben", SLACK_POST).unwrap();
+    let run = match workflow_trigger::claim(&ben.db(), &shared, &Occasion::manual(&shared, "req_t10"), false, Utc::now()).unwrap() {
+        ClaimOutcome::Claimed(run) => run,
+        other => panic!("expected a claimed run, got {other:?}"),
+    };
+    {
+        let db = ben.db();
+        db.execute(
+            "INSERT INTO workflow_run_effects(id, run_id, effect_key, tool_identity, arguments_digest, decision, preview, decided_by, decided_by_person, created_at) \
+             VALUES('eff_t10', ?1, 'eff_key_t10', ?2, 'dig', 'executed', 'CANARY_SHARED_EFFECT', 'user', 'ben', '2026-12-01T00:00:00Z')",
+            params![run.run.id, SLACK_POST],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO workflow_run_steps(run_id, step_index, session_id, harness, model, budget, status, summary, started_at, finished_at) \
+             VALUES(?1, 0, 'sess_t10', 'codex', 'gpt-5.4', '{}', 'succeeded', 'CANARY_SHARED_TRANSCRIPT', '2026-12-01T00:00:00Z', '2026-12-01T00:01:00Z')",
+            params![run.run.id],
+        )
+        .unwrap();
+    }
+    let logged = workflow_changes(&ben.db());
+    assert!(logged.iter().all(|(record, _)| record != &shared), "{logged:?}");
+    ben.sync(&cloud);
+    assert_eq!(ben.outbox(), 0);
+    let everywhere = format!("{:?}{:?}{:?}", cloud.records(TEAM), cloud.records(&owner_of("ben")), cloud.records(&owner_of("ana")));
+    for canary in ["CANARY_SHARED_EFFECT", "CANARY_SHARED_TRANSCRIPT", "sess_t10", "decided_by"] {
+        assert!(!everywhere.contains(canary), "{canary} reached Bridge Cloud: {everywhere}");
+    }
+    assert!(!cloud.records(&owner_of("ben")).contains_key(&shared));
+}

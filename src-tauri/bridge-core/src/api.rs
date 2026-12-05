@@ -9185,6 +9185,16 @@ pub fn save_workflow(core: &Arc<BridgeCore>, params: &wire::SaveWorkflowParams) 
     let definition = wire::WorkflowDefinition { always_allow: Vec::new(), ..params.definition.clone() };
     let context = workflow_validation_context(core, !definition.grants.is_empty());
     crate::workflows::validate(&definition, &context).map_err(BridgeError::Invalid)?;
+    // A team's workflow changes through its owner in Bridge Cloud, and only
+    // for a person whose role may write there.
+    if let Some(workflow_id) = params.workflow_id.as_deref() {
+        let shared = crate::workflows::cloud_owner(&*core.try_db()?, workflow_id)?.is_some();
+        if shared {
+            let result = crate::cloud_sync::edit_shared_workflow(core, workflow_id, &definition)?;
+            publish_workflows_changed(core, [result.workflow.id.clone()]);
+            return Ok(result);
+        }
+    }
     let result = crate::workflows::save(
         &core.db.lock().unwrap(),
         &workflow_data_dir(core),
@@ -9208,7 +9218,9 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
     // this removes. Stop it first.
     let cancelled = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::workflows::require(&db, &params.workflow_id)?;
+        if crate::workflows::require(&db, &params.workflow_id)?.owner.is_some() {
+            return Err(BridgeError::Invalid(crate::workflows::SHARED_NOT_DELETABLE.into()));
+        }
         crate::workflow_trigger::cancel_active(&db, &params.workflow_id, chrono::Utc::now())?
     };
     for session_id in cancelled.iter().filter_map(|run| run.session_id.as_deref()) {
@@ -9218,6 +9230,26 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
     publish_workflows_changed(core, [params.workflow_id.clone()]);
     crate::cloud_sync::notify_local_change(core);
     Ok(wire::UnitResult(()))
+}
+
+/// Share one of the person's own, project-free workflows with a team.
+pub fn share_workflow(core: &Arc<BridgeCore>, params: &wire::ShareWorkflowParams) -> Result<wire::ShareWorkflowResult, BridgeError> {
+    crate::cloud_sync::share_workflow(core, &params.workflow_id, &params.team_owner_id)
+}
+
+/// "Copy to personal": a new personal workflow with the source's current
+/// definition, approved by nobody and with no grants.
+pub fn copy_workflow_to_personal(
+    core: &Arc<BridgeCore>,
+    params: &wire::CopyWorkflowToPersonalParams,
+) -> Result<wire::SaveWorkflowResult, BridgeError> {
+    let definition = crate::workflows::require(&*core.try_db()?, &params.workflow_id)?.definition;
+    let context = workflow_validation_context(core, !definition.grants.is_empty());
+    crate::workflows::validate(&definition, &context).map_err(BridgeError::Invalid)?;
+    let result = crate::workflows::copy_to_personal(&*core.try_db()?, &workflow_data_dir(core), &params.workflow_id)?;
+    publish_workflows_changed(core, [result.workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
+    Ok(result)
 }
 
 pub fn set_workflow_enabled(core: &Arc<BridgeCore>, params: &wire::SetWorkflowEnabledParams) -> Result<wire::WorkflowSnapshot, BridgeError> {

@@ -509,6 +509,8 @@ methods![
     (ApproveWorkflow, "workflows", "approve_workflow"),
     (DeleteWorkflow, "workflows", "delete_workflow"),
     (SetWorkflowEnabled, "workflows", "set_workflow_enabled"),
+    (ShareWorkflow, "workflows", "share_workflow"),
+    (CopyWorkflowToPersonal, "workflows", "copy_workflow_to_personal"),
     (WorkflowOptions, "workflows", "workflow_options"),
     (RunWorkflow, "workflows", "run_workflow"),
     (CancelWorkflowRun, "workflows", "cancel_workflow_run"),

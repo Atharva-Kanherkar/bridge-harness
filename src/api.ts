@@ -13,7 +13,7 @@ import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, moc
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
-import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
+import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
@@ -2875,6 +2875,19 @@ export const bridgeApi = {
   setWorkflowEnabled: async (workflowId: string, enabled: boolean): Promise<WorkflowSnapshot> => {
     if (hasBackend()) return call("workflows/set_workflow_enabled", { workflowId, enabled });
     return mockWorkflowApi.setEnabled(workflowId, enabled);
+  },
+  // Share one of the person's own, project-free workflows with a team. The
+  // team gets the definition only: no "always allow" grants, no approvals.
+  shareWorkflow: async (workflowId: string, teamOwnerId: string): Promise<ShareWorkflowResult> => {
+    if (hasBackend()) return call("workflows/share_workflow", { workflowId, teamOwnerId });
+    throw new Error("Sharing a workflow with a team requires Bridge Cloud.");
+  },
+  // "Copy to personal": a new personal workflow from a (shared) workflow's
+  // current definition, approved by nobody.
+  copyWorkflowToPersonal: async (workflowId: string): Promise<SaveWorkflowResult> => {
+    if (hasBackend()) return call("workflows/copy_workflow_to_personal", { workflowId });
+    const source = (await bridgeApi.getWorkflow(workflowId)).workflow;
+    return bridgeApi.saveWorkflow(null, source.definition);
   },
   workflowOptions: async (): Promise<WorkflowOptions> => {
     if (hasBackend()) return call("workflows/workflow_options");

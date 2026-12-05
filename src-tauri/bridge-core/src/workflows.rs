@@ -49,6 +49,14 @@ pub const DISABLED_SYNCED: &str = "synced";
 /// The person on a signed-out Mac.
 pub const LOCAL_PERSON: &str = "local";
 
+/// Why an edit to a team or organization workflow was refused: this person's
+/// role may not write to its owner. Stable text; clients may match on it.
+pub const SHARED_READ_ONLY: &str =
+    "This workflow is shared by a team and is read-only for you. Copy it to personal to change it.";
+/// Why deleting a team or organization workflow here was refused.
+pub const SHARED_NOT_DELETABLE: &str =
+    "This workflow is shared by a team, so it cannot be deleted here. Turn it off, or leave the team.";
+
 /// Who wrote a revision. Stored, so an approval can be traced to its origin.
 /// (`always_allow` revisions exist in older stores; "always allow" is a grant
 /// now and writes no revision.)
@@ -869,11 +877,12 @@ struct Row {
     updated_at: String,
     repo_file_path: Option<String>,
     repo_file_error: Option<String>,
+    cloud_owner_id: Option<String>,
 }
 
 /// `?1` is the current person: `approved_at` is theirs.
 const SELECT_WORKFLOW: &str = "SELECT w.id, w.enabled, w.disabled_reason, r.id, r.revision, a.approved_at,
-        r.definition, w.created_at, w.updated_at, w.repo_file_path, w.repo_file_error
+        r.definition, w.created_at, w.updated_at, w.repo_file_path, w.repo_file_error, w.cloud_owner_id
      FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id
      LEFT JOIN workflow_approvals a ON a.revision_id = r.id AND a.person_id = ?1";
 
@@ -890,7 +899,47 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         updated_at: row.get(8)?,
         repo_file_path: row.get(9)?,
         repo_file_error: row.get(10)?,
+        cloud_owner_id: row.get(11)?,
     })
+}
+
+/// The team or organization a shared workflow comes from, named as this
+/// person's last `/v1/me` listed it; the mirrored record's kind and the bare
+/// id when that list no longer has it.
+fn owner_of(db: &Connection, person: &str, owner_id: &str) -> Result<wire::WorkflowOwner, BridgeError> {
+    if let Some(owner) = crate::cloud_sync::store::owner_by_id(db, person, owner_id)? {
+        return Ok(wire::WorkflowOwner { id: owner.owner_id, kind: owner.kind, name: owner.name });
+    }
+    let kind: Option<String> = db
+        .query_row(
+            "SELECT owner_kind FROM sync_shared_records WHERE owner_id=?1 LIMIT 1",
+            params![owner_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(wire::WorkflowOwner { id: owner_id.to_owned(), kind: kind.unwrap_or_else(|| "team".into()), name: owner_id.to_owned() })
+}
+
+/// Who owns a workflow, and whether `person` may not change its definition:
+/// their own they always may; a shared one only when their role may write to
+/// its owner.
+fn ownership(db: &Connection, person: &str, cloud_owner_id: Option<&str>) -> Result<(Option<wire::WorkflowOwner>, bool), BridgeError> {
+    match cloud_owner_id {
+        None => Ok((None, false)),
+        Some(owner_id) => {
+            let writable = crate::cloud_sync::store::can_write_owner(db, person, owner_id)?;
+            Ok((Some(owner_of(db, person, owner_id)?), !writable))
+        }
+    }
+}
+
+/// The team or organization owner of a shared workflow, `None` for a personal
+/// one or one that does not exist.
+pub fn cloud_owner(db: &Connection, workflow_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row("SELECT cloud_owner_id FROM workflows WHERE id=?1", params![workflow_id], |row| row.get(0))
+        .optional()?
+        .flatten())
 }
 
 fn into_workflow(db: &Connection, person: &str, row: Row) -> Result<wire::Workflow, BridgeError> {
@@ -898,6 +947,7 @@ fn into_workflow(db: &Connection, person: &str, row: Row) -> Result<wire::Workfl
         .map_err(|error| BridgeError::Invalid(format!("stored workflow {} is unreadable: {error}", row.id)))?;
     let approved = row.approved_at.is_some();
     let my_always_allow = grants_of(db, &row.id, person)?;
+    let (owner, read_only) = ownership(db, person, row.cloud_owner_id.as_deref())?;
     Ok(wire::Workflow {
         id: row.id,
         enabled: row.enabled,
@@ -913,6 +963,8 @@ fn into_workflow(db: &Connection, person: &str, row: Row) -> Result<wire::Workfl
         repo_file_error: row.repo_file_error,
         approved_by_me: Some(approved),
         my_always_allow: Some(my_always_allow),
+        owner,
+        read_only: Some(read_only),
     })
 }
 
@@ -975,6 +1027,8 @@ pub fn list(
                 monthly_cost_estimate_microusd,
                 repo_file_path: workflow.repo_file_path,
                 repo_file_error: workflow.repo_file_error,
+                owner: workflow.owner,
+                read_only: workflow.read_only,
             })
         })
         .collect()
@@ -1010,6 +1064,11 @@ pub fn save(
         None => (Uuid::new_v4().to_string(), 1, None, None, None),
         Some(id) => {
             let current = require(&transaction, id)?;
+            // A shared definition changes only through its owner in Bridge
+            // Cloud (`cloud_sync::edit_shared_workflow`), never here.
+            if current.owner.is_some() {
+                return Err(BridgeError::Invalid(SHARED_READ_ONLY.into()));
+            }
             // Narrowing or rewording carries each person's approval; widening
             // carries nobody's.
             let carry_from = (!widens(&current.definition, definition)).then(|| current.revision_id.clone());
@@ -1117,7 +1176,9 @@ pub fn set_enabled(db: &Connection, workflow_id: &str, enabled: bool) -> Result<
 
 /// Delete a workflow, its revisions, runs and effects, and its folder.
 pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(), BridgeError> {
-    require(db, workflow_id)?;
+    if require(db, workflow_id)?.owner.is_some() {
+        return Err(BridgeError::Invalid(SHARED_NOT_DELETABLE.into()));
+    }
     let exported = exported_file(db, workflow_id)?;
     let transaction = db.unchecked_transaction()?;
     transaction.execute(
@@ -1185,10 +1246,21 @@ pub fn reconcile_projects(db: &Connection) -> Result<(Vec<String>, Vec<String>),
 
 // --- sync helpers --------------------------------------------------------------
 
-/// Every workflow id on this device, in deterministic order, for initial sync gather.
+/// Every personal workflow id on this device, in deterministic order, for
+/// the initial personal sync gather. Shared workflows belong to their owner.
 pub(crate) fn workflow_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
-    let mut statement = db.prepare("SELECT id FROM workflows ORDER BY id")?;
+    let mut statement = db.prepare("SELECT id FROM workflows WHERE cloud_owner_id IS NULL ORDER BY id")?;
     let ids = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+/// Every shared workflow on this device, as `(id, owner id)`.
+pub(crate) fn shared_workflow_ids(db: &Connection) -> Result<Vec<(String, String)>, BridgeError> {
+    let mut statement =
+        db.prepare("SELECT id, cloud_owner_id FROM workflows WHERE cloud_owner_id IS NOT NULL ORDER BY id")?;
+    let ids = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
     Ok(ids)
 }
 
@@ -1198,6 +1270,17 @@ pub(crate) enum ApplyWorkflowOutcome {
     Created,
     Updated,
     Unchanged,
+    /// A workflow with this id exists here under another owner (personal
+    /// against shared, or another team): nothing was written.
+    Foreign,
+}
+
+/// Save a workflow's current definition as a new personal workflow: "Copy to
+/// personal" for a shared one. Approved by nobody, with no grants, whatever
+/// the source had. Validation is the caller's job, as for [`save`].
+pub fn copy_to_personal(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<wire::SaveWorkflowResult, BridgeError> {
+    let source = require(db, workflow_id)?;
+    save(db, data_dir, None, &without_always_allow(&source.definition), CreatedBy::User)
 }
 
 /// Apply a validated, portable workflow definition pulled from Bridge Cloud.
@@ -1219,6 +1302,41 @@ pub(crate) fn apply_synced_workflow(
     at: &str,
 ) -> Result<ApplyWorkflowOutcome, BridgeError> {
     let person = current_person(tx)?;
+    apply_pulled(tx, workflow_id, None, Some(&person), definition, at)
+}
+
+/// Apply a validated definition mirrored from a team or organization owner.
+/// Like a personal pull, it arrives off and approved by nobody, an update adds
+/// a revision, and a widening one lapses each person's approval while a
+/// narrowing one keeps it. Unlike one, it carries no grants: a payload's
+/// `always_allow` is ignored, so sharing can never hand out a permission.
+pub(crate) fn apply_shared_workflow(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    owner_id: &str,
+    definition: &wire::WorkflowDefinition,
+    at: &str,
+) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    apply_pulled(tx, workflow_id, Some(owner_id), None, definition, at)
+}
+
+/// `owner_id` is the shared owner (`None` for the person's own workflow);
+/// `grants_for` is the person whose grants the payload's `always_allow`
+/// replaces (personal sync only).
+fn apply_pulled(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    owner_id: Option<&str>,
+    grants_for: Option<&str>,
+    definition: &wire::WorkflowDefinition,
+    at: &str,
+) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    let present: Option<Option<String>> = tx
+        .query_row("SELECT cloud_owner_id FROM workflows WHERE id=?1", params![workflow_id], |row| row.get(0))
+        .optional()?;
+    if present.is_some_and(|current| current.as_deref() != owner_id) {
+        return Ok(ApplyWorkflowOutcome::Foreign);
+    }
     let grants = definition.always_allow.clone();
     let stored = without_always_allow(definition);
     let definition = &stored;
@@ -1230,20 +1348,25 @@ pub(crate) fn apply_synced_workflow(
     match get(tx, workflow_id)? {
         None => {
             tx.execute(
-                "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
-                 VALUES(?1,?2,NULL,0,?3,?4,?5,?5)",
-                params![workflow_id, trimmed_name, DISABLED_SYNCED, revision_id, at],
+                "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at,cloud_owner_id)
+                 VALUES(?1,?2,NULL,0,?3,?4,?5,?5,?6)",
+                params![workflow_id, trimmed_name, DISABLED_SYNCED, revision_id, at, owner_id],
             )?;
             tx.execute(
                 "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
                  VALUES(?1,?2,1,?3,?4,?5,NULL,?6,?7)",
                 params![revision_id, workflow_id, DEFINITION_SCHEMA_VERSION, json, digest, CreatedBy::User.as_str(), at],
             )?;
-            replace_grants(tx, workflow_id, &person, &grants)?;
+            if let Some(person) = grants_for {
+                replace_grants(tx, workflow_id, person, &grants)?;
+            }
             Ok(ApplyWorkflowOutcome::Created)
         }
         Some(current) => {
-            let grants_changed = replace_grants(tx, workflow_id, &person, &grants)?;
+            let grants_changed = match grants_for {
+                Some(person) => replace_grants(tx, workflow_id, person, &grants)?,
+                None => false,
+            };
             if without_always_allow(&current.definition) == *definition {
                 return Ok(if grants_changed { ApplyWorkflowOutcome::Updated } else { ApplyWorkflowOutcome::Unchanged });
             }
@@ -1290,10 +1413,18 @@ pub(crate) fn apply_synced_workflow(
 /// Remove a workflow in response to a cloud tombstone inside `tx`. Returns
 /// `None` if the workflow did not exist locally, or `Some(active_session_ids)`
 /// for any in-flight runs whose sessions the caller should stop after commit.
-pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) -> Result<Option<Vec<String>>, BridgeError> {
+///
+/// `owner_id` is the owner the removal comes from (`None` for the person's
+/// own): a personal tombstone never removes a shared workflow, nor one owner's
+/// removal another's.
+pub(crate) fn delete_synced_workflow(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    owner_id: Option<&str>,
+) -> Result<Option<Vec<String>>, BridgeError> {
     let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=?1)",
-        params![workflow_id],
+        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=?1 AND cloud_owner_id IS ?2)",
+        params![workflow_id, owner_id],
         |row| row.get(0),
     )?;
     if !exists {
@@ -1740,6 +1871,9 @@ mod tests {
                 "DROP TABLE IF EXISTS bridge_last_person;
                  DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
                  DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_update;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_delete;
                  DROP TABLE workflow_approvals;
                  DROP TABLE workflow_grants;
                  ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
@@ -1810,6 +1944,9 @@ mod tests {
                 "DROP TABLE IF EXISTS bridge_last_person;
                  DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
                  DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_update;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_delete;
                  DROP TABLE workflow_approvals;
                  DROP TABLE workflow_grants;
                  ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
@@ -2465,7 +2602,7 @@ mod tests {
         let exported = repo.path().join(saved.repo_file_path.as_deref().unwrap());
         assert!(exported.is_file());
         let tx = db.transaction().unwrap();
-        assert!(delete_synced_workflow(&tx, &saved.id).unwrap().is_some());
+        assert!(delete_synced_workflow(&tx, &saved.id, None).unwrap().is_some());
         tx.commit().unwrap();
         assert!(!exported.exists(), "a tombstoned workflow's repo file is removed");
     }

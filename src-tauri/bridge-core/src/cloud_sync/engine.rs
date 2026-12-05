@@ -368,7 +368,7 @@ impl Pass<'_> {
             })
             .collect();
         let mut dropped_any = false;
-        {
+        let workflows = {
             let mut db = self.core.try_db()?;
             let tx = db.transaction()?;
             for owner_id in store::shared_owners(&tx, &self.person.id)? {
@@ -379,8 +379,12 @@ impl Pass<'_> {
                 }
             }
             store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
+            // A forgotten owner's workflows go with its records.
+            let workflows = if dropped_any { super::workflows::reconcile_shared(&tx)? } else { Default::default() };
             tx.commit()?;
-        }
+            workflows
+        };
+        workflows.finish(self.core);
         if dropped_any {
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
@@ -451,12 +455,15 @@ impl Pass<'_> {
         if !active.is_empty() && self.pull(&owner.id, &active)?.is_none() {
             // The membership ended between `/me` and this pull.
             self.same_person()?;
-            {
+            let workflows = {
                 let mut db = self.core.try_db()?;
                 let tx = db.transaction()?;
                 store::forget_owner(&tx, &owner.id)?;
+                let workflows = super::workflows::reconcile_shared(&tx)?;
                 tx.commit()?;
-            }
+                workflows
+            };
+            workflows.finish(self.core);
             self.changed = true;
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
@@ -591,8 +598,16 @@ impl Pass<'_> {
         let tx = db.transaction()?;
         if let Some(kind) = self.shared.clone() {
             let shared_wrote = apply_shared(&tx, owner_id, &kind, active, page)?;
+            // A team's workflows become local workflows of their own, off and
+            // unapproved, kept apart from the person's.
+            let workflows = if shared_wrote && active.iter().any(|collection| collection.name() == super::workflows::NAME) {
+                super::workflows::reconcile_shared(&tx)?
+            } else {
+                Default::default()
+            };
             tx.commit()?;
             drop(db);
+            workflows.finish(self.core);
             if shared_wrote {
                 self.changed = true;
                 self.core.events.publish(crate::events::CoreEvent::MemoryChanged {

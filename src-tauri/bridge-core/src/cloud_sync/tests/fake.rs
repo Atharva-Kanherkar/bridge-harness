@@ -446,6 +446,16 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
             results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": "payload_too_large" }));
             continue;
         }
+        // As the cloud does: a team or organization workflow never carries
+        // anyone's "always allow" grants.
+        let shared_owner = state.team_owners.iter().chain(&state.org_owners).any(|shared| shared == owner);
+        let grants = ["always_allow", "alwaysAllow"]
+            .iter()
+            .any(|key| change["payload"].get(*key).is_some_and(|value| !value.is_null() && value != &json!([])));
+        if shared_owner && collection == "workflow" && grants {
+            results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": "workflow_grants_not_shared" }));
+            continue;
+        }
         let base_rev = change["base_rev"].as_u64().unwrap_or(0);
         let key = (collection.clone(), id.clone());
         let current = state.records.get(owner).and_then(|records| records.get(&key)).map_or(0, |rec| rec.rev);
@@ -518,6 +528,12 @@ fn share_record(state: &mut State, owner: &str, personal: &str, person: &str, ca
     let new_id = format!("shared_{record_id}");
     let mut payload = source.payload;
     if let Some(obj) = payload.as_object_mut() {
+        // As the cloud does: a shared workflow never carries the sharer's
+        // "always allow" grants.
+        if collection == "workflow" {
+            obj.remove("always_allow");
+            obj.remove("alwaysAllow");
+        }
         obj.insert("shared_from".into(), json!({ "owner_id": source_owner, "record_id": record_id, "person_id": person }));
     }
     let seq = {

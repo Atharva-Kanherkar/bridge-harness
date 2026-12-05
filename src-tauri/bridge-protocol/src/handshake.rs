@@ -386,9 +386,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `approvedByMe` and `myAlwaysAllow` on `Workflow`. Additive: a 1.81 client
 /// still pairs and reads `approved`, which now answers for the current
 /// person; a 1.81 daemon refuses a 1.82 client.
+///
+/// **1.83 shares workflows with a team**: `workflows/share_workflow` and
+/// `workflows/copy_workflow_to_personal`, plus optional `owner` and `readOnly`
+/// on `Workflow` and `WorkflowSummary`. Additive: a 1.82 client still pairs
+/// and ignores the optional fields; a 1.82 daemon refuses a 1.83 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 82,
+    minor: 83,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -1347,8 +1352,20 @@ mod tests {
     fn per_person_workflow_approvals_are_additive_over_1_81() {
         let before = ProtocolVersion { major: 1, minor: 81 };
         let people = ProtocolVersion { major: 1, minor: 82 };
-        assert_eq!(PROTOCOL_VERSION, people);
+        assert!(PROTOCOL_VERSION.accepts(people));
         assert!(people.accepts(before), "a 1.81 client ignores approvedByMe and myAlwaysAllow");
         assert!(!before.accepts(people), "a 1.82 client reads approvals per person");
+    }
+
+    #[test]
+    fn team_shared_workflows_are_additive_over_1_82() {
+        let before = ProtocolVersion { major: 1, minor: 82 };
+        let shared = ProtocolVersion { major: 1, minor: 83 };
+        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(shared.accepts(before), "a 1.82 client ignores owner and readOnly and never shares a workflow");
+        assert!(!before.accepts(shared), "a 1.83 client needs workflows/share_workflow");
+        for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

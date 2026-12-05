@@ -1577,6 +1577,14 @@ pub fn dispatch(
             let p: wire::SetWorkflowEnabledParams = decode(method, params)?;
             reply(api::set_workflow_enabled(core, &p))
         }
+        MethodName::ShareWorkflow => {
+            let p: wire::ShareWorkflowParams = decode(method, params)?;
+            reply(api::share_workflow(core, &p))
+        }
+        MethodName::CopyWorkflowToPersonal => {
+            let p: wire::CopyWorkflowToPersonalParams = decode(method, params)?;
+            reply(api::copy_workflow_to_personal(core, &p))
+        }
         MethodName::WorkflowOptions => encode(api::workflow_options(core)),
         MethodName::RunWorkflow => {
             let p: wire::RunWorkflowParams = decode(method, params)?;
@@ -1787,6 +1795,18 @@ mod tests {
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
         let error = dispatch(&core, MethodName::ListWorkflows, Some(json!({}))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
+
+        // A personal workflow reads as writable and unowned; "Copy to
+        // personal" answers a new, unapproved workflow; sharing refuses
+        // grants in its params and needs Bridge Cloud.
+        assert_eq!(approved["workflow"]["readOnly"], false);
+        assert!(approved["workflow"].get("owner").is_none());
+        let copied = dispatch(&core, MethodName::CopyWorkflowToPersonal, Some(json!({ "workflowId": id }))).unwrap();
+        assert_ne!(copied["workflow"]["id"], json!(id));
+        assert_eq!(copied["needsApproval"], true);
+        let error = dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t", "alwaysAllow": [] }))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        assert!(dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t" }))).is_err());
 
         // A run is dispatched for real. Turn Claude off first so it settles as
         // a provider failure without ever starting a provider in a test.

@@ -66,6 +66,9 @@ fn template() -> &'static Template {
             "DROP TABLE IF EXISTS bridge_last_person;
              DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
              DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+             DROP TRIGGER IF EXISTS sync_log_workflow_insert;
+             DROP TRIGGER IF EXISTS sync_log_workflow_update;
+             DROP TRIGGER IF EXISTS sync_log_workflow_delete;
              DROP TABLE workflow_approvals;
              DROP TABLE workflow_grants;
              ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
