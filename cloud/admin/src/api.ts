@@ -160,12 +160,19 @@ export class Api {
     return url.toString();
   }
 
-  async #send(method: string, path: string, body?: unknown, retried = false): Promise<Response> {
+  async #send(
+    method: string,
+    path: string,
+    body?: unknown,
+    retried = false,
+    extra: Record<string, string> = {},
+  ): Promise<Response> {
     const url = this.urlFor(path);
     const headers: Record<string, string> = {
       authorization: `Bearer ${await this.tokens.accessToken()}`,
       "x-bridge-device": this.deviceId,
       accept: "application/json",
+      ...extra,
     };
     if (body !== undefined) headers["content-type"] = "application/json";
     let response: Response;
@@ -196,7 +203,7 @@ export class Api {
         this.onSignedOut?.("unauthorized");
         throw new ApiError(401, "unauthorized");
       }
-      return this.#send(method, path, body, true);
+      return this.#send(method, path, body, true, extra);
     }
     if (response.status === 401) this.onSignedOut?.(code);
     throw new ApiError(response.status, code);
@@ -211,8 +218,16 @@ export class Api {
     return this.request("POST", "/v1/devices", { id: this.deviceId, name: "Admin console", platform: "web" });
   }
 
-  me(): Promise<Me> {
-    return this.request("GET", "/v1/me");
+  /** The person and their owners. `profile` is shown, never used for access, as from the desktop. */
+  async me(profile?: { email: string; name: string }): Promise<Me> {
+    const extra: Record<string, string> = {};
+    if (profile) {
+      const json = JSON.stringify({ email: profile.email || null, name: profile.name || null });
+      const bytes = new TextEncoder().encode(json);
+      extra["x-bridge-profile"] = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+    const response = await this.#send("GET", "/v1/me", undefined, false, extra);
+    return (await response.json()) as Me;
   }
 
   async teams(orgId: string): Promise<Team[]> {

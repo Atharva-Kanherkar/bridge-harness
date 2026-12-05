@@ -79,21 +79,31 @@ function Header({
   );
 }
 
-export function Console({ api, email, onSignOut }: { api: Api; email: string; onSignOut: () => void }) {
+export function Console({
+  api,
+  email,
+  name = "",
+  onSignOut,
+}: {
+  api: Api;
+  email: string;
+  name?: string;
+  onSignOut: () => void;
+}) {
   const path = usePath();
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
     let live = true;
-    api.me().then(
+    api.me({ email, name }).then(
       (answer) => live && setMe(answer),
       (failure: unknown) => live && setError(failure),
     );
     return () => {
       live = false;
     };
-  }, [api]);
+  }, [api, email, name]);
 
   const orgs = useMemo(() => (me ? adminOrgs(me) : []), [me]);
   const [, orgId = "", slug = ""] = path.split("/");

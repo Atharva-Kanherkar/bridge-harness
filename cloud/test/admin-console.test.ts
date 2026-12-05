@@ -131,7 +131,9 @@ describe("CORS", () => {
     expect(response.status).toBe(204);
     expect(response.headers.get("access-control-allow-origin")).toBe(CONSOLE);
     expect(response.headers.get("access-control-allow-methods")).toBe("GET, PATCH");
-    expect(response.headers.get("access-control-allow-headers")).toBe("authorization, content-type, x-bridge-device");
+    expect(response.headers.get("access-control-allow-headers")).toBe(
+      "authorization, content-type, x-bridge-device, x-bridge-profile",
+    );
     expect(response.headers.get("access-control-max-age")).toBe("600");
     expect(response.headers.get("access-control-allow-credentials")).toBeNull();
   });

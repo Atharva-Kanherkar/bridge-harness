@@ -89,6 +89,7 @@ export function App({ config }: { config: ConsoleConfig | null }) {
     <Console
       api={api}
       email={session.user.email}
+      name={session.user.name}
       onSignOut={() => {
         forgetDevice();
         window.location.assign(session.signOutUrl());

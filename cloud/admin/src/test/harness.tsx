@@ -24,6 +24,8 @@ export class FakeCloud {
   readonly sent: Sent[] = [];
   readonly answers = new Map<string, Answer>();
 
+  on(route: string, answer: (sent: Sent) => unknown): this;
+  on(route: string, answer: unknown): this;
   on(route: string, answer: Answer): this {
     this.answers.set(route, answer);
     return this;

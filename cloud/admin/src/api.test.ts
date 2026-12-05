@@ -14,10 +14,14 @@ describe("api client", () => {
       authorization: "Bearer token_test",
       "x-bridge-device": "web_0123456789abcdef01234567",
     });
+    await api.me({ email: "ada@acme.test", name: "Ada Lovelace" });
+    const profile = cloud.sent[1]?.headers["x-bridge-profile"] ?? "";
+    expect(JSON.parse(atob(profile.replace(/-/g, "+").replace(/_/g, "/")))).toEqual({ email: "ada@acme.test", name: "Ada Lovelace" });
+    expect(cloud.sent[0]?.headers["x-bridge-profile"]).toBeUndefined();
     for (const path of ["//evil.test/v1/me", "https://evil.test/v1/me", "/v2/me", "/../evil"]) {
       await expect(api.request("GET", path), path).rejects.toBeInstanceOf(ApiError);
     }
-    expect(cloud.sent).toHaveLength(1);
+    expect(cloud.sent).toHaveLength(2);
   });
 
   it("refreshes once on 401 unauthorized, then gives up and says so", async () => {

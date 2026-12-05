@@ -124,7 +124,7 @@ export function corsOrigin(request: Request, env: Env): string | null {
   return origin !== null && found !== null && origin === found.console ? found.console : null;
 }
 
-const ALLOWED_HEADERS = "authorization, content-type, x-bridge-device";
+const ALLOWED_HEADERS = "authorization, content-type, x-bridge-device, x-bridge-profile";
 
 /** The answer to the console's preflight for a path these methods serve. */
 export function preflight(origin: string, methods: string[]): Response {
