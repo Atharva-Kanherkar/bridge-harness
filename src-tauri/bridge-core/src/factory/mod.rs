@@ -69,6 +69,8 @@ const OUTBOX_MAX_BATCHES: usize = 16;
 const OUTBOX_POLL_SECONDS: u64 = 5;
 /// How long finished rows are kept before they are pruned.
 const OUTBOX_KEEP_DONE_DAYS: i64 = 7;
+/// How often a signed-in person's Factory cards are synced with Bridge Cloud.
+const CLOUD_SYNC_SECONDS: u64 = 60;
 /// The Notes actor a materialized revision is written as.
 const NOTES_ACTOR: &str = "agent:factory";
 
@@ -750,6 +752,71 @@ pub fn drain(core: &Arc<BridgeCore>) -> Result<DrainReport, FactoryError> {
     drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), &Utc::now)
 }
 
+/// What one sync with Bridge Cloud did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CloudSyncReport {
+    /// Owners whose cards the cloud took.
+    pub synced: usize,
+    pub applied: store::CloudApplied,
+    /// Owners the cloud refused for good, and calls worth trying again.
+    pub refused: usize,
+    pub failed: usize,
+}
+
+/// Send the signed-in person's runs and cards to each owner they are in and
+/// apply what the cloud answers. `post` makes one owner's call; the lock is
+/// never held while it runs. Signed out, nothing is sent.
+pub fn sync_with_cloud<D: Deref<Target = Connection>>(
+    lock: &dyn Fn() -> D,
+    post: &dyn Fn(&str, &Value) -> Result<crate::cloud_sync::factory_sync::Synced, BridgeError>,
+    clock: &dyn Fn() -> DateTime<Utc>,
+) -> Result<CloudSyncReport, FactoryError> {
+    use crate::cloud_sync::factory_sync::Synced;
+    let snapshots = {
+        let db = lock();
+        let Some(user) = crate::bridge_account::stored_user(&db)? else { return Ok(CloudSyncReport::default()) };
+        let person = Actor::Person(user.id.clone());
+        let mut snapshots = Vec::new();
+        for owner in crate::cloud_sync::store::list_owners(&db, &user.id)? {
+            let scope = OwnerScope::new(owner.owner_id, owner.org_id);
+            if let Some(body) = store::sync_snapshot(&db, &scope, &person, clock())? {
+                snapshots.push((scope, body));
+            }
+        }
+        snapshots
+    };
+    let mut report = CloudSyncReport::default();
+    for (scope, body) in snapshots {
+        match post(&scope.owner_id, &body) {
+            Ok(Synced::Answered(answer)) => {
+                let applied = store::apply_cloud_sync(&lock(), &scope, &answer, clock())?;
+                report.synced += 1;
+                report.applied.answered += applied.answered;
+                report.applied.snoozed += applied.snoozed;
+                report.applied.escalated += applied.escalated;
+            }
+            // Bridge Cloud is not in use: no other owner will differ.
+            Ok(Synced::KeptLocal) => break,
+            Ok(Synced::Refused(code)) => {
+                eprintln!("bridge factory: Bridge Cloud refused the Factory sync for {}: {code}", scope.owner_id);
+                report.refused += 1;
+            }
+            Err(error) => {
+                eprintln!("bridge factory: Factory sync for {} failed: {error}", scope.owner_id);
+                report.failed += 1;
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn sync_cloud_logged(core: &Arc<BridgeCore>) {
+    let post = |owner_id: &str, body: &Value| crate::cloud_sync::factory_sync::sync(core, owner_id, body);
+    if let Err(error) = sync_with_cloud(&|| lock(core), &post, &Utc::now) {
+        eprintln!("bridge factory: cloud sync failed: {error}");
+    }
+}
+
 fn drain_logged(core: &Arc<BridgeCore>) {
     if let Err(error) = drain(core) {
         eprintln!("bridge factory: outbox drain failed: {error}");
@@ -796,7 +863,8 @@ impl OutboxSignal {
 
 /// Drain the outbox now, whenever a change wakes the worker, and every few
 /// seconds otherwise, so rows left behind by a daemon that died are finished
-/// once their leases run out. Finished rows are pruned about hourly. Stops
+/// once their leases run out. Factory cards are synced with Bridge Cloud
+/// about once a minute, and finished rows are pruned about hourly. Stops
 /// when the core's event bus closes or the signal is closed.
 pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
     let mut events = core.events.subscribe();
@@ -804,7 +872,13 @@ pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
         .name("bridge-factory-outbox".into())
         .spawn(move || {
             let mut last_prune: Option<std::time::Instant> = None;
+            let mut last_cloud_sync: Option<std::time::Instant> = None;
             loop {
+                // Before the drain, so notifications for cloud answers go out at once.
+                if last_cloud_sync.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(CLOUD_SYNC_SECONDS)) {
+                    sync_cloud_logged(&core);
+                    last_cloud_sync = Some(std::time::Instant::now());
+                }
                 drain_logged(&core);
                 if last_prune.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3600)) {
                     let pruned = store::prune_outbox(&lock(&core), Utc::now() - Duration::days(OUTBOX_KEEP_DONE_DAYS));

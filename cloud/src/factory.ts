@@ -329,9 +329,11 @@ function parseDecision(value: unknown, where: string): DecisionInput {
 /**
  * POST /v1/owners/:owner_id/factory/sync from a registered device of anyone
  * in the owner: upsert their runs and cards. A run belongs to the person who
- * first synced it; nobody else may sync it or its cards. An answer given here
- * is never overwritten by a sync. The reply carries answers given here that
- * the desktop has not applied yet, and the cloud's snoozes and escalations.
+ * first synced it; nobody else may sync it or its cards. The desktop runs the
+ * work, so an answer it sends is what happened: when someone answered here in
+ * the same minute, the desktop's answer stands. Without one, an answer given
+ * here is kept. The reply carries answers given here that the desktop has not
+ * applied yet, and the cloud's snoozes and escalations.
  */
 export async function syncFactory(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -391,9 +393,9 @@ export async function syncFactory(ctx: Context): Promise<Response> {
              required_approvers = excluded.required_approvers, codeowners = excluded.codeowners,
              snooze_until = CASE WHEN factory_decisions.snoozed_by IS NOT NULL THEN factory_decisions.snooze_until ELSE excluded.snooze_until END,
              escalated_at = COALESCE(factory_decisions.escalated_at, excluded.escalated_at),
-             answered_by = CASE WHEN factory_decisions.answer IS NULL THEN excluded.answered_by ELSE factory_decisions.answered_by END,
-             answered_at = CASE WHEN factory_decisions.answer IS NULL THEN excluded.answered_at ELSE factory_decisions.answered_at END,
-             answer = COALESCE(factory_decisions.answer, excluded.answer),
+             answered_by = CASE WHEN excluded.answer IS NULL THEN factory_decisions.answered_by ELSE excluded.answered_by END,
+             answered_at = CASE WHEN excluded.answer IS NULL THEN factory_decisions.answered_at ELSE excluded.answered_at END,
+             answer = COALESCE(excluded.answer, factory_decisions.answer),
              undelivered = CASE WHEN excluded.answer IS NOT NULL THEN 0 ELSE factory_decisions.undelivered END,
              updated_at = excluded.updated_at
            WHERE factory_decisions.run_id = excluded.run_id`,

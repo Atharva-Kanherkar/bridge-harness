@@ -84,6 +84,10 @@ pub struct State {
     pub origin: String,
     /// Uploaded evidence by owner and digest: (content type, kind, bytes).
     pub evidence: HashMap<(String, String), (String, String, Vec<u8>)>,
+    /// Factory sync bodies as posted, by owner.
+    pub factory_syncs: Vec<(String, Value)>,
+    /// What a Factory sync answers; `{resolutions: [], cards: []}` when unset.
+    pub factory_answer: Option<Value>,
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
@@ -438,6 +442,11 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
             }
             let url = format!("{}/v1/evidence/{owner}/{digest}?exp=1&sig=s", state.origin);
             (200, json!({ "url": url, "expires_at": "2026-12-06T09:15:00.000Z" }))
+        }
+        ("POST", "factory/sync") => {
+            let body: Value = serde_json::from_slice(&call.raw).unwrap_or(Value::Null);
+            state.factory_syncs.push((owner.to_owned(), body));
+            (200, state.factory_answer.clone().unwrap_or_else(|| json!({ "resolutions": [], "cards": [] })))
         }
         ("POST", "leave") => leave_owner(state, owner, &personal),
         ("POST", "records:share") => share_record(state, owner, &personal, person, call),

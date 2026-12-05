@@ -99,7 +99,7 @@ pub fn snooze_decision<'c>(
     get_decision(db, scope, decision_id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }
 
-fn escalate_in(tx: &Connection, scope: &OwnerScope, decision: &FactoryDecision, actor: &str, reason: &str, now: DateTime<Utc>) -> Result<(), FactoryError> {
+pub(super) fn escalate_in(tx: &Connection, scope: &OwnerScope, decision: &FactoryDecision, actor: &str, reason: &str, now: DateTime<Utc>) -> Result<(), FactoryError> {
     tx.execute(
         "UPDATE factory_decisions SET escalated_at = ?2, snooze_until = NULL WHERE id = ?1 AND escalated_at IS NULL",
         params![decision.id, stamp(now)],

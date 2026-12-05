@@ -247,17 +247,21 @@ describe("tenancy", () => {
 });
 
 describe("desktop sync", () => {
-  it("hands cloud answers back until the desktop applies them, and never overwrites them", async () => {
+  it("hands cloud answers back until the desktop applies them, and the desktop's answer stands", async () => {
     const org = await organization();
     const desktop = org.member;
     expect((await sync(desktop, org.ownerId, { runs: [run("run-1")], decisions: [card("d-1", "run-1")] })).body).toEqual({ resolutions: [], cards: [] });
     await act(org.admin, org.ownerId, "d-1", "resolve", { answer: "reject" });
     const pending = await sync(desktop, org.ownerId, {});
     expect(pending.body.resolutions).toEqual([expect.objectContaining({ id: "d-1", answer: "reject", answered_by: `person:${org.admin.sub}` })]);
-    // A stale desktop copy with another answer does not win.
+    // A sync without an answer keeps the cloud's.
+    await sync(desktop, org.ownerId, { decisions: [card("d-1", "run-1")] });
+    const kept = await env.DB.prepare("SELECT answer, undelivered FROM factory_decisions WHERE owner_id = ?1 AND id = 'd-1'").bind(org.ownerId).first();
+    expect(kept).toEqual({ answer: "reject", undelivered: 1 });
+    // Answered on the desktop in the same minute: the run went its way.
     await sync(desktop, org.ownerId, { decisions: [card("d-1", "run-1", { answer: "approve", answered_by: `person:${desktop.sub}`, answered_at: iso(Date.now()) })] });
     const row = await env.DB.prepare("SELECT answer, answered_by, undelivered FROM factory_decisions WHERE owner_id = ?1 AND id = 'd-1'").bind(org.ownerId).first();
-    expect(row).toEqual({ answer: "reject", answered_by: `person:${org.admin.sub}`, undelivered: 0 });
+    expect(row).toEqual({ answer: "approve", answered_by: `person:${desktop.sub}`, undelivered: 0 });
     expect((await sync(desktop, org.ownerId, {})).body.resolutions).toEqual([]);
 
     // Cloud snoozes and escalations ride along on the next sync.

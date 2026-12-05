@@ -2391,6 +2391,10 @@ pub use verification::*;
 mod inbox;
 pub use inbox::*;
 
+#[path = "store_cloud_sync.rs"]
+mod cloud_sync;
+pub use cloud_sync::*;
+
 #[path = "store_evidence.rs"]
 mod evidence;
 pub use evidence::*;
