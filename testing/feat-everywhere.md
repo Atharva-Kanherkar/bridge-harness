@@ -20,7 +20,7 @@ Locked before implementation. Changes to it are committed separately.
 | Sounds like you | Writing samples per app and place go into the prompt as style examples | Rust unit tests |
 | Wherever you type, not in code editors and terminals | Built-in categories: terminals, code editors and Bridge itself default to off (can be turned on) | Rust unit tests |
 | Private windows and password managers always skipped | Password managers, secure text fields and private/incognito windows are hard-skipped; no setting can turn them on | Rust + Swift unit tests |
-| Hidden from screen shares by default | Every Everywhere panel uses `sharingType = .none` while "Hide in screen shares" is on (default) | E2E screen capture with the setting on and off |
+| Hidden from screen shares by default | Every Everywhere panel uses `sharingType = .none` while "Hide in screen shares" is on (default). Best effort: on macOS 15 and later, ScreenCaptureKit can still capture such windows, and the setting says so | E2E: the property on every panel with the setting on and off, plus a ScreenCaptureKit check when the process may record the screen |
 | Easy to ignore, no notifications or badges | No notification API is used anywhere in Everywhere | Source scan test |
 | Ask: hold two keys over any app | Hold ⌥⌘ alone for 350 ms → Ask panel; front app included unless turned off for that question; answer links its sources; Esc closes and returns to the previous app | Swift unit checks, practice-field E2E |
 | You choose which apps it sees; capture level Titles / Shared / Everything | Default access + per-app access (`off`, `suggest`, `remember`) and a capture level, enforced natively and again in core | Rust unit tests, Vitest |
@@ -168,6 +168,14 @@ database and calls models through the user's own harness login.
 - Overlay: ghost text starts at the caret, wraps within the field, and is clamped
   to the screen; the chip names the sources and the keys.
 - The edge handle toggles pause; all panels follow "Hide in screen shares".
+- Only the newest suggestion runs: one `everywhere_complete` at a time, and a
+  request overtaken while it waited is refused unrun, so a burst of pauses
+  cannot hold the daemon's connections.
+- The shell installs the native layer at startup in both host modes, rereads
+  the settings on `bridge-everywhere-settings-changed` (sent by the webview
+  after a save, and by the shell after an edge-handle pause), and answers
+  `everywhere_native_status`, `request_everywhere_access` and
+  `open_everywhere_practice` itself.
 - Activity: app switches and title changes are reported (bounded, deduplicated);
   text is attached only when the capture level allows it.
 
@@ -265,17 +273,25 @@ Shell/daemon:
 ## E2E Tests
 
 1. Practice-field E2E (`cargo run -p bridge-everywhere --example everywhere_e2e`):
-   real AppKit window, real Accessibility reads and writes (same process),
-   real overlay and key router, embedded `BridgeCore` on a scratch data dir.
-   Fixture model by default, `--live` uses Claude Haiku through the harness.
-   Steps, each asserted and screenshotted:
+   real AppKit window and text view, real overlay, Ask panel, edge handle and
+   key router, the real Rust glue, and an embedded `BridgeCore` on a scratch
+   data dir for settings, activity, sessions and history. Keys are delivered
+   through the controller's local monitor (the path the practice field uses),
+   and the practice field reads its own text view, so no Accessibility grant is
+   needed. Fixture model replies by default (validated against the protocol
+   types); `--live` uses the harness model. Screenshots are rendered from the
+   windows' views, because macOS 26 returns blank `CGWindowList` captures.
+   `--appearance light|dark`. Steps, each asserted:
    - type a draft, pause → ghost text with a source chip
    - Tab → next phrase inserted; Shift+Tab → one word; Esc → hidden
    - keep typing → suggestion hides
    - Tab twice in an empty field → whole reply written; Esc restores
    - Tab twice on rough notes → expanded; on a selection → rewritten
    - hold ⌥⌘ → Ask panel; question → answer with sources; Esc closes
-   - "Hide in screen shares" on → overlay absent from a screen capture; off → present
+   - "Hide in screen shares" on → every panel's `sharingType` is `.none`; off →
+     `.readOnly`. When this process may record the screen, ScreenCaptureKit
+     must also not capture the hidden overlay; otherwise the report says the
+     pixel check did not run
    - edge handle click → paused (no suggestion), click again → resumed
    - activity → a named session appears in `list_everywhere_sessions`
    - delete all history → no sessions
@@ -312,5 +328,6 @@ Shell/daemon:
    with "From …" chip → Tab, Shift+Tab, Esc.
 3. In an empty reply box press Tab twice → reply written; Esc within 5 s → undone.
 4. Hold ⌥⌘ → ask "what did I work on today?" → answer with sources → Esc.
-5. Start a Zoom/Meet share or take a screenshot → no Everywhere panels in it.
+5. Start a Zoom/Meet share or take a screenshot → note whether Everywhere's
+   panels appear (on macOS 15 and later ScreenCaptureKit-based apps may show them).
 6. Memory → Sessions → sessions named; search; delete one; Settings → delete all.
