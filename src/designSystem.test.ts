@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -59,7 +59,11 @@ function sourceFiles(dir: string, acc: string[] = []): string[] {
   return acc;
 }
 
-const files = sourceFiles(SRC).map(path => ({
+// The admin console (cloud/admin) is built from these tokens and this kit, so
+// its source answers to the same rules. It is read as text here, never imported.
+const CONSOLE_SRC = join(SRC, "..", "cloud", "admin", "src");
+
+const files = [...sourceFiles(SRC), ...(existsSync(CONSOLE_SRC) ? sourceFiles(CONSOLE_SRC) : [])].map(path => ({
   path,
   name: relative(SRC, path),
   text: readFileSync(path, "utf8"),
@@ -76,6 +80,7 @@ const offenders = (pattern: RegExp, skip: (name: string) => boolean = () => fals
 describe("design system", () => {
   it("has source files to check", () => {
     expect(files.length).toBeGreaterThan(20);
+    expect(files.some(file => file.name.startsWith("../cloud/admin/src/"))).toBe(true);
   });
 
   it("routes every colour through a semantic token, never a palette class", () => {

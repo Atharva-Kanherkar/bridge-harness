@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterAll, expect } from "vitest";
+import { CONSOLE_ROUTE } from "../src/console";
 import { ROUTES } from "../src/routes";
 
 // Storage is isolated per test file; migrations run once per file.
@@ -20,7 +21,7 @@ for (const method of ["log", "info", "warn", "error", "debug"] as const) {
   };
 }
 
-const ROUTE_NAMES = new Set([...ROUTES.map((route) => route.name), "unmatched"]);
+const ROUTE_NAMES = new Set([...ROUTES.map((route) => route.name), "unmatched", CONSOLE_ROUTE]);
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"]);
 const KEYS = new Set(["event", "method", "route", "status", "code", "error", "ms"]);
 

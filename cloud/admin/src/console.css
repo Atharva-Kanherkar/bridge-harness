@@ -1,0 +1,5 @@
+/* The desktop app's tokens and Tailwind setup, imported rather than copied. */
+@import "../../../src/index.css";
+/* Tailwind scans from this app's root, so name the shared UI kit it renders. */
+@source "../../../src/components/ui";
+@source "./";

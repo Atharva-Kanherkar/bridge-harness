@@ -606,13 +606,15 @@ export interface TeamView {
   org_id: string;
   parent_owner_id: string;
   share_requires_approval: boolean;
+  /** A directory group owns it: renames, deletions and invites go through the identity provider. */
+  directory_managed: boolean;
   created_at: string;
 }
 
 export async function listOrgTeams(db: D1Database, orgId: string, policy: OrgPolicy): Promise<TeamView[]> {
   const { results } = await db
     .prepare(
-      `SELECT id, name, org_id, parent_owner_id, created_at
+      `SELECT id, name, org_id, parent_owner_id, directory_group_id, created_at
        FROM owners
        WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL
        ORDER BY created_at, id`,
@@ -623,11 +625,13 @@ export async function listOrgTeams(db: D1Database, orgId: string, policy: OrgPol
       name: string;
       org_id: string;
       parent_owner_id: string;
+      directory_group_id: string | null;
       created_at: string;
     }>();
-  return results.map((row) => ({
+  return results.map(({ directory_group_id, ...row }) => ({
     ...row,
     share_requires_approval: teamShareNeedsAdmin(policy, row.id),
+    directory_managed: directory_group_id !== null,
   }));
 }
 
@@ -692,6 +696,7 @@ export async function createTeamChecked(
       parent_owner_id: input.parentOwnerId,
       share_requires_approval:
         input.shareRequiresApproval ?? publicPolicy(input.currentPolicy).share_needs_team_admin,
+      directory_managed: false,
       created_at: now,
     },
   };
@@ -724,7 +729,7 @@ export async function updateTeam(
 ): Promise<TeamView | null> {
   const existing = await db
     .prepare(
-      `SELECT id, name, org_id, parent_owner_id, created_at
+      `SELECT id, name, org_id, parent_owner_id, directory_group_id, created_at
        FROM owners
        WHERE id = ?1 AND org_id = ?2 AND kind = 'team' AND deleted_at IS NULL`,
     )
@@ -734,6 +739,7 @@ export async function updateTeam(
       name: string;
       org_id: string;
       parent_owner_id: string;
+      directory_group_id: string | null;
       created_at: string;
     }>();
   if (!existing) return null;
@@ -778,6 +784,7 @@ export async function updateTeam(
     org_id: existing.org_id,
     parent_owner_id: existing.parent_owner_id,
     share_requires_approval: nextApproval,
+    directory_managed: existing.directory_group_id !== null,
     created_at: existing.created_at,
   };
 }
@@ -872,6 +879,83 @@ export async function listOwnerMembers(db: D1Database, ownerId: string): Promise
     .bind(ownerId)
     .all<MemberView>();
   return results;
+}
+
+export interface PersonView {
+  person_id: string;
+  email: string | null;
+  name: string | null;
+  role: Role;
+  source: string;
+  /**
+   * The organization manages this person through its directory or SSO. Their
+   * removal is refused (`409 directory_managed`); their role is not.
+   */
+  managed: boolean;
+  /** The directory owns this membership: role changes and removal are refused. */
+  directory_managed: boolean;
+  created_at: string;
+  teams: { owner_id: string; name: string; role: Role; source: string; directory_managed: boolean }[];
+}
+
+/**
+ * Every member of an organization's own owner, with their memberships in its
+ * live teams, in two reads. For the org owner and org admins, who can already
+ * read each of these lists one owner at a time.
+ */
+export async function listOrgPeople(db: D1Database, orgId: string, orgOwnerId: string): Promise<PersonView[]> {
+  const [people, teams] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare(
+        `SELECT m.person_id, p.email, p.name, m.role, m.source, m.created_at,
+                p.managed_org_id IS NOT NULL AND p.managed_org_id = ?2 AS managed
+         FROM memberships m
+         JOIN persons p ON p.id = m.person_id
+         WHERE m.owner_id = ?1
+         ORDER BY m.created_at, m.person_id`,
+      )
+      .bind(orgOwnerId, orgId),
+    db
+      .prepare(
+        `SELECT m.person_id, o.id AS owner_id, o.name, m.role, m.source
+         FROM memberships m
+         JOIN owners o ON o.id = m.owner_id
+         WHERE o.org_id = ?1 AND o.kind = 'team' AND o.deleted_at IS NULL
+         ORDER BY o.created_at, o.id`,
+      )
+      .bind(orgId),
+  ]);
+  const byPerson = new Map<string, PersonView["teams"]>();
+  for (const row of (teams?.results ?? []) as { person_id: string; owner_id: string; name: string; role: Role; source: string }[]) {
+    const list = byPerson.get(row.person_id) ?? [];
+    list.push({
+      owner_id: row.owner_id,
+      name: row.name,
+      role: row.role,
+      source: row.source,
+      directory_managed: row.source === "directory",
+    });
+    byPerson.set(row.person_id, list);
+  }
+  const rows = (people?.results ?? []) as (Omit<PersonView, "managed" | "directory_managed" | "teams"> & {
+    managed: number;
+  })[];
+  // The same rule `refuseDirectoryMembership` applies in `orgs.ts`.
+  return rows.map((row) => ({
+    ...row,
+    managed: row.managed === 1,
+    directory_managed: row.source === "directory",
+    teams: byPerson.get(row.person_id) ?? [],
+  }));
+}
+
+/** An organization's domains, verified or not. */
+export async function listOrgDomains(db: D1Database, orgId: string): Promise<{ domain: string; verified: boolean }[]> {
+  const { results } = await db
+    .prepare("SELECT domain, verified_at FROM organization_domains WHERE org_id = ?1 ORDER BY domain")
+    .bind(orgId)
+    .all<{ domain: string; verified_at: string | null }>();
+  return results.map((row) => ({ domain: row.domain, verified: row.verified_at !== null }));
 }
 
 export async function getMemberRole(

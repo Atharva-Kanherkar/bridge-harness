@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.app.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["../../src/*"]
+    },
+    "types": ["vite/client", "node"]
+  },
+  "include": ["src", "../../src/vite-assets.d.ts"]
+}
