@@ -11,7 +11,7 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// Answers the native layer's requests.
@@ -137,6 +137,39 @@ impl<B: Backend> Backend for Newest<B> {
     }
 }
 
+/// Requests answered at once. One more is refused with [`BUSY`] rather than
+/// queued, so a stuck host cannot pile up threads.
+pub const MAX_IN_FLIGHT: usize = 8;
+
+/// The refusal a request gets when every slot is taken.
+pub const BUSY: &str = "Bridge is busy; try again.";
+
+/// Counts the requests being answered.
+#[derive(Debug, Default)]
+pub struct Slots(AtomicUsize);
+
+impl Slots {
+    /// Takes a slot, or returns `false` when all [`MAX_IN_FLIGHT`] are taken.
+    pub fn take(&self) -> bool {
+        if self.0.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    /// Gives back a slot [`Slots::take`] handed out.
+    pub fn give(&self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The [`BUSY`] reply for a request that got no slot; `None` without an id.
+pub fn busy_reply(raw: &[u8]) -> Option<Reply> {
+    let id = serde_json::from_slice::<Value>(raw).ok()?.get("id")?.as_u64()?;
+    Some(Reply { id, ok: false, result: None, error: Some(BUSY.into()) })
+}
+
 /// What Settings → Everywhere shows about the native layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,9 +186,8 @@ pub const UNSUPPORTED: NativeStatus = NativeStatus { supported: false, accessibi
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{answer, Backend, NativeStatus};
+    use super::{answer, busy_reply, Backend, NativeStatus, Slots};
     use std::ffi::{c_char, c_void, CStr};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock};
 
     extern "C" {
@@ -170,13 +202,10 @@ mod native {
         fn bridge_everywhere_schedule(callback: extern "C" fn(*mut c_void), context: *mut c_void);
     }
 
-    /// Requests answered at once; more wait for a free slot's reply as an error.
-    const MAX_IN_FLIGHT: usize = 8;
-
     struct Host {
         backend: Arc<dyn Backend>,
         settings_changed: Box<dyn Fn() + Send + Sync>,
-        in_flight: AtomicUsize,
+        slots: Slots,
     }
 
     static HOST: OnceLock<Host> = OnceLock::new();
@@ -194,19 +223,15 @@ mod native {
             return;
         }
         let bytes = unsafe { CStr::from_ptr(json) }.to_bytes().to_vec();
-        if host.in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
-            host.in_flight.fetch_sub(1, Ordering::AcqRel);
-            if let Some(id) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["id"].as_u64()) {
-                let busy = super::Reply { id, ok: false, result: None, error: Some("Bridge is busy; try again.".into()) };
-                if let Ok(out) = serde_json::to_vec(&busy) {
-                    deliver(&out);
-                }
+        if !host.slots.take() {
+            if let Some(out) = busy_reply(&bytes).and_then(|busy| serde_json::to_vec(&busy).ok()) {
+                deliver(&out);
             }
             return;
         }
         let spawned = std::thread::Builder::new().name("everywhere-request".into()).spawn(move || {
             let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&*host.backend, &bytes, chrono::Utc::now())));
-            host.in_flight.fetch_sub(1, Ordering::AcqRel);
+            host.slots.give();
             let Ok(Some(answered)) = answered else { return };
             if let Ok(out) = serde_json::to_vec(&answered.reply) {
                 deliver(&out);
@@ -216,14 +241,14 @@ mod native {
             }
         });
         if spawned.is_err() {
-            host.in_flight.fetch_sub(1, Ordering::AcqRel);
+            host.slots.give();
         }
     }
 
     /// # Safety
     /// Must run on the AppKit main thread after NSApplication exists. Only the first call installs.
     pub unsafe fn install(backend: Arc<dyn Backend>, settings_changed: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
-        HOST.set(Host { backend, settings_changed, in_flight: AtomicUsize::new(0) })
+        HOST.set(Host { backend, settings_changed, slots: Slots::default() })
             .map_err(|_| "Bridge Everywhere is already installed".to_owned())?;
         if unsafe { bridge_everywhere_start(on_request) } {
             Ok(())
@@ -366,6 +391,9 @@ mod tests {
         }
     }
 
+    /// Long enough for any machine; a broken gate hangs instead of finishing.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
     #[test]
     fn only_the_newest_waiting_suggestion_runs() {
         let (started, wait_started) = std::sync::mpsc::channel();
@@ -380,11 +408,13 @@ mod tests {
             std::thread::spawn(move || backend.call(COMPLETE, json!({ "n": n })))
         };
         let first = call(1);
-        wait_started.recv().unwrap();
+        wait_started.recv_timeout(LIMIT).expect("the first suggestion reached the backend");
         // Each waiter is let in only after the one before it has arrived, so
         // arrival order is the numbering.
         let arrived = |count: u64| {
+            let deadline = std::time::Instant::now() + LIMIT;
             while backend.newest.load(Ordering::Acquire) < count {
+                assert!(std::time::Instant::now() < deadline, "suggestion {count} never arrived");
                 std::thread::yield_now();
             }
         };
@@ -393,7 +423,16 @@ mod tests {
         let third = call(3);
         arrived(3);
         // Ask never waits behind a suggestion.
-        assert_eq!(backend.call("everywhere/everywhere_ask", json!({ "n": "ask" })), Ok(json!({ "n": "ask" })));
+        let ask = {
+            let backend = backend.clone();
+            std::thread::spawn(move || backend.call("everywhere/everywhere_ask", json!({ "n": "ask" })))
+        };
+        let deadline = std::time::Instant::now() + LIMIT;
+        while !ask.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "Ask waited behind a suggestion");
+            std::thread::yield_now();
+        }
+        assert_eq!(ask.join().unwrap(), Ok(json!({ "n": "ask" })));
         release.send(()).unwrap();
         assert_eq!(first.join().unwrap(), Ok(json!({ "n": 1 })));
         assert_eq!(second.join().unwrap(), Err(SUPERSEDED.to_owned()));
@@ -404,6 +443,27 @@ mod tests {
             "everywhere/everywhere_ask \"ask\"".to_owned(),
             format!("{COMPLETE} 3"),
         ]);
+    }
+
+    #[test]
+    fn one_request_past_the_limit_is_refused_until_a_slot_frees() {
+        let slots = Slots::default();
+        assert!((0..MAX_IN_FLIGHT).all(|_| slots.take()));
+        assert!(!slots.take());
+        assert!(!slots.take(), "a refusal must not use up a slot");
+        slots.give();
+        assert!(slots.take());
+        assert!(!slots.take());
+    }
+
+    #[test]
+    fn a_refused_request_hears_that_bridge_is_busy() {
+        assert_eq!(
+            busy_reply(br#"{"id":7,"method":"everywhere/everywhere_complete","params":{}}"#),
+            Some(Reply { id: 7, ok: false, result: None, error: Some(BUSY.into()) })
+        );
+        assert_eq!(busy_reply(b"not json"), None);
+        assert_eq!(busy_reply(br#"{"method":"everywhere/everywhere_ask"}"#), None);
     }
 
     #[test]
