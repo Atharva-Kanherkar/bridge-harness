@@ -247,6 +247,24 @@ the reason, never the message.
 `factory/decision_created` (`{ decisionId, runId }`) are transient refetch
 hints, published by the run's outbox at least once.
 
+## Bridge Factory sandboxes (1.86)
+
+Where a Factory task runs (`bridge_core::factory::sandbox*`; contract in
+`testing/feat-factory-p2-sandboxes.md`). The default is a container on
+Docker or Podman, set with `BRIDGE_FACTORY_CONTAINER_ENGINE` or found on
+PATH. It has no host mounts, drops every capability and runs as uid 1000. It
+sits on an internal network whose only way out is Bridge's egress proxy,
+which denies by default. Pushes go through Bridge's git gateway, which
+accepts only the task's `factory/...` branch and adds a short-lived GitHub
+App token the sandbox never sees (`BRIDGE_FACTORY_GITHUB_APP_ID`,
+`BRIDGE_FACTORY_GITHUB_INSTALLATION_ID`, `BRIDGE_FACTORY_GITHUB_APP_KEY_FILE`).
+A local git worktree is the opt-in alternative: a person's own runs at L0 or
+L1 only, and under an organization only when the locked org policy allows it.
+
+| Method | Answers |
+| --- | --- |
+| `factory/sandbox_preflight` | `{ provider?, runId? }` → `{ providers: [{ kind, available, engine?, version?, rootless?, vmIsolated?, egressEnforced, checks: [{ name, ok, detail }], admission? }], egressProxy: { listening, port?, error? }, githubApp: { configured, error? }, snapshots: { cached, capacity }, liveSandboxes }`. With `runId`, `admission` is `{ admitted, code?, reason? }` for that run's tier, organization and policy, for example `local_worktree_tier` or `local_worktree_org_disabled`. Nothing is audited. An engine that is missing or stopped is reported as unavailable with a failed check, not as an error. The first call that finds an engine starts the egress proxy |
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

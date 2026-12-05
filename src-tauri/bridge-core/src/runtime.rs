@@ -563,6 +563,8 @@ pub struct BridgeCore {
     pub trail_reads: crate::trails::issues::ReadBackoff,
     /// Wakes the Factory outbox worker when a change queues a side effect.
     pub factory_outbox: crate::factory::OutboxSignal,
+    /// The Factory's sandbox machinery, started on first use.
+    pub factory_sandboxes: std::sync::OnceLock<Arc<crate::factory::sandbox_service::SandboxService>>,
     /// Sessions with an exclusive lifecycle operation in flight (adapter
     /// start, model switch), mapped to the operation name for error messages.
     /// Lifecycle flows span host-run blocking steps, so this claim — not the
@@ -913,6 +915,7 @@ impl BridgeCore {
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
+            factory_sandboxes: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
@@ -1122,6 +1125,7 @@ impl BridgeCore {
             notes,
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
+            factory_sandboxes: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),

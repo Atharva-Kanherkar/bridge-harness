@@ -1120,6 +1120,10 @@ pub fn factory_decision_resolve(core: &Arc<BridgeCore>, params: &wire::DecisionR
     crate::factory::resolve_decision(core, params)
 }
 
+pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
+    crate::factory::sandbox_preflight(core, params)
+}
+
 /// Every trail, needs-you first. Follows new links before reading.
 pub fn list_trails(core: &Arc<BridgeCore>, include_archived: bool) -> Result<wire::ListTrailsResult, BridgeError> {
     crate::trails::live::sweep_and_publish(core, false);

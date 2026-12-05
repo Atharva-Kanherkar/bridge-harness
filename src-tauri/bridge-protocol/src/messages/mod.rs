@@ -456,6 +456,7 @@ typed_methods![
     (StopFactoryRun, RunStopParams, FactoryRunResult),
     (ApproveFactoryBlueprint, BlueprintApproveParams, BlueprintApproveResult),
     (ResolveFactoryDecision, DecisionResolveParams, DecisionResolveResult),
+    (PreflightFactorySandboxes, SandboxPreflightParams, SandboxPreflightResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

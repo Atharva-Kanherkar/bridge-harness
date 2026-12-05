@@ -404,17 +404,26 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// Additive: a 1.84 client pairs and never calls them; a 1.84 daemon refuses
 /// a 1.85 client, which needs the new methods.
 ///
-/// **1.86 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
+/// **1.86 adds Factory sandboxes**: `factory/sandbox_preflight
+/// { provider?, runId? }` reports each sandbox provider's readiness, the
+/// egress proxy, the GitHub App and, with a `runId`, whether that run may use
+/// each provider. Additive: a 1.85 client pairs and never calls it; a 1.85
+/// daemon refuses a 1.86 client.
+///
+/// **1.87 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
 /// complete, ask, activity, assists, work sessions, history, the dashboard
-/// overview and the harness connectors). Additive: a 1.85 client still pairs
-/// and never calls them; a 1.85 daemon refuses a 1.86 client.
+/// overview and the harness connectors). Additive: a 1.86 client still pairs
+/// and never calls them; a 1.86 daemon refuses a 1.87 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: EVERYWHERE_MINOR,
 };
 
 /// The first minor with the `everywhere/*` methods.
-pub const EVERYWHERE_MINOR: u32 = 86;
+pub const EVERYWHERE_MINOR: u32 = 87;
+
+/// The first minor with `factory/sandbox_preflight`.
+pub const FACTORY_SANDBOX_MINOR: u32 = 86;
 
 /// The first minor with the `factory/*` methods.
 pub const FACTORY_MINOR: u32 = 85;
@@ -1039,7 +1048,7 @@ mod tests {
     fn everywhere_is_additive() {
         let current = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
         assert_eq!(PROTOCOL_VERSION, current);
-        for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR] {
+        for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR, FACTORY_SANDBOX_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
             assert!(!before.accepts(current));
@@ -1428,5 +1437,15 @@ mod tests {
         for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn sandbox_preflight_is_additive_over_1_85() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
+        let sandboxes = ProtocolVersion { major: 1, minor: FACTORY_SANDBOX_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(sandboxes), "later minors keep the preflight");
+        assert!(sandboxes.accepts(before), "a 1.85 client never calls the preflight");
+        assert!(!before.accepts(sandboxes), "a 1.86 client needs it");
+        assert!(MethodName::parse("factory/sandbox_preflight").is_some());
     }
 }

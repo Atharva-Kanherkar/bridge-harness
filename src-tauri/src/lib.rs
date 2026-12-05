@@ -449,6 +449,19 @@ async fn decision_resolve(decision_id: String, answer: String, state: State<'_, 
 }
 
 #[tauri::command]
+async fn sandbox_preflight(
+    provider: Option<wire::FactorySandboxProvider>,
+    run_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::SandboxPreflightResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("check the factory sandboxes", move || {
+        api::factory_sandbox_preflight(&core, &wire::SandboxPreflightParams { provider, run_id }).map_err(BridgeError::from)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn list_trails(include_archived: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTrailsResult, BridgeError> {
     let include_archived = include_archived.unwrap_or_default();
     let core = state.inner().clone();
@@ -4778,6 +4791,7 @@ pub fn run() -> i32 {
             run_stop,
             blueprint_approve,
             decision_resolve,
+            sandbox_preflight,
             list_trails,
             read_trail,
             create_trail,
