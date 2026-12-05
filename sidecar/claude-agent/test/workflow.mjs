@@ -316,6 +316,10 @@ test("an unconnected connector becomes an error frame naming it and its state", 
   assert.match(frame.result, /claude\.ai Slack \(needs-auth\)/);
   assert.match(frame.result, /claude\.ai Gmail \(not loaded\)/);
   assert.doesNotMatch(frame.result, /Linear/, "a connected one is not blamed");
+  assert.deepEqual(frame.connectors, [
+    { name: "claude.ai Slack", status: "needs-auth" },
+    { name: "claude.ai Gmail", status: "not loaded" },
+  ], "the same list, as data, for Bridge to mark");
 });
 
 test("an ephemeral briefing writes no transcript; nothing else changes", () => {

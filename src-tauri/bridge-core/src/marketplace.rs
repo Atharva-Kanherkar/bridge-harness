@@ -130,7 +130,8 @@ pub struct ClaudeSdkConfiguration {
     pub mcp_servers: BTreeMap<String, Value>,
     /// What `mcp list` said about each server's health: `Some(true)` connected,
     /// `Some(false)` failed or needing authentication, `None` when the line
-    /// carried no verdict. Advisory only — a briefing run still records the
+    /// carried no verdict. A live session's own finding overrides the line
+    /// in the connector cache (see [`CONNECTOR_SIGN_IN_HOLD`]). Advisory only — a briefing run still records the
     /// truth per source from its own tool results.
     pub connector_health: BTreeMap<String, Option<bool>>,
     pub diagnostics: Vec<CapabilityDiscoveryDiagnostic>,
@@ -303,11 +304,35 @@ pub const CONNECTOR_FRESH: Duration = Duration::from_secs(60);
 /// probe that times out has nothing to say.
 pub const CONNECTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a live session's "this connector needs sign-in" outranks what
+/// `claude mcp list` says about it.
+///
+/// For claude.ai account connectors (Gmail and the other Google ones),
+/// `claude mcp list` can print "Connected" while every real session reports
+/// the server `needs-auth`. A workflow run learns the truth from its sidecar's
+/// own `mcpServerStatus()` check, and [`ConnectorCache::mark_needs_sign_in`]
+/// records it here so the editor, a draft and the next run's pre-check stop
+/// calling the connector healthy. Only two things clear the mark, because only
+/// they can see a fix: a live session that reports the server `connected`
+/// (see [`ConnectorCache::mark_connected`]), or this much time passing. The time bound
+/// exists because while the mark holds, the pre-check stops every run that
+/// grants the connector, so no session would ever get to report it fixed.
+/// Ten minutes keeps a frequent schedule from failing the same way on every
+/// tick, and lets someone who has signed in again run it soon after. If the
+/// connector is still broken, that run's sidecar check (which sends no turn
+/// and spends nothing) marks it again.
+pub const CONNECTOR_SIGN_IN_HOLD: Duration = Duration::from_secs(10 * 60);
+
 /// The last connector answer and whether a refresh is under way.
 #[derive(Default)]
 pub struct ConnectorCache {
     answer: Option<(Instant, ClaudeSdkConfiguration)>,
     refreshing: bool,
+    /// Servers a live session found needing sign-in, and when. Overlaid on
+    /// every answer read out, so a probe that still says "Connected" does not
+    /// undo them. In memory only: a restart forgets them, and the next run's
+    /// own check finds the truth again.
+    needs_sign_in: BTreeMap<String, Instant>,
 }
 
 /// Why a connector answer cannot be trusted, when it cannot: the probe failed
@@ -343,10 +368,37 @@ impl ConnectorCache {
                 if refresh {
                     self.refreshing = true;
                 }
-                (Some(configuration.clone()), refresh)
+                (Some(self.overlay(configuration.clone(), now)), refresh)
             }
             None => (None, false),
         }
+    }
+
+    /// A live session found `server` needing sign-in at `at`: every answer
+    /// read out reports it `Some(false)` until a live session reports it
+    /// connected or [`CONNECTOR_SIGN_IN_HOLD`] passes.
+    pub fn mark_needs_sign_in(&mut self, server: &str, at: Instant) {
+        self.needs_sign_in.retain(|_, marked| at.saturating_duration_since(*marked) < CONNECTOR_SIGN_IN_HOLD);
+        self.needs_sign_in.insert(server.to_owned(), at);
+    }
+
+    /// A live session reached `server`: its sign-in mark, if any, is gone.
+    pub fn mark_connected(&mut self, server: &str) {
+        self.needs_sign_in.remove(server);
+    }
+
+    /// `configuration` with every held sign-in mark applied. Only servers the
+    /// answer lists change: one it no longer lists stays missing.
+    fn overlay(&self, mut configuration: ClaudeSdkConfiguration, now: Instant) -> ClaudeSdkConfiguration {
+        for (server, marked) in &self.needs_sign_in {
+            if now.saturating_duration_since(*marked) >= CONNECTOR_SIGN_IN_HOLD {
+                continue;
+            }
+            if let Some(health) = configuration.connector_health.get_mut(server) {
+                *health = Some(false);
+            }
+        }
+        configuration
     }
 
     /// Store a probe's answer. An unusable one keeps the previous answer (its
@@ -368,13 +420,20 @@ impl ConnectorCache {
     /// serves would stop every later read from retrying (R4).
     pub fn settle(&mut self, configuration: ClaudeSdkConfiguration, at: Instant) -> ClaudeSdkConfiguration {
         self.store(configuration, at);
-        self.answer.as_ref().map(|(_, answer)| answer.clone()).unwrap_or_default()
+        self.answer(at).unwrap_or_default()
     }
 
     /// The cached answer, fresh or not, without claiming a refresh.
-    pub fn answer(&self) -> Option<ClaudeSdkConfiguration> {
-        self.answer.as_ref().map(|(_, answer)| answer.clone())
+    pub fn answer(&self, now: Instant) -> Option<ClaudeSdkConfiguration> {
+        self.answer.as_ref().map(|(_, answer)| self.overlay(answer.clone(), now))
     }
+}
+
+/// Change the connector cache every workflow surface reads: for writing back
+/// what a live session found ([`ConnectorCache::mark_needs_sign_in`],
+/// [`ConnectorCache::mark_connected`]), whatever `claude mcp list` says.
+pub fn with_connector_cache<R>(change: impl FnOnce(&mut ConnectorCache) -> R) -> R {
+    change(&mut connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 fn connector_cache() -> &'static std::sync::Mutex<ConnectorCache> {
@@ -399,7 +458,7 @@ pub fn connectors_now() -> ClaudeSdkConfiguration {
     // Cold. Another caller may be probing already: wait for it, and probe
     // only if it left nothing behind.
     let _probe = connector_probe_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(answer) = connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).answer() {
+    if let Some(answer) = connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).answer(Instant::now()) {
         return answer;
     }
     let configuration = connector_probe();
@@ -2449,7 +2508,7 @@ mod tests {
         let mut failed_first = ConnectorCache::default();
         let settled = failed_first.settle(answer(&[], &["mcp"]), start);
         assert!(connector_answer_problem(&settled).is_some());
-        assert!(failed_first.answer().is_some());
+        assert!(failed_first.answer(start).is_some());
         assert!(failed_first.read(start, CONNECTOR_FRESH).1, "no claim was left behind: the next read refreshes");
         // With nothing better, a failed answer is still an answer, but never
         // a fresh one: the very next read refreshes it.
@@ -2462,6 +2521,72 @@ mod tests {
         let missing = claude_not_installed();
         assert_eq!(connector_answer_problem(&missing).as_deref(), Some("Claude CLI is not installed"));
         assert!(!connector_answer_usable(&missing));
+    }
+
+    fn healthy(servers: &[(&str, Option<bool>)]) -> ClaudeSdkConfiguration {
+        ClaudeSdkConfiguration {
+            mcp_servers: servers.iter().map(|(name, _)| ((*name).to_owned(), serde_json::json!({}))).collect(),
+            connector_health: servers.iter().map(|(name, health)| ((*name).to_owned(), *health)).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_live_sessions_needs_sign_in_outlasts_a_probe_that_still_says_connected() {
+        let gmail = "claude.ai Gmail";
+        let mut cache = ConnectorCache::default();
+        let start = Instant::now();
+        cache.store(healthy(&[(gmail, Some(true)), ("claude.ai Slack", Some(true))]), start);
+        assert_eq!(cache.answer(start).unwrap().connector_health[gmail], Some(true));
+
+        cache.mark_needs_sign_in(gmail, start);
+        let at = start + Duration::from_secs(1);
+        assert_eq!(cache.answer(at).unwrap().connector_health[gmail], Some(false));
+        assert_eq!(cache.read(at, CONNECTOR_FRESH).0.unwrap().connector_health[gmail], Some(false), "read sees it too");
+        assert_eq!(cache.answer(at).unwrap().connector_health["claude.ai Slack"], Some(true), "only the marked server changes");
+
+        // `mcp list` still says Connected: the mark stands, through store,
+        // settle and a stale read.
+        let probed = start + Duration::from_secs(120);
+        cache.store(healthy(&[(gmail, Some(true)), ("claude.ai Slack", Some(true))]), probed);
+        assert_eq!(cache.answer(probed).unwrap().connector_health[gmail], Some(false));
+        let settled = cache.settle(healthy(&[(gmail, Some(true))]), probed);
+        assert_eq!(settled.connector_health[gmail], Some(false));
+        let (stale, _) = cache.read(probed + CONNECTOR_FRESH, CONNECTOR_FRESH);
+        assert_eq!(stale.unwrap().connector_health[gmail], Some(false));
+        // A probe without a verdict for it is overridden as well.
+        cache.store(healthy(&[(gmail, None)]), probed);
+        assert_eq!(cache.answer(probed).unwrap().connector_health[gmail], Some(false));
+
+        // A live session reached it: the mark is gone at once.
+        cache.store(healthy(&[(gmail, Some(true))]), probed);
+        cache.mark_connected(gmail);
+        assert_eq!(cache.answer(probed).unwrap().connector_health[gmail], Some(true));
+
+        // Or the hold runs out: the next run's own check gets to look again.
+        cache.mark_needs_sign_in(gmail, probed);
+        let just_before = probed + CONNECTOR_SIGN_IN_HOLD - Duration::from_millis(1);
+        assert_eq!(cache.answer(just_before).unwrap().connector_health[gmail], Some(false));
+        assert_eq!(cache.answer(probed + CONNECTOR_SIGN_IN_HOLD).unwrap().connector_health[gmail], Some(true));
+        assert_eq!(CONNECTOR_SIGN_IN_HOLD, Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_sign_in_mark_never_invents_a_server_and_old_marks_are_pruned() {
+        let mut cache = ConnectorCache::default();
+        let start = Instant::now();
+        cache.mark_needs_sign_in("claude.ai Gmail", start);
+        assert!(cache.answer(start).is_none(), "a cold cache stays cold");
+        cache.store(healthy(&[("claude.ai Slack", Some(true))]), start);
+        assert!(!cache.answer(start).unwrap().connector_health.contains_key("claude.ai Gmail"), "missing stays missing");
+        // A later mark prunes an expired one; an unexpired one stays.
+        cache.mark_needs_sign_in("claude.ai Drive", start + Duration::from_secs(1));
+        assert_eq!(cache.needs_sign_in.len(), 2);
+        cache.mark_needs_sign_in("claude.ai Slack", start + CONNECTOR_SIGN_IN_HOLD);
+        assert_eq!(cache.needs_sign_in.keys().map(String::as_str).collect::<Vec<_>>(), ["claude.ai Drive", "claude.ai Slack"]);
+        // Marking again moves the mark's clock forward.
+        cache.mark_needs_sign_in("claude.ai Slack", start + CONNECTOR_SIGN_IN_HOLD * 2);
+        assert_eq!(cache.answer(start + CONNECTOR_SIGN_IN_HOLD * 2 + Duration::from_secs(1)).unwrap().connector_health["claude.ai Slack"], Some(false));
     }
 
     #[test]
