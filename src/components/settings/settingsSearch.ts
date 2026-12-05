@@ -60,7 +60,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "everywhere", id: "everywhere-default-access", label: "Apps Everywhere reads", description: "Which apps get suggestions and which are remembered" },
   { page: "everywhere", id: "everywhere-capture", label: "What Everywhere remembers", description: "Window titles only, or text from the apps you choose" },
   { page: "everywhere", id: "everywhere-screen-share", label: "Hide in screen shares", description: "Ask macOS to keep suggestions out of screen shares and recordings" },
-  { page: "everywhere", id: "everywhere-lookups", label: "Connectors in Everywhere", description: "Let Ask read Linear, Slack, Gmail and your other connectors" },
+  { page: "everywhere", id: "everywhere-lookups", label: "Connectors in Everywhere", description: "Let Ask read Linear, Slack, Gmail and your other connectors, and use Codex's at your own risk" },
   { page: "everywhere", id: "everywhere-history", label: "Everywhere history", description: "Delete work sessions and remembered activity, for one app or all" },
 
   { page: "menuBar", id: "menu-display", label: "Show in menu bar", description: "Show the icon, quota used or remaining, and today's spend" },

@@ -8,6 +8,7 @@ import type {
   EverywhereAssistKind,
   EverywhereAssistOutcome,
   EverywhereCaptureLevel,
+  EverywhereConnector,
   EverywhereConnectorLookups,
   EverywhereConnectorStatus,
   EverywhereEffectiveAccess,
@@ -108,8 +109,8 @@ export const CAPTURE_OPTIONS: { value: EverywhereCaptureLevel; label: string; de
 ];
 
 export const LOOKUP_OPTIONS: { value: EverywhereConnectorLookups; label: string; description: string }[] = [
-  { value: "ask", label: "When you ask", description: "Ask may read your connectors. Typing never does." },
-  { value: "ask_and_write", label: "When you ask or write", description: "Ask and Tab twice may read your connectors." },
+  { value: "ask", label: "When you ask", description: "Ask may use your connectors. Typing never does." },
+  { value: "ask_and_write", label: "When you ask or write", description: "Ask may use your connectors, and Tab twice may read Claude Code's." },
   { value: "off", label: "Never", description: "Everywhere answers from this Mac only." },
 ];
 
@@ -220,8 +221,27 @@ export function withAppAccess(settings: EverywhereSettings, bundleId: string, na
   return { ...settings, apps: [...others, { bundleId, name, access }] };
 }
 
-/** The settings with one connector switched on or off for Everywhere. */
-export function withConnector(settings: EverywhereSettings, harness: string, server: string, enabled: boolean): EverywhereSettings {
+/**
+ * The settings with one connector switched on or off for Everywhere. A rule is
+ * kept only where it differs from the default: on for a harness held to
+ * read-only tools, off for any other.
+ */
+export function withConnector(settings: EverywhereSettings, connector: Pick<EverywhereConnector, "harness" | "server" | "readOnly">, enabled: boolean): EverywhereSettings {
+  const { harness, server } = connector;
   const others = settings.connectors.filter(rule => !(rule.harness === harness && rule.server === server));
-  return { ...settings, connectors: enabled ? others : [...others, { harness, server, enabled }] };
+  return { ...settings, connectors: enabled === connector.readOnly ? others : [...others, { harness, server, enabled }] };
+}
+
+/** Harnesses whose connectors Ask may use without read-only limits, at the person's own risk. */
+export const UNRESTRICTED_HARNESSES = ["codex"] as const;
+
+/** Whether the person let Ask use this harness's connectors without read-only limits. */
+export function allowsUnrestricted(settings: EverywhereSettings, harness: string): boolean {
+  return (settings.unrestrictedHarnesses ?? []).includes(harness);
+}
+
+/** The settings with one harness's connectors allowed, or not, without read-only limits. */
+export function withUnrestricted(settings: EverywhereSettings, harness: string, allowed: boolean): EverywhereSettings {
+  const others = (settings.unrestrictedHarnesses ?? []).filter(name => name !== harness);
+  return { ...settings, unrestrictedHarnesses: allowed ? [...others, harness] : others };
 }

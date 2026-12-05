@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatMinutes, groupSessionsByDay, latencyLabel, pausedNow, percentLabel, sourceChipLabel, statusLine, withAppAccess, withConnector,
+  allowsUnrestricted, formatMinutes, groupSessionsByDay, latencyLabel, pausedNow, percentLabel, sourceChipLabel, statusLine, withAppAccess,
+  withConnector, withUnrestricted,
 } from "./everywhere";
 import type { EverywhereSettings, EverywhereWorkSession } from "./protocol/generated/protocol";
 
@@ -68,8 +69,23 @@ describe("everywhere helpers", () => {
     const once = withAppAccess(settings(), "com.apple.mail", "Mail", "remember");
     const twice = withAppAccess(once, "com.apple.mail", "Mail", "off");
     expect(twice.apps).toEqual([{ bundleId: "com.apple.mail", name: "Mail", access: "off" }]);
-    const off = withConnector(settings(), "claude", "claude.ai Linear", false);
+    const linear = { harness: "claude", server: "claude.ai Linear", readOnly: true };
+    const off = withConnector(settings(), linear, false);
     expect(off.connectors).toEqual([{ harness: "claude", server: "claude.ai Linear", enabled: false }]);
-    expect(withConnector(off, "claude", "claude.ai Linear", true).connectors).toEqual([]);
+    expect(withConnector(off, linear, true).connectors).toEqual([]);
+    // A connector on a harness without read-only limits starts off, so the rule switches it on.
+    const notion = { harness: "codex", server: "notion", readOnly: false };
+    const on = withConnector(settings(), notion, true);
+    expect(on.connectors).toEqual([{ harness: "codex", server: "notion", enabled: true }]);
+    expect(withConnector(on, notion, false).connectors).toEqual([]);
+  });
+
+  it("allows a harness without read-only limits once, and takes it back", () => {
+    expect(allowsUnrestricted(settings(), "codex")).toBe(false);
+    const allowed = withUnrestricted(settings(), "codex", true);
+    expect(allowed.unrestrictedHarnesses).toEqual(["codex"]);
+    expect(allowsUnrestricted(allowed, "codex")).toBe(true);
+    expect(withUnrestricted(allowed, "codex", true).unrestrictedHarnesses).toEqual(["codex"]);
+    expect(withUnrestricted(allowed, "codex", false).unrestrictedHarnesses).toEqual([]);
   });
 });

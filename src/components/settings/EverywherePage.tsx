@@ -16,7 +16,7 @@ import { friendlyError } from "../../errors";
 import {
   ACCESS_LABEL, ACCESS_OPTIONS, CAPTURE_OPTIONS, CONNECTOR_STATUS, KIND_LABEL, LOOKUP_OPTIONS, NATIVE_UNSUPPORTED, OUTCOME_LABEL,
   PAUSE_OPTIONS, REASON_LABEL, harnessName, latencyLabel, pauseForAnHour, pausedNow, percentLabel, resume, sourceChipLabel,
-  statusLine, withAppAccess, withConnector, type EverywhereNativeStatus,
+  statusLine, UNRESTRICTED_HARNESSES, allowsUnrestricted, withAppAccess, withConnector, withUnrestricted, type EverywhereNativeStatus,
 } from "../../everywhere";
 import { MAC_GLYPHS } from "../../lib/platform";
 import type { AdapterDescriptor } from "../../types";
@@ -49,6 +49,8 @@ export function EverywherePage({ adapters, onError }: {
   const [deleting, setDeleting] = useState<Deleting>();
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteApp, setDeleteApp] = useState("");
+  // The harness whose connectors the person is about to allow without read-only limits.
+  const [allowing, setAllowing] = useState<string>();
   const [isFlashed, flash] = useSavedFlash();
   const [now, setNow] = useState(() => Date.now());
 
@@ -105,7 +107,7 @@ export function EverywherePage({ adapters, onError }: {
       const saved = await bridgeApi.saveEverywhereSettings(next);
       setSnapshot(saved);
       flash(key);
-      if (key.startsWith("connector:") || key === "lookups") {
+      if (key.startsWith("connector:") || key.startsWith("unrestricted:") || key === "lookups") {
         setConnectors((await bridgeApi.listEverywhereConnectors()).connectors);
       }
       if (key === "enabled") {
@@ -347,7 +349,7 @@ export function EverywherePage({ adapters, onError }: {
         <SettingsRow
           anchor="everywhere-lookups"
           label="Read connectors"
-          description="Read-only, at most four reads per answer, and only the connectors switched on below."
+          description="At most four calls per answer, only to the connectors switched on below. Claude Code's are read-only."
           saved={isFlashed("lookups")}
           control={<Select
             label="Read connectors"
@@ -357,16 +359,29 @@ export function EverywherePage({ adapters, onError }: {
             onChange={value => void persist({ ...settings, connectorLookups: value as EverywhereSettings["connectorLookups"] }, "lookups")}
           />}
         />
+        {UNRESTRICTED_HARNESSES.filter(harness => connectors?.some(connector => connector.harness === harness)).map(harness => <SettingsRow
+          key={harness}
+          anchor={`everywhere-${harness}-connectors`}
+          label={`${harnessName(harness)} connectors`}
+          description={`${harnessName(harness)} cannot be held to read-only tools. When on, Ask may use any tool of the ${harnessName(harness)} connectors you switch on below, at your own risk. Typing never does.`}
+          saved={isFlashed(`unrestricted:${harness}`)}
+          control={<Switch
+            label={`Use ${harnessName(harness)} connectors`}
+            checked={allowsUnrestricted(settings, harness)}
+            disabled={busy || settings.connectorLookups === "off"}
+            onChange={next => next ? setAllowing(harness) : void persist(withUnrestricted(settings, harness, false), `unrestricted:${harness}`)}
+          />}
+        />)}
         {connectors === undefined
           ? <SkeletonRows label="Loading connectors" rows={2} trailing framed={false} />
           : connectors.length === 0
-            ? <SettingsRow label="No connectors yet" description="Connect Linear, Slack, Gmail or another tool in Claude Code, then check again." />
+            ? <SettingsRow label="No connectors yet" description="Connect Linear, Slack, Gmail or another tool in Claude Code or Codex, then check again." />
             : connectors.map(connector => <ConnectorRow
                 key={`${connector.harness}:${connector.server}`}
                 connector={connector}
                 disabled={busy || settings.connectorLookups === "off"}
                 saved={isFlashed(`connector:${connector.harness}:${connector.server}`)}
-                onChange={next => void persist(withConnector(settings, connector.harness, connector.server, next), `connector:${connector.harness}:${connector.server}`)}
+                onChange={next => void persist(withConnector(settings, connector, next), `connector:${connector.harness}:${connector.server}`)}
               />)}
       </SettingsGroup>
 
@@ -396,6 +411,25 @@ export function EverywherePage({ adapters, onError }: {
         />
       </SettingsGroup>
     </>}
+
+    <Dialog open={Boolean(allowing)} onOpenChange={open => { if (!open) setAllowing(undefined); }}>
+      <DialogContent aria-label={`Let Ask use ${harnessName(allowing ?? "")}'s connectors?`} className="max-w-md" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>Let Ask use {harnessName(allowing ?? "")}'s connectors?</DialogTitle>
+          <DialogDescription>
+            {harnessName(allowing ?? "")} cannot be limited to reading. When you ask, it may use any tool of the connectors you switch on, including ones that send, change or delete. Bridge turns off its other tools, stops a lookup that does anything else, and shows every call it made. Typing never uses it.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter variant="bare" className="items-center">
+          <Button variant="ghost" onClick={() => setAllowing(undefined)}>Cancel</Button>
+          <Button variant="destructive" onClick={() => {
+            const harness = allowing;
+            setAllowing(undefined);
+            if (harness && settings) void persist(withUnrestricted(settings, harness, true), `unrestricted:${harness}`);
+          }}>Turn on at my own risk</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog open={Boolean(deleting)} onOpenChange={open => { if (!open && !deleteBusy) setDeleting(undefined); }}>
       <DialogContent aria-label={deleting?.title ?? "Delete history"} className="max-w-md" showCloseButton={false}>
@@ -450,13 +484,20 @@ function ConnectorRow({ connector, disabled, saved, onChange }: {
   onChange: (next: boolean) => void;
 }) {
   const status = CONNECTOR_STATUS[connector.status];
+  const through = `Through ${harnessName(connector.harness)}`;
   return <SettingsRow
     lead={<HarnessMark harness={connector.harness} size={14} />}
-    label={<span className="flex items-center gap-2">{connector.displayName} <StatusPill tone={status.tone}>{status.label}</StatusPill></span>}
-    description={connector.usable ? `Through ${harnessName(connector.harness)}` : connector.reason ?? `Through ${harnessName(connector.harness)}`}
+    label={<span className="flex items-center gap-2">
+      {connector.displayName}
+      <StatusPill tone={status.tone}>{status.label}</StatusPill>
+      {!connector.readOnly && <StatusPill tone="warning">All tools</StatusPill>}
+    </span>}
+    description={!connector.usable && connector.reason
+      ? connector.reason
+      : connector.readOnly ? through : `${through}. Ask may use any of its tools.`}
     saved={saved}
     control={<Switch
-      label={`Read ${connector.displayName}`}
+      label={`${connector.readOnly ? "Read" : "Use"} ${connector.displayName}`}
       checked={connector.usable && connector.enabled}
       disabled={disabled || !connector.usable}
       onChange={onChange}

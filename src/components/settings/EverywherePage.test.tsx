@@ -38,8 +38,8 @@ const overview: EverywhereOverview = {
 };
 
 const connectors: EverywhereConnector[] = [
-  { harness: "claude", server: "claude.ai Linear", displayName: "Linear", family: "linear", status: "connected", usable: true, enabled: true, reason: null },
-  { harness: "codex", server: "notion", displayName: "Notion", family: "notion", status: "connected", usable: false, enabled: true, reason: "Codex cannot be held to read-only tools, so Everywhere does not read through it." },
+  { harness: "claude", server: "claude.ai Linear", displayName: "Linear", family: "linear", status: "connected", usable: true, enabled: true, readOnly: true, reason: null },
+  { harness: "codex", server: "notion", displayName: "Notion", family: "notion", status: "connected", usable: false, enabled: false, readOnly: false, reason: "Codex cannot be held to read-only tools. Turn on Codex connectors to let Ask use it, at your own risk." },
 ];
 
 const claude = { id: "claude", label: "Claude", available: true, models: [{ id: "haiku", label: "Haiku" }, { id: "sonnet", label: "Sonnet" }] } as unknown as AdapterDescriptor;
@@ -144,7 +144,7 @@ describe("Settings → Everywhere", () => {
   it("saves connector switches and the lookup mode, and says why a connector cannot be read", async () => {
     await render();
     expect(container.textContent).toContain("Codex cannot be held to read-only tools");
-    expect(switchNamed("Read Notion").disabled).toBe(true);
+    expect(switchNamed("Use Notion").disabled).toBe(true);
     await click(switchNamed("Read Linear"));
     expect(lastSaved().connectors).toEqual([{ harness: "claude", server: "claude.ai Linear", enabled: false }]);
     await choose("Read connectors", "When you ask or write");
@@ -152,6 +152,36 @@ describe("Settings → Everywhere", () => {
     const check = vi.mocked(bridgeApi.listEverywhereConnectors);
     await click(buttonNamed("Check again"));
     expect(check).toHaveBeenLastCalledWith(true);
+  });
+
+  it("asks before letting Ask use Codex's connectors, which start off and are marked All tools", async () => {
+    // As the host does: Codex's rows become usable once Codex is allowed.
+    vi.mocked(bridgeApi.listEverywhereConnectors).mockImplementation(async () => {
+      const allowed = save.mock.calls.at(-1)?.[0].unrestrictedHarnesses?.includes("codex") ?? false;
+      return { lookups: "ask", connectors: connectors.map(row => row.harness === "codex" && allowed ? { ...row, usable: true, reason: null } : row) };
+    });
+    await render();
+    expect(container.textContent).toContain("All tools");
+    expect(switchNamed("Use Notion").getAttribute("aria-checked")).toBe("false");
+
+    await click(switchNamed("Use Codex connectors"));
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog().textContent).toContain("Let Ask use Codex's connectors?");
+    expect(dialog().textContent).toContain("send, change or delete");
+    await click(buttonNamed("Cancel", dialog()));
+    expect(save).not.toHaveBeenCalled();
+
+    await click(switchNamed("Use Codex connectors"));
+    await click(buttonNamed("Turn on at my own risk", dialog()));
+    expect(lastSaved().unrestrictedHarnesses).toEqual(["codex"]);
+    expect(container.textContent).toContain("Ask may use any of its tools");
+    await click(switchNamed("Use Notion"));
+    expect(lastSaved().connectors).toEqual([{ harness: "codex", server: "notion", enabled: true }]);
+
+    // Taking it back needs no confirmation.
+    await click(switchNamed("Use Codex connectors"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(lastSaved().unrestrictedHarnesses).toEqual([]);
   });
 
   it("asks before deleting history", async () => {

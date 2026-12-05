@@ -46,6 +46,7 @@ let settings: EverywhereSettings = {
   ],
   connectorLookups: "ask",
   connectors: [],
+  unrestrictedHarnesses: [],
 };
 
 const SEEN: { bundleId: string; name: string; minutes: number }[] = [
@@ -115,17 +116,25 @@ export function mockEverywhereOverview(): EverywhereOverview {
 }
 
 const CONNECTORS: EverywhereConnector[] = [
-  { harness: "claude", server: "claude.ai Linear", displayName: "Linear", family: "linear", status: "connected", usable: true, enabled: true, reason: null },
-  { harness: "claude", server: "claude.ai Slack", displayName: "Slack", family: "slack", status: "connected", usable: true, enabled: true, reason: null },
-  { harness: "claude", server: "github", displayName: "Github", family: "github", status: "connected", usable: true, enabled: true, reason: null },
-  { harness: "claude", server: "claude.ai Gmail", displayName: "Gmail", family: "gmail", status: "needs_sign_in", usable: false, enabled: true, reason: "Sign in to it again in Claude Code." },
-  { harness: "codex", server: "notion", displayName: "Notion", family: "notion", status: "connected", usable: false, enabled: true, reason: "Codex cannot be held to read-only tools, so Everywhere does not read through it. Connect it in Claude Code to use it here." },
+  { harness: "claude", server: "claude.ai Linear", displayName: "Linear", family: "linear", status: "connected", usable: true, enabled: true, readOnly: true, reason: null },
+  { harness: "claude", server: "claude.ai Slack", displayName: "Slack", family: "slack", status: "connected", usable: true, enabled: true, readOnly: true, reason: null },
+  { harness: "claude", server: "github", displayName: "Github", family: "github", status: "connected", usable: true, enabled: true, readOnly: true, reason: null },
+  { harness: "claude", server: "claude.ai Gmail", displayName: "Gmail", family: "gmail", status: "needs_sign_in", usable: false, enabled: true, readOnly: true, reason: "Sign in to it again in Claude Code." },
+  { harness: "codex", server: "notion", displayName: "Notion", family: "notion", status: "connected", usable: true, enabled: false, readOnly: false, reason: null },
+  { harness: "codex", server: "railway", displayName: "Railway", family: null, status: "connected", usable: true, enabled: false, readOnly: false, reason: null },
 ];
 
+const NOT_ALLOWED = "Codex cannot be held to read-only tools. Turn on Codex connectors to let Ask use it, at your own risk.";
+
+// As the host does: a connector on a harness held to read-only tools starts
+// on, any other starts off and is usable only once its harness is allowed.
 export function mockEverywhereConnectors(): ListEverywhereConnectorsResult {
+  const allowed = settings.unrestrictedHarnesses ?? [];
   const connectors = CONNECTORS.map(connector => {
     const rule = settings.connectors.find(candidate => candidate.harness === connector.harness && candidate.server === connector.server);
-    return { ...connector, enabled: rule ? rule.enabled : true };
+    const enabled = rule ? rule.enabled : connector.readOnly;
+    if (connector.readOnly || allowed.includes(connector.harness)) return { ...connector, enabled };
+    return { ...connector, enabled, usable: false, reason: NOT_ALLOWED };
   });
   return { lookups: settings.connectorLookups, connectors };
 }
