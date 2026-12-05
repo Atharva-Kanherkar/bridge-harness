@@ -950,6 +950,23 @@ pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<Stri
     Ok(owners)
 }
 
+/// Whether this install holds anything a team or organization owns for
+/// `person_id`, or any shared copy at all: the owners `/me` listed for them,
+/// mirrored shared records, and shared memories, rules and workflows. Only
+/// then does a pass with every collection off still ask `/me`, so a departed
+/// owner's data goes; someone who never joined a team makes no request.
+pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org'))
+             OR EXISTS(SELECT 1 FROM sync_owners WHERE person_id = ?1 AND kind IN ('team', 'org'))
+             OR EXISTS(SELECT 1 FROM sync_shared_records)
+             OR EXISTS(SELECT 1 FROM memory_records WHERE cloud_owner_id IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM workflows WHERE cloud_owner_id IS NOT NULL)",
+        [person_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The cloud no longer serves this owner to this install: drop every local
 /// copy of its records and all the bookkeeping for it.
 pub(crate) fn forget_owner(tx: &Transaction<'_>, owner_id: &str) -> Result<(), BridgeError> {

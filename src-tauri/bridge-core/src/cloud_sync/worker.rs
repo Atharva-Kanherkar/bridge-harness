@@ -35,6 +35,19 @@ pub struct SyncRuntime {
     /// runs between the start of a delete and the end of its local cleanup, and
     /// concurrent calls cannot register two devices for this Mac after a revoke.
     exclusive: Mutex<()>,
+    /// The cloud a shared workflow's run confirms membership with, in place
+    /// of the configured address and the Bridge account. Tests only.
+    #[cfg(test)]
+    access: RwLock<Option<CloudAccess>>,
+}
+
+/// A stand-in cloud for confirming membership before a shared run. Tests only.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct CloudAccess {
+    pub config: Option<Config>,
+    pub auth: Arc<dyn Auth>,
+    pub account_available: bool,
 }
 
 #[derive(Default)]
@@ -68,6 +81,17 @@ impl SyncRuntime {
     /// holding the database lock: a pass holds this and then takes that.
     pub(crate) fn exclusive(&self) -> std::sync::MutexGuard<'_, ()> {
         self.exclusive.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Confirm membership against this cloud instead. Tests only.
+    #[cfg(test)]
+    pub(crate) fn set_access(&self, access: CloudAccess) {
+        *self.access.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(access);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn access(&self) -> Option<CloudAccess> {
+        self.access.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     pub(crate) fn collections(&self) -> Vec<Arc<dyn Collection>> {

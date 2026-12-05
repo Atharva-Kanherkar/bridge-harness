@@ -379,6 +379,67 @@ pub(crate) fn list_cloud_owners_with(
     Ok(CloudOwners { owners: shared_owner_list(&me.owners) })
 }
 
+/// Why a run of `owner_id`'s workflow may not start, or `None` when Bridge
+/// Cloud just confirmed that the signed-in person still belongs to that team
+/// or organization. The configured cloud and the Bridge account.
+pub(crate) fn membership_refusal(core: &Arc<BridgeCore>, owner_id: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(access) = core.sync.access() {
+        return membership_refusal_with(core, access.config.as_ref(), access.account_available, access.auth.as_ref(), owner_id);
+    }
+    let account_available = crate::bridge_account::status(core).is_ok_and(|status| status.available);
+    membership_refusal_with(core, Config::resolve().as_ref(), account_available, &AccountAuth(core.clone()), owner_id)
+}
+
+/// Asks `/v1/me` while the caller waits, never with the database lock held,
+/// and refreshes the local owner list on the way, so a departed owner's
+/// records and workflows go at once. Fails closed: signed out, offline, a
+/// refused session or someone else signed in all refuse, as does an answer
+/// that no longer lists the owner.
+pub(crate) fn membership_refusal_with(
+    core: &BridgeCore,
+    config: Option<&Config>,
+    account_available: bool,
+    auth: &dyn Auth,
+    owner_id: &str,
+) -> Option<String> {
+    let team = core
+        .try_db()
+        .ok()
+        .and_then(|db| {
+            let person = crate::bridge_account::stored_user(&db).ok()??;
+            store::owner_by_id(&db, &person.id, owner_id).ok()?
+        })
+        .map_or_else(|| "the team that shares this workflow".to_owned(), |owner| owner.name);
+    let unconfirmed = |why: String| Some(format!("Bridge could not confirm that you still belong to {team}, so the run did not start. {why}"));
+    let config = match available(core, config, account_available) {
+        Ok(config) => config,
+        Err(BridgeError::Invalid(why)) => return unconfirmed(why),
+        Err(error) => return unconfirmed(error.to_string()),
+    };
+    let _exclusive = core.sync.exclusive();
+    let mut session = match Session::open(core, config, auth) {
+        Ok(session) => session,
+        Err(error) => return unconfirmed(membership_error(&error)),
+    };
+    let me = match session.me().and_then(|me| session.sync_owners(&me).map(|()| me)) {
+        Ok(me) => me,
+        Err(error) => return unconfirmed(membership_error(&error)),
+    };
+    if me.owners.iter().any(|owner| owner.id == owner_id && matches!(owner.kind.as_str(), "team" | "org")) {
+        return None;
+    }
+    Some(format!("You are no longer a member of {team}, so this workflow no longer runs here."))
+}
+
+fn membership_error(error: &PassError) -> String {
+    match error {
+        PassError::PersonChanged => "Someone else is signed in to Bridge.".into(),
+        PassError::Unreachable => "Bridge Cloud could not be reached. Run it again once you are online.".into(),
+        other => other.message(),
+    }
+}
+
 /// Leave an organization or team owner, drop its local shared records, and
 /// return the refreshed owner list.
 pub(crate) fn leave_cloud_owner_with(

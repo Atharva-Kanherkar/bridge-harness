@@ -134,6 +134,11 @@ fn signed_in(core: &BridgeCore) -> Result<Option<AccountUser>, PassError> {
     Ok(crate::bridge_account::stored_user(&db)?)
 }
 
+fn has_team_data(core: &BridgeCore, person_id: &str) -> Result<bool, PassError> {
+    let db = core.try_db()?;
+    Ok(store::has_team_data(&db, person_id)?)
+}
+
 /// The collections a pass works on: the ones the person turned on, and the
 /// ones the organization that manages them holds off for their own owner. A
 /// held collection never syncs for their own owner, but what their
@@ -164,7 +169,16 @@ pub(crate) fn run(
     let Some(person) = signed_in(core)? else { return Ok(Outcome::Idle(Idle::SignedOut)) };
     let on = in_pass(core, &person.id, collections)?;
     if on.is_empty() {
-        return Ok(Outcome::Idle(Idle::NothingOn));
+        // Removing a member takes effect at once (T9 of the team workflows
+        // contract), with every switch off too, for a person who has team or
+        // organization data here. Anyone else still makes no request.
+        if !has_team_data(core, &person.id)? {
+            return Ok(Outcome::Idle(Idle::NothingOn));
+        }
+        let mut pass = Pass::open(core, config, auth, person, Vec::new(), Vec::new(), now)?;
+        let me = pass.who_am_i()?;
+        pass.drop_departed(&me)?;
+        return Ok(Outcome::Synced { changed: pass.changed });
     }
     let mut pass = Pass::open(core, config, auth, person, on, collections.iter().map(|collection| collection.name()).collect(), now)?;
     let me = pass.who_am_i()?;
@@ -457,7 +471,7 @@ impl Pass<'_> {
     /// company that may no longer manage the person. Their own records stay.
     fn drop_all_shared(&mut self) -> Result<(), PassError> {
         self.same_person()?;
-        let dropped = {
+        let (dropped, workflows) = {
             let mut db = self.core.try_db()?;
             let tx = db.transaction()?;
             let owners = store::shared_owners(&tx, &self.person.id)?;
@@ -466,9 +480,12 @@ impl Pass<'_> {
             }
             store::clear_managed(&tx, &self.person.id)?;
             store::replace_org_policies(&tx, &self.person.id, &[], self.now)?;
+            // Their workflows go with their records, and their runs stop.
+            let workflows = if owners.is_empty() { Default::default() } else { super::workflows::reconcile_shared(&tx)? };
             tx.commit()?;
-            !owners.is_empty()
+            (!owners.is_empty(), workflows)
         };
+        workflows.finish(self.core);
         if dropped {
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),

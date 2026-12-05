@@ -1399,3 +1399,253 @@ fn a_shared_workflows_runs_effects_and_transcripts_never_sync() {
     }
     assert!(!cloud.records(&owner_of("ben")).contains_key(&shared));
 }
+
+// --- removing a member takes effect at once (T9) -------------------------------
+
+/// An `Auth` that must never be asked: a run that needs no cloud never does.
+struct NeverAsked;
+
+impl Auth for NeverAsked {
+    fn token(&self, _person_id: &str) -> Option<zeroize::Zeroizing<String>> {
+        panic!("a personal workflow's run asked for a cloud token")
+    }
+
+    fn refresh(&self, _person_id: &str, _rejected: Option<&str>) -> engine::CloudToken {
+        panic!("a personal workflow's run refreshed a cloud token")
+    }
+
+    fn select_org(&self, _person_id: &str, _organization_id: &str) -> engine::OrgSession {
+        panic!("a personal workflow's run scoped a cloud session")
+    }
+}
+
+impl Mac {
+    /// Runs on this Mac confirm membership with `cloud`, as `auth`.
+    fn confirm_with(&self, cloud: &FakeCloud, auth: Arc<dyn Auth>) {
+        self.core.sync.set_access(crate::cloud_sync::CloudAccess { config: Some(cloud.config.clone()), auth, account_available: true });
+    }
+
+    /// This Mac's copy of a shared workflow, approved and on, with a run
+    /// claimed for it.
+    fn claimed_shared_run(&self, workflow_id: &str, request: &str) -> workflow_trigger::ClaimedRun {
+        let revision = self.get(workflow_id).unwrap().revision_id;
+        self.approve(workflow_id, &revision);
+        self.set_enabled(workflow_id, true);
+        self.claim(workflow_id, request)
+    }
+
+    /// A claimed run whose plans are known to have room.
+    fn claim(&self, workflow_id: &str, request: &str) -> workflow_trigger::ClaimedRun {
+        match workflow_trigger::claim(&self.db(), workflow_id, &Occasion::manual(workflow_id, request), false, Utc::now()).unwrap() {
+            ClaimOutcome::Claimed(mut run) => {
+                run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Proceed { unknown: false });
+                run
+            }
+            other => panic!("expected a claimed run, got {other:?}"),
+        }
+    }
+
+    fn run_row(&self, run_id: &str) -> Option<wire::WorkflowRun> {
+        workflow_trigger::require_run(&self.db(), run_id).ok()
+    }
+
+    fn workflow_sessions(&self) -> i64 {
+        self.db().query_row("SELECT COUNT(*) FROM sessions WHERE kind='workflow'", [], |row| row.get(0)).unwrap()
+    }
+}
+
+/// A Slack workflow on Claude, which can hold a connector's read apart from
+/// its writes, so its run gets as far as the membership check.
+fn runnable_slack_workflow(name: &str) -> wire::WorkflowDefinition {
+    let mut definition = slack_workflow(name);
+    for step in &mut definition.steps {
+        step.harness = wire::HarnessId::parse("claude").unwrap();
+        step.model = "haiku".into();
+    }
+    definition
+}
+
+/// Ana shares "Standup" with Ops; Ben pulls his copy.
+fn shared_with_ben() -> (FakeCloud, Mac, Mac, String) {
+    let (cloud, ana, ben) = team_macs();
+    let standup = ana.save(None, &runnable_slack_workflow("Standup")).workflow.id;
+    let shared = ana.share(&cloud, &standup).unwrap().workflow_id;
+    ben.sync(&cloud);
+    assert!(ben.get(&shared).is_some());
+    (cloud, ana, ben, shared)
+}
+
+/// Contract test 8: a member the team removed cannot start its workflow.
+/// The refresh before the run finds the team gone, so the copy and the run
+/// go with it and no agent ever starts.
+#[test]
+fn a_removed_member_cannot_start_a_run_of_the_teams_workflow() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    let run = ben.claimed_shared_run(&shared, "req_removed");
+    let run_id = run.run.id.clone();
+    ben.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_b")));
+    cloud.with(|state| state.team_owners.clear());
+    let asked = cloud.requests_matching("GET /v1/me");
+
+    crate::workflow_run::execute(&ben.core, run);
+
+    assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 1, "one refresh, no retry");
+    assert!(ben.get(&shared).is_none(), "the removed member's copy is gone");
+    assert!(ben.run_row(&run_id).is_none(), "and its run with it");
+    assert_eq!(ben.workflow_sessions(), 0, "no agent started");
+    assert!(store::list_owners(&ben.db(), "ben").unwrap().iter().all(|owner| owner.owner_id != TEAM));
+    assert_eq!(
+        crate::cloud_sync::orgs::membership_refusal(&ben.core, TEAM).as_deref(),
+        Some("You are no longer a member of the team that shares this workflow, so this workflow no longer runs here.")
+    );
+}
+
+/// Contract test 8: anything short of a confirmed membership fails the run
+/// closed, once, with `membership_unconfirmed`: signed out, offline, a cloud
+/// error or a refused sign-in. The copy stays for when it can be confirmed.
+#[test]
+fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
+    enum Case {
+        SignedOut,
+        Offline,
+        ServerError,
+        SignInRefused,
+    }
+    for case in [Case::SignedOut, Case::Offline, Case::ServerError, Case::SignInRefused] {
+        let (cloud, _ana, ben, shared) = shared_with_ben();
+        let run = ben.claimed_shared_run(&shared, "req_closed");
+        let run_id = run.run.id.clone();
+        let team = store::owner_by_id(&ben.db(), "ben", TEAM).unwrap().expect("Ben's pass cached the team").name;
+        let auth = Arc::new(FakeAuth::with("tok_b"));
+        let (expected_requests, team, why) = match case {
+            Case::SignedOut => {
+                ben.db().execute("DELETE FROM bridge_account", []).unwrap();
+                (0, "the team that shares this workflow".to_owned(), "Sign in to Bridge to sync.")
+            }
+            Case::Offline => {
+                *auth.token.lock().unwrap() = None;
+                auth.unreachable.store(true, Ordering::SeqCst);
+                (0, team, "Bridge Cloud could not be reached. Run it again once you are online.")
+            }
+            Case::ServerError => {
+                cloud.with(|state| state.fail_with = Some(503));
+                (1, team, "Bridge Cloud had a problem (error 503). Bridge will try again.")
+            }
+            Case::SignInRefused => {
+                *auth.token.lock().unwrap() = Some("tok_unknown".into());
+                *auth.refreshed.lock().unwrap() = None;
+                // Refused, then asked once more as a new device, as every pass does.
+                (2, team, "Bridge Cloud did not accept your sign-in. Sign in to Bridge again to sync.")
+            }
+        };
+        ben.confirm_with(&cloud, auth);
+        let before = cloud.request_count();
+
+        crate::workflow_run::execute(&ben.core, run);
+
+        let settled = ben.run_row(&run_id).expect("the run is kept, failed");
+        assert_eq!(settled.status, wire::WorkflowRunStatus::Failed);
+        assert_eq!(settled.failure_code.as_deref(), Some(crate::workflow_run::MEMBERSHIP_UNCONFIRMED), "{:?}", settled.summary);
+        assert_eq!(
+            settled.summary.as_deref(),
+            Some(format!("Bridge could not confirm that you still belong to {team}, so the run did not start. {why}").as_str()),
+        );
+        assert_eq!(cloud.request_count() - before, expected_requests, "asked at most once, never retried");
+        assert_eq!(ben.workflow_sessions(), 0, "no agent started");
+        assert!(ben.get(&shared).is_some(), "the copy stays until membership is known");
+    }
+}
+
+/// A member's run passes the check with one `/v1/me`; a personal workflow's
+/// never asks the cloud at all, not even for a token.
+#[test]
+fn a_member_passes_and_a_personal_workflow_never_asks_the_cloud() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    let run = ben.claimed_shared_run(&shared, "req_member");
+    ben.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_b")));
+    let asked = cloud.requests_matching("GET /v1/me");
+    assert!(!crate::workflow_run::failed_for_membership(&ben.core, &run.run, &run.lease_owner, false).unwrap());
+    assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 1);
+    assert_eq!(ben.run_row(&run.run.id).unwrap().status, run.run.status, "the run goes on, untouched");
+    assert!(ben.get(&shared).is_some());
+
+    let own = ben.save(None, &slack_workflow("Mine")).workflow;
+    ben.approve(&own.id, &own.revision_id);
+    ben.set_enabled(&own.id, true);
+    let personal = ben.claim(&own.id, "req_personal");
+    ben.confirm_with(&cloud, Arc::new(NeverAsked));
+    let before = cloud.request_count();
+    assert!(!crate::workflow_run::failed_for_membership(&ben.core, &personal.run, &personal.lease_owner, false).unwrap());
+    assert_eq!(cloud.request_count(), before, "no request for a personal run");
+}
+
+/// Contract tests 8 and 9: with every collection off, a pass still asks
+/// `/v1/me` for a person with team data here, and a team that no longer
+/// lists them takes its workflows and stops their live runs. Nothing is
+/// pulled or pushed.
+#[test]
+fn a_forgotten_team_stops_live_runs_even_with_every_collection_off() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    let run = ben.claimed_shared_run(&shared, "req_live");
+    {
+        let db = ben.db();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,depth) VALUES('sess_shared_live',NULL,'claude','Workflow','working','reported','workflow',0)",
+            [],
+        )
+        .unwrap();
+        assert!(workflow_trigger::transition(&db, &run.run.id, &run.lease_owner, wire::WorkflowRunStatus::Running, Some("sess_shared_live"), Utc::now()).unwrap());
+        store::set_enabled(&db, "ben", "workflow", false).unwrap();
+    }
+    cloud.with(|state| state.team_owners.clear());
+    let before = cloud.request_count();
+    let asked = cloud.requests_matching("GET /v1/me");
+
+    let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
+
+    assert_eq!(outcome, Ok(Outcome::Synced { changed: true }));
+    assert_eq!(cloud.request_count() - before, 1, "nothing pulled or pushed with the switch off");
+    assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 1, "only /v1/me");
+    assert!(ben.get(&shared).is_none(), "the team's workflow is gone");
+    assert!(ben.run_row(&run.run.id).is_none());
+    let status: String = ben.db().query_row("SELECT status FROM sessions WHERE id='sess_shared_live'", [], |row| row.get(0)).unwrap();
+    assert_eq!(status, "stopped", "its live run stopped");
+
+    // Nothing of a team is left here, so the next pass makes no request.
+    let before = cloud.request_count();
+    assert_eq!(engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now()), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(cloud.request_count(), before);
+}
+
+/// A member still in the team, with every collection off, keeps the copy:
+/// the pass asks `/v1/me` and nothing else. Signed out, it asks nothing.
+#[test]
+fn a_member_with_every_collection_off_keeps_the_teams_workflow() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    store::set_enabled(&ben.db(), "ben", "workflow", false).unwrap();
+    let before = cloud.request_count();
+    let asked = cloud.requests_matching("GET /v1/me");
+    let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
+    assert_eq!(outcome, Ok(Outcome::Synced { changed: false }));
+    assert_eq!(cloud.request_count() - before, 1);
+    assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 1);
+    assert!(ben.get(&shared).is_some());
+
+    ben.db().execute("DELETE FROM bridge_account", []).unwrap();
+    let before = cloud.request_count();
+    assert_eq!(engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now()), Ok(Outcome::Idle(Idle::SignedOut)));
+    assert_eq!(cloud.request_count(), before);
+}
+
+/// A revoked Mac keeps no team record, and so no team workflow either.
+#[test]
+fn a_revoked_device_drops_the_teams_workflows() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    let own = ben.save(None, &slack_workflow("Mine")).workflow.id;
+    let device = store::device(&ben.db(), "ben").unwrap().id;
+    cloud.revoke_device(&device);
+    let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
+    assert_eq!(outcome, Err(PassError::DeviceRevoked));
+    assert!(ben.get(&shared).is_none());
+    assert!(ben.get(&own).is_some(), "Ben's own workflow stays");
+}

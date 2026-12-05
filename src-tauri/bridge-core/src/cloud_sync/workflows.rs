@@ -337,6 +337,10 @@ fn grant_payload(grant: &wire::WorkflowGrant) -> Value {
     })
 }
 
+pub(crate) fn fuzz_payload(definition: &wire::WorkflowDefinition) -> Value {
+    workflow_payload(definition)
+}
+
 fn workflow_payload(definition: &wire::WorkflowDefinition) -> Value {
     let steps: Vec<Value> = definition.steps.iter().map(step_payload).collect();
     let grants: Vec<Value> = definition.grants.iter().map(grant_payload).collect();

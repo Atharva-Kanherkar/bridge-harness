@@ -155,7 +155,10 @@ unreachable WorkOS leaves a signed-in profile in place.
 
 `sync/*` is the app half of Bridge Cloud sync (`bridge_core::cloud_sync`). It
 is off until the person turns a collection on, and signed out, built without a
-cloud address, or with every collection off it makes no request at all.
+cloud address, or with every collection off it makes no request at all. The one
+exception is a signed-in member of a team or organization whose data is on this
+Mac: with every collection off a pass still asks `/v1/me`, and nothing else, so
+a removal from the team takes effect at once.
 
 | Method | Answers |
 | --- | --- |

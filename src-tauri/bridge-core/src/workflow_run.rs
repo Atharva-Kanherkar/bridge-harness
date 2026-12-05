@@ -41,6 +41,9 @@ const HEARTBEAT: StdDuration = StdDuration::from_secs(30);
 /// Why a run failed before its agent could do anything: a granted connector
 /// needs sign-in or is gone.
 pub const CONNECTOR_UNAVAILABLE: &str = "connector_unavailable";
+/// Why a team's or organization's workflow did not start: Bridge Cloud could
+/// not confirm, just before it, that the person still belongs to that owner.
+pub const MEMBERSHIP_UNCONFIRMED: &str = "membership_unconfirmed";
 /// The sidecar's result subtype when an awaited connector never connected.
 const CONNECTOR_UNAVAILABLE_FRAME: &str = "error_connector_unavailable";
 /// The fence a run's last message must carry.
@@ -669,6 +672,34 @@ fn failed_for_connectors(
     Ok(true)
 }
 
+/// A team's or organization's workflow runs only for a member: just before
+/// it starts, Bridge Cloud confirms the signed-in person still belongs to its
+/// owner, with the store unlocked (this is the run's own thread). Anything
+/// short of that fails the run, once, with [`MEMBERSHIP_UNCONFIRMED`]. A
+/// personal workflow never asks. True when the run was settled here.
+pub(crate) fn failed_for_membership(
+    core: &Arc<BridgeCore>,
+    run: &wire::WorkflowRun,
+    lease_owner: &str,
+    quota_unknown: bool,
+) -> Result<bool, BridgeError> {
+    let owner = workflows::cloud_owner(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.workflow_id)?;
+    let Some(owner_id) = owner else { return Ok(false) };
+    let Some(summary) = crate::cloud_sync::orgs::membership_refusal(core, &owner_id) else { return Ok(false) };
+    // A removed member's copy may be gone already, with this run.
+    if workflow_trigger::finish(
+        &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        &run.id,
+        lease_owner,
+        wire::WorkflowRunStatus::Failed,
+        &Outcome { failure_code: Some(MEMBERSHIP_UNCONFIRMED.into()), summary: Some(summary), quota_unknown, ..Outcome::default() },
+        Utc::now(),
+    )? {
+        workflow_trigger::publish_runs(core, std::slice::from_ref(&run.id));
+    }
+    Ok(true)
+}
+
 /// How a turn's end settles its run, or None when the lease was lost and
 /// someone else settles it.
 fn turn_outcome(
@@ -748,6 +779,9 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
         QuotaVerdict::Proceed { unknown } => unknown,
     };
 
+    if failed_for_membership(core, &run, &lease_owner, quota_unknown)? {
+        return Ok(());
+    }
     if failed_for_connectors(core, &run, &lease_owner, &definition, quota_unknown)? {
         return Ok(());
     }

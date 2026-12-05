@@ -204,12 +204,24 @@ fn shared_owners_are_pulled_but_never_pushed_or_written_into_a_collection() {
     assert!(mac1.outbox().is_empty());
 
     // Off is off: a collection turned off pulls nothing from the team either.
+    // Ana is still in a team, so the pass asks `/v1/me` and nothing else:
+    // a removal takes effect with every switch off (T9 of the team
+    // workflows contract).
     cloud.seed("own_team_x", ITEMS, "later_rule", json!({ "text": "later" }));
     store::set_enabled(&mac1.core.db.lock().unwrap(), "ana", ITEMS, false).unwrap();
     let before = cloud.request_count();
+    let asked = cloud.requests_matching("GET /v1/me");
+    assert_eq!(mac1.sync(&cloud), Ok(Outcome::Synced { changed: false }));
+    assert_eq!(cloud.request_count(), before + 1);
+    assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 1);
+    assert!(mac1.shared().is_empty());
+
+    // Once the team is gone, so is every reason to ask.
+    cloud.with(|state| state.team_owners.clear());
+    assert_eq!(mac1.sync(&cloud), Ok(Outcome::Synced { changed: true }));
+    let before = cloud.request_count();
     assert!(matches!(mac1.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn))));
     assert_eq!(cloud.request_count(), before);
-    assert!(mac1.shared().is_empty());
 }
 
 #[test]
