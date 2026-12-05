@@ -110,10 +110,11 @@ Part of #1351. Stacked on #1363.
 
 ### Desktop sync
 
-- A decision change enqueues `sync_factory`; the worker posts the owner's
-  open cards and run summaries and applies cloud resolutions through the
-  store (audited `decision_resolved` with `via: "cloud"`). Signed out, the
-  item is done without a call.
+- Once a minute the outbox maintenance thread posts each signed-in owner's
+  live run summaries and their cards (full state, so a missed minute loses
+  nothing) and applies what the cloud answers through the store: answers
+  audited `decision_resolved` with `via: "cloud"`, snoozes and escalations
+  audited likewise. Signed out, or without Bridge Cloud, nothing is sent.
 
 ### Protocol 1.91
 

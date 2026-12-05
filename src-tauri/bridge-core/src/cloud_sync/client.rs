@@ -322,6 +322,13 @@ impl Client {
         self.json_call(reqwest::Method::POST, &path, token, device_id, None)
     }
 
+    /// Sync a Factory owner's run summaries and decision cards; the answer
+    /// carries cards answered, snoozed or escalated in the cloud.
+    pub fn factory_sync(&self, token: &str, device_id: &str, owner_id: &str, body: &serde_json::Value) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        let path = format!("/v1/owners/{}/factory/sync", path_segment(owner_id)?);
+        self.json_call(reqwest::Method::POST, &path, token, device_id, Some(body))
+    }
+
     /// Leave an organization or team owner. Returns `Ok(Err(Refusal))` for
     /// 4xx refusals like `last_org_owner` or `not_leavable`.
     pub fn leave_owner(&self, token: &str, device_id: &str, owner_id: &str) -> Result<Result<(), Refusal>, CallError> {
