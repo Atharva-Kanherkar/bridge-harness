@@ -346,6 +346,7 @@ fn a_factory_tasks_own_pull_request_is_left_to_the_factory_until_the_task_merges
         let task = tasks[0].id.clone();
         factory::transition_task(&db, &solo(), &task, TaskState::Verifying, &agent(), at(6)).unwrap();
         factory::record_head(&db, &solo(), &task, &"a".repeat(40), &"0".repeat(40), &agent(), at(6)).unwrap();
+        crate::factory::store::verification_tests::attest_head(&db, &task);
         factory::transition_task(&db, &solo(), &task, TaskState::PrOpen, &agent(), at(6)).unwrap();
         factory::record_pull_request(&db, &solo(), &task, 103, "https://github.com/fixture/project/pull/103", &agent(), at(6)).unwrap();
         task
@@ -360,6 +361,40 @@ fn a_factory_tasks_own_pull_request_is_left_to_the_factory_until_the_task_merges
     tick(&fixture.core, start + LIST_EVERY * 4);
     tick(&fixture.core, start + LIST_EVERY * 4 + DEBOUNCE);
     assert_eq!(fixture.all_jobs(), 1, "a merged task's pull request is anyone's");
+}
+
+#[test]
+fn a_push_to_a_factory_pull_request_sends_its_task_back_to_verifying() {
+    use crate::factory::machine::TaskState;
+    use crate::factory::store::{self as factory, scheduling_tests::building, tests::{agent, at, solo}};
+    let fixture = Fixture::new();
+    fixture.mode(ReviewAutoMode::All);
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    let task = {
+        let db = fixture.core.db.lock().unwrap();
+        let (run, tasks) = building(&db, &[("a", &[])]);
+        factory::schedule(&db, &solo(), &run.id, &agent(), at(5)).unwrap();
+        let task = tasks[0].id.clone();
+        factory::transition_task(&db, &solo(), &task, TaskState::Verifying, &agent(), at(6)).unwrap();
+        factory::record_head(&db, &solo(), &task, &old, &"0".repeat(40), &agent(), at(6)).unwrap();
+        crate::factory::store::verification_tests::attest_head(&db, &task);
+        factory::transition_task(&db, &solo(), &task, TaskState::PrOpen, &agent(), at(6)).unwrap();
+        factory::record_pull_request(&db, &solo(), &task, 103, "https://github.com/fixture/project/pull/103", &agent(), at(6)).unwrap();
+        task
+    };
+    let start = Instant::now();
+    fixture.heads(&[(103, &old, false, "review-author")]);
+    tick(&fixture.core, start);
+    let state = |fixture: &Fixture| factory::get_task(&fixture.core.db.lock().unwrap(), &solo(), &task).unwrap().unwrap();
+    assert_eq!(state(&fixture).state, TaskState::PrOpen, "its own head changes nothing");
+
+    fixture.heads(&[(103, &new, false, "review-author")]);
+    tick(&fixture.core, start + LIST_EVERY);
+    let moved = state(&fixture);
+    assert_eq!((moved.state, moved.head_sha.as_deref()), (TaskState::Verifying, Some(new.as_str())));
+    assert!(!factory::has_fresh_attestation(&fixture.core.db.lock().unwrap(), &task, &old).unwrap());
+    tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
+    assert_eq!(fixture.all_jobs(), 0, "the Factory verifies it, not auto-review");
 }
 
 #[test]

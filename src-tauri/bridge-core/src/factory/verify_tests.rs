@@ -101,11 +101,23 @@ fn commit_files(repo: &Repo, branch: &str, from: &str, files: &[(&str, &str)]) -
     head
 }
 
-struct ReadOnlySandboxes {
+pub(crate) struct ReadOnlySandboxes {
     provider: Arc<LocalWorktreeSandboxProvider>,
     clone: PathBuf,
     home: PathBuf,
     opened: AtomicUsize,
+}
+
+impl ReadOnlySandboxes {
+    /// Read-only local worktrees of `repo`'s clone, under its scratch dir.
+    pub(crate) fn new(repo: &Repo) -> Self {
+        Self {
+            provider: Arc::new(LocalWorktreeSandboxProvider::new(repo._dir.path().join("verifier"))),
+            clone: repo.clone.clone(),
+            home: repo.home.clone(),
+            opened: AtomicUsize::new(0),
+        }
+    }
 }
 
 impl VerifierSandboxes for ReadOnlySandboxes {
@@ -198,12 +210,7 @@ impl World {
             active: None,
         };
         store::put_holdout(&db, &solo(), &holdout, &person(), at(4)).unwrap();
-        let sandboxes = Arc::new(ReadOnlySandboxes {
-            provider: Arc::new(LocalWorktreeSandboxProvider::new(repo._dir.path().join("verifier"))),
-            clone: repo.clone.clone(),
-            home: repo.home.clone(),
-            opened: AtomicUsize::new(0),
-        });
+        let sandboxes = Arc::new(ReadOnlySandboxes::new(&repo));
         Self { repo, db: Mutex::new(db), run, task, main, sandboxes, logs: Mutex::default(), now: Mutex::new(10), descriptors }
     }
 

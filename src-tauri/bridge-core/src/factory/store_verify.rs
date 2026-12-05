@@ -468,6 +468,72 @@ pub fn mark_attestations_stale(tx: &Connection, record: &RunRecord, task_id: &st
     Ok(stale.len())
 }
 
+// ---------------------------------------------------------------------------
+// Heads pushed from outside
+
+/// The actor that reports pull request heads seen on GitHub.
+pub const PR_WATCH_ACTOR: &str = "pr_watch";
+
+/// GitHub shows a Factory task's open pull request at `head_sha`, which is
+/// not the head the task recorded: someone pushed to its branch. Record the
+/// head, mark older attestations stale and send the task back to verifying.
+/// This records a fact from outside, so it takes no lease. A head that is
+/// not a full commit SHA is ignored. Returns the tasks it moved.
+pub fn observe_pull_request_head(
+    db: &Connection,
+    host: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    head_sha: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, FactoryError> {
+    let Ok(number) = i64::try_from(number) else { return Ok(Vec::new()) };
+    if !is_commit_sha(head_sha) {
+        return Ok(Vec::new());
+    }
+    let url = format!("https://{host}/{owner}/{name}/pull/{number}");
+    let tx = begin(db)?;
+    let found: Vec<(String, String, String, Option<String>)> = {
+        let mut statement = tx.prepare(
+            "SELECT t.id, t.run_id, r.owner_id, r.org_id FROM factory_tasks t JOIN factory_runs r ON r.id = t.run_id
+             WHERE t.state = 'prOpen' AND t.pr_number = ?1 AND lower(t.pr_url) = lower(?2) AND t.head_sha IS NOT ?3
+               AND r.stage <> 'done' AND r.overlay NOT IN ('stopped', 'failed')",
+        )?;
+        let rows = statement.query_map(params![number, url, head_sha], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let actor = Actor::System(PR_WATCH_ACTOR.into()).label();
+    let mut moved = Vec::new();
+    for (task_id, run_id, owner_id, org_id) in found {
+        let scope = OwnerScope::new(owner_id, org_id);
+        let record = require_run(&tx, &scope, &run_id)?;
+        let task = get_task(&tx, &scope, &task_id)?.ok_or(FactoryError::NotFound { what: "task" })?;
+        machine::task_transition(TaskState::PrOpen, TaskState::Verifying, task.attempt, task.max_attempts)?;
+        tx.execute(
+            "UPDATE factory_tasks SET head_sha = ?2, state = 'verifying', verify_after = NULL, updated_at = ?3 WHERE id = ?1",
+            params![task_id, head_sha, stamp(now)],
+        )?;
+        mark_attestations_stale(&tx, &record, &task_id, head_sha, &actor, now)?;
+        let payload = json!({"headSha": head_sha, "previousHeadSha": task.head_sha, "pullRequest": number});
+        let event = append_audit_event(&tx, &scope, Some(&run_id), Some(&task_id), &actor, "pr_head_observed", &payload, now)?;
+        let item = NewOutboxItem {
+            run_id: Some(&run_id),
+            task_id: Some(&task_id),
+            idempotency_key: format!("verify:{task_id}:{head_sha}"),
+            kind: super::super::integrator::OUTBOX_REQUEST_VERIFICATION,
+            payload: json!({"runId": run_id, "taskId": task_id, "headSha": head_sha}),
+            max_attempts: DEFAULT_OUTBOX_MAX_ATTEMPTS,
+        };
+        enqueue(&tx, &scope, &item, now)?;
+        let children = super::super::integrator::mark_after_head(&tx, &record, &task, head_sha, &actor, now)?;
+        notify_run_changed(&tx, &scope, &run_id, children.as_ref().unwrap_or(&event), now)?;
+        moved.push(task_id);
+    }
+    tx.commit()?;
+    Ok(moved)
+}
+
 #[cfg(test)]
 #[path = "store_verify_tests.rs"]
 pub(crate) mod tests;

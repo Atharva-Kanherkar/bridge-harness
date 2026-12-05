@@ -565,7 +565,7 @@ fn run_specialists<D: Deref<Target = Connection>>(pass: &Pass<'_, '_, D>, blocke
         };
         let family = model_family(&permit.provider, &permit.model);
         let reply = specialist.review(&request);
-        let usage = reply.as_ref().map(|reply| reply.usage.clone()).unwrap_or_default();
+        let usage = reply.as_ref().map(|reply| reply.usage).unwrap_or_default();
         {
             let db = (pass.context.lock)();
             let pricing = Pricing::load(&db)?;
@@ -908,4 +908,4 @@ fn refuse_cross_family<D: Deref<Target = Connection>>(context: &Context<'_, D>, 
 
 #[cfg(test)]
 #[path = "verify_tests.rs"]
-mod tests;
+pub(crate) mod tests;

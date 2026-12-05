@@ -7,6 +7,12 @@
 //! head goes to verification, a failure fails the task, and a stop (a budget
 //! pause, a lost lease) leaves it running for a later tick to pick up again.
 //!
+//! With a [`Verifier`], a verifying task gets a verify lane too: one
+//! verification pass on its head (see [`super::verify`]), which attests it
+//! and opens the pull request, sends it back to the builder with a
+//! remediation packet the next build job carries, or waits. A task has at
+//! most one lane, building or verifying.
+//!
 //! The builder is a seam: nothing in Bridge writes a task's code yet, so
 //! `bridged` does not start a scheduler. Tests drive it with a simulated
 //! builder over real SQLite and real git.
@@ -23,8 +29,12 @@ use super::budget::{self, Rates, TurnPermit, TurnRequest, TurnUsage};
 use super::integrator::{self, ConflictResolver, IntegrationSandboxes, Integrator, Outcome};
 use super::machine::{Actor, TaskState};
 use super::store::{self, Caller, FactoryError, OwnerScope, RunLease};
+use super::verify::{self, Verifier};
 use crate::model::AdapterDescriptor;
 use crate::usage_pricing::Pricing;
+
+/// How long a verify lane that could not run waits before the next try.
+const VERIFY_RETRY_SECONDS: i64 = 60;
 
 /// How long a tick's lease lasts. Ticks come far more often, so a live
 /// scheduler never loses it; a dead one gives the run up within this.
@@ -49,6 +59,9 @@ impl Database for Mutex<Connection> {
 pub struct BuildJob {
     pub run: FactoryRun,
     pub task: FactoryTask,
+    /// What the last verification found wrong, as a
+    /// `bridge-factory-remediation` packet: symptoms only.
+    pub remediation: Option<String>,
 }
 
 /// What a builder came to.
@@ -84,8 +97,12 @@ impl Lane {
 
     /// One line to the task's builder log. Never fails the build.
     pub fn log(&self, text: &str) {
+        self.log_to(FactoryLogStream::Builder, text);
+    }
+
+    fn log_to(&self, stream: FactoryLogStream, text: &str) {
         let db = self.shared.db.connection();
-        let _logged = store::append_task_log(&db, &self.shared.scope, &self.task_id, FactoryLogStream::Builder, text, (self.shared.clock)());
+        let _logged = store::append_task_log(&db, &self.shared.scope, &self.task_id, stream, text, (self.shared.clock)());
     }
 
     /// Leave for one model turn of `stage`, or the refusal (which pauses
@@ -118,6 +135,8 @@ pub struct SchedulerParts {
     pub builder: Arc<dyn TaskBuilder>,
     pub sandboxes: Arc<dyn IntegrationSandboxes>,
     pub resolver: Option<Arc<dyn ConflictResolver>>,
+    /// Verifies tasks that reach `verifying`; without one they wait there.
+    pub verifier: Option<Arc<Verifier>>,
 }
 
 struct Shared {
@@ -129,6 +148,7 @@ struct Shared {
     builder: Arc<dyn TaskBuilder>,
     sandboxes: Arc<dyn IntegrationSandboxes>,
     resolver: Option<Arc<dyn ConflictResolver>>,
+    verifier: Option<Arc<Verifier>>,
     /// Tasks with a live lane in this process. Lanes finish under this lock,
     /// so a tick never sees a task running whose lane already ended.
     lanes: Mutex<HashSet<String>>,
@@ -146,6 +166,8 @@ pub struct TickReport {
     pub dispatched: Vec<String>,
     /// Tasks whose lane this tick started, dispatched now or adopted.
     pub lanes_started: Vec<String>,
+    /// Tasks whose verify lane this tick started.
+    pub verifying: Vec<String>,
 }
 
 /// Moves building runs along. See the module docs.
@@ -155,8 +177,8 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(parts: SchedulerParts) -> Self {
-        let SchedulerParts { db, clock, scope, worker, descriptors, builder, sandboxes, resolver } = parts;
-        let shared = Shared { db, clock, scope, worker, descriptors, builder, sandboxes, resolver, lanes: Mutex::default(), threads: Mutex::default() };
+        let SchedulerParts { db, clock, scope, worker, descriptors, builder, sandboxes, resolver, verifier } = parts;
+        let shared = Shared { db, clock, scope, worker, descriptors, builder, sandboxes, resolver, verifier, lanes: Mutex::default(), threads: Mutex::default() };
         Self { shared: Arc::new(shared) }
     }
 
@@ -226,29 +248,58 @@ impl Scheduler {
     fn start_lanes(&self, run_id: &str, lease: &RunLease, report: &mut TickReport) -> Result<(), FactoryError> {
         let shared = &self.shared;
         let mut lanes = lock(&shared.lanes);
+        let now = (shared.clock)();
         let (run, tasks) = {
             let db = shared.db.connection();
             let run = store::get_run(&db, &shared.scope, run_id)?.ok_or(FactoryError::NotFound { what: "run" })?;
-            (run, store::list_tasks(&db, &shared.scope, run_id)?)
+            let mut tasks = Vec::new();
+            for task in store::list_tasks(&db, &shared.scope, run_id)? {
+                let work = match task.state {
+                    TaskState::Running => Work::Build(store::remediation(&db, &shared.scope, &task.id)?),
+                    TaskState::Verifying if shared.verifier.is_some() && store::verify_due(&db, &task.id, now)? => Work::Verify,
+                    _ => continue,
+                };
+                tasks.push((task, work));
+            }
+            (run, tasks)
         };
-        for task in tasks.into_iter().filter(|task| task.state == TaskState::Running) {
-            if !lanes.insert(task.id.clone()) {
+        for (task, work) in tasks {
+            let id = task.id.clone();
+            if !lanes.insert(id.clone()) {
                 continue;
             }
-            report.lanes_started.push(task.id.clone());
             let lane = Lane { shared: shared.clone(), run_id: run_id.to_owned(), task_id: task.id.clone(), lease: lease.clone() };
-            let job = BuildJob { run: run.clone(), task };
-            let thread = std::thread::Builder::new().name(format!("factory-lane-{}", lane.task_id)).spawn(move || run_lane(&job, &lane));
+            let name = format!("factory-lane-{}", lane.task_id);
+            let thread = match work {
+                Work::Build(remediation) => {
+                    report.lanes_started.push(task.id.clone());
+                    let job = BuildJob { run: run.clone(), task, remediation };
+                    std::thread::Builder::new().name(name).spawn(move || run_lane(&job, &lane))
+                }
+                Work::Verify => {
+                    report.verifying.push(task.id.clone());
+                    std::thread::Builder::new().name(name).spawn(move || run_verify_lane(&lane))
+                }
+            };
             match thread {
                 Ok(thread) => lock(&shared.threads).push(thread),
                 Err(error) => {
-                    lanes.remove(&report.lanes_started.pop().unwrap_or_default());
+                    lanes.remove(&id);
+                    report.lanes_started.retain(|started| *started != id);
+                    report.verifying.retain(|started| *started != id);
                     return Err(FactoryError::Invalid(format!("A lane thread could not start: {error}")));
                 }
             }
         }
         Ok(())
     }
+}
+
+/// What a task's lane does this tick.
+enum Work {
+    /// Build it, with the last verification's remediation packet.
+    Build(Option<String>),
+    Verify,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -265,6 +316,33 @@ fn run_lane(job: &BuildJob, lane: &Lane) {
     let recorded = record(job, lane, &built);
     if let Err(error) = recorded {
         lane.log(&format!("The build result could not be recorded: {error}"));
+    }
+    lanes.remove(&lane.task_id);
+}
+
+/// One verification pass on the task's head. A pass that could not run
+/// (the sandbox did not open, say) waits a minute before the next try.
+fn run_verify_lane(lane: &Lane) {
+    let shared = &lane.shared;
+    let Some(verifier) = shared.verifier.as_deref() else { return };
+    let actor = Actor::System(verify::ACTOR.into());
+    let connection = || shared.db.connection();
+    let clock = || (shared.clock)();
+    let log = |text: &str| lane.log_to(FactoryLogStream::Verifier, text);
+    let context = verify::Context {
+        lock: &connection,
+        clock: &clock,
+        scope: &shared.scope,
+        caller: Caller::from((&actor, &lane.lease)),
+        descriptors: &shared.descriptors,
+        log: &log,
+    };
+    let outcome = verify::verify(&context, verifier, &lane.task_id);
+    let mut lanes = lock(&shared.lanes);
+    if let Err(error) = outcome {
+        log(&format!("Verification could not run: {error}"));
+        let retry = (shared.clock)() + Duration::seconds(VERIFY_RETRY_SECONDS);
+        let _deferred = store::set_verify_after(&shared.db.connection(), &lane.task_id, Some(retry));
     }
     lanes.remove(&lane.task_id);
 }

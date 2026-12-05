@@ -185,6 +185,31 @@ fn a_new_head_marks_older_attestations_stale_and_audits_it() {
 }
 
 #[test]
+fn a_head_pushed_from_outside_sends_the_pull_request_back_to_verifying() {
+    let db = memory_db();
+    let (_, tasks) = building(&db, &[("a", &[])]);
+    let task = tasks[0].clone();
+    schedule(&db, &solo(), &task.run_id, &person(), at(4)).unwrap();
+    open_pr(&db, &task.id, 'a', '0', 5);
+    record_pull_request(&db, &solo(), &task.id, 7, "https://github.com/acme/app/pull/7", &person(), at(5)).unwrap();
+    // A live lease elsewhere does not matter: this is a fact from GitHub.
+    acquire_run_lease(&db, &solo(), &task.run_id, "worker-1", at(6), chrono::Duration::seconds(600)).unwrap();
+
+    let observe = |head: &str, number: u64, second: i64| observe_pull_request_head(&db, "github.com", "acme", "app", number, head, at(second)).unwrap();
+    assert!(observe(&sha('a'), 7, 7).is_empty(), "the recorded head is no news");
+    assert!(observe("not-a-sha", 7, 7).is_empty());
+    assert!(observe(&sha('b'), 8, 7).is_empty(), "another pull request");
+    assert_eq!(observe(&sha('b'), 7, 8), std::slice::from_ref(&task.id));
+
+    let moved = get_task(&db, &solo(), &task.id).unwrap().unwrap();
+    assert_eq!((moved.state, moved.head_sha.as_deref()), (TaskState::Verifying, Some(sha('b').as_str())));
+    assert!(!has_fresh_attestation(&db, &task.id, &sha('a')).unwrap() && !has_fresh_attestation(&db, &task.id, &sha('b')).unwrap());
+    let events = list_audit_events(&db, &solo(), Some(&task.run_id)).unwrap();
+    assert!(events.iter().any(|event| event.event_kind == "pr_head_observed" && event.actor_id == "system:pr_watch"));
+    assert!(observe(&sha('c'), 7, 9).is_empty(), "only an open pull request moves");
+}
+
+#[test]
 fn remediation_and_ci_backoff_round_trip() {
     let db = memory_db();
     let (_, tasks) = building(&db, &[("a", &[])]);
