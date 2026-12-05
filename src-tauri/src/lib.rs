@@ -475,6 +475,83 @@ async fn task_log(task_id: String, after_seq: Option<i64>, limit: Option<u32>, s
 }
 
 #[tauri::command]
+async fn holdout_list(repo_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::HoldoutListResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("list factory holdouts", move || api::factory_holdout_list(&core, &wire::HoldoutListParams { repo_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn holdout_get(id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::HoldoutGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory holdout", move || api::factory_holdout_get(&core, &wire::HoldoutGetParams { id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn holdout_put(
+    id: Option<String>,
+    repo_id: String,
+    name: String,
+    symptom: String,
+    files: std::collections::BTreeMap<String, String>,
+    runner_cmd: Vec<String>,
+    timeout_seconds: Option<u32>,
+    active: Option<bool>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::HoldoutPutResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::HoldoutPutParams { id, repo_id, name, symptom, files, runner_cmd, timeout_seconds, active };
+    blocking("save a factory holdout", move || api::factory_holdout_put(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn holdout_delete(id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::HoldoutDeleteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("delete a factory holdout", move || api::factory_holdout_delete(&core, &wire::HoldoutDeleteParams { id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn gate_list(repo_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GateListResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("list factory gates", move || api::factory_gate_list(&core, &wire::GateListParams { repo_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn gate_put(
+    id: Option<String>,
+    repo_id: String,
+    name: String,
+    dimension: wire::FactoryVerificationDimension,
+    argv: Vec<String>,
+    timeout_seconds: Option<u32>,
+    required: Option<bool>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::GatePutResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::GatePutParams { id, repo_id, name, dimension, argv, timeout_seconds, required };
+    blocking("save a factory gate", move || api::factory_gate_put(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn gate_delete(id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GateDeleteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("delete a factory gate", move || api::factory_gate_delete(&core, &wire::GateDeleteParams { id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn verification_get(task_id: String, commit_sha: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::VerificationGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory verification", move || api::factory_verification_get(&core, &wire::VerificationGetParams { task_id, commit_sha }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn attestation_verify(attestation_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AttestationVerifyResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("check a factory attestation", move || api::factory_attestation_verify(&core, &wire::AttestationVerifyParams { attestation_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn list_trails(include_archived: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTrailsResult, BridgeError> {
     let include_archived = include_archived.unwrap_or_default();
     let core = state.inner().clone();
@@ -4807,6 +4884,15 @@ pub fn run() -> i32 {
             sandbox_preflight,
             run_cockpit,
             task_log,
+            holdout_list,
+            holdout_get,
+            holdout_put,
+            holdout_delete,
+            gate_list,
+            gate_put,
+            gate_delete,
+            verification_get,
+            attestation_verify,
             list_trails,
             read_trail,
             create_trail,

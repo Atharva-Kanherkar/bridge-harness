@@ -165,6 +165,11 @@ impl AttestationKey {
         }
     }
 
+    /// Read the key at `path`; `None` when this Bridge has signed nothing yet.
+    pub fn load(path: &Path) -> Result<Option<Self>, BridgeError> {
+        Self::read(path)
+    }
+
     fn read(path: &Path) -> Result<Option<Self>, BridgeError> {
         match std::fs::read(path) {
             Ok(bytes) => {
@@ -236,6 +241,14 @@ pub fn verify(envelope_json: &str, key: &VerifyingKey, commit_sha: &str) -> Resu
         return Err(format!("The statement does not attest commit {commit_sha}."));
     }
     Ok(statement)
+}
+
+/// The statement inside an envelope as plain JSON, signed or not, for
+/// showing what an attestation claims.
+pub fn decode_statement(envelope_json: &str) -> Option<serde_json::Value> {
+    let envelope: Envelope = serde_json::from_str(envelope_json).ok()?;
+    let payload = BASE64.decode(envelope.payload.as_bytes()).ok()?;
+    serde_json::from_slice(&payload).ok()
 }
 
 /// SHA-256 of the payload inside an envelope, for comparing with the stored

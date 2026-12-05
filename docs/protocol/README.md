@@ -301,6 +301,44 @@ Automatic pull request reviews leave a pull request alone while a Factory
 task that is running, verifying or has it open, in a run that has not
 finished, owns its number or its head.
 
+## Bridge Factory verification (1.89)
+
+Verification, holdouts and attestations
+(`bridge_core::factory::{verify, holdouts, test_mutation, attestation}`;
+contract in `testing/feat-factory-p4-verification.md`). A verifying task's
+head is checked in a fresh read-only sandbox: the test-mutation and secret
+signals over the diff, the repository's gates, GitHub CI, its holdout
+scenarios, then a reviewer per dimension from another model family, each turn
+through the budget gate. A clean head gets an in-toto Statement v1 in a DSSE
+envelope, signed with this Bridge's Ed25519 key (`factory-attestation.key`
+next to the database), and its pull request opens. A failing head goes back
+to the builder with a `bridge-factory-remediation` packet that names holdouts
+by symptom only. A pull request opens only on a head with a fresh
+attestation; a new head, from the builder, a rebase or a push seen on
+GitHub, makes older ones stale.
+
+Holdout scenarios live outside the repository and are never shown to a
+builder: lists carry summaries, and only `factory/holdout_get` returns the
+files and the runner command. A scenario's runner reads them from
+`$HOLDOUT_DIR`.
+
+| Method | Answers |
+| --- | --- |
+| `factory/holdout_list` | `{ repoId? }` → `{ holdouts: [{ id, repoId, name, symptom, active, updatedBy, updatedAt }] }` |
+| `factory/holdout_get` | `{ id }` → `{ holdout }`: the summary plus `files`, `runnerCmd` and `timeoutSeconds` |
+| `factory/holdout_put` | `{ id?, repoId, name, symptom, files, runnerCmd, timeoutSeconds?, active? }` → `{ holdout }` (summary). A symptom that quotes the scenario is refused |
+| `factory/holdout_delete` | `{ id }` → `{ deleted }` |
+| `factory/gate_list` | `{ repoId? }` → `{ gates: [{ id, repoId, name, dimension, argv, timeoutSeconds, required, updatedBy, updatedAt }] }` |
+| `factory/gate_put` | `{ id?, repoId, name, dimension, argv, timeoutSeconds?, required? }` → `{ gate }`. `timeoutSeconds` defaults to 900, at most 3600; `holdoutScenarios` is not a gate dimension |
+| `factory/gate_delete` | `{ id }` → `{ deleted }` |
+| `factory/verification_get` | `{ taskId, commitSha? }` → `{ commitSha?, checks: [{ id, runId, taskId, commitSha, dimension, name, kind, status, modelFamily?, summary, findings, artifactRefs, createdAt }], signals, attestation?, remediation? }` for the task's head unless `commitSha` names another commit |
+| `factory/attestation_verify` | `{ attestationId }` → `{ valid, stale, reason?, commitSha, payloadSha256, keyId, statement? }` |
+
+Task logs gain the `verifier` stream. New refusal reason: `not_attested`
+(opening a pull request without a fresh attestation on the head). New
+decision kinds: `test_mutation` (`accept` or `rework`),
+`verification_failed` and `cross_family_required`.
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

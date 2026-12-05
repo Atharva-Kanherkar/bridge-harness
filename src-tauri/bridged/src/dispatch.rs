@@ -233,6 +233,42 @@ pub fn dispatch(
             let p: wire::TaskLogParams = decode(method, params)?;
             reply_factory(api::factory_task_log(core, &p))
         }
+        MethodName::ListFactoryHoldouts => {
+            let p: wire::HoldoutListParams = decode(method, params)?;
+            reply_factory(api::factory_holdout_list(core, &p))
+        }
+        MethodName::ReadFactoryHoldout => {
+            let p: wire::HoldoutGetParams = decode(method, params)?;
+            reply_factory(api::factory_holdout_get(core, &p))
+        }
+        MethodName::PutFactoryHoldout => {
+            let p: wire::HoldoutPutParams = decode(method, params)?;
+            reply_factory(api::factory_holdout_put(core, &p))
+        }
+        MethodName::DeleteFactoryHoldout => {
+            let p: wire::HoldoutDeleteParams = decode(method, params)?;
+            reply_factory(api::factory_holdout_delete(core, &p))
+        }
+        MethodName::ListFactoryGates => {
+            let p: wire::GateListParams = decode(method, params)?;
+            reply_factory(api::factory_gate_list(core, &p))
+        }
+        MethodName::PutFactoryGate => {
+            let p: wire::GatePutParams = decode(method, params)?;
+            reply_factory(api::factory_gate_put(core, &p))
+        }
+        MethodName::DeleteFactoryGate => {
+            let p: wire::GateDeleteParams = decode(method, params)?;
+            reply_factory(api::factory_gate_delete(core, &p))
+        }
+        MethodName::ReadFactoryVerification => {
+            let p: wire::VerificationGetParams = decode(method, params)?;
+            reply_factory(api::factory_verification_get(core, &p))
+        }
+        MethodName::VerifyFactoryAttestation => {
+            let p: wire::AttestationVerifyParams = decode(method, params)?;
+            reply_factory(api::factory_attestation_verify(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -2093,6 +2129,111 @@ mod tests {
         for params in [json!({"bogus": true}), json!({"provider": "vm"})] {
             assert!(dispatch(&core, MethodName::PreflightFactorySandboxes, Some(params.clone())).is_err(), "refuses {params}");
         }
+    }
+
+    #[test]
+    fn holdouts_gates_verification_and_attestations_answer_for_the_owner_only() {
+        use bridge_core::factory::{attestation, machine::Actor, store as factory};
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let mine = factory::OwnerScope::new("local:person", None);
+        let theirs = factory::OwnerScope::new("someone-else", None);
+        let person = Actor::Person("local".into());
+
+        // Holdouts: summaries list, the owner reads the scenario.
+        let holdout = json!({"repoId": "acme/app", "name": "big-sums", "symptom": "Large sums come out wrong.", "files": {"check.sh": "test 1 = 1\n"}, "runnerCmd": ["sh", "-c", "sh \"$HOLDOUT_DIR/check.sh\""]});
+        let put = dispatch(&core, MethodName::PutFactoryHoldout, Some(holdout)).unwrap();
+        let holdout_id = put["holdout"]["id"].as_str().unwrap().to_owned();
+        assert!(put["holdout"].get("files").is_none() && put["holdout"].get("runnerCmd").is_none(), "a summary only");
+        let listed = dispatch(&core, MethodName::ListFactoryHoldouts, Some(json!({"repoId": "acme/app"}))).unwrap();
+        assert_eq!(listed["holdouts"].as_array().unwrap().len(), 1);
+        assert!(listed["holdouts"][0].get("files").is_none());
+        let read = dispatch(&core, MethodName::ReadFactoryHoldout, Some(json!({"id": holdout_id}))).unwrap();
+        assert_eq!(read["holdout"]["files"]["check.sh"], "test 1 = 1\n");
+        let their_holdout = {
+            let db = core.db.lock().unwrap();
+            let params = wire::HoldoutPutParams {
+                id: None,
+                repo_id: "acme/app".into(),
+                name: "their-scenario".into(),
+                symptom: "Something breaks.".into(),
+                files: std::collections::BTreeMap::from([("t.sh".to_owned(), "exit 0\n".to_owned())]),
+                runner_cmd: vec!["sh".into(), "t.sh".into()],
+                timeout_seconds: None,
+                active: None,
+            };
+            factory::put_holdout(&db, &theirs, &params, &person, chrono::Utc::now()).unwrap().id
+        };
+        let hidden = dispatch(&core, MethodName::ReadFactoryHoldout, Some(json!({"id": their_holdout}))).unwrap_err();
+        assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
+        assert_eq!(dispatch(&core, MethodName::ListFactoryHoldouts, Some(json!({}))).unwrap()["holdouts"].as_array().unwrap().len(), 1);
+        assert_eq!(dispatch(&core, MethodName::DeleteFactoryHoldout, Some(json!({"id": their_holdout}))).unwrap()["deleted"], false);
+        assert_eq!(dispatch(&core, MethodName::DeleteFactoryHoldout, Some(json!({"id": holdout_id}))).unwrap()["deleted"], true);
+
+        // Gates.
+        let gate = dispatch(&core, MethodName::PutFactoryGate, Some(json!({"repoId": "acme/app", "name": "unit", "dimension": "deterministicGates", "argv": ["cargo", "test"]}))).unwrap();
+        assert_eq!(gate["gate"]["timeoutSeconds"], 900);
+        let gate_id = gate["gate"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(dispatch(&core, MethodName::ListFactoryGates, Some(json!({"repoId": "acme/app"}))).unwrap()["gates"].as_array().unwrap().len(), 1);
+        let holdout_gate = json!({"repoId": "acme/app", "name": "h", "dimension": "holdoutScenarios", "argv": ["true"]});
+        assert!(dispatch(&core, MethodName::PutFactoryGate, Some(holdout_gate)).is_err(), "holdouts are not gates");
+        assert_eq!(dispatch(&core, MethodName::DeleteFactoryGate, Some(json!({"id": gate_id}))).unwrap()["deleted"], true);
+
+        // A task with a signed attestation on a commit.
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Verify", "goal": "Attest"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": "l2"}))).unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        let commit = "c".repeat(40);
+        let key = attestation::AttestationKey::load_or_create(&core.database_path.with_file_name(attestation::KEY_FILE)).unwrap();
+        let (task_id, attestation_id) = {
+            let db = core.db.lock().unwrap();
+            let body = json!({"version": 1, "title": "T", "goal": "G", "summary": "S", "tasks": [{"key": "a", "title": "Do a", "risk": "low", "dependsOn": []}]});
+            let reply = format!("```bridge-factory-blueprint\n{body}\n```\n");
+            let revision = factory::record_blueprint(&db, &mine, &run_id, &Actor::Agent("planner".into()), &reply, chrono::Utc::now()).unwrap();
+            let (_, tasks) = factory::approve_blueprint(&db, &mine, &run_id, &revision.id, &revision.sha256, &person, chrono::Utc::now()).unwrap();
+            let record = factory::get_run_record(&db, &mine, &run_id).unwrap().unwrap();
+            let predicate = attestation::Predicate {
+                schema_version: attestation::SCHEMA_VERSION,
+                org_id: None,
+                owner_id: "local:person".into(),
+                run_id: run_id.clone(),
+                task_id: tasks[0].id.clone(),
+                repo: "acme/app".into(),
+                base_sha: "0".repeat(40),
+                commit_sha: commit.clone(),
+                blueprint_sha256: None,
+                factory_config_sha256: None,
+                policy_hash: "p".into(),
+                runner_id: None,
+                sandbox_digest: None,
+                checks: Vec::new(),
+                holdout_digest: None,
+                evidence_digests: Vec::new(),
+                signals: Vec::new(),
+                created_at: "2026-12-06T00:00:00Z".into(),
+            };
+            let signed = attestation::sign(&attestation::Statement::new(predicate), &key).unwrap();
+            let new = factory::NewAttestation { commit_sha: &commit, envelope_json: &signed.envelope_json, payload_sha256: &signed.payload_sha256, signature: &signed.signature, key_id: &signed.key_id };
+            let id = factory::insert_attestation(&db, &record, &tasks[0].id, &new, "system:verifier", chrono::Utc::now()).unwrap();
+            (tasks[0].id.clone(), id)
+        };
+        let headless = dispatch(&core, MethodName::ReadFactoryVerification, Some(json!({"taskId": task_id}))).unwrap();
+        assert!(headless.get("commitSha").is_none() && headless["checks"] == json!([]));
+        let verification = dispatch(&core, MethodName::ReadFactoryVerification, Some(json!({"taskId": task_id, "commitSha": commit}))).unwrap();
+        assert_eq!(verification["attestation"]["id"], attestation_id.as_str());
+        assert!(dispatch(&core, MethodName::ReadFactoryVerification, Some(json!({"taskId": task_id, "commitSha": "HEAD"}))).is_err());
+        let verified = dispatch(&core, MethodName::VerifyFactoryAttestation, Some(json!({"attestationId": attestation_id}))).unwrap();
+        assert_eq!((verified["valid"].clone(), verified["stale"].clone()), (json!(true), json!(false)), "{verified}");
+        assert_eq!(verified["keyId"], key.key_id().as_str());
+        assert_eq!(verified["statement"]["subject"][0]["digest"]["gitCommit"], commit.as_str());
+
+        // Another owner's attestation and task are not found.
+        let other = dispatch(&core, MethodName::ReadFactoryVerification, Some(json!({"taskId": "nope"}))).unwrap_err();
+        assert_eq!(other.data, Some(json!({"reason": "not_found"})));
+        let other = dispatch(&core, MethodName::VerifyFactoryAttestation, Some(json!({"attestationId": "nope"}))).unwrap_err();
+        assert_eq!(other.data, Some(json!({"reason": "not_found"})));
+        assert!(dispatch(&core, MethodName::VerifyFactoryAttestation, Some(json!({"attestationId": attestation_id, "extra": 1}))).is_err());
     }
 
     #[test]

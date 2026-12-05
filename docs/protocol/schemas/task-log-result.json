@@ -4,12 +4,23 @@
   "definitions": {
     "FactoryLogStream": {
       "description": "Who wrote a task log line.",
-      "enum": [
-        "builder",
-        "integrator",
-        "system"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "builder",
+            "integrator",
+            "system"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The independent verifier. Never holds a holdout's internals.",
+          "enum": [
+            "verifier"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "FactoryTaskLogLine": {
       "description": "One line of a task's log, already scrubbed of secrets.",

@@ -423,10 +423,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// and spend fields, and the transient `factory/verification_requested`
 /// event asks for a rebased task to be verified again. Additive: a 1.87
 /// client pairs and never calls them; a 1.87 daemon refuses a 1.88 client.
+///
+/// **1.89 adds Factory verification**: `factory/holdout_*` and
+/// `factory/gate_*` manage a repository's out-of-repo holdout scenarios and
+/// verifier commands, `factory/verification_get` answers a task's check
+/// matrix, signals and attestation, and `factory/attestation_verify` checks
+/// an attestation's signature and staleness. Task logs gain the `verifier`
+/// stream. Additive: a 1.88 client pairs and never calls them; a 1.88 daemon
+/// refuses a 1.89 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_DAG_MINOR,
+    minor: FACTORY_VERIFY_MINOR,
 };
+
+/// The first minor with the Factory verification methods.
+pub const FACTORY_VERIFY_MINOR: u32 = 89;
 
 /// The first minor with `factory/run_cockpit` and `factory/task_log`.
 pub const FACTORY_DAG_MINOR: u32 = 88;
@@ -1465,10 +1476,32 @@ mod tests {
     fn the_run_cockpit_is_additive_over_1_87() {
         let before = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
         let cockpit = ProtocolVersion { major: 1, minor: FACTORY_DAG_MINOR };
-        assert_eq!(PROTOCOL_VERSION, cockpit);
+        assert!(PROTOCOL_VERSION.accepts(cockpit), "later minors keep the cockpit");
         assert!(cockpit.accepts(before), "a 1.87 client never calls the cockpit");
         assert!(!before.accepts(cockpit), "a 1.88 client needs it");
         for method in ["factory/run_cockpit", "factory/task_log"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn factory_verification_is_additive_over_1_88() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_DAG_MINOR };
+        let verify = ProtocolVersion { major: 1, minor: FACTORY_VERIFY_MINOR };
+        assert_eq!(PROTOCOL_VERSION, verify);
+        assert!(verify.accepts(before), "a 1.88 client never calls verification");
+        assert!(!before.accepts(verify), "a 1.89 client needs it");
+        for method in [
+            "factory/holdout_list",
+            "factory/holdout_get",
+            "factory/holdout_put",
+            "factory/holdout_delete",
+            "factory/gate_list",
+            "factory/gate_put",
+            "factory/gate_delete",
+            "factory/verification_get",
+            "factory/attestation_verify",
+        ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }
