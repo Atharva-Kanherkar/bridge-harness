@@ -111,3 +111,17 @@ path = "fuzz_targets/factory_machine.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "factory_egress"
+path = "fuzz_targets/factory_egress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "factory_git_push"
+path = "fuzz_targets/factory_git_push.rs"
+test = false
+doc = false
+bench = false
