@@ -376,6 +376,8 @@ fn start_one(core: &Arc<BridgeCore>, target: &Target, number: u64, filters: &Fil
             && settings.auto_review == filters.mode
             && settings.skip_draft_prs == filters.skip_drafts
             && !super::store::has_review_of_head(db, pr, &head_sha).unwrap_or(true)
+            // A Factory task's own pull request is verified by the Factory.
+            && !crate::factory::store::owns_pull_request(db, pr.host, pr.owner, pr.name, pr.number, &head_sha).unwrap_or(true)
     };
     let head = super::PrHead {
         repo_host: fresh.repository.host,

@@ -457,6 +457,26 @@ pub fn task_log(
     Ok(lines)
 }
 
+/// Whether a live Factory task owns a pull request: a task that is running,
+/// being verified or has its pull request open, in a run that has not
+/// finished, whose pull request is `number` in `host/owner/name` or whose
+/// head is `head_sha`. Any owner's task counts: the automatic reviewer
+/// watches the device's repositories, not one owner's.
+pub fn owns_pull_request(db: &Connection, host: &str, owner: &str, name: &str, number: u64, head_sha: &str) -> Result<bool, FactoryError> {
+    let url = format!("https://{host}/{owner}/{name}/pull/{number}");
+    let number = i64::try_from(number).unwrap_or(-1);
+    let owned = db.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM factory_tasks t JOIN factory_runs r ON r.id = t.run_id
+             WHERE t.state IN ('running', 'verifying', 'prOpen')
+               AND r.stage <> 'done' AND r.overlay NOT IN ('stopped', 'failed')
+               AND ((t.pr_number = ?1 AND lower(t.pr_url) = lower(?2)) OR (?3 <> '' AND t.head_sha = ?3)))",
+        params![number, url, head_sha],
+        |row| row.get(0),
+    )?;
+    Ok(owned)
+}
+
 #[cfg(test)]
 #[path = "store_dag_tests.rs"]
 pub(crate) mod tests;

@@ -211,6 +211,25 @@ fn a_pull_request_is_recorded_only_for_a_verified_branch() {
 }
 
 #[test]
+fn a_live_task_owns_its_pull_request_and_its_head_until_it_or_its_run_finishes() {
+    let db = memory_db();
+    let (run, tasks) = building(&db, &[("a", &[])]);
+    let a = &by_key(&tasks, "a").id;
+    let owns = |number: u64, head: &str| owns_pull_request(&db, "github.com", "Acme", "App", number, head).unwrap();
+    assert!(!owns(7, &sha('a')), "ready: no branch, no pull request");
+    schedule(&db, &solo(), &run.id, &agent(), at(5)).unwrap();
+    open_pr(&db, a, 'a', '0', 6);
+    record_pull_request(&db, &solo(), a, 7, "https://github.com/acme/app/pull/7", &agent(), at(7)).unwrap();
+    assert!(owns(7, "other"), "by repository and number, case-insensitively");
+    assert!(owns(8, &sha('a')), "by head");
+    assert!(!owns(8, "other") && !owns(8, ""));
+    assert!(!owns_pull_request(&db, "github.com", "acme", "api", 7, "other").unwrap(), "another repository");
+    assert!(!owns_pull_request(&db, "ghe.example", "acme", "app", 7, "other").unwrap(), "another host");
+    apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(8)).unwrap();
+    assert!(!owns(7, &sha('a')), "a stopped run owns nothing");
+}
+
+#[test]
 fn scope_limits_round_trip_clear_and_are_audited() {
     let db = memory_db();
     let org = OwnerScope::new("owner-org", Some("org-1".into()));
