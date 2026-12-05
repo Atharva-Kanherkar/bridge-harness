@@ -214,6 +214,7 @@ fn local_task(repo: &Path) -> TaskSpec {
         branch: TaskBranch::new("factory/run-1/task-a").unwrap(),
         snapshot: None,
         local_repo: Some(repo.to_path_buf()),
+        read_only: false,
     }
 }
 
@@ -288,3 +289,38 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
 }
 
 use std::collections::BTreeSet;
+
+#[test]
+fn a_read_only_local_sandbox_is_detached_at_the_commit_refuses_writes_and_cleans_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, "git init -q -b main && mkdir src && echo one > src/a.txt && git add . && git commit -qm one && echo two > src/a.txt && git commit -qam two");
+    let first = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD~1"]).current_dir(&repo).output().unwrap().stdout).unwrap().trim().to_string();
+    let provider = LocalWorktreeSandboxProvider::new(dir.path().join("worktrees"));
+    let mut task = local_task(&repo);
+    task.read_only = true;
+    task.base_ref = first.clone();
+    let handle = provider.prepare(&task, &EgressPolicy::deny_all(), &ScopedSecretGrant::default()).unwrap();
+
+    let head = provider.exec(&handle, &spec(&["git", "rev-parse", "HEAD"])).unwrap();
+    assert_eq!(head.stdout.trim(), first);
+    let branch = provider.exec(&handle, &spec(&["git", "rev-parse", "--abbrev-ref", "HEAD"])).unwrap();
+    assert_eq!(branch.stdout.trim(), "HEAD", "detached, not on the task branch");
+    let content = provider.exec(&handle, &spec(&["cat", "src/a.txt"])).unwrap();
+    assert_eq!(content.stdout.trim(), "one");
+
+    for write in ["echo hacked > src/a.txt", "echo new > src/b.txt", "echo top > top.txt", "rm src/a.txt"] {
+        let output = provider.exec(&handle, &spec(&["sh", "-c", write])).unwrap();
+        assert_ne!(output.exit_code, Some(0), "{write} must fail");
+    }
+    let unchanged = provider.exec(&handle, &spec(&["cat", "src/a.txt"])).unwrap();
+    assert_eq!(unchanged.stdout.trim(), "one");
+    // Its own home stays writable: holdouts and caches go there.
+    let home = provider.exec(&handle, &spec(&["sh", "-c", "echo ok > \"$HOME/note\" && cat \"$HOME/note\""])).unwrap();
+    assert_eq!(home.stdout.trim(), "ok");
+
+    provider.teardown(&handle).unwrap();
+    assert!(provider.live_ids().is_empty());
+    assert_eq!(std::fs::read_dir(dir.path().join("worktrees")).unwrap().count(), 0, "everything removed");
+}

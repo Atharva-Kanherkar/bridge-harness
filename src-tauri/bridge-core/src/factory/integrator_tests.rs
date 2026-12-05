@@ -157,6 +157,7 @@ impl IntegrationSandboxes for LocalSandboxes {
             branch: TaskBranch::new(&branch).unwrap(),
             snapshot: None,
             local_repo: Some(self.clone.clone()),
+            read_only: false,
         };
         let handle = self.provider.prepare(&spec, &EgressPolicy::parse(&[], &[]).unwrap(), &ScopedSecretGrant::default())?;
         self.opened.lock().unwrap().push(handle.id.clone());
