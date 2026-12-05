@@ -340,7 +340,8 @@ pub struct EverywhereAskResult {
     /// Every tool call a lookup without read-only limits made (a harness the
     /// person allowed at their own risk), in order, including calls that
     /// failed or never finished, so the Ask panel can show what ran. Empty
-    /// when no such lookup ran.
+    /// when no such lookup ran, and from a host older than protocol 1.87.
+    #[serde(default)]
     pub unrestricted_calls: Vec<EverywhereToolCall>,
 }
 

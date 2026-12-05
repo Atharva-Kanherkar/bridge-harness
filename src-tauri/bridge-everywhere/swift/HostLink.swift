@@ -47,6 +47,16 @@ struct AskParams: Encodable {
 struct AskResult: Decodable {
     var answer: String
     var sources: [EverywhereSource]
+    /// Every call a lookup without read-only limits made, which the person
+    /// allowed at their own risk. A host older than protocol 1.87 omits it.
+    var unrestrictedCalls: [EverywhereToolCall]?
+}
+
+struct EverywhereToolCall: Decodable, Equatable {
+    var harness: String
+    var app: String
+    var tool: String
+    var ok: Bool
 }
 
 struct ActivityEvent: Codable, Equatable {

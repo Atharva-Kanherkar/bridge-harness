@@ -110,6 +110,16 @@ impl Fixture {
     fn ask(params: Value) -> Result<Value, String> {
         let params: wire::EverywhereAskParams = parse(params)?;
         let front = params.front_app.as_ref().map(|front| front.app_name.clone()).unwrap_or_default();
+        if params.question.contains("refund flow") {
+            // As core answers once the person allowed Codex's connectors: the
+            // reply lists every call Codex made.
+            return Ok(json!({
+                "answer": "The refund flow for annual plans (PAY-19) is due December 12.",
+                "sources": [source("S1", "connector", "Linear", "PAY-19 Refund flow for annual plans", Some("https://linear.app/acme/issue/PAY-19"))],
+                "usedFallback": false,
+                "unrestrictedCalls": [{ "harness": "codex", "app": "Linear", "tool": "search_issues", "ok": true }],
+            }));
+        }
         Ok(json!({
             "answer": format!("You finished the Acme October invoice in Numbers and answered Tom in Mail. Front app: {front}."),
             "sources": [

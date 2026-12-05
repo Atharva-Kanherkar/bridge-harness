@@ -8211,7 +8211,7 @@ export interface EverywhereAskParams {
 export interface EverywhereAskResult {
   answer: string;
   sources: EverywhereSource[];
-  unrestrictedCalls: EverywhereToolCall[];
+  unrestrictedCalls?: EverywhereToolCall[];
   usedFallback: boolean;
 }
 

@@ -308,6 +308,39 @@ private final class Driver {
             return (ok, "opened \(opened), answer \(String(reflecting: String(controller.ask.answer.stringValue.prefix(70)))), \(sources) sources, closed \(closed)", picture)
         }
 
+        step("Ask through Codex's connectors names every call Codex ran") {
+            setText("")
+            deliver(event(.flagsChanged, "", code: 58, flags: [.option]))
+            deliver(event(.flagsChanged, "", code: 55, flags: [.option, .command]))
+            let opened = wait(1) { controller.ask.open }
+            deliver(event(.flagsChanged, "", code: 55, flags: []))
+            controller.ask.question.stringValue = "When is the refund flow due?"
+            controller.ask.submit()
+            let answered = wait(replyWait) { !controller.ask.answer.isHidden && !controller.ask.answer.stringValue.isEmpty }
+            let ran = controller.ask.shownRan
+            let shown = !controller.ask.ran.isHidden
+            let picture = shot("08-ask-codex.png", [controller.ask.panel])
+            _ = controller.ask.control(controller.ask.question, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+            let closed = wait(1) { !controller.ask.open }
+            let ok = opened && answered && closed && (live || (ran == "Codex ran Linear search_issues" && shown))
+            return (ok, "opened \(opened), ran \(String(reflecting: ran)), shown \(shown), closed \(closed)", picture)
+        }
+
+        step("Ask without Codex shows no such line") {
+            deliver(event(.flagsChanged, "", code: 58, flags: [.option]))
+            deliver(event(.flagsChanged, "", code: 55, flags: [.option, .command]))
+            let opened = wait(1) { controller.ask.open }
+            deliver(event(.flagsChanged, "", code: 55, flags: []))
+            let cleared = controller.ask.ran.isHidden && controller.ask.shownRan.isEmpty
+            controller.ask.question.stringValue = "What did I work on today?"
+            controller.ask.submit()
+            let answered = wait(replyWait) { !controller.ask.answer.isHidden && !controller.ask.answer.stringValue.isEmpty }
+            let hidden = controller.ask.ran.isHidden
+            _ = controller.ask.control(controller.ask.question, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+            let closed = wait(1) { !controller.ask.open }
+            return (opened && cleared && answered && hidden && closed, "opened \(opened), cleared on open \(cleared), hidden \(hidden), closed \(closed)", nil)
+        }
+
         step("hide in screen shares: every panel follows the setting") {
             guard let original = controller.config else { return (false, "no settings", nil) }
             let panels = [controller.overlay.panel, controller.ask.panel, controller.edge.panel]

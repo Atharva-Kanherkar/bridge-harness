@@ -10,6 +10,8 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     let include = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     let status = NSTextField(labelWithString: "")
     let answer = NSTextField(wrappingLabelWithString: "")
+    /// What a lookup without read-only limits ran, so the person sees it.
+    let ran = NSTextField(wrappingLabelWithString: "")
     private let sources = NSStackView()
     private let stack = NSStackView()
     private var links: [URL] = []
@@ -47,12 +49,16 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         sources.orientation = .vertical
         sources.alignment = .leading
         sources.spacing = 2
+        ran.font = .systemFont(ofSize: 11)
+        ran.textColor = .secondaryLabelColor
+        ran.preferredMaxLayoutWidth = AskPanel.width - 32
+        ran.isHidden = true
 
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        for view in [question, include, status, answer, sources] as [NSView] { stack.addArrangedSubview(view) }
+        for view in [question, include, status, answer, sources, ran] as [NSView] { stack.addArrangedSubview(view) }
         question.widthAnchor.constraint(equalToConstant: AskPanel.width - 32).isActive = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(stack)
@@ -71,6 +77,7 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         status.stringValue = ""
         answer.stringValue = ""
         setSources([])
+        setRan([])
         include.isHidden = front == nil
         include.title = front.map { "Include \($0)" } ?? ""
         include.state = on && front != nil ? .on : .off
@@ -90,15 +97,25 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         status.isHidden = false
         answer.isHidden = true
         setSources([])
+        setRan([])
         fit()
     }
 
-    func show(answer text: String, sources found: [EverywhereSource]) {
+    func show(answer text: String, sources found: [EverywhereSource], calls: [EverywhereToolCall] = []) {
         status.isHidden = true
         answer.stringValue = text
         answer.isHidden = false
         setSources(found)
+        setRan(calls)
         fit()
+    }
+
+    private(set) var shownRan = ""
+
+    private func setRan(_ calls: [EverywhereToolCall]) {
+        shownRan = EverywhereText.ranLine(calls)
+        ran.stringValue = shownRan
+        ran.isHidden = shownRan.isEmpty
     }
 
     func show(error: String) {

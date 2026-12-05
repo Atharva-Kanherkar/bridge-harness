@@ -237,6 +237,12 @@ do {
     check(complete.assistId == "a1" && complete.text == " $4,180.00, due December 15." && complete.sources.map(\.app) == ["Numbers"], "a completion reply decodes")
     let ask = try JSONDecoder().decode(AskResult.self, from: JSONSerialization.data(withJSONObject: replies["ask"]!))
     check(ask.sources.last?.link == "https://linear.app/acme/issue/PAY-19" && ask.sources.first?.link == nil, "an Ask reply keeps its links")
+    check(ask.unrestrictedCalls?.map(\.tool) == ["search_issues", "update_issue"], "an Ask reply lists what Codex ran")
+    check(EverywhereText.ranLine(ask.unrestrictedCalls ?? []) == "Codex ran Linear search_issues, Linear update_issue (failed)", "the panel names every call, and which failed")
+    var older = replies["ask"] as! [String: Any]
+    older.removeValue(forKey: "unrestrictedCalls")
+    let olderAsk = try JSONDecoder().decode(AskResult.self, from: JSONSerialization.data(withJSONObject: older))
+    check(olderAsk.unrestrictedCalls == nil && EverywhereText.ranLine(olderAsk.unrestrictedCalls ?? []).isEmpty, "an older host's reply decodes and shows no line")
 } catch {
     check(false, "wire fixture: \(error)")
 }

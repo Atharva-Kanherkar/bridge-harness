@@ -588,7 +588,14 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
     let looked_up = looked.answer;
     let (raw, used_fallback) = match &looked_up {
         Some(transcript) => (transcript.text.clone(), false),
-        None => deps.model.complete(core, Lane::Writer, &settings.provider, &settings.model, &prompt, ASK_LIMITS)?,
+        // When no answer comes back, the error still names what Codex ran.
+        None => deps
+            .model
+            .complete(core, Lane::Writer, &settings.provider, &settings.model, &prompt, ASK_LIMITS)
+            .map_err(|error| match connectors::ran_line(&looked.unrestricted_calls) {
+                Some(ran) => BridgeError::Invalid(format!("{error}. {ran}.")),
+                None => error,
+            })?,
     };
     let (answer, sources) = match context::parse_reply(&raw) {
         Some(reply) => {
@@ -1123,6 +1130,11 @@ pub(crate) mod tests {
         assert_eq!(result.answer, "Not in your sources.");
         assert_eq!(result.unrestricted_calls.len(), 1, "what ran is listed even when the run failed");
         assert_eq!(model.prompts().len(), 1);
+
+        // And when nothing answers at all, the error still names what ran.
+        let model = ScriptedModel::new(vec![Err("rate_limit".into())]);
+        let error = ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap_err().to_string();
+        assert_eq!(error, "Adapter: rate_limit. Codex ran Linear search_issues.");
     }
 
     #[test]

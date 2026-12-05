@@ -101,6 +101,29 @@ enum EverywhereText {
         }
     }
 
+    /// The line under an Ask answer that names every call a lookup without
+    /// read-only limits made: "Codex ran Linear search_issues, Linear
+    /// update_issue (failed)". The same words as the host's errors.
+    static func ranLine(_ calls: [EverywhereToolCall]) -> String {
+        var harnesses: [String] = []
+        for call in calls where !harnesses.contains(call.harness) {
+            harnesses.append(call.harness)
+        }
+        return harnesses.map { harness in
+            let named = calls.filter { $0.harness == harness }.map { "\($0.app) \($0.tool)\($0.ok ? "" : " (failed)")" }
+            return "\(harnessLabel(harness)) ran \(named.joined(separator: ", "))"
+        }.joined(separator: "; ")
+    }
+
+    static func harnessLabel(_ harness: String) -> String {
+        switch harness {
+        case "codex": return "Codex"
+        case "claude": return "Claude Code"
+        case "opencode": return "OpenCode"
+        default: return harness
+        }
+    }
+
     /// The last `limit` characters, cut at a character boundary.
     static func tail(_ text: String, _ limit: Int) -> String {
         text.count <= limit ? text : String(text.suffix(limit))

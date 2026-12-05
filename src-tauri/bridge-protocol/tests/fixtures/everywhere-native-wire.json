@@ -140,7 +140,21 @@
           "link": "https://linear.app/acme/issue/PAY-19"
         }
       ],
-      "usedFallback": false
+      "usedFallback": false,
+      "unrestrictedCalls": [
+        {
+          "harness": "codex",
+          "app": "Linear",
+          "tool": "search_issues",
+          "ok": true
+        },
+        {
+          "harness": "codex",
+          "app": "Linear",
+          "tool": "update_issue",
+          "ok": false
+        }
+      ]
     }
   }
 }

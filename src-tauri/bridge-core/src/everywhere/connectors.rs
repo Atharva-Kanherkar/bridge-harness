@@ -354,6 +354,30 @@ pub fn listed_calls(harness: &str, transcript: &LookupTranscript) -> Vec<Everywh
         .collect()
 }
 
+/// The words that name every call a lookup without read-only limits made,
+/// as the Ask panel shows them: "Codex ran Linear search_issues, Linear
+/// update_issue (failed)". `None` when nothing ran.
+pub fn ran_line(calls: &[EverywhereToolCall]) -> Option<String> {
+    let mut harnesses: Vec<&str> = Vec::new();
+    for call in calls {
+        if !harnesses.contains(&call.harness.as_str()) {
+            harnesses.push(&call.harness);
+        }
+    }
+    let lines: Vec<String> = harnesses
+        .iter()
+        .map(|harness| {
+            let named: Vec<String> = calls
+                .iter()
+                .filter(|call| call.harness == *harness)
+                .map(|call| format!("{} {}{}", call.app, call.tool, if call.ok { "" } else { " (failed)" }))
+                .collect();
+            format!("{} ran {}", harness_label(harness), named.join(", "))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
+}
+
 /// One tool call Bridge watched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -1321,6 +1345,8 @@ mod tests {
         let listed = listed_calls("codex", &transcript);
         assert_eq!(listed.iter().map(|call| (call.tool.as_str(), call.ok)).collect::<Vec<_>>(), [("deploy", false), ("list_services", true)], "in the order they started");
         assert_eq!(transcript.failure.as_deref(), Some("the lookup ran past 45 seconds"));
+        assert_eq!(ran_line(&listed).as_deref(), Some("Codex ran Railway deploy (failed), Railway list_services"));
+        assert_eq!(ran_line(&[]), None);
     }
 
     fn assistant(blocks: Value) -> String {

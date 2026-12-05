@@ -560,7 +560,7 @@ final class EverywhereController {
         log.append("ask")
         host.call("everywhere/everywhere_ask", AskParams(question: question, includeFrontApp: front != nil, frontApp: front)) { [weak self] (result: Result<AskResult, HostError>) in
             switch result {
-            case .success(let reply): self?.ask.show(answer: reply.answer, sources: reply.sources)
+            case .success(let reply): self?.ask.show(answer: reply.answer, sources: reply.sources, calls: reply.unrestrictedCalls ?? [])
             case .failure(let error): self?.ask.show(error: error.message)
             }
         }
