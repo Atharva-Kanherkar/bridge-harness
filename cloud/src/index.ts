@@ -3,11 +3,15 @@ import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, w
 import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { purgeExpiredEvidence } from "./evidence-vault";
+import { sweepFactory } from "./factory";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logCron, logRequest } from "./log";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
+
+/** The daily trigger in wrangler.jsonc; the other runs every 15 minutes. */
+export const DAILY_CRON = "17 3 * * *";
 
 export { CompanionHub } from "./companion-hub";
 export { OwnerStore } from "./owner-store";
@@ -123,10 +127,19 @@ export default {
     return response;
   },
 
-  /** The daily cron (wrangler.jsonc `triggers`): delete evidence past its retention. */
+  /**
+   * The crons (wrangler.jsonc `triggers`): every 15 minutes, bring back due
+   * Factory cards and escalate overdue ones; once a day, also delete evidence
+   * past its retention.
+   */
   async scheduled(controller, env): Promise<void> {
-    const started = Date.now();
-    const deleted = await purgeExpiredEvidence(env, controller.scheduledTime);
-    logCron({ job: "evidence_purge", deleted, ms: Date.now() - started });
+    let started = Date.now();
+    const swept = await sweepFactory(env, controller.scheduledTime);
+    logCron({ job: "factory_sweep", ...swept, ms: Date.now() - started });
+    if (controller.cron === DAILY_CRON) {
+      started = Date.now();
+      const deleted = await purgeExpiredEvidence(env, controller.scheduledTime);
+      logCron({ job: "evidence_purge", deleted, ms: Date.now() - started });
+    }
   },
 } satisfies ExportedHandler<Env>;

@@ -50,6 +50,7 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import { linkEvidence, putEvidence, readEvidence } from "./evidence-vault";
+import { escalateFactoryDecision, factoryInbox, resolveFactoryDecision, snoozeFactoryDecision, syncFactory } from "./factory";
 import type { ChangeResult, Page } from "./owner-store";
 import { policyRefusal } from "./policy";
 import { workosWebhook } from "./webhooks";
@@ -361,6 +362,41 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/evidence/:sha256/link",
     device: "any",
     handle: linkEvidence,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/sync$/,
+    name: "/v1/owners/:owner_id/factory/sync",
+    device: "registered",
+    handle: syncFactory,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/inbox$/,
+    name: "/v1/owners/:owner_id/factory/inbox",
+    device: "any",
+    handle: factoryInbox,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/decisions\/([^/]+)\/resolve$/,
+    name: "/v1/owners/:owner_id/factory/decisions/:decision_id/resolve",
+    device: "any",
+    handle: resolveFactoryDecision,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/decisions\/([^/]+)\/snooze$/,
+    name: "/v1/owners/:owner_id/factory/decisions/:decision_id/snooze",
+    device: "any",
+    handle: snoozeFactoryDecision,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/decisions\/([^/]+)\/escalate$/,
+    name: "/v1/owners/:owner_id/factory/decisions/:decision_id/escalate",
+    device: "any",
+    handle: escalateFactoryDecision,
   },
   {
     method: "GET",

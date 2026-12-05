@@ -223,6 +223,7 @@ fails when code writes one that is not here):
 | `admin_portal.link` | An admin opened a WorkOS Admin Portal link |
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
 | `audit.export` | Someone exported the log |
+| `factory.decision` | A Factory card in an organization was answered, snoozed, escalated (by hand or past its SLA) or came back from a snooze; `detail.event` says which |
 
 ## Enterprise sign-in
 
@@ -338,6 +339,38 @@ npx wrangler r2 bucket lifecycle add bridge-evidence-staging evidence-365 ttl-36
 
 The rules run a day past the retention because an object's `expiresAt`, not
 its upload time, is what reads check; the cron removes it on time.
+
+## Factory coordinator
+
+The team control plane for Bridge Factory runs (`src/factory.ts`, migration
+`0002_factory.sql`). A desktop syncs a run's summary and its decision cards
+to the run's owner; the people in that owner answer, snooze or escalate them
+from one inbox, and the desktop's next sync takes the answers back.
+
+Who may answer is decided here, from memberships, never from the client:
+
+- on an escalated card, an org admin or owner;
+- otherwise the card's named approvers (anyone in the owner when it names
+  none), who must hold its role: `member` (any membership), `maintainer`
+  (team admin or above) or `admin` (org admin or owner);
+- and, when the card lists CODEOWNERS teams (`@org/team`), a member of a
+  Bridge team in the same organization whose name slugifies to `team`.
+  Individual `@user` and email entries cannot be verified, so a card with
+  only those needs an admin.
+
+A personal owner's person holds every role. A card unanswered for 24 hours
+escalates once; a snoozed card (up to 7 days) comes back when due. The
+`*/15 * * * *` cron does both.
+
+| Route | Who and what |
+| --- | --- |
+| `POST /v1/owners/{owner_id}/factory/sync` | Registered device of anyone in the owner. `{runs, decisions}` (at most 100 and 500). A run belongs to the person who first synced it (`409 run_conflict` for anyone else). An answer given in the cloud is never overwritten. Answers `{resolutions, cards}`: answers the desktop has not applied yet, and the cloud's snoozes and escalations |
+| `GET /v1/owners/{owner_id}/factory/inbox?repo_id=` | Anyone in the owner: open cards on running runs, each with `group` (`needsApproval`, `blocked`, `snoozed`), `can_resolve` and `blocked_reason` |
+| `POST /v1/owners/{owner_id}/factory/decisions/{id}/resolve` | `{answer}`, one of the card's options. `403 not_an_approver`, `409 already_answered`, `409 run_terminal` |
+| `POST /v1/owners/{owner_id}/factory/decisions/{id}/snooze` | `{until}`, after now and within 7 days; only someone who may answer |
+| `POST /v1/owners/{owner_id}/factory/decisions/{id}/escalate` | Anyone in the owner; escalating twice changes nothing |
+
+Every route answers 404 outside the owner.
 
 ## Environments
 

@@ -29,9 +29,10 @@ afterAll(() => {
   for (const line of captured) {
     const parsed = JSON.parse(line) as Record<string, unknown>;
     if (parsed.event === "cron") {
-      expect(Object.keys(parsed).toSorted(), line).toEqual(["deleted", "event", "job", "ms"]);
-      expect(parsed.job, line).toBe("evidence_purge");
-      expect(Number.isInteger(parsed.deleted), line).toBe(true);
+      const counts = parsed.job === "evidence_purge" ? ["deleted"] : ["escalated", "resurfaced"];
+      expect(["evidence_purge", "factory_sweep"], line).toContain(parsed.job);
+      expect(Object.keys(parsed).toSorted(), line).toEqual([...counts, "event", "job", "ms"].toSorted());
+      for (const key of counts) expect(Number.isInteger(parsed[key]), line).toBe(true);
       continue;
     }
     expect(Object.keys(parsed).every((key) => KEYS.has(key)), line).toBe(true);
