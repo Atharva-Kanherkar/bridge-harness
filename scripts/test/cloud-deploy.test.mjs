@@ -313,6 +313,7 @@ test('gate before migrations before deploy before smoke', () => {
     'run: bun run admin:build',
     'run: bun run admin:test',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
+    'run: npx wrangler r2 bucket info "bridge-evidence-$TARGET" >/dev/null 2>&1 || npx wrangler r2 bucket create "bridge-evidence-$TARGET"',
     'run: npx wrangler deploy --env "$TARGET"',
     'run: node scripts/smoke.mjs "$URL"',
     'run: node scripts/console-smoke.mjs "$CONSOLE_URL" "$URL"',
@@ -325,12 +326,12 @@ test('gate before migrations before deploy before smoke', () => {
 
 test('the token comes from secrets only, inside step env, and only where wrangler needs it', () => {
   const secretLines = workflow.split('\n').filter((line) => line.includes('secrets.'));
-  assert.equal(secretLines.length, 2, 'migrations and deploy only');
+  assert.equal(secretLines.length, 3, 'migrations, the evidence bucket and deploy only');
   for (const line of secretLines) {
     assert.match(line, /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
   }
   const accountLines = workflow.split('\n').filter((line) => line.includes('CLOUDFLARE_ACCOUNT_ID'));
-  assert.equal(accountLines.length, 2);
+  assert.equal(accountLines.length, 3);
   for (const line of accountLines) {
     assert.match(line, /^ {10}CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.CLOUDFLARE_ACCOUNT_ID \}\}$/);
   }
