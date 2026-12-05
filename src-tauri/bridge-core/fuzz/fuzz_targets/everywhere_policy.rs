@@ -36,11 +36,12 @@ fn disguise(bundle: &str, flags: u8) -> String {
 
 fuzz_target!(|data: &[u8]| {
     let [a, b, c, d, rest @ ..] = data else { return };
+    let (a, b, c, d) = (*a, *b, *c, *d);
     let text = String::from_utf8_lossy(rest);
     let mut parts = text.split('\0');
     let mut field = || parts.next().unwrap_or_default().to_owned();
     let (raw_bundle, title, role, subrole, rule_bundle) = (field(), field(), field(), field(), field());
-    let bundle = if a & 0x80 != 0 { disguise(KNOWN[usize::from(a) % KNOWN.len()], *b) } else { raw_bundle };
+    let bundle = if a & 0x80 != 0 { disguise(KNOWN[usize::from(a) % KNOWN.len()], b) } else { raw_bundle };
     let subrole = (b & 0x40 != 0).then_some(subrole);
 
     let mut settings = settings::default_settings();
