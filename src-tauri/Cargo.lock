@@ -501,6 +501,7 @@ version = "0.10.0"
 dependencies = [
  "bridge-client",
  "bridge-core",
+ "bridge-everywhere",
  "bridge-menu-bar",
  "bridge-protocol",
  "bridged",
@@ -529,6 +530,18 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "uuid",
+]
+
+[[package]]
+name = "bridge-everywhere"
+version = "0.10.0"
+dependencies = [
+ "bridge-core",
+ "bridge-protocol",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

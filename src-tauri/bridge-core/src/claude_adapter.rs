@@ -215,8 +215,15 @@ fn launch_discovery(
 /// or a worktree workflow reaches none, and a launch with native connectors
 /// (a direct call, the Outgoing resolver) has Claude Code load them itself with
 /// the account's own sign-in.
+///
+/// Native loading covers `claude.ai` connectors only. A read scope that also
+/// names one of the person's own servers (a plugin's, or one they added) still
+/// discovers, so that server's explicit copy is handed over beside them.
 fn skips_connector_discovery(policy: &crate::briefing_policy::BriefingRuntimePolicy) -> bool {
-    policy.toolless() || policy.workflow_worktree() || policy.native_connectors()
+    policy.toolless()
+        || policy.workflow_worktree()
+        || (policy.native_connectors()
+            && policy.read_scope_servers().iter().all(|server| server.starts_with("claude.ai ")))
 }
 
 fn sdk_configuration_for_launch(
@@ -2222,6 +2229,10 @@ mod briefing_boundary_tests {
         let read = BriefingRuntimePolicy::compile_scoped(vec!["claude.ai Slack".into()], limits).unwrap();
         assert!(!super::skips_connector_discovery(&read));
         assert!(super::skips_connector_discovery(&read.with_native_connectors()));
+        // A native read that also scopes one of the person's own servers still
+        // discovers it: native loading brings only the claude.ai connectors.
+        let mixed = BriefingRuntimePolicy::compile_scoped(vec!["claude.ai Slack".into(), "railway".into()], limits).unwrap();
+        assert!(!super::skips_connector_discovery(&mixed.with_native_connectors()));
     }
 
     #[test]

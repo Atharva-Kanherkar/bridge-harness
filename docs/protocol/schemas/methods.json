@@ -2186,6 +2186,76 @@
       "resultSchema": "suggest-completion-result.json"
     },
     {
+      "command": "get_everywhere_settings",
+      "domain": "everywhere",
+      "method": "everywhere/get_everywhere_settings",
+      "paramsSchema": null,
+      "resultSchema": "everywhere-settings-snapshot.json"
+    },
+    {
+      "command": "save_everywhere_settings",
+      "domain": "everywhere",
+      "method": "everywhere/save_everywhere_settings",
+      "paramsSchema": "save-everywhere-settings-params.json",
+      "resultSchema": "everywhere-settings-snapshot.json"
+    },
+    {
+      "command": "everywhere_complete",
+      "domain": "everywhere",
+      "method": "everywhere/everywhere_complete",
+      "paramsSchema": "everywhere-complete-params.json",
+      "resultSchema": "everywhere-complete-result.json"
+    },
+    {
+      "command": "everywhere_ask",
+      "domain": "everywhere",
+      "method": "everywhere/everywhere_ask",
+      "paramsSchema": "everywhere-ask-params.json",
+      "resultSchema": "everywhere-ask-result.json"
+    },
+    {
+      "command": "record_everywhere_activity",
+      "domain": "everywhere",
+      "method": "everywhere/record_everywhere_activity",
+      "paramsSchema": "record-everywhere-activity-params.json",
+      "resultSchema": "record-everywhere-activity-result.json"
+    },
+    {
+      "command": "record_everywhere_assist",
+      "domain": "everywhere",
+      "method": "everywhere/record_everywhere_assist",
+      "paramsSchema": "record-everywhere-assist-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "list_everywhere_sessions",
+      "domain": "everywhere",
+      "method": "everywhere/list_everywhere_sessions",
+      "paramsSchema": "list-everywhere-sessions-params.json",
+      "resultSchema": "list-everywhere-sessions-result.json"
+    },
+    {
+      "command": "delete_everywhere_history",
+      "domain": "everywhere",
+      "method": "everywhere/delete_everywhere_history",
+      "paramsSchema": "delete-everywhere-history-params.json",
+      "resultSchema": "delete-everywhere-history-result.json"
+    },
+    {
+      "command": "get_everywhere_overview",
+      "domain": "everywhere",
+      "method": "everywhere/get_everywhere_overview",
+      "paramsSchema": null,
+      "resultSchema": "everywhere-overview.json"
+    },
+    {
+      "command": "list_everywhere_connectors",
+      "domain": "everywhere",
+      "method": "everywhere/list_everywhere_connectors",
+      "paramsSchema": "list-everywhere-connectors-params.json",
+      "resultSchema": "list-everywhere-connectors-result.json"
+    },
+    {
       "command": "account_status",
       "domain": "account",
       "method": "account/account_status",
@@ -3112,7 +3182,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 86
+    "minor": 87
   },
   "reserved": {
     "cancel": "$/cancel",
