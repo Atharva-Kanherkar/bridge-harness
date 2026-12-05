@@ -95,6 +95,11 @@ pub struct WarmProfile {
     /// own history grows with every turn, so a profile whose turns carry other
     /// apps' text keeps this short.
     pub max_turns: u32,
+    /// Its turns carry text read from other apps. Where the harness can be
+    /// held to it (Claude), the session starts with no tools at all, its own
+    /// instructions in place of the coding preset, and no transcript written
+    /// to disk. Elsewhere it starts read-only, like the composer's.
+    pub private: bool,
 }
 
 /// The composer typeahead's profile.
@@ -103,6 +108,7 @@ pub const COMPOSER_PROFILE: WarmProfile = WarmProfile {
     title: "Inline suggestions",
     instructions: SUGGESTION_INSTRUCTIONS,
     max_turns: MAX_WARM_TURNS,
+    private: false,
 };
 
 /// How much one turn may produce and how long it may run. Per call, because
@@ -432,12 +438,41 @@ impl SuggestionEngine {
     }
 }
 
+/// The toolless, transcript-free authority a private profile starts under,
+/// on a harness that can be held to it. `None` starts it read-only instead.
+fn private_policy(
+    core: &BridgeCore,
+    profile: WarmProfile,
+    provider: &str,
+) -> Result<Option<crate::briefing_policy::BriefingRuntimePolicy>, BridgeError> {
+    let runs_briefings = core
+        .adapter_registry
+        .descriptor(provider)
+        .is_some_and(|adapter| adapter.capabilities.iter().any(|value| value == "briefings"));
+    if !profile.private || !runs_briefings || crate::briefing_policy::adapter_may_brief(provider).is_err() {
+        return Ok(None);
+    }
+    let limits = wire::WorkBriefLimits {
+        // Bridge times each turn itself; the session lives until recycled.
+        max_wall_seconds: 24 * 60 * 60,
+        // One answer per turn, with room for the recycle to land first.
+        max_turns: i64::from(profile.max_turns.max(1)) + 2,
+        max_tool_calls: 1,
+        max_output_tokens: None,
+        cost_ceiling_microusd: None,
+    };
+    crate::briefing_policy::BriefingRuntimePolicy::compile_toolless(limits)
+        .map(|policy| Some(policy.with_ephemeral()))
+        .map_err(|unsupported| BridgeError::Invalid(unsupported.reason()))
+}
+
 fn start_warm_session(
     core: &Arc<BridgeCore>,
     profile: WarmProfile,
     provider: &str,
     model: &str,
 ) -> Result<WarmSession, BridgeError> {
+    let private = private_policy(core, profile, provider)?;
     let session_id = Uuid::new_v4().to_string();
     let scratch = core.chat_scratch_dir(&session_id);
     std::fs::create_dir_all(&scratch)?;
@@ -460,9 +495,10 @@ fn start_warm_session(
             speed: None,
             instructions: Some(profile.instructions),
             // No file or shell access: this session only ever predicts text.
-            write_mode: Some(WriteMode::ReadOnly),
+            // A private profile goes further, with no tools at all.
+            write_mode: if private.is_some() { None } else { Some(WriteMode::ReadOnly) },
             read_only_sandbox: None,
-            briefing: None,
+            briefing: private.as_ref(),
             interactive: false,
             account: None,
             on_progress: None,
@@ -925,21 +961,32 @@ mod tests {
         assert_eq!(trim_by(&"b".repeat(40), reply), "b".repeat(30));
     }
 
+    /// What a warm session was started with: its instructions, whether it
+    /// carried a toolless and ephemeral briefing, and its write mode.
+    type Started = (String, Option<(bool, bool)>, Option<WriteMode>);
+
     struct InstructionsAdapter {
-        seen: Arc<Mutex<Vec<String>>>,
+        id: &'static str,
+        briefings: bool,
+        seen: Arc<Mutex<Vec<Started>>>,
     }
     impl crate::adapters::HarnessAdapter for InstructionsAdapter {
         fn as_any(&self) -> &dyn std::any::Any { self }
         fn descriptor(&self) -> crate::model::AdapterDescriptor {
             crate::model::AdapterDescriptor {
-                id: "instructions-test".into(), label: "Instructions test".into(), available: true,
+                id: self.id.into(), label: "Instructions test".into(), available: true,
                 auth_state: crate::model::AuthState::Unknown, version: Some("test".into()),
-                capabilities: vec!["messages".into()], sandbox_modes: vec![], unavailable_kind: None, unavailable_reason: None,
+                capabilities: if self.briefings { vec!["messages".into(), "briefings".into()] } else { vec!["messages".into()] },
+                sandbox_modes: vec![], unavailable_kind: None, unavailable_reason: None,
                 models: vec![], default_model: None, model_catalog: crate::model::ModelCatalogDiagnostics::curated(),
             }
         }
         fn start(&self, request: StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> {
-            self.seen.lock().unwrap().push(request.instructions.unwrap_or_default().to_owned());
+            self.seen.lock().unwrap().push((
+                request.instructions.unwrap_or_default().to_owned(),
+                request.briefing.map(|policy| (policy.toolless(), policy.ephemeral())),
+                request.write_mode,
+            ));
             let frame = serde_json::json!({"type":"assistant", "message":{"id":"m", "role":"assistant", "content":[{"type":"text", "text":"ok"}]}});
             let result = serde_json::json!({"type":"result", "subtype":"success", "result":"ok"});
             Ok(crate::adapters::StartedAdapter {
@@ -958,16 +1005,20 @@ mod tests {
         let mut core = BridgeCore::for_tests(scratch.path());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut registry = crate::adapters::AdapterRegistry::empty();
-        registry.register(Box::new(InstructionsAdapter { seen: seen.clone() })).unwrap();
+        registry.register(Box::new(InstructionsAdapter { id: "instructions-test", briefings: true, seen: seen.clone() })).unwrap();
         core.adapter_registry = Arc::new(registry);
         let core = Arc::new(core);
-        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 3 };
+        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 3, private: true };
         let engine = SuggestionEngine::with_profile(profile);
         let (text, fallback) = engine
             .complete_with_fallback(&core, "instructions-test", "m", "draft", COMPOSER_LIMITS)
             .unwrap();
         assert_eq!((text.as_str(), fallback), ("ok", None));
-        assert_eq!(seen.lock().unwrap().as_slice(), ["everywhere rules".to_owned()]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("everywhere rules".to_owned(), None, Some(WriteMode::ReadOnly))],
+            "a harness that cannot be held to no tools starts read-only"
+        );
         let (label, title, kind): (String, String, String) = core
             .db
             .lock()
@@ -979,6 +1030,40 @@ mod tests {
         engine.shutdown(&core);
         let status: String = core.db.lock().unwrap().query_row("SELECT status FROM sessions", [], |row| row.get(0)).unwrap();
         assert_eq!(status, "idle");
+    }
+
+    #[test]
+    fn a_private_profile_starts_claude_with_no_tools_and_no_transcript() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(scratch.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "claude", briefings: true, seen: seen.clone() })).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        let core = Arc::new(core);
+        let private = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 3, private: true };
+        let engine = SuggestionEngine::with_profile(private);
+        engine.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        engine.shutdown(&core);
+        let composer = SuggestionEngine::with_profile(COMPOSER_PROFILE);
+        composer.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        composer.shutdown(&core);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].1, Some((true, true)), "toolless, and nothing written to the harness's transcript folder");
+        assert_eq!(seen[0].2, None, "a toolless briefing carries its own authority");
+        assert_eq!(seen[1].1, None, "the composer's own session is unchanged");
+        assert_eq!(seen[1].2, Some(WriteMode::ReadOnly));
+        let policy = private_policy(&core, private, "claude").unwrap().unwrap();
+        assert!(policy.limits().max_turns > i64::from(private.max_turns), "the recycle lands before the turn cap");
+
+        let mut without = BridgeCore::for_tests(scratch.path());
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "claude", briefings: false, seen: Arc::default() })).unwrap();
+        without.adapter_registry = Arc::new(registry);
+        assert!(
+            private_policy(&without, private, "claude").unwrap().is_none(),
+            "a Claude that cannot run briefings still starts, read-only"
+        );
     }
 
     #[test]

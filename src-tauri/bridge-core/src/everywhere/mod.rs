@@ -50,6 +50,7 @@ pub const EVERYWHERE_PROFILE: WarmProfile = WarmProfile {
     title: "Bridge Everywhere",
     instructions: context::INSTRUCTIONS,
     max_turns: 8,
+    private: true,
 };
 
 const NAMING_INSTRUCTIONS: &str = "You name stretches of a person's work for their own private history list. \
@@ -62,6 +63,7 @@ pub const NAMING_PROFILE: WarmProfile = WarmProfile {
     title: "Everywhere sessions",
     instructions: NAMING_INSTRUCTIONS,
     max_turns: 10,
+    private: true,
 };
 
 /// Raw reply budgets. The JSON wrapper rides on top of the text's own cap,

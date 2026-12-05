@@ -464,10 +464,7 @@ pub struct HarnessLookup;
 impl LookupRunner for HarnessLookup {
     fn run(&self, core: &Arc<BridgeCore>, harness: &str, servers: &[String], prompt: &str) -> Result<LookupTranscript, String> {
         adapter_may_brief(harness).map_err(|unsupported| unsupported.reason())?;
-        let policy = BriefingRuntimePolicy::compile_scoped(servers.to_vec(), limits())
-            .map_err(|unsupported| unsupported.reason())?
-            .with_ephemeral()
-            .with_native_connectors();
+        let policy = lookup_policy(servers)?;
         let model = core
             .adapter_registry
             .resolve_model(harness, crate::model::CapabilityTier::Fast, None)
@@ -561,6 +558,17 @@ impl LookupRunner for HarnessLookup {
         settle(core, &session_id, if succeeded { "ended" } else { "failed" });
         outcome.map(|()| observer.transcript)
     }
+}
+
+/// The lookup's authority: read verbs on exactly these servers, nothing
+/// built in, no transcript. The account's own `claude.ai` connectors load
+/// natively (an explicit copy has no sign-in) only when the scope names one,
+/// so a lookup never even connects to a connector it may not read.
+pub fn lookup_policy(servers: &[String]) -> Result<BriefingRuntimePolicy, String> {
+    let policy = BriefingRuntimePolicy::compile_scoped(servers.to_vec(), limits())
+        .map_err(|unsupported| unsupported.reason())?
+        .with_ephemeral();
+    Ok(if servers.iter().any(|server| server.starts_with("claude.ai ")) { policy.with_native_connectors() } else { policy })
 }
 
 /// One folder per scope. A run switches off, for its folder, every server it
@@ -666,6 +674,16 @@ mod tests {
         let rows = describe(&[found("claude", "claude.ai Slack", EverywhereConnectorStatus::Connected)], &settings);
         assert!(rows[0].enabled);
         assert_eq!(lookup_scope(&describe(&[found("codex", "notion", EverywhereConnectorStatus::Connected)], &settings)), None);
+        let native = lookup_policy(&["claude.ai Linear".into(), "railway".into()]).unwrap();
+        assert!(native.native_connectors() && native.ephemeral());
+        assert_eq!(native.read_scope_servers(), ["claude.ai Linear".to_owned(), "railway".to_owned()]);
+        let local = lookup_policy(&["railway".into()]).unwrap();
+        assert!(!local.native_connectors(), "no claude.ai connector in scope, none loaded");
+        assert!(lookup_policy(&[" ".into()]).is_err());
+        assert_eq!(native.decide("mcp__railway__deploy", 10).is_allowed(), false, "a write verb is never allowed");
+        assert!(native.decide("mcp__railway__list_services", 10).is_allowed());
+        assert!(!native.decide("mcp__github__search_code", 10).is_allowed(), "a server out of scope is never allowed");
+        assert!(!native.decide("WebFetch", 10).is_allowed());
         let a = scope_folder(&["b".into(), "a".into(), "a".into()]);
         assert_eq!(a, scope_folder(&["a".into(), "b".into()]), "the same scope is the same folder");
         assert_ne!(a, scope_folder(&["a".into()]));
