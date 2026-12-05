@@ -472,6 +472,8 @@ fn complete<D: Deref<Target = Connection>>(
         "UPDATE factory_tasks SET head_sha = ?2, base_sha = ?3, integration_state = 'none', integration_attempts = ?4, updated_at = ?5 WHERE id = ?1",
         params![task.id, head, base, attempts, store::stamp(now)],
     )?;
+    // The rebased head is a new commit: what was attested no longer is.
+    store::mark_attestations_stale(&tx, &record, &task.id, head, &actor, now)?;
     let reverify = current.state == TaskState::PrOpen;
     if reverify {
         machine::task_transition(TaskState::PrOpen, TaskState::Verifying, current.attempt, current.max_attempts)?;

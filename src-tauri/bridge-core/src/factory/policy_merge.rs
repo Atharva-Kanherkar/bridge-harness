@@ -59,6 +59,8 @@ pub enum PolicyField {
     AllowLocalWorktree,
     AllowConsumerSubscriptions,
     EgressAllowPrivateCidrs,
+    CiRequired,
+    CrossFamilyVerification,
 }
 
 impl PolicyField {
@@ -73,6 +75,8 @@ impl PolicyField {
             Self::AllowLocalWorktree => "allowLocalWorktree",
             Self::AllowConsumerSubscriptions => "allowConsumerSubscriptions",
             Self::EgressAllowPrivateCidrs => "egressAllowPrivateCidrs",
+            Self::CiRequired => "ciRequired",
+            Self::CrossFamilyVerification => "crossFamilyVerification",
         }
     }
 }
@@ -104,6 +108,13 @@ pub struct PolicyConstraints {
     /// Private networks (a staging twin) a sandbox may reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_allow_private_cidrs: Option<Vec<String>>,
+    /// Must a candidate's commit carry passing CI? Missing CI then fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_required: Option<bool>,
+    /// Must the verifier's model come from another family than the
+    /// builder's?
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_family_verification: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,8 +146,20 @@ pub struct EffectivePolicy {
     /// Normalized, sorted CIDRs. Empty means every private network is closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress_allow_private_cidrs: Vec<String>,
+    /// Requirements: off until a layer turns them on, then on for every
+    /// layer below. Absent from the JSON while off, so older policies hash
+    /// as they did.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ci_required: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cross_family_verification: bool,
     /// Fields a layer set. A field missing here still has its default.
     pub provenance: BTreeMap<PolicyField, PolicyLayerKind>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The ceiling for every field: the loosest any run may be.
@@ -155,6 +178,8 @@ impl EffectivePolicy {
             allow_local_worktree: None,
             allow_consumer_subscriptions: None,
             egress_allow_private_cidrs: Vec::new(),
+            ci_required: false,
+            cross_family_verification: false,
             provenance: BTreeMap::new(),
         }
     }
@@ -349,16 +374,37 @@ impl Merger {
             }
         }
         if let Some(require) = c.require_human_blueprint_approval {
-            let current = self.policy.require_human_blueprint_approval;
-            if current && !require {
-                return Err(self.loosening(layer, PolicyField::RequireHumanBlueprintApproval, "true".into(), "false".into()));
-            }
-            if require && !current {
-                self.policy.require_human_blueprint_approval = true;
-                self.policy.provenance.insert(PolicyField::RequireHumanBlueprintApproval, layer.kind);
-            }
+            self.require(layer, PolicyField::RequireHumanBlueprintApproval, require)?;
+        }
+        if let Some(require) = c.ci_required {
+            self.require(layer, PolicyField::CiRequired, require)?;
+        }
+        if let Some(require) = c.cross_family_verification {
+            self.require(layer, PolicyField::CrossFamilyVerification, require)?;
         }
         self.apply_sandbox(layer)
+    }
+
+    /// A requirement: any layer may turn it on; none below may turn it off.
+    fn require(&mut self, layer: &PolicyLayer, field: PolicyField, requested: bool) -> Result<(), PolicyMergeError> {
+        let policy = &self.policy;
+        let current = match field {
+            PolicyField::RequireHumanBlueprintApproval => policy.require_human_blueprint_approval,
+            PolicyField::CiRequired => policy.ci_required,
+            _ => policy.cross_family_verification,
+        };
+        if current && !requested {
+            return Err(self.loosening(layer, field, "true".into(), "false".into()));
+        }
+        if requested && !current {
+            match field {
+                PolicyField::RequireHumanBlueprintApproval => self.policy.require_human_blueprint_approval = true,
+                PolicyField::CiRequired => self.policy.ci_required = true,
+                _ => self.policy.cross_family_verification = true,
+            }
+            self.policy.provenance.insert(field, layer.kind);
+        }
+        Ok(())
     }
 
     /// The P2 sandbox fields: grants and private egress networks.

@@ -10,6 +10,7 @@
 //! drains the outbox.
 
 pub mod admission;
+pub mod attestation;
 pub mod blueprint;
 pub mod budget;
 pub mod cockpit;
@@ -19,6 +20,7 @@ pub mod egress;
 pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
+pub mod holdouts;
 pub mod integrator;
 pub mod scheduler;
 pub mod machine;
@@ -28,6 +30,7 @@ pub mod sandbox;
 pub mod sandbox_container;
 pub mod sandbox_service;
 pub mod store;
+pub mod test_mutation;
 #[cfg(test)]
 mod test_git;
 
