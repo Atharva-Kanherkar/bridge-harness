@@ -296,7 +296,7 @@ fn a_read_only_local_sandbox_is_detached_at_the_commit_refuses_writes_and_cleans
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     sh(&repo, "git init -q -b main && mkdir src && echo one > src/a.txt && git add . && git commit -qm one && echo two > src/a.txt && git commit -qam two");
-    let first = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD~1"]).current_dir(&repo).output().unwrap().stdout).unwrap().trim().to_string();
+    let first = String::from_utf8(Command::new("sh").args(["-c", "git rev-parse HEAD~1"]).current_dir(&repo).output().unwrap().stdout).unwrap().trim().to_string();
     let provider = LocalWorktreeSandboxProvider::new(dir.path().join("worktrees"));
     let mut task = local_task(&repo);
     task.read_only = true;
