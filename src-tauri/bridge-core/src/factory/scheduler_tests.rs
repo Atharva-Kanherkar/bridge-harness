@@ -164,6 +164,7 @@ impl World {
     fn verify(&self, key: &str, number: u64) {
         let task = self.task(key);
         let now = self.now();
+        crate::factory::store::verification_tests::attest_head(&self.db(), &task.id);
         transition_task(&self.db(), &solo(), &task.id, TaskState::PrOpen, &person(), now).unwrap();
         let url = format!("https://github.com/acme/app/pull/{number}");
         record_pull_request(&self.db(), &solo(), &task.id, number, &url, &person(), now).unwrap();

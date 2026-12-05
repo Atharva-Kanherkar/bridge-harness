@@ -470,4 +470,4 @@ pub fn mark_attestations_stale(tx: &Connection, record: &RunRecord, task_id: &st
 
 #[cfg(test)]
 #[path = "store_verify_tests.rs"]
-mod tests;
+pub(crate) mod tests;

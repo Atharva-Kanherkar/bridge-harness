@@ -269,3 +269,33 @@ fn configuration_comes_from_the_environment_whole_or_not_at_all() {
     assert_eq!(config.api_base, GITHUB_API);
     assert!(GithubAppMinter::new(config).is_ok());
 }
+
+#[test]
+fn commit_checks_read_runs_and_statuses_with_a_read_only_token_and_revoke_it() {
+    let (_, pkcs1) = generated_keys();
+    let token = r#"{"token":"ghs_ci","expires_at":"2026-12-05T11:00:00Z"}"#;
+    let runs = r#"{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"lint","status":"in_progress","conclusion":null}]}"#;
+    let statuses = r#"{"state":"pending","statuses":[{"context":"ci/legacy","state":"failure"}]}"#;
+    let (base, seen) = fake_api(vec![(201, token), (200, runs), (200, statuses), (204, ""), (201, token), (404, r#"{"message":"No commit found"}"#), (204, "")]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    let sha = "a".repeat(40);
+    let checks = minter.commit_checks(&repo, &sha).unwrap();
+    assert_eq!(
+        checks.runs,
+        vec![
+            CheckRunState { name: "test".into(), status: "completed".into(), conclusion: Some("success".into()) },
+            CheckRunState { name: "lint".into(), status: "in_progress".into(), conclusion: None },
+        ]
+    );
+    assert_eq!(checks.statuses, vec![CommitStatusState { context: "ci/legacy".into(), state: "failure".into() }]);
+    assert_eq!(minter.commit_checks(&repo, &sha).unwrap_err().code(), "github_token_refused");
+
+    let seen = seen.lock().unwrap();
+    let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body["permissions"], json!({"checks": "read", "statuses": "read", "metadata": "read"}));
+    assert_eq!(seen[1].url, format!("/repos/acme/app/commits/{sha}/check-runs?per_page=100"));
+    assert_eq!(seen[2].url, format!("/repos/acme/app/commits/{sha}/status?per_page=100"));
+    assert_eq!((seen[3].method.as_str(), seen[6].method.as_str()), ("DELETE", "DELETE"), "revoked both times");
+    assert_eq!(seen.len(), 7);
+}

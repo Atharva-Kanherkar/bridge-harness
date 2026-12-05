@@ -421,6 +421,8 @@ pub enum FactoryError {
     DependenciesOpen { keys: Vec<String> },
     #[error("A task needs a pushed head before its pull request opens.")]
     HeadMissing,
+    #[error("The task's head has no fresh attestation: verify it before opening its pull request.")]
+    NotAttested,
     #[error("No model is set up for {stage} work. Finish model setup, or pick a model for that profile.")]
     NoProfile { stage: bridge_protocol::messages::FactoryWorkStage },
     #[error("{}", super::budget::exceeded_message(*.scope, *.dimension, *.limit, *.spent))]
@@ -458,6 +460,7 @@ impl FactoryError {
             Self::AuditChainBroken { .. } => "audit_chain_broken",
             Self::DependenciesOpen { .. } => "dependencies_open",
             Self::HeadMissing => "head_missing",
+            Self::NotAttested => "not_attested",
             Self::NoProfile { .. } => "no_profile",
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::BudgetUnpriced { .. } => "budget_unpriced",
@@ -1878,7 +1881,12 @@ fn task_gate(db: &Connection, scope: &OwnerScope, record: &RunRecord, task: &Fac
             Readiness::Wait { open } => return Err(FactoryError::DependenciesOpen { keys: open }),
             Readiness::Cancel { cancelled } => return Err(FactoryError::DependenciesOpen { keys: vec![cancelled] }),
         },
-        (TaskState::Verifying, TaskState::PrOpen) if task.head_sha.is_none() => return Err(FactoryError::HeadMissing),
+        (TaskState::Verifying, TaskState::PrOpen) => match task.head_sha.as_deref() {
+            None => return Err(FactoryError::HeadMissing),
+            // Readiness needs a fresh attestation on exactly this head.
+            Some(head) if !has_fresh_attestation(db, &task.id, head)? => return Err(FactoryError::NotAttested),
+            Some(_) => {}
+        },
         _ => {}
     }
     Ok(())
@@ -2249,6 +2257,9 @@ pub use scheduling::*;
 #[path = "store_verify.rs"]
 mod verification;
 pub use verification::*;
+/// The verification test fixtures, for sibling modules' tests.
+#[cfg(test)]
+pub(crate) use verification::tests as verification_tests;
 /// The scheduling test fixtures, for sibling modules' tests.
 #[cfg(test)]
 pub(crate) use scheduling::tests as scheduling_tests;

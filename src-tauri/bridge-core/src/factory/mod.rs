@@ -31,6 +31,7 @@ pub mod sandbox_container;
 pub mod sandbox_service;
 pub mod store;
 pub mod test_mutation;
+pub mod verify;
 #[cfg(test)]
 mod test_git;
 

@@ -167,9 +167,10 @@ fn a_new_head_marks_older_attestations_stale_and_audits_it() {
     schedule(&db, &solo(), &task.run_id, &person(), at(4)).unwrap();
     open_pr(&db, &task.id, 'a', '0', 5);
     let record = get_run_record(&db, &solo(), &task.run_id).unwrap().unwrap();
-    let new = NewAttestation { commit_sha: &sha('a'), envelope_json: "{}", payload_sha256: &"e".repeat(64), signature: "sig", key_id: &"k".repeat(64) };
-    let id = insert_attestation(&db, &record, &task.id, &new, "system:verifier", at(6)).unwrap();
+    // Opening the PR attested head `a`.
+    let id = attestation_for(&db, &solo(), &task.id, &sha('a')).unwrap().unwrap().id;
     assert!(has_fresh_attestation(&db, &task.id, &sha('a')).unwrap());
+    let new = NewAttestation { commit_sha: &sha('a'), envelope_json: "{}", payload_sha256: &"e".repeat(64), signature: "sig", key_id: &"k".repeat(64) };
     assert!(insert_attestation(&db, &record, &task.id, &new, "system:verifier", at(6)).is_err(), "one per commit");
 
     record_head(&db, &solo(), &task.id, &sha('b'), &sha('0'), &person(), at(7)).unwrap();
@@ -196,4 +197,17 @@ fn remediation_and_ci_backoff_round_trip() {
     set_verify_after(&db, task, Some(at(60))).unwrap();
     assert!(!verify_due(&db, task, at(59)).unwrap());
     assert!(verify_due(&db, task, at(60)).unwrap());
+}
+
+/// Sign off a task's current head, standing in for the verifier, so tests
+/// of later stages can open its pull request.
+pub(crate) fn attest_head(db: &Connection, task_id: &str) {
+    let task = get_task(db, &solo(), task_id).unwrap().unwrap();
+    let head = task.head_sha.clone().unwrap();
+    if has_fresh_attestation(db, task_id, &head).unwrap() {
+        return;
+    }
+    let record = get_run_record(db, &solo(), &task.run_id).unwrap().unwrap();
+    let new = NewAttestation { commit_sha: &head, envelope_json: "{}", payload_sha256: &"e".repeat(64), signature: "test", key_id: &"k".repeat(64) };
+    insert_attestation(db, &record, task_id, &new, "system:verifier", at(0)).unwrap();
 }
