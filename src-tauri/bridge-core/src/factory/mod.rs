@@ -17,7 +17,11 @@ pub mod git_gateway;
 pub mod git_tokens;
 pub mod machine;
 pub mod policy_merge;
+pub mod sandbox;
+pub mod sandbox_container;
 pub mod store;
+#[cfg(test)]
+mod test_git;
 
 use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};

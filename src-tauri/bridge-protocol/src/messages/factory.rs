@@ -119,6 +119,18 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// Where a Factory task runs.
+    FactorySandboxProvider {
+        /// A rootless Docker or Podman container with no host mounts and
+        /// default-deny egress. The default.
+        Container => "container",
+        /// A plain git worktree on the host. No egress control, so only for a
+        /// person's own runs at L0 or L1, by explicit choice.
+        LocalWorktree => "localWorktree",
+    }
+}
+
+wire_enum! {
     FactoryRevisionKind {
         /// One of several optional prototype takes. Never approved.
         PrototypeTake => "prototypeTake",
@@ -440,6 +452,7 @@ mod tests {
         check(FactoryRiskClass::ALL, FactoryRiskClass::as_str, FactoryRiskClass::parse);
         check(FactoryRevisionKind::ALL, FactoryRevisionKind::as_str, FactoryRevisionKind::parse);
         check(FactoryInitiativeStatus::ALL, FactoryInitiativeStatus::as_str, FactoryInitiativeStatus::parse);
+        check(FactorySandboxProvider::ALL, FactorySandboxProvider::as_str, FactorySandboxProvider::parse);
     }
 
     #[test]

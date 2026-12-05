@@ -1,0 +1,846 @@
+//! Where a Factory task runs: the sandbox contract and the local worktree
+//! provider.
+//!
+//! A [`SandboxProvider`] boots a task from a dependency snapshot, runs
+//! commands in it, hands back artifacts and tears it down. The default is the
+//! container provider (`sandbox_container`): no host mounts, no route out
+//! except Bridge's egress proxy, no real secret inside. The local worktree
+//! provider here is the opt-in exception for a person's own L0 and L1 runs:
+//! it runs on the host, so it enforces neither egress nor branch scope, and
+//! admission (`admission`) keeps it away from orgs and higher tiers.
+//!
+//! Everything a sandbox returns (exec output, artifacts) is scrubbed: the
+//! sandbox's own pass and any token Bridge holds for it are replaced, then
+//! `secret_interception` runs over text. Providers never write to the
+//! database; the task runner records what they did.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use chrono::{DateTime, Utc};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+pub use bridge_protocol::messages::FactorySandboxProvider as SandboxProviderKind;
+
+use super::canonical::{canonical_json, sha256_hex};
+use super::egress::{EgressPolicy, HostRule};
+use super::git_tokens::{EphemeralToken, RepoSlug, TaskBranch};
+
+/// The workspace path inside a container.
+pub const WORKSPACE: &str = "/workspace";
+pub const MAX_ARTIFACT_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_ARTIFACT_CALL_BYTES: u64 = 200 * 1024 * 1024;
+pub const MAX_ARTIFACT_PATHS: usize = 64;
+const MAX_ARGS: usize = 256;
+const MAX_ARG_BYTES: usize = 32 * 1024;
+const MAX_ENV: usize = 64;
+const MAX_LOCKFILES: usize = 32;
+const MAX_LOCKFILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PATH_CHARS: usize = 1024;
+/// Exec output kept per stream; the rest is dropped and flagged.
+pub const DEFAULT_EXEC_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SandboxError {
+    /// The request itself is wrong. `code` is stable.
+    #[error("{message}")]
+    Invalid { code: &'static str, message: String },
+    #[error("The {provider} sandbox provider is not available: {reason}")]
+    Unavailable { provider: &'static str, reason: String },
+    #[error("The container runtime failed: {0}")]
+    Runtime(String),
+    #[error("No live sandbox has the id {0}.")]
+    NotFound(String),
+    #[error("Teardown left something behind: {}", .0.join("; "))]
+    Teardown(Vec<String>),
+    #[error("{0}")]
+    Unsupported(&'static str),
+}
+
+impl SandboxError {
+    pub fn invalid(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Invalid { code, message: message.into() }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid { code, .. } => code,
+            Self::Unavailable { .. } => "provider_unavailable",
+            Self::Runtime(_) => "runtime_failed",
+            Self::NotFound(_) => "sandbox_not_found",
+            Self::Teardown(_) => "teardown_incomplete",
+            Self::Unsupported(_) => "unsupported",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots
+
+/// One file the install step depends on, read from the repository at the
+/// task's base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lockfile {
+    pub path: String,
+    pub contents: Vec<u8>,
+}
+
+/// How to build a dependency snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRecipe {
+    /// `name@sha256:<64 hex>`. A tag alone is refused: it can move.
+    pub base_image: String,
+    pub lockfiles: Vec<Lockfile>,
+    /// The install command, as an argv.
+    pub install: Vec<String>,
+    /// Host rules the install may reach (package registries).
+    pub registries: Vec<String>,
+}
+
+/// What a snapshot is cached by. The issue's key is
+/// `(repo_id, lockfile_digest, base_image_digest)`; the owner joins it
+/// because a snapshot holds private dependencies, and the recipe digest
+/// because a changed install command must rebuild.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SnapshotKey {
+    pub owner_id: String,
+    pub repo_id: String,
+    pub lockfile_digest: String,
+    pub base_image_digest: String,
+    pub recipe_digest: String,
+}
+
+impl SnapshotKey {
+    /// SHA-256 of the key's canonical JSON.
+    pub fn digest(&self) -> String {
+        let value = json!({
+            "schema": 1,
+            "ownerId": self.owner_id,
+            "repoId": self.repo_id,
+            "lockfileDigest": self.lockfile_digest,
+            "baseImageDigest": self.base_image_digest,
+            "recipeDigest": self.recipe_digest,
+        });
+        sha256_hex(canonical_json(&value).as_bytes())
+    }
+
+    /// The image tag the snapshot is stored under.
+    pub fn tag(&self) -> String {
+        format!("bridge-factory-snapshot:{}", &self.digest()[..32])
+    }
+}
+
+/// `sha256:<64 lowercase hex>` from `name@sha256:...`.
+pub fn pinned_digest(image: &str) -> Option<&str> {
+    let (name, digest) = image.rsplit_once('@')?;
+    let hex = digest.strip_prefix("sha256:")?;
+    let valid_name = !name.is_empty()
+        && name.len() <= 255
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/:".contains(&b));
+    (valid_name && hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(digest)
+}
+
+/// A relative path that stays inside its root: no `..`, no root, no empty or
+/// `.` components, no NUL.
+pub fn is_contained_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_PATH_CHARS
+        && !path.contains('\0')
+        && !path.contains('\\')
+        && Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
+        && !path.split('/').any(|part| part.is_empty() || part == ".")
+}
+
+impl SnapshotRecipe {
+    pub fn validate(&self) -> Result<(), SandboxError> {
+        if pinned_digest(&self.base_image).is_none() {
+            return Err(SandboxError::invalid(
+                "unpinned_base_image",
+                format!("The base image `{}` must be pinned as name@sha256:<digest>.", self.base_image),
+            ));
+        }
+        if self.lockfiles.is_empty() || self.lockfiles.len() > MAX_LOCKFILES {
+            return Err(SandboxError::invalid("invalid_lockfiles", format!("A snapshot needs 1 to {MAX_LOCKFILES} lockfiles.")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for lockfile in &self.lockfiles {
+            if !is_contained_path(&lockfile.path) || !seen.insert(lockfile.path.as_str()) {
+                return Err(SandboxError::invalid("invalid_lockfiles", format!("`{}` is not a unique relative path.", lockfile.path)));
+            }
+            if lockfile.contents.len() > MAX_LOCKFILE_BYTES {
+                return Err(SandboxError::invalid("invalid_lockfiles", format!("`{}` is larger than 16 MiB.", lockfile.path)));
+            }
+        }
+        validate_argv(&self.install)?;
+        for rule in &self.registries {
+            HostRule::parse(rule).map_err(|error| SandboxError::invalid(error.code(), error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// SHA-256 over the lockfiles, sorted by path: each path and the digest
+    /// of its contents.
+    pub fn lockfile_digest(&self) -> String {
+        let mut files: Vec<_> = self.lockfiles.iter().map(|file| (file.path.as_str(), sha256_hex(&file.contents))).collect();
+        files.sort();
+        let value = json!(files.iter().map(|(path, digest)| json!([path, digest])).collect::<Vec<_>>());
+        sha256_hex(canonical_json(&value).as_bytes())
+    }
+
+    /// SHA-256 over the install argv and the sorted registries.
+    pub fn recipe_digest(&self) -> String {
+        let mut registries = self.registries.clone();
+        registries.sort();
+        sha256_hex(canonical_json(&json!({"install": self.install, "registries": registries})).as_bytes())
+    }
+
+    pub fn key(&self, owner_id: &str, repo_id: &str) -> SnapshotKey {
+        SnapshotKey {
+            owner_id: owner_id.to_string(),
+            repo_id: repo_id.to_string(),
+            lockfile_digest: self.lockfile_digest(),
+            base_image_digest: pinned_digest(&self.base_image).unwrap_or_default().to_string(),
+            recipe_digest: self.recipe_digest(),
+        }
+    }
+
+    pub fn egress(&self) -> Result<EgressPolicy, SandboxError> {
+        EgressPolicy::parse(&self.registries, &[]).map_err(|error| SandboxError::invalid(error.code(), error.to_string()))
+    }
+}
+
+/// A built (or found) snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotHandle {
+    pub key_digest: String,
+    /// The image tag.
+    pub image: String,
+    /// The image id (`sha256:...`): the `sandbox_digest` an attestation names.
+    pub image_id: String,
+    /// Whether the cache already had it.
+    pub hit: bool,
+}
+
+// ---------------------------------------------------------------------------
+// The contract
+
+#[derive(Debug, Clone, Default)]
+pub struct PreflightRequest {
+    /// Also check the images a sandbox needs are present locally.
+    pub check_images: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightCheck {
+    pub name: &'static str,
+    pub ok: bool,
+    pub detail: String,
+}
+
+impl PreflightCheck {
+    pub fn new(name: &'static str, ok: bool, detail: impl Into<String>) -> Self {
+        Self { name, ok, detail: detail.into() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightReport {
+    pub kind: SandboxProviderKind,
+    pub available: bool,
+    pub engine: Option<String>,
+    pub version: Option<String>,
+    pub rootless: Option<bool>,
+    pub vm_isolated: Option<bool>,
+    /// Whether the provider can hold a task to its egress policy at all.
+    pub egress_enforced: bool,
+    pub checks: Vec<PreflightCheck>,
+}
+
+/// The task a sandbox is for.
+#[derive(Debug, Clone)]
+pub struct TaskSpec {
+    pub owner_id: String,
+    pub org_id: Option<String>,
+    pub run_id: String,
+    pub task_id: String,
+    pub repo: RepoSlug,
+    /// The branch or commit to start from.
+    pub base_ref: String,
+    pub branch: TaskBranch,
+    /// The container provider boots from this snapshot.
+    pub snapshot: Option<SnapshotHandle>,
+    /// The local worktree provider branches off this repository.
+    pub local_repo: Option<PathBuf>,
+}
+
+/// Secrets a sandbox's calls may use. None of them enters the sandbox.
+#[derive(Default, Clone)]
+pub struct ScopedSecretGrant {
+    /// The repository token the git gateway adds upstream. Revoked at
+    /// teardown.
+    pub git_token: Option<Arc<EphemeralToken>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxHandle {
+    pub id: String,
+    pub kind: SandboxProviderKind,
+    pub run_id: String,
+    pub task_id: String,
+    /// The snapshot image id, for attestation. `None` for a local worktree.
+    pub sandbox_digest: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExecSpec {
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// Relative to the workspace.
+    pub workdir: Option<String>,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// The command ran past its timeout and was killed. Tear the sandbox
+    /// down: what it left running is unknown.
+    pub timed_out: bool,
+    /// Output past the limit was dropped.
+    pub truncated: bool,
+    /// How many secret values were replaced.
+    pub redactions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectedArtifact {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// SHA-256 of `bytes`, after scrubbing.
+    pub sha256: String,
+    pub redactions: usize,
+}
+
+/// The provider contract from the issue.
+pub trait SandboxProvider: Send + Sync {
+    fn kind(&self) -> SandboxProviderKind;
+    /// Never an error for "not available": that is a report.
+    fn preflight(&self, request: &PreflightRequest) -> Result<PreflightReport, SandboxError>;
+    fn snapshot_build(&self, key: &SnapshotKey, recipe: &SnapshotRecipe) -> Result<SnapshotHandle, SandboxError>;
+    fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError>;
+    fn exec(&self, handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError>;
+    fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError>;
+    /// Removes everything the sandbox holds and revokes its token. Tries
+    /// every step, reports failures together, and succeeds on a sandbox that
+    /// is already gone.
+    fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError>;
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+
+fn validate_argv(argv: &[String]) -> Result<(), SandboxError> {
+    if argv.is_empty() || argv.len() > MAX_ARGS {
+        return Err(SandboxError::invalid("invalid_exec", format!("A command is 1 to {MAX_ARGS} arguments.")));
+    }
+    if argv[0].trim().is_empty() || argv.iter().any(|arg| arg.len() > MAX_ARG_BYTES || arg.contains('\0')) {
+        return Err(SandboxError::invalid("invalid_exec", "An argument is empty, too long or holds a NUL."));
+    }
+    Ok(())
+}
+
+/// Names Bridge sets itself, or that would point git at a credential.
+const RESERVED_ENV: [&str; 14] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_PROXY_COMMAND",
+    "GIT_TERMINAL_PROMPT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "HOME",
+];
+
+pub fn validate_exec(spec: &ExecSpec) -> Result<(), SandboxError> {
+    validate_argv(&spec.argv)?;
+    if spec.env.len() > MAX_ENV {
+        return Err(SandboxError::invalid("invalid_exec", format!("At most {MAX_ENV} environment variables.")));
+    }
+    for (name, value) in &spec.env {
+        let shaped = name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+            && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        let reserved = RESERVED_ENV.contains(&name.as_str()) || name.starts_with("GIT_CONFIG_") || name.starts_with("BRIDGE_");
+        if !shaped || reserved {
+            return Err(SandboxError::invalid("invalid_exec", format!("`{name}` cannot be set on a sandbox command.")));
+        }
+        if value.len() > MAX_ARG_BYTES || value.contains('\0') {
+            return Err(SandboxError::invalid("invalid_exec", format!("`{name}` is too long or holds a NUL.")));
+        }
+    }
+    if spec.timeout.is_zero() {
+        return Err(SandboxError::invalid("invalid_exec", "A command needs a timeout."));
+    }
+    if let Some(workdir) = &spec.workdir {
+        if !is_contained_path(workdir) {
+            return Err(SandboxError::invalid("invalid_exec", format!("`{workdir}` is not a path inside the workspace.")));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_artifact_paths(paths: &[String]) -> Result<(), SandboxError> {
+    if paths.is_empty() || paths.len() > MAX_ARTIFACT_PATHS {
+        return Err(SandboxError::invalid("invalid_artifact_path", format!("Collect 1 to {MAX_ARTIFACT_PATHS} paths.")));
+    }
+    for path in paths {
+        if !is_contained_path(path) {
+            return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` is not a path inside the workspace.")));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Scrubbing
+
+/// Replaces a sandbox's known secret values, then credential-shaped text.
+#[derive(Default)]
+pub struct Redactor {
+    values: Vec<Zeroizing<String>>,
+}
+
+pub const REDACTED: &str = "[redacted]";
+
+impl Redactor {
+    /// Values shorter than 8 characters are ignored: replacing them would
+    /// shred ordinary output and they are not secrets Bridge issues.
+    pub fn new(values: impl IntoIterator<Item = String>) -> Self {
+        let mut values: Vec<Zeroizing<String>> = values.into_iter().filter(|value| value.len() >= 8).map(Zeroizing::new).collect();
+        // Longest first, so a value containing another is replaced whole.
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        values.dedup_by(|a, b| a.as_str() == b.as_str());
+        Self { values }
+    }
+
+    /// Also replace the Basic-auth form of `id:pass`, which `curl -v` and
+    /// friends print.
+    pub fn for_sandbox(id: &str, pass: &str, token: Option<&EphemeralToken>) -> Self {
+        let mut values = vec![pass.to_string(), STANDARD.encode(format!("{id}:{pass}"))];
+        if let Some(token) = token {
+            values.push(token.expose().to_string());
+            values.push(STANDARD.encode(format!("x-access-token:{}", token.expose())));
+        }
+        Self::new(values)
+    }
+
+    pub fn text(&self, text: &str) -> (String, usize) {
+        let mut out = text.to_string();
+        let mut count = 0;
+        for value in &self.values {
+            let hits = out.matches(value.as_str()).count();
+            if hits > 0 {
+                count += hits;
+                out = out.replace(value.as_str(), REDACTED);
+            }
+        }
+        let sanitized = crate::secret_interception::sanitize(&out);
+        (sanitized.text, count + sanitized.interceptions.len())
+    }
+
+    /// Text is scrubbed as text. Anything else has known values masked byte
+    /// for byte, so its layout survives.
+    pub fn bytes(&self, bytes: &[u8]) -> (Vec<u8>, usize) {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            let (text, count) = self.text(text);
+            return (text.into_bytes(), count);
+        }
+        let mut out = bytes.to_vec();
+        let mut count = 0;
+        for value in &self.values {
+            let needle = value.as_bytes();
+            let mut at = 0;
+            while let Some(found) = out[at..].windows(needle.len()).position(|window| window == needle) {
+                let start = at + found;
+                out[start..start + needle.len()].fill(b'*');
+                count += 1;
+                at = start + needle.len();
+            }
+        }
+        (out, count)
+    }
+}
+
+/// 32 random bytes as hex: a sandbox's pass.
+pub fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    SystemRandom::new().fill(&mut buf).expect("the system random source works");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A sandbox id: `fx` and 16 hex characters.
+pub fn new_sandbox_id() -> String {
+    format!("fx{}", random_hex(8))
+}
+
+// ---------------------------------------------------------------------------
+// Processes
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessOutput {
+    pub status: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+    pub truncated: bool,
+}
+
+impl ProcessOutput {
+    pub fn success(&self) -> bool {
+        self.status == Some(0) && !self.timed_out
+    }
+
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).trim().chars().take(600).collect()
+    }
+}
+
+fn read_capped(mut from: impl Read, cap: usize) -> (Vec<u8>, bool) {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => return (kept, truncated),
+            Ok(n) => {
+                let room = cap.saturating_sub(kept.len());
+                kept.extend_from_slice(&buf[..n.min(room)]);
+                truncated |= n > room;
+            }
+        }
+    }
+}
+
+/// Run `command` with optional stdin, a timeout and capped output. On
+/// timeout the process (and on Unix its whole process group) is killed.
+pub fn run_process(mut command: Command, stdin: Option<&[u8]>, timeout: Duration, cap: usize) -> io::Result<ProcessOutput> {
+    command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let writer = match (stdin, child.stdin.take()) {
+        (Some(input), Some(mut pipe)) => {
+            let input = input.to_vec();
+            Some(std::thread::spawn(move || {
+                let _ = pipe.write_all(&input);
+            }))
+        }
+        _ => None,
+    };
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let out_reader = std::thread::spawn(move || read_capped(stdout, cap));
+    let err_reader = std::thread::spawn(move || read_capped(stderr, cap));
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            #[cfg(unix)]
+            if let Ok(pid) = i32::try_from(child.id()) {
+                // SAFETY: signalling a process group this process created.
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    let (stdout, out_truncated) = out_reader.join().unwrap_or_default();
+    let (stderr, err_truncated) = err_reader.join().unwrap_or_default();
+    Ok(ProcessOutput {
+        status: status.and_then(|status| status.code()),
+        stdout,
+        stderr,
+        timed_out,
+        truncated: out_truncated || err_truncated,
+    })
+}
+
+/// Scrub a finished command's output.
+pub fn scrubbed_exec(output: ProcessOutput, redactor: &Redactor) -> ExecOutput {
+    let (stdout, out_hits) = redactor.text(&String::from_utf8_lossy(&output.stdout));
+    let (stderr, err_hits) = redactor.text(&String::from_utf8_lossy(&output.stderr));
+    ExecOutput {
+        exit_code: output.status,
+        stdout,
+        stderr,
+        timed_out: output.timed_out,
+        truncated: output.truncated,
+        redactions: out_hits + err_hits,
+    }
+}
+
+/// Scrub and digest raw artifact bytes.
+pub fn scrubbed_artifact(path: String, bytes: &[u8], redactor: &Redactor) -> CollectedArtifact {
+    let (bytes, redactions) = redactor.bytes(bytes);
+    CollectedArtifact { sha256: sha256_hex(&bytes), path, bytes, redactions }
+}
+
+// ---------------------------------------------------------------------------
+// Local worktree
+
+struct LocalSandbox {
+    repo: PathBuf,
+    worktree: PathBuf,
+    home: PathBuf,
+    redactor: Redactor,
+}
+
+/// A detached `git worktree` on the host. Opt-in for a person's own L0 and
+/// L1 runs only: it enforces neither egress nor branch scope.
+pub struct LocalWorktreeSandboxProvider {
+    root: PathBuf,
+    live: Mutex<BTreeMap<String, LocalSandbox>>,
+}
+
+/// The host's `PATH`: a local worktree uses the host's own toolchain.
+fn host_path() -> String {
+    std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
+}
+
+fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<ProcessOutput, SandboxError> {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "credential.helper="])
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", host_path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    if let Ok(home) = std::env::var("HOME") {
+        // The user's identity for commits; the worktree is theirs.
+        command.env("HOME", home);
+    }
+    run_process(command, None, timeout, 1024 * 1024).map_err(|error| SandboxError::Runtime(format!("git could not run: {error}")))
+}
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+impl LocalWorktreeSandboxProvider {
+    /// Worktrees live under `root` (Bridge's data directory).
+    pub fn new(root: PathBuf) -> Self {
+        Self { root, live: Mutex::default() }
+    }
+
+    fn with_live<T>(&self, handle: &SandboxHandle, f: impl FnOnce(&LocalSandbox) -> Result<T, SandboxError>) -> Result<T, SandboxError> {
+        let live = self.live.lock().unwrap();
+        let sandbox = live.get(&handle.id).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
+        f(sandbox)
+    }
+
+    pub fn live_ids(&self) -> Vec<String> {
+        self.live.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+fn collect_local(worktree: &Path, path: &str, total: &mut u64, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), SandboxError> {
+    let root = worktree.canonicalize().map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    let target = worktree.join(path);
+    let refused = |reason: &str| SandboxError::invalid("invalid_artifact_path", format!("`{path}` {reason}."));
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| refused("does not exist"))?;
+    let resolved = target.canonicalize().map_err(|_| refused("does not exist"))?;
+    if meta.file_type().is_symlink() || !resolved.starts_with(&root) || resolved == root {
+        return Err(refused("leaves the workspace or is a link"));
+    }
+    if meta.is_dir() {
+        let mut entries: Vec<_> = std::fs::read_dir(&target).map_err(|error| SandboxError::Runtime(error.to_string()))?.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                continue;
+            }
+            collect_local(worktree, &format!("{path}/{name}"), total, out)?;
+        }
+        return Ok(());
+    }
+    if meta.len() > MAX_ARTIFACT_FILE_BYTES {
+        return Err(SandboxError::invalid("artifact_too_large", format!("`{path}` is larger than 50 MiB.")));
+    }
+    *total += meta.len();
+    if *total > MAX_ARTIFACT_CALL_BYTES {
+        return Err(SandboxError::invalid("artifact_too_large", "The artifacts are larger than 200 MiB together."));
+    }
+    let bytes = std::fs::read(&resolved).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    out.push((path.to_string(), bytes));
+    Ok(())
+}
+
+impl SandboxProvider for LocalWorktreeSandboxProvider {
+    fn kind(&self) -> SandboxProviderKind {
+        SandboxProviderKind::LocalWorktree
+    }
+
+    fn preflight(&self, _request: &PreflightRequest) -> Result<PreflightReport, SandboxError> {
+        let version = git(&std::env::temp_dir(), &["--version"], Duration::from_secs(10)).ok().filter(ProcessOutput::success);
+        let git_found = version.is_some();
+        let checks = vec![
+            PreflightCheck::new(
+                "git_available",
+                git_found,
+                version.as_ref().map_or_else(|| "git was not found on PATH".to_string(), |out| String::from_utf8_lossy(&out.stdout).trim().to_string()),
+            ),
+            PreflightCheck::new("egress_enforced", false, "A local worktree runs on the host: egress and branch scope are not enforced."),
+        ];
+        Ok(PreflightReport {
+            kind: self.kind(),
+            available: git_found,
+            engine: Some("git worktree".into()),
+            version: version.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()),
+            rootless: None,
+            vm_isolated: Some(false),
+            egress_enforced: false,
+            checks,
+        })
+    }
+
+    fn snapshot_build(&self, _key: &SnapshotKey, _recipe: &SnapshotRecipe) -> Result<SnapshotHandle, SandboxError> {
+        Err(SandboxError::Unsupported("A local worktree uses the host's own toolchain; it has no snapshots."))
+    }
+
+    fn prepare(&self, task: &TaskSpec, _egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
+        if secrets.git_token.is_some() {
+            return Err(SandboxError::invalid("token_not_allowed", "A local worktree never holds a Factory GitHub token."));
+        }
+        let repo = task
+            .local_repo
+            .as_ref()
+            .ok_or_else(|| SandboxError::invalid("no_local_repo", "A local worktree needs the repository's path."))?;
+        if task.base_ref.starts_with('-') || task.base_ref.is_empty() {
+            return Err(SandboxError::invalid("invalid_base_ref", "The base ref is not a ref."));
+        }
+        let id = new_sandbox_id();
+        let worktree = self.root.join(&id);
+        let home = self.root.join(format!("{id}.home"));
+        std::fs::create_dir_all(&home).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+        let path = worktree.to_string_lossy().to_string();
+        let added = git(repo, &["worktree", "add", "--detach", "--", &path, &task.base_ref], GIT_TIMEOUT)?;
+        if !added.success() {
+            let _ = std::fs::remove_dir_all(&home);
+            return Err(SandboxError::Runtime(format!("git worktree add failed: {}", added.stderr_text())));
+        }
+        let switched = git(&worktree, &["checkout", "-q", "-B", task.branch.as_str()], GIT_TIMEOUT)?;
+        let sandbox = LocalSandbox { repo: repo.clone(), worktree, home, redactor: Redactor::default() };
+        if !switched.success() {
+            remove_local(&sandbox);
+            return Err(SandboxError::Runtime(format!("git checkout failed: {}", switched.stderr_text())));
+        }
+        self.live.lock().unwrap().insert(id.clone(), sandbox);
+        Ok(SandboxHandle {
+            id,
+            kind: self.kind(),
+            run_id: task.run_id.clone(),
+            task_id: task.task_id.clone(),
+            sandbox_digest: None,
+            created_at: Utc::now(),
+        })
+    }
+
+    fn exec(&self, handle: &SandboxHandle, spec: &ExecSpec) -> Result<ExecOutput, SandboxError> {
+        validate_exec(spec)?;
+        self.with_live(handle, |sandbox| {
+            let dir = spec.workdir.as_ref().map_or_else(|| sandbox.worktree.clone(), |workdir| sandbox.worktree.join(workdir));
+            let mut command = Command::new(&spec.argv[0]);
+            command
+                .args(&spec.argv[1..])
+                .current_dir(dir)
+                .env_clear()
+                .env("PATH", host_path())
+                .env("HOME", &sandbox.home)
+                .env("LANG", "C.UTF-8")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .envs(&spec.env);
+            let output = run_process(command, None, spec.timeout, DEFAULT_EXEC_OUTPUT_BYTES)
+                .map_err(|error| SandboxError::Runtime(format!("{} could not run: {error}", spec.argv[0])))?;
+            Ok(scrubbed_exec(output, &sandbox.redactor))
+        })
+    }
+
+    fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError> {
+        validate_artifact_paths(paths)?;
+        self.with_live(handle, |sandbox| {
+            let mut total = 0;
+            let mut raw = Vec::new();
+            for path in paths {
+                collect_local(&sandbox.worktree, path, &mut total, &mut raw)?;
+            }
+            Ok(raw.into_iter().map(|(path, bytes)| scrubbed_artifact(path, &bytes, &sandbox.redactor)).collect())
+        })
+    }
+
+    fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
+        let Some(sandbox) = self.live.lock().unwrap().remove(&handle.id) else { return Ok(()) };
+        let failures = remove_local(&sandbox);
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(SandboxError::Teardown(failures))
+        }
+    }
+}
+
+fn remove_local(sandbox: &LocalSandbox) -> Vec<String> {
+    let mut failures = Vec::new();
+    let path = sandbox.worktree.to_string_lossy().to_string();
+    match git(&sandbox.repo, &["worktree", "remove", "--force", "--", &path], GIT_TIMEOUT) {
+        Ok(output) if output.success() || !sandbox.worktree.exists() => {}
+        Ok(output) => failures.push(format!("git worktree remove: {}", output.stderr_text())),
+        Err(error) => failures.push(error.to_string()),
+    }
+    if sandbox.worktree.exists() {
+        if let Err(error) = std::fs::remove_dir_all(&sandbox.worktree) {
+            failures.push(format!("remove {}: {error}", sandbox.worktree.display()));
+        }
+    }
+    let _ = git(&sandbox.repo, &["worktree", "prune"], GIT_TIMEOUT);
+    if sandbox.home.exists() {
+        if let Err(error) = std::fs::remove_dir_all(&sandbox.home) {
+            failures.push(format!("remove {}: {error}", sandbox.home.display()));
+        }
+    }
+    failures
+}
+
+#[cfg(test)]
+#[path = "sandbox_tests.rs"]
+mod tests;
