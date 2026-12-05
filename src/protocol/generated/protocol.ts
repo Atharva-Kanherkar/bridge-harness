@@ -256,6 +256,8 @@ export type BridgeMethod =
   | "factory/blueprint_approve"
   | "factory/decision_resolve"
   | "factory/sandbox_preflight"
+  | "factory/run_cockpit"
+  | "factory/task_log"
   | "outgoing/list_outgoing"
   | "outgoing/update_outgoing"
   | "outgoing/copy_outgoing"
@@ -712,6 +714,8 @@ export const BRIDGE_METHODS = [
   { method: "factory/blueprint_approve", domain: "factory", command: "blueprint_approve" },
   { method: "factory/decision_resolve", domain: "factory", command: "decision_resolve" },
   { method: "factory/sandbox_preflight", domain: "factory", command: "sandbox_preflight" },
+  { method: "factory/run_cockpit", domain: "factory", command: "run_cockpit" },
+  { method: "factory/task_log", domain: "factory", command: "task_log" },
   { method: "outgoing/list_outgoing", domain: "outgoing", command: "list_outgoing" },
   { method: "outgoing/update_outgoing", domain: "outgoing", command: "update_outgoing" },
   { method: "outgoing/copy_outgoing", domain: "outgoing", command: "copy_outgoing" },
@@ -1259,6 +1263,8 @@ export interface BridgeMethodParams {
   "factory/blueprint_approve": BlueprintApproveParams;
   "factory/decision_resolve": DecisionResolveParams;
   "factory/sandbox_preflight": SandboxPreflightParams;
+  "factory/run_cockpit": RunCockpitParams;
+  "factory/task_log": TaskLogParams;
   "outgoing/list_outgoing": ListOutgoingParams;
   "outgoing/update_outgoing": UpdateOutgoingParams;
   "outgoing/copy_outgoing": CopyOutgoingParams;
@@ -1748,6 +1754,8 @@ export interface BridgeMethodResults {
   "factory/blueprint_approve": BlueprintApproveResult;
   "factory/decision_resolve": DecisionResolveResult;
   "factory/sandbox_preflight": SandboxPreflightResult;
+  "factory/run_cockpit": RunCockpitResult;
+  "factory/task_log": TaskLogResult;
   "outgoing/list_outgoing": ListOutgoingResult;
   "outgoing/update_outgoing": UpdateOutgoingResult;
   "outgoing/copy_outgoing": CopyOutgoingResult;
@@ -2977,6 +2985,8 @@ export type ExternalLearningTriggerKind = "codex" | "claude" | "open_code";
 
 export type FactoryAutonomyTier = "l0" | "l1" | "l2" | "l3" | "l4";
 
+export type FactoryBudgetScope = "run" | "initiative" | "team" | "org" | "project";
+
 export interface FactoryDecision {
   answer?: string | null;
   answeredAt?: string | null;
@@ -3022,6 +3032,19 @@ export interface FactoryInitiative {
 export type FactoryInitiativeStatus = "active" | "archived";
 
 export type FactoryIntegrationState = "none" | "pending" | "conflict";
+
+export interface FactoryLane {
+  laneId: string;
+  taskId: string;
+}
+
+export interface FactoryLanes {
+  cap: number;
+  held: FactoryLane[];
+  runCap: number;
+}
+
+export type FactoryLogStream = "builder" | "integrator" | "system";
 
 export interface FactoryRevision {
   approvedAt?: string | null;
@@ -3103,9 +3126,28 @@ export interface FactorySandboxStatus {
   vmIsolated?: boolean | null;
 }
 
+export interface FactoryScopeSpend {
+  limitRuntimeSeconds?: number | null;
+  limitTokens?: number | null;
+  limitUsdCents?: number | null;
+  monthly: boolean;
+  scope: FactoryBudgetScope;
+  scopeId: string;
+  spentMicrousd: number;
+  spentRuntimeMs: number;
+  spentTokens: number;
+}
+
 export interface FactorySnapshotCacheStatus {
   cached: number;
   capacity: number;
+}
+
+export interface FactoryStageRoute {
+  model?: string | null;
+  provider?: string | null;
+  purpose: ProfilePurpose;
+  stage: FactoryWorkStage;
 }
 
 export interface FactoryTask {
@@ -3139,7 +3181,16 @@ export interface FactoryTask {
   verifiedSha?: string | null;
 }
 
+export interface FactoryTaskLogLine {
+  createdAt: string;
+  seq: number;
+  stream: FactoryLogStream;
+  text: string;
+}
+
 export type FactoryTaskState = "ready" | "running" | "verifying" | "prOpen" | "merged" | "failed" | "cancelled" | "pending";
+
+export type FactoryWorkStage = "shaping" | "blueprint" | "securityReview" | "architectureReview" | "build" | "lintFix" | "rebaseConflict" | "verify";
 
 export type GithubAction = { body?: string | null; deleteBranch?: boolean | null; kind: "merge"; number: number; strategy: MergeStrategy; subject?: string | null } | { body: string; event: ReviewEvent; kind: "review"; number: number } | { body: string; commentId: number; kind: "reply"; number: number } | { kind: "rerun"; number: number } | { kind: "label"; label: string; number: number; operation: LabelOperation; target: GithubTarget } | { body: string; kind: "comment"; number: number; target: GithubTarget } | { kind: "setState"; number: number; operation: StateOperation; target: GithubTarget } | { kind: "ready"; number: number } | { branch: string; kind: "restoreBranch"; number: number } | { kind: "resolveThread"; number: number; resolved: boolean; threadId: string } | { body: string; kind: "reviewComment"; line: number; number: number; path: string; side: GithubDiffSide };
 
@@ -7462,6 +7513,29 @@ export interface SandboxPreflightResult {
   liveSandboxes: string[];
   providers: FactorySandboxStatus[];
   snapshots: FactorySnapshotCacheStatus;
+}
+
+export interface RunCockpitParams {
+  runId: string;
+}
+
+export interface RunCockpitResult {
+  budgets: FactoryScopeSpend[];
+  decisions: FactoryDecision[];
+  lanes: FactoryLanes;
+  routes: FactoryStageRoute[];
+  run: FactoryRun;
+  tasks: FactoryTask[];
+}
+
+export interface TaskLogParams {
+  afterSeq?: number | null;
+  limit?: number | null;
+  taskId: string;
+}
+
+export interface TaskLogResult {
+  lines: FactoryTaskLogLine[];
 }
 
 export interface ListOutgoingParams {

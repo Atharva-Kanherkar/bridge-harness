@@ -318,6 +318,8 @@ methods![
     (ApproveFactoryBlueprint, "factory", "blueprint_approve"),
     (ResolveFactoryDecision, "factory", "decision_resolve"),
     (PreflightFactorySandboxes, "factory", "sandbox_preflight"),
+    (ReadFactoryRunCockpit, "factory", "run_cockpit"),
+    (ReadFactoryTaskLog, "factory", "task_log"),
     // outgoing: messages a chat drafts for a person or a place
     (ListOutgoing, "outgoing", "list_outgoing"),
     (UpdateOutgoing, "outgoing", "update_outgoing"),

@@ -645,6 +645,100 @@ pub struct FactorySnapshotCacheStatus {
 }
 
 // ---------------------------------------------------------------------------
+// The Run Cockpit (1.87)
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunCockpitParams {
+    pub run_id: String,
+}
+
+/// A lane and the task holding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLane {
+    pub lane_id: String,
+    pub task_id: String,
+}
+
+/// How many tasks of the run may build at once, and who builds now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLanes {
+    /// The run policy's `maxParallelTasks`.
+    pub run_cap: u32,
+    /// What this run may hold now: the run cap, lowered by organization and
+    /// project caps that other runs share.
+    pub cap: u32,
+    pub held: Vec<FactoryLane>,
+}
+
+/// The model a work stage runs on. `model` is absent when no profile
+/// resolves for the stage, and a turn of it would be refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryStageRoute {
+    pub stage: FactoryWorkStage,
+    pub purpose: super::ProfilePurpose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// One budget scope's limits and what it spent. Team, organization and
+/// project spend counts from the start of the month (UTC).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryScopeSpend {
+    pub scope: FactoryBudgetScope,
+    pub scope_id: String,
+    pub monthly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_usd_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_runtime_seconds: Option<i64>,
+    pub spent_microusd: i64,
+    /// Input plus output tokens.
+    pub spent_tokens: i64,
+    pub spent_runtime_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCockpitResult {
+    pub run: FactoryRun,
+    pub tasks: Vec<FactoryTask>,
+    pub lanes: FactoryLanes,
+    /// Every work stage, in pipeline order.
+    pub routes: Vec<FactoryStageRoute>,
+    /// The run's budget scopes, in the order the gate checks them.
+    pub budgets: Vec<FactoryScopeSpend>,
+    /// Decisions still waiting on a person.
+    pub decisions: Vec<FactoryDecision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskLogParams {
+    pub task_id: String,
+    /// Lines after this sequence number; from the oldest kept when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<i64>,
+    /// At most this many lines (500 at most, 200 when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLogResult {
+    pub lines: Vec<FactoryTaskLogLine>,
+}
+
+// ---------------------------------------------------------------------------
 // Events: refetch hints, delivered live only.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

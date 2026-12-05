@@ -12,6 +12,7 @@
 pub mod admission;
 pub mod blueprint;
 pub mod budget;
+pub mod cockpit;
 pub mod canonical;
 pub mod dag;
 pub mod egress;
@@ -167,6 +168,18 @@ pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::
             run,
         })
     })
+}
+
+/// `factory/run_cockpit`: the run with its tasks, lanes, stage routes, spend
+/// and open decisions. The adapter catalog is read before the lock.
+pub fn run_cockpit(core: &BridgeCore, params: &wire::RunCockpitParams) -> Result<wire::RunCockpitResult, FactoryError> {
+    let descriptors = core.adapter_registry.descriptors();
+    read_personal(core, |db, scope| cockpit::cockpit(db, scope, &params.run_id, &descriptors, Utc::now()))
+}
+
+/// `factory/task_log`: one page of a task's log.
+pub fn task_log(core: &BridgeCore, params: &wire::TaskLogParams) -> Result<wire::TaskLogResult, FactoryError> {
+    read_personal(core, |db, scope| cockpit::task_log(db, scope, params))
 }
 
 /// `factory/sandbox_preflight`: each sandbox provider's readiness and, with

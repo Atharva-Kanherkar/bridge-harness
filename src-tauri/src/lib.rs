@@ -463,6 +463,18 @@ async fn sandbox_preflight(
 }
 
 #[tauri::command]
+async fn run_cockpit(run_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::RunCockpitResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory run cockpit", move || api::factory_run_cockpit(&core, &wire::RunCockpitParams { run_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn task_log(task_id: String, after_seq: Option<i64>, limit: Option<u32>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TaskLogResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read a factory task log", move || api::factory_task_log(&core, &wire::TaskLogParams { task_id, after_seq, limit }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn list_trails(include_archived: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTrailsResult, BridgeError> {
     let include_archived = include_archived.unwrap_or_default();
     let core = state.inner().clone();
@@ -4793,6 +4805,8 @@ pub fn run() -> i32 {
             blueprint_approve,
             decision_resolve,
             sandbox_preflight,
+            run_cockpit,
+            task_log,
             list_trails,
             read_trail,
             create_trail,
