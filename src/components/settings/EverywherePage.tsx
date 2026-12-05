@@ -73,6 +73,27 @@ export function EverywherePage({ adapters, onError }: {
     return () => { active = false; window.clearInterval(timer); };
   }, [onError, refreshOverview]);
 
+  // The edge handle pauses from outside this page, and Accessibility is
+  // granted in System Settings: follow both when they change.
+  useEffect(() => {
+    let active = true;
+    const readNative = () => void bridgeApi.everywhereNativeStatus()
+      .then(next => { if (active) setNative(next); })
+      .catch(() => undefined);
+    const unlisten = bridgeApi.onEverywhereSettingsChanged(() => {
+      bridgeApi.getEverywhereSettings()
+        .then(next => { if (active) setSnapshot(next); })
+        .catch(() => undefined);
+      readNative();
+    });
+    window.addEventListener("focus", readNative);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", readNative);
+      void unlisten.then(stop => stop());
+    };
+  }, []);
+
   // Every write goes through here, so a row only claims "Saved" after the
   // host stored it, and the page shows what the host kept, not what was sent.
   const persist = async (next: EverywhereSettings, key: string) => {
@@ -311,7 +332,7 @@ export function EverywherePage({ adapters, onError }: {
         <SettingsRow
           anchor="everywhere-screen-share"
           label="Hide in screen shares"
-          description="Suggestions, Ask and the edge handle stay out of screen shares, recordings and screenshots."
+          description="Asks macOS to keep suggestions, Ask and the edge handle out of screen shares and screenshots. On macOS 15 and later, some sharing apps can still see them."
           saved={isFlashed("hideFromScreenShare")}
           control={<Switch label="Hide in screen shares" checked={settings.hideFromScreenShare} disabled={busy} onChange={next => void persist({ ...settings, hideFromScreenShare: next }, "hideFromScreenShare")} />}
         />

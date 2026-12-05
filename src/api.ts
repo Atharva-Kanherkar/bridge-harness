@@ -3306,8 +3306,17 @@ export const bridgeApi = {
   // the Mac app's own, so a browser tab reports it unsupported.
   getEverywhereSettings: (): Promise<EverywhereSettingsSnapshot> =>
     hasBackend() ? call("everywhere/get_everywhere_settings") : Promise.resolve(mockEverywhereSettings()),
-  saveEverywhereSettings: (settings: EverywhereSettings): Promise<EverywhereSettingsSnapshot> =>
-    hasBackend() ? call("everywhere/save_everywhere_settings", { settings }) : Promise.resolve(mockSaveEverywhereSettings(settings)),
+  saveEverywhereSettings: async (settings: EverywhereSettings): Promise<EverywhereSettingsSnapshot> => {
+    if (!hasBackend()) return mockSaveEverywhereSettings(settings);
+    const saved = await call("everywhere/save_everywhere_settings", { settings });
+    // The native layer rereads the settings on this hint. The save already
+    // succeeded, so a missed hint must not misreport it.
+    await shellEmit("bridge-everywhere-settings-changed");
+    return saved;
+  },
+  /** Everywhere's settings changed outside this window, as when the edge handle pauses it. */
+  onEverywhereSettingsChanged: (handler: () => void): Promise<UnlistenFn> =>
+    hasBackend() ? shellListen("bridge-everywhere-settings-changed", () => handler()) : Promise.resolve(() => undefined),
   getEverywhereOverview: (): Promise<EverywhereOverview> =>
     hasBackend() ? call("everywhere/get_everywhere_overview") : Promise.resolve(mockEverywhereOverview()),
   listEverywhereConnectors: (refresh = false): Promise<ListEverywhereConnectorsResult> =>

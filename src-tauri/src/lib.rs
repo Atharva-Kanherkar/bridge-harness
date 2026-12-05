@@ -7,6 +7,7 @@ pub mod agent_batch;
 pub mod daemon_host;
 mod dock_badge;
 mod embedded_browser;
+mod everywhere_native;
 pub mod menu;
 pub mod meter_tray;
 mod menu_bar;
@@ -5241,6 +5242,13 @@ pub fn run() -> i32 {
                     eprintln!("bridge: could not create the usage tray ({error})");
                 }
             }
+            // Everywhere is best-effort too: without it the app runs as before.
+            if result.is_ok() {
+                let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, setup_slot.clone())).and_then(|r| r);
+                if let Err(error) = everywhere {
+                    diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
+                }
+            }
             if let Err(error) = result {
                 let message = format!("Bridge could not start: {error}");
                 diagnostics::record(&message);
@@ -5292,6 +5300,9 @@ pub fn run() -> i32 {
             }
             if invoke.message.command() == "isolate_app_previews" {
                 return preview_isolation::commands(invoke);
+            }
+            if everywhere_native::COMMANDS.contains(&invoke.message.command()) {
+                return everywhere_native::commands(invoke);
             }
             match host.get() {
                 Some(HostMode::Daemon(runtime)) => {
@@ -5345,6 +5356,7 @@ pub fn run() -> i32 {
             // ExitRequested before it, and the process ends once this returns.
             recovery_prompt::EMBEDDED_RECOVERY.wait_for_recovery();
             menu_bar::shutdown();
+            everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
             if let Some(HostMode::Daemon(runtime)) = exit_host.get() {
                 runtime.shutdown();

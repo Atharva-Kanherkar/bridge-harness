@@ -176,4 +176,27 @@ describe("Settings → Everywhere", () => {
     expect(request).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain("Needs Accessibility");
   });
+
+  it("follows a pause the edge handle saved and an Accessibility grant made in System Settings", async () => {
+    let changed = () => {};
+    const stop = vi.fn();
+    vi.spyOn(bridgeApi, "onEverywhereSettingsChanged").mockImplementation(async handler => { changed = handler; return stop; });
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: false, running: false });
+    await render();
+    expect(container.textContent).toContain("Needs Accessibility");
+
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: true, running: true });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).not.toContain("Needs Accessibility");
+
+    const until = new Date(Date.now() + 60 * 60_000).toISOString();
+    vi.mocked(bridgeApi.getEverywhereSettings).mockResolvedValue(snapshot({ ...baseSettings(), paused: true, pausedUntil: until }));
+    await act(async () => { changed(); });
+    expect(container.textContent).toContain("Paused until");
+    expect(save).not.toHaveBeenCalled();
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    expect(stop).toHaveBeenCalledOnce();
+  });
 });
