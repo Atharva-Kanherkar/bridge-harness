@@ -42,9 +42,8 @@ pub const OUTBOX_NOTIFY_RUN_CHANGED: &str = "notify_run_changed";
 pub const OUTBOX_NOTIFY_DECISION_CREATED: &str = "notify_decision_created";
 pub const OUTBOX_MATERIALIZE_NOTE: &str = "materialize_note";
 
-pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    transaction.execute_batch(
-        "CREATE TABLE IF NOT EXISTS factory_initiatives (
+/// The Factory tables. Every one carries `owner_id` and a nullable `org_id`.
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS factory_initiatives (
             id TEXT PRIMARY KEY,
             owner_id TEXT NOT NULL,
             org_id TEXT,
@@ -186,8 +185,10 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
             created_at TEXT NOT NULL,
             UNIQUE (owner_id, seq)
         );
-        CREATE INDEX IF NOT EXISTS idx_factory_audit_run ON factory_audit_events(run_id, seq);",
-    )?;
+        CREATE INDEX IF NOT EXISTS idx_factory_audit_run ON factory_audit_events(run_id, seq);";
+
+pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(SCHEMA)?;
     Ok(())
 }
 
