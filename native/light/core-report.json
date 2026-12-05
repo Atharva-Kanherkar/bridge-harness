@@ -1,0 +1,38 @@
+{
+  "ok": true,
+  "sessions": 1,
+  "foundBySearch": 1,
+  "apps": [
+    "Mail",
+    "Numbers"
+  ],
+  "deleted": {
+    "sessions": 1,
+    "activity": 3,
+    "assists": 0,
+    "samples": 0
+  },
+  "sessionsAfterDeleteAll": 0,
+  "assistOutcomes": [
+    {
+      "assistId": "e2e-1",
+      "outcome": "partial"
+    },
+    {
+      "assistId": "e2e-2",
+      "outcome": "ignored"
+    },
+    {
+      "assistId": "e2e-3",
+      "outcome": "undone"
+    },
+    {
+      "assistId": "e2e-6",
+      "outcome": "dismissed"
+    },
+    {
+      "assistId": "e2e-5",
+      "outcome": "accepted"
+    }
+  ]
+}

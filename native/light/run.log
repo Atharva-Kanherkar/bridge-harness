@@ -1,0 +1,19 @@
+bridge: login shell PATH not read, using the known install directories: SHELL is not set
+kill: 54703: No such process
+kill: 54703: No such process
+core: {"ok":true,"sessions":1,"foundBySearch":1,"apps":["Mail","Numbers"],"deleted":{"sessions":1,"activity":3,"assists":0,"samples":0},"sessionsAfterDeleteAll":0,"assistOutcomes":[{"assistId":"e2e-1","outcome":"partial"},{"assistId":"e2e-2","outcome":"ignored"},{"assistId":"e2e-3","outcome":"undone"},{"assistId":"e2e-6","outcome":"dismissed"},{"assistId":"e2e-5","outcome":"accepted"}]}
+PASS  type a draft and pause: ghost text with a source chip  ghost " $4,180.00, due December 15.", chip "From Numbers and Bridge memory · Tab"
+PASS  Tab keeps the next phrase  inserted " $4,180.00,"; still showing " due December 15."
+PASS  Shift+Tab keeps one word  inserted " due"
+PASS  Esc hides it and Everywhere stays quiet until the text changes  hidden true, no new request true, recorded partial true
+PASS  typing hides a suggestion and the key reaches the field  shown true, hidden true, field ends "ue inx"
+PASS  Tab twice in an empty field writes the whole reply  busy chip true, wrote "Hi Tom,\nThe October invoice total is $4,180.00, due December"
+PASS  Esc within five seconds takes the reply back  field ""
+PASS  Tab twice on rough notes expands them  now "Hi Tom, the October invoice is $4,180.00 and is due December 15."
+PASS  Tab twice on a selection rewrites only the selection  now "we can\'t ship on Friday because the build is broken"
+PASS  a lone Tab still reaches the field after 350 ms  held then sent: "Name:\t"
+PASS  hold ⌥⌘: Ask opens, answers with sources, Esc closes  opened true, answer "You finished the Acme October invoice in Numbers and answered Tom in M", 2 sources, closed true
+PASS  hide in screen shares: every panel follows the setting  kept out of captures when on: true, visible to them when off: true; ScreenCaptureKit lists the suggestion window: hidden true, shown true; PIXEL CHECK NOT RUN: ScreenCaptureKit refused to capture (Error Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=-3811 "Failed to start stream due to audio/video capture failure" UserInfo={NSLocalizedDescription=Failed to start stream due to audio/video capture failure})
+PASS  the edge handle pauses Everywhere and resumes it  handle shown true, paused true, no suggestion while paused true, resumed true
+PASS  activity is recorded for work sessions  recorded 3, skipped 0
+14/14 native E2E steps passed (light, fixture)
