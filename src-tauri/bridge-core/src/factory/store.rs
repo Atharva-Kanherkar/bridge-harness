@@ -462,6 +462,25 @@ pub fn append_audit_event(
 }
 
 /// The owner's events in order, optionally for one run.
+/// One audit event recorded on its own.
+pub struct AuditEntry<'a> {
+    pub run_id: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub actor_id: &'a str,
+    pub event_kind: &'a str,
+    pub payload: &'a Value,
+}
+
+/// Append one audit event in its own `BEGIN IMMEDIATE` transaction. A
+/// refusal decided outside the store, such as sandbox admission, is chained
+/// like a refused transition.
+pub fn record_audit(db: &Connection, scope: &OwnerScope, entry: &AuditEntry<'_>, now: DateTime<Utc>) -> Result<AuditEvent, FactoryError> {
+    let tx = begin(db)?;
+    let event = append_audit_event(&tx, scope, entry.run_id, entry.task_id, entry.actor_id, entry.event_kind, entry.payload, now)?;
+    tx.commit()?;
+    Ok(event)
+}
+
 pub fn list_audit_events(db: &Connection, scope: &OwnerScope, run_id: Option<&str>) -> Result<Vec<AuditEvent>, FactoryError> {
     let mut statement = db.prepare(&format!(
         "SELECT {AUDIT_COLUMNS} FROM factory_audit_events WHERE owner_id = ?1 AND (?2 IS NULL OR run_id = ?2) ORDER BY seq"

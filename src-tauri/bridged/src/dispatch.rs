@@ -221,6 +221,10 @@ pub fn dispatch(
             let p: wire::DecisionResolveParams = decode(method, params)?;
             reply_factory(api::factory_decision_resolve(core, &p))
         }
+        MethodName::PreflightFactorySandboxes => {
+            let p: wire::SandboxPreflightParams = decode(method, params)?;
+            reply_factory(api::factory_sandbox_preflight(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -2008,6 +2012,43 @@ mod tests {
             (MethodName::StartFactoryRun, json!({"initiativeId": initiative_id, "autonomyTier": "l9"})),
         ] {
             assert!(dispatch(&core, method, Some(params.clone())).is_err(), "{} refuses {params}", method.as_str());
+        }
+    }
+
+    #[test]
+    fn sandbox_preflight_answers_admission_per_run_without_touching_the_engine() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Sandboxes", "goal": "Run tasks safely"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        let run = |tier: &str| {
+            let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": tier}))).unwrap();
+            started["run"]["id"].as_str().unwrap().to_owned()
+        };
+        let (low, high) = (run("l1"), run("l3"));
+        // Only the local worktree: the container engine is never asked.
+        let local = |run_id: &str| {
+            let result = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree", "runId": run_id}))).unwrap();
+            assert_eq!(result["providers"].as_array().unwrap().len(), 1);
+            assert_eq!(result["providers"][0]["kind"], "localWorktree");
+            assert_eq!(result["providers"][0]["egressEnforced"], false);
+            assert_eq!(result["egressProxy"]["listening"], false);
+            result["providers"][0]["admission"].clone()
+        };
+        assert_eq!(local(&low), json!({"admitted": true}));
+        let refused = local(&high);
+        assert_eq!(refused["admitted"], false);
+        assert_eq!(refused["code"], "local_worktree_tier");
+        let audit_before = bridge_core::factory::store::list_audit_events(&core.db.lock().unwrap(), &bridge_core::factory::store::OwnerScope::new("local:person", None), Some(&high)).unwrap().len();
+        local(&high);
+        let audit_after = bridge_core::factory::store::list_audit_events(&core.db.lock().unwrap(), &bridge_core::factory::store::OwnerScope::new("local:person", None), Some(&high)).unwrap().len();
+        assert_eq!(audit_before, audit_after, "a preflight is a question: nothing is audited");
+        let unasked = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree"}))).unwrap();
+        assert!(unasked["providers"][0].get("admission").is_none());
+        let missing = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree", "runId": "nope"}))).unwrap_err();
+        assert_eq!(missing.data, Some(json!({"reason": "not_found"})));
+        for params in [json!({"bogus": true}), json!({"provider": "vm"})] {
+            assert!(dispatch(&core, MethodName::PreflightFactorySandboxes, Some(params.clone())).is_err(), "refuses {params}");
         }
     }
 

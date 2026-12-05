@@ -1738,6 +1738,13 @@
       "resultSchema": "decision-resolve-result.json"
     },
     {
+      "command": "sandbox_preflight",
+      "domain": "factory",
+      "method": "factory/sandbox_preflight",
+      "paramsSchema": "sandbox-preflight-params.json",
+      "resultSchema": "sandbox-preflight-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3105,7 +3112,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 85
+    "minor": 86
   },
   "reserved": {
     "cancel": "$/cancel",
