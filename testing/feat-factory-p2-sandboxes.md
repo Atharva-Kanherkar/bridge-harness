@@ -58,7 +58,8 @@ list. Models propose; Rust decides what a sandbox may reach.
   and every address the host resolves to is allowed. One refused address
   refuses the whole connection, so a resolver cannot mix in an internal one.
 - A destination given as an IP literal is allowed only when it is inside an
-  org-permitted private CIDR, on a declared port.
+  org-permitted private CIDR. An org CIDR has no port list, so it opens
+  every port but 0 in that network.
 - Always refused, whatever the policy: `169.254.0.0/16` (metadata
   `169.254.169.254` included), `fe80::/10`, `fd00:ec2::254`, `127.0.0.0/8`,
   `::1`, `0.0.0.0/8`, `::`, `224.0.0.0/4`, `ff00::/8`, `240.0.0.0/4`,
