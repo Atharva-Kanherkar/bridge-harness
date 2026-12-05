@@ -166,6 +166,33 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// Whose budget a model turn counts against.
+    FactoryBudgetScope {
+        /// The run's own budget, for its whole life.
+        Run => "run",
+        /// The initiative's budget, across its runs.
+        Initiative => "initiative",
+        /// A team's monthly budget, across the runs it owns.
+        Team => "team",
+        /// An organization's monthly budget.
+        Org => "org",
+        /// A project's monthly budget.
+        Project => "project",
+    }
+}
+
+wire_enum! {
+    /// What a budget limits.
+    FactoryBudgetDimension {
+        Usd => "usd",
+        /// Input plus output tokens.
+        Tokens => "tokens",
+        /// Wall-clock time of model turns.
+        Runtime => "runtime",
+    }
+}
+
+wire_enum! {
     /// Who wrote a task log line.
     FactoryLogStream {
         Builder => "builder",

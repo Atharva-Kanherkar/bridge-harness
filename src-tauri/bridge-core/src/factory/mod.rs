@@ -11,6 +11,7 @@
 
 pub mod admission;
 pub mod blueprint;
+pub mod budget;
 pub mod canonical;
 pub mod dag;
 pub mod egress;

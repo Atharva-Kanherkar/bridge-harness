@@ -237,4 +237,4 @@ pub fn is_valid_base_branch(branch: &str) -> bool {
 
 #[cfg(test)]
 #[path = "dag_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -46,4 +46,4 @@ pub fn route(db: &Connection, descriptors: &[AdapterDescriptor], stage: FactoryW
 
 #[cfg(test)]
 #[path = "routing_tests.rs"]
-mod tests;
+pub(crate) mod tests;

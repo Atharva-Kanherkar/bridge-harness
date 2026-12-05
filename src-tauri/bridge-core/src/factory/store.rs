@@ -334,6 +334,16 @@ pub enum FactoryError {
     HeadMissing,
     #[error("No model is set up for {stage} work. Finish model setup, or pick a model for that profile.")]
     NoProfile { stage: bridge_protocol::messages::FactoryWorkStage },
+    #[error("{}", super::budget::exceeded_message(*.scope, *.dimension, *.limit, *.spent))]
+    BudgetExceeded {
+        scope: bridge_protocol::messages::FactoryBudgetScope,
+        dimension: bridge_protocol::messages::FactoryBudgetDimension,
+        /// In the dimension's unit: micro-USD, tokens or milliseconds.
+        limit: i64,
+        spent: i64,
+    },
+    #[error("Bridge has no price for {model}, and a USD budget applies to this run.")]
+    BudgetUnpriced { model: String },
     #[error("Bridge is still loading your account. Try again in a moment.")]
     OwnerPending,
     #[error(transparent)]
@@ -360,6 +370,8 @@ impl FactoryError {
             Self::DependenciesOpen { .. } => "dependencies_open",
             Self::HeadMissing => "head_missing",
             Self::NoProfile { .. } => "no_profile",
+            Self::BudgetExceeded { .. } => "budget_exceeded",
+            Self::BudgetUnpriced { .. } => "budget_unpriced",
             Self::OwnerPending => "owner_pending",
             Self::Store(_) => "store",
         }
@@ -1932,6 +1944,95 @@ fn clean_decision(decision: &NewDecision) -> Result<CleanDecision, FactoryError>
     Ok(CleanDecision { kind, question, options, recommended, required_role, required_approvers })
 }
 
+/// Insert a cleaned decision on `record`'s run with its audit event and its
+/// `decision_created` notification, inside the caller's transaction.
+fn insert_decision(
+    tx: &Connection,
+    record: &RunRecord,
+    actor: &str,
+    clean: &CleanDecision,
+    task_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<String, FactoryError> {
+    let scope = &record.scope();
+    let run_id = record.run.id.as_str();
+    if let Some(task_id) = task_id {
+        match get_task(tx, scope, task_id)? {
+            Some(task) if task.run_id == run_id => {}
+            _ => return Err(FactoryError::NotFound { what: "task" }),
+        }
+    }
+    let id = new_id();
+    let options_json = serde_json::to_string(&clean.options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let approvers_json =
+        serde_json::to_string(&clean.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    tx.execute(
+        &format!("INSERT INTO factory_decisions({DECISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12)"),
+        params![
+            id,
+            run_id,
+            task_id,
+            clean.kind,
+            clean.question,
+            options_json,
+            clean.recommended,
+            clean.required_role,
+            approvers_json,
+            stamp(now),
+            record.run.owner_id,
+            record.run.org_id
+        ],
+    )?;
+    append_audit_event(
+        tx,
+        scope,
+        Some(run_id),
+        task_id,
+        actor,
+        "decision_created",
+        &json!({"decisionId": id, "kind": clean.kind, "options": clean.options}),
+        now,
+    )?;
+    enqueue(
+        tx,
+        scope,
+        &NewOutboxItem {
+            run_id: Some(run_id),
+            task_id,
+            idempotency_key: format!("decision:{id}:{OUTBOX_NOTIFY_DECISION_CREATED}"),
+            kind: OUTBOX_NOTIFY_DECISION_CREATED,
+            payload: json!({"decisionId": id, "runId": run_id}),
+            max_attempts: DEFAULT_OUTBOX_MAX_ATTEMPTS,
+        },
+        now,
+    )?;
+    Ok(id)
+}
+
+/// Open a card Bridge raises itself (a budget stop, a rebase conflict)
+/// inside the caller's transaction, unless one of the same kind for the same
+/// task is still unanswered on the run. Returns the open card's id.
+pub(super) fn open_card_in(
+    tx: &Connection,
+    record: &RunRecord,
+    actor: &str,
+    decision: &NewDecision,
+    now: DateTime<Utc>,
+) -> Result<String, FactoryError> {
+    let open: Option<String> = tx
+        .query_row(
+            "SELECT id FROM factory_decisions WHERE run_id = ?1 AND kind = ?2 AND task_id IS ?3 AND answered_at IS NULL ORDER BY created_at LIMIT 1",
+            params![record.run.id, decision.kind, decision.task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = open {
+        return Ok(id);
+    }
+    let clean = clean_decision(decision)?;
+    insert_decision(tx, record, actor, &clean, decision.task_id.as_deref(), now)
+}
+
 pub fn create_decision<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -1956,56 +2057,7 @@ pub fn create_decision<'c>(
     if let Err(error) = gate {
         return refuse(tx, scope, Some(run_id), actor, "create_decision", error, now);
     }
-    if let Some(task_id) = &decision.task_id {
-        match get_task(&tx, scope, task_id)? {
-            Some(task) if task.run_id == run_id => {}
-            _ => return Err(FactoryError::NotFound { what: "task" }),
-        }
-    }
-    let id = new_id();
-    let options_json = serde_json::to_string(&clean.options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
-    let approvers_json =
-        serde_json::to_string(&clean.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
-    tx.execute(
-        &format!("INSERT INTO factory_decisions({DECISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12)"),
-        params![
-            id,
-            run_id,
-            decision.task_id,
-            clean.kind,
-            clean.question,
-            options_json,
-            clean.recommended,
-            clean.required_role,
-            approvers_json,
-            stamp(now),
-            record.run.owner_id,
-            record.run.org_id
-        ],
-    )?;
-    append_audit_event(
-        &tx,
-        scope,
-        Some(run_id),
-        decision.task_id.as_deref(),
-        &actor.label(),
-        "decision_created",
-        &json!({"decisionId": id, "kind": clean.kind, "options": clean.options}),
-        now,
-    )?;
-    enqueue(
-        &tx,
-        scope,
-        &NewOutboxItem {
-            run_id: Some(run_id),
-            task_id: decision.task_id.as_deref(),
-            idempotency_key: format!("decision:{id}:{OUTBOX_NOTIFY_DECISION_CREATED}"),
-            kind: OUTBOX_NOTIFY_DECISION_CREATED,
-            payload: json!({"decisionId": id, "runId": run_id}),
-            max_attempts: DEFAULT_OUTBOX_MAX_ATTEMPTS,
-        },
-        now,
-    )?;
+    let id = insert_decision(&tx, &record, &actor.label(), &clean, decision.task_id.as_deref(), now)?;
     tx.commit()?;
     get_decision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }

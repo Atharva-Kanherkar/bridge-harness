@@ -376,6 +376,29 @@ pub fn record_pull_request<'c>(
     get_task(db, scope, task_id)?.ok_or(FactoryError::NotFound { what: "task" })
 }
 
+/// Commit a refused model turn's audit event, then return the refusal.
+pub(in crate::factory) fn refuse_turn<T>(
+    tx: Transaction<'_>,
+    scope: &OwnerScope,
+    request: &super::super::budget::TurnRequest<'_>,
+    actor: &Actor,
+    error: FactoryError,
+    now: DateTime<Utc>,
+) -> Result<T, FactoryError> {
+    append_audit_event(
+        &tx,
+        scope,
+        Some(request.run_id),
+        request.task_id,
+        &actor.label(),
+        "transition_rejected",
+        &json!({"attempted": "begin_turn", "stage": request.stage, "code": error.code(), "message": error.to_string()}),
+        now,
+    )?;
+    tx.commit()?;
+    Err(error)
+}
+
 // ---------------------------------------------------------------------------
 // Task logs
 
@@ -434,4 +457,4 @@ pub fn task_log(
 
 #[cfg(test)]
 #[path = "store_dag_tests.rs"]
-mod tests;
+pub(crate) mod tests;
