@@ -26,6 +26,7 @@ export default defineConfig({
           // Tokens from these client ids are accepted; anything else is refused.
           WORKOS_CLIENT_IDS: "client_test_primary, client_test_secondary",
           WORKOS_API_KEY: "sk_test_bridge_cloud_secret",
+          WORKOS_WEBHOOK_SECRET: "whsec_test_bridge_cloud",
           TEST_MIGRATIONS: await readD1Migrations(migrationsDir),
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
           APNS_TEAM_ID: "TEAMID1234",
@@ -33,11 +34,26 @@ export default defineConfig({
           APNS_TOPIC: "dev.bridge.companion",
           APNS_PRIVATE_KEY: apnsKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
           TEST_APNS_PUBLIC_KEY: apnsKey.publicKey.export({ type: "spki", format: "pem" }).toString(),
+          ADMIN_ORIGIN: "https://admin.test",
+          API_ORIGIN: "https://cloud.test",
+        },
+        // A stand-in for the built console, so the tests never need a build.
+        assets: {
+          directory: path.join(import.meta.dirname, "test/fixtures/console"),
+          hasUserWorker: true,
+          runWorkerFirst: true,
+          notFoundHandling: "single-page-application",
         },
       },
     })),
   ],
   test: {
+    // The console's own tests (`admin/src`) run in jsdom from the repository root.
+    include: ["test/**/*.test.ts"],
     setupFiles: ["./test/setup.ts"],
+    // Each test runs whole flows through workerd, D1 and Durable Objects. On a
+    // busy CI runner a few of them passed 5 s while finishing in milliseconds
+    // locally, so the default timeout turned load into failures.
+    testTimeout: 20_000,
   },
 });

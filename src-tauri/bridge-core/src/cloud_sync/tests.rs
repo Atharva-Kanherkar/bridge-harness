@@ -264,6 +264,10 @@ struct FakeAuth {
     refreshed: Mutex<Option<String>>,
     unreachable: std::sync::atomic::AtomicBool,
     refreshes: AtomicUsize,
+    /// Organizations the engine asked to scope the session to, in order.
+    selected_orgs: Mutex<Vec<String>>,
+    /// What scoping to an organization answers: `None` keeps the token.
+    org_answer: Mutex<Option<&'static str>>,
 }
 
 impl FakeAuth {
@@ -273,6 +277,8 @@ impl FakeAuth {
             refreshed: Mutex::new(Some(token.into())),
             unreachable: std::sync::atomic::AtomicBool::new(false),
             refreshes: AtomicUsize::new(0),
+            selected_orgs: Mutex::new(Vec::new()),
+            org_answer: Mutex::new(None),
         }
     }
 }
@@ -290,6 +296,20 @@ impl Auth for FakeAuth {
         let fresh = self.refreshed.lock().unwrap().clone();
         *self.token.lock().unwrap() = fresh.clone();
         fresh.map_or(engine::CloudToken::SignedOut, |token| engine::CloudToken::Token(zeroize::Zeroizing::new(token)))
+    }
+
+    fn select_org(&self, _person_id: &str, organization_id: &str) -> engine::OrgSession {
+        self.selected_orgs.lock().unwrap().push(organization_id.to_owned());
+        match *self.org_answer.lock().unwrap() {
+            Some("refused") => engine::OrgSession::Refused,
+            Some("unreachable") => engine::OrgSession::Unreachable,
+            _ => self
+                .token
+                .lock()
+                .unwrap()
+                .clone()
+                .map_or(engine::OrgSession::SignedOut, |token| engine::OrgSession::Token(zeroize::Zeroizing::new(token))),
+        }
     }
 }
 
@@ -672,7 +692,7 @@ fn the_device_registers_itself_and_a_revoked_device_comes_back_only_after_a_new_
     assert_eq!(cloud.devices_of("ana"), vec![(first.clone(), false)], "it registered itself, under its own id");
 
     cloud.revoke_device(&first);
-    assert_eq!(mac1.sync(&cloud), Err(PassError::SignInAgain), "the revoked device and its session are refused");
+    assert_eq!(mac1.sync(&cloud), Err(PassError::DeviceRevoked), "the revoked device and its session are refused, and told why");
     assert_eq!(store::device(&mac1.core.db.lock().unwrap(), "ana").unwrap().id, first, "no new device without a new sign-in");
 
     cloud.sign_in("ana", "tok_second", "session_second");

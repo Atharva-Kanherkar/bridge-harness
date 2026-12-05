@@ -120,6 +120,11 @@ pub enum CoreEvent {
     ImportProgress(bridge_protocol::messages::ImportJob),
     /// Refetch hint for trails, carrying what the automatic sweep added.
     TrailsChanged(bridge_protocol::messages::TrailsChanged),
+    /// Refetch hint: a Factory run changed (stage, overlay, tier, tasks or a
+    /// decision on it). Published by the Factory outbox, at least once.
+    FactoryRunChanged(bridge_protocol::messages::FactoryRunChanged),
+    /// Refetch hint: a Factory run asks a person to decide something.
+    FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated),
     /// Refetch hint: the attention ledger may have moved. Never constructed
     /// by callers for forest changes: [`EventBus::publish`] derives it from
     /// the durable agent event that moved the ledger. See `attention`.
@@ -177,6 +182,8 @@ impl CoreEvent {
             CoreEvent::NotesPassProgress(_) => NotificationName::NotesPassProgress,
             CoreEvent::ImportProgress(_) => NotificationName::ImportProgress,
             CoreEvent::TrailsChanged(_) => NotificationName::TrailsChanged,
+            CoreEvent::FactoryRunChanged(_) => NotificationName::FactoryRunChanged,
+            CoreEvent::FactoryDecisionCreated(_) => NotificationName::FactoryDecisionCreated,
             CoreEvent::AttentionChanged => NotificationName::AttentionChanged,
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
@@ -258,6 +265,8 @@ impl CoreEvent {
             CoreEvent::NotesPassProgress(progress) => serde_json::to_value(progress).expect("pass progress serializes"),
             CoreEvent::ImportProgress(job) => serde_json::to_value(job).unwrap_or(serde_json::Value::Null),
             CoreEvent::TrailsChanged(changed) => serde_json::to_value(changed).expect("trails change serializes"),
+            CoreEvent::FactoryRunChanged(changed) => serde_json::to_value(changed).unwrap_or(serde_json::Value::Null),
+            CoreEvent::FactoryDecisionCreated(created) => serde_json::to_value(created).unwrap_or(serde_json::Value::Null),
             CoreEvent::WorkflowsChanged { workflow_id } => serde_json::json!({ "workflowId": workflow_id }),
             CoreEvent::WorkflowRunChanged { run } => serde_json::json!({ "run": run }),
             CoreEvent::ReviewJobUpdated { job } => serde_json::json!({ "job": job }),
@@ -535,7 +544,9 @@ impl EventBus {
                 | CoreEvent::NotesPageChanged(_)
                 | CoreEvent::NotesPassProgress(_)
                 | CoreEvent::ImportProgress(_)
-                | CoreEvent::TrailsChanged(_) => {}
+                | CoreEvent::TrailsChanged(_)
+                | CoreEvent::FactoryRunChanged(_)
+                | CoreEvent::FactoryDecisionCreated(_) => {}
             }
             if moves_attention {
                 state.attention_changed = true;
@@ -784,6 +795,13 @@ mod tests {
             CoreEvent::NotesPassProgress(bridge_protocol::messages::NotePassProgress { job_id: "j1".into(), page_id: "p1".into(), kind: "structure".into(), text: "{\"title\"".into() }),
             CoreEvent::ImportProgress(bridge_protocol::messages::ImportJob::default()),
             CoreEvent::TrailsChanged(bridge_protocol::messages::TrailsChanged { trail_id: Some("t".into()), added: Vec::new() }),
+            CoreEvent::FactoryRunChanged(bridge_protocol::messages::FactoryRunChanged {
+                run_id: "r1".into(),
+                initiative_id: "i1".into(),
+                stage: bridge_protocol::messages::FactoryRunStage::Build,
+                overlay: bridge_protocol::messages::FactoryRunOverlay::Paused,
+            }),
+            CoreEvent::FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated { decision_id: "d1".into(), run_id: "r1".into() }),
             CoreEvent::AttentionChanged,
             CoreEvent::AppsChanged,
             CoreEvent::AppPreferencesChanged,

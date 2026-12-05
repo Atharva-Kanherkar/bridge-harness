@@ -1073,6 +1073,57 @@ pub fn set_app_enabled(core: &Arc<BridgeCore>, params: &wire::SetAppEnabledParam
     list_apps(core)
 }
 
+// ---------------------------------------------------------------------------
+// Bridge Factory. Bodies live in `crate::factory`; see its module docs.
+
+pub fn factory_initiative_create(core: &Arc<BridgeCore>, params: &wire::InitiativeCreateParams) -> Result<wire::InitiativeCreateResult, crate::factory::store::FactoryError> {
+    crate::factory::create_initiative(core, params)
+}
+
+pub fn factory_initiative_list(core: &Arc<BridgeCore>, params: &wire::InitiativeListParams) -> Result<wire::InitiativeListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_initiatives(core, params)
+}
+
+pub fn factory_initiative_get(core: &Arc<BridgeCore>, params: &wire::InitiativeGetParams) -> Result<wire::InitiativeGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_initiative(core, params)
+}
+
+pub fn factory_run_start(core: &Arc<BridgeCore>, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::start_run(core, params)
+}
+
+pub fn factory_run_get(core: &Arc<BridgeCore>, params: &wire::RunGetParams) -> Result<wire::RunGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_run(core, params)
+}
+
+pub fn factory_run_list(core: &Arc<BridgeCore>, params: &wire::RunListParams) -> Result<wire::RunListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_runs(core, params)
+}
+
+pub fn factory_run_pause(core: &Arc<BridgeCore>, params: &wire::RunPauseParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::pause_run(core, params)
+}
+
+pub fn factory_run_resume(core: &Arc<BridgeCore>, params: &wire::RunResumeParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::resume_run(core, params)
+}
+
+pub fn factory_run_stop(core: &Arc<BridgeCore>, params: &wire::RunStopParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::stop_run(core, params)
+}
+
+pub fn factory_blueprint_approve(core: &Arc<BridgeCore>, params: &wire::BlueprintApproveParams) -> Result<wire::BlueprintApproveResult, crate::factory::store::FactoryError> {
+    crate::factory::approve_blueprint(core, params)
+}
+
+pub fn factory_decision_resolve(core: &Arc<BridgeCore>, params: &wire::DecisionResolveParams) -> Result<wire::DecisionResolveResult, crate::factory::store::FactoryError> {
+    crate::factory::resolve_decision(core, params)
+}
+
+pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
+    crate::factory::sandbox_preflight(core, params)
+}
+
 /// Every trail, needs-you first. Follows new links before reading.
 pub fn list_trails(core: &Arc<BridgeCore>, include_archived: bool) -> Result<wire::ListTrailsResult, BridgeError> {
     crate::trails::live::sweep_and_publish(core, false);
@@ -9495,6 +9546,13 @@ pub fn draft_workflow_from_text(core: &Arc<BridgeCore>, params: &wire::DraftWork
     Ok(wire::WorkflowDraftResult { draft })
 }
 
+/// Drafts from an n8n or Zapier export: no model call, no database. Never
+/// saved, and the export's credentials are never read.
+pub fn draft_workflow_from_import(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromImportParams) -> Result<wire::WorkflowImportResult, BridgeError> {
+    let context = workflow_draft_context(core, workflow_options(core).servers);
+    crate::workflow_import::draft_from_import(&params.content, params.project_id.clone(), &context)
+}
+
 /// Draft from a chat: no model call. Never saved.
 pub fn draft_workflow_from_session(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromSessionParams) -> Result<wire::WorkflowDraftResult, BridgeError> {
     let configured: Vec<String> = crate::marketplace::connectors_now().connector_health.into_keys().collect();
@@ -11590,6 +11648,10 @@ pub fn set_sync_collection(core: &Arc<BridgeCore>, params: &wire::SetSyncCollect
 pub fn run_sync_now(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::run_now(core)
 }
+/// The person read that their company manages their cloud copy; sync resumes.
+pub fn acknowledge_managed_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::acknowledge_managed_notice(core)
+}
 /// The device and delete methods talk to Bridge Cloud directly and block until
 /// it answers. None takes or returns a token or an owner id.
 pub fn list_sync_devices(core: &Arc<BridgeCore>) -> Result<wire::SyncDevices, BridgeError> {
@@ -11642,8 +11704,10 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
     }
     Ok(record)
 }
+/// Only reads, and builds every adapter descriptor (a harness's `--version`
+/// or a Keychain read each), so it runs on a read connection.
 pub fn resolve_chat_settings(core: &Arc<BridgeCore>, params: &wire::ResolveChatSettingsParams) -> Result<wire::ResolvedChatSettings, BridgeError> {
-    crate::chat_defaults::resolve(&core.db.lock().unwrap(), &core.adapter_registry, params)
+    core.with_read(|db| crate::chat_defaults::resolve(db, &core.adapter_registry, params))
 }
 pub fn create_configured_chat(core: &Arc<BridgeCore>, params: &wire::CreateConfiguredChatParams) -> Result<wire::ConfiguredChatResult, BridgeError> {
     crate::chat_defaults::create_with_state(core, params, params.tool_selection.as_ref())

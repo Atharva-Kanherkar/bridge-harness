@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { HttpError } from "./http";
+import { workosApiBase } from "./workos-base";
 
 /**
  * Server-only calls to the WorkOS API using the Worker secret `WORKOS_API_KEY`.
@@ -8,7 +9,6 @@ import { HttpError } from "./http";
  * cannot leak through our API.
  */
 
-const WORKOS_API = "https://api.workos.com";
 const FETCH_TIMEOUT_MS = 5_000;
 
 export interface WorkosOrganization {
@@ -57,7 +57,7 @@ async function workosRequest(
   }
   let response: Response;
   try {
-    response = await fetch(`${WORKOS_API}${path}`, {
+    response = await fetch(`${workosApiBase(env)}${path}`, {
       method,
       headers,
       ...(payload !== undefined ? { body: payload } : {}),
@@ -177,4 +177,70 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
     "DELETE",
     `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`,
   );
+}
+
+/** AuthKit user ids with this email. WorkOS keeps an email to one user per environment. */
+export async function listWorkosUserIdsByEmail(env: Env, email: string): Promise<string[]> {
+  const query = new URLSearchParams({ email });
+  const response = await workosRequest(env, "GET", `/user_management/users?${query.toString()}`);
+  const body = (await response.json()) as { data?: unknown };
+  if (!Array.isArray(body.data)) return [];
+  const ids: string[] = [];
+  for (const item of body.data) {
+    const row = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : null;
+    const rowEmail = typeof row?.email === "string" ? row.email.toLowerCase() : null;
+    if (row && typeof row.id === "string" && row.id.length > 0 && rowEmail === email.toLowerCase()) {
+      ids.push(row.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * A one-time Admin Portal link for the organization's IT team. WorkOS lets
+ * it live five minutes; it is handed to the admin who asked and never stored
+ * or logged.
+ */
+export async function generateWorkosPortalLink(
+  env: Env,
+  organizationId: string,
+  intent: "sso" | "dsync" | "domain_verification",
+): Promise<string> {
+  const response = await workosRequest(env, "POST", "/portal/generate_link", {
+    organization: organizationId,
+    intent,
+  });
+  const data = (await response.json()) as { link?: unknown };
+  if (typeof data.link !== "string" || !data.link.startsWith("https://")) {
+    throw new HttpError(502, "workos_error");
+  }
+  return data.link;
+}
+
+/** A connection or directory, as the admin console shows it: no ids. */
+export interface WorkosSetupStatus {
+  type: string;
+  state: string;
+  name: string;
+}
+
+async function setupList(env: Env, path: string, typeKey: "connection_type" | "type"): Promise<WorkosSetupStatus[]> {
+  const response = await workosRequest(env, "GET", path);
+  const body = (await response.json()) as { data?: unknown };
+  if (!Array.isArray(body.data)) throw new HttpError(502, "workos_error");
+  return body.data.map((item: Record<string, unknown>) => {
+    const type = item[typeKey];
+    if (typeof type !== "string" || typeof item.state !== "string") throw new HttpError(502, "workos_error");
+    return { type, state: item.state, name: typeof item.name === "string" ? item.name : "" };
+  });
+}
+
+/** The organization's SSO connections and their state. */
+export function listWorkosConnections(env: Env, organizationId: string): Promise<WorkosSetupStatus[]> {
+  return setupList(env, `/connections?organization_id=${encodeURIComponent(organizationId)}&limit=100`, "connection_type");
+}
+
+/** The organization's directories and their state. */
+export function listWorkosDirectories(env: Env, organizationId: string): Promise<WorkosSetupStatus[]> {
+  return setupList(env, `/directories?organization_id=${encodeURIComponent(organizationId)}&limit=100`, "type");
 }

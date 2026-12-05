@@ -6,7 +6,7 @@ use super::store;
 use super::worker::wake;
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
-use bridge_protocol::messages::{SetSyncCollectionParams, SyncCollectionStatus, SyncStatus};
+use bridge_protocol::messages::{SetSyncCollectionParams, SyncCollectionStatus, SyncManagedNotice, SyncStatus};
 
 const NO_ADDRESS: &str = "This build of Bridge has no Bridge Cloud address, so it does not sync.";
 const NO_ACCOUNT: &str = "Sync needs a Bridge sign-in, which this build of Bridge does not have.";
@@ -37,6 +37,10 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
     };
     let mut collections = core.sync.collections();
     collections.sort_by_key(|collection| collection.name());
+    let (held, held_by) = match &person {
+        Some(person) => store::held_collections(&db, &person.id, collections.iter().map(|collection| collection.name()))?,
+        None => Default::default(),
+    };
     let mut out = Vec::with_capacity(collections.len());
     for collection in collections {
         let name = collection.name();
@@ -53,14 +57,23 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
             .and_then(|switch| switch.last_error.clone())
             .or_else(|| (parked > 0).then(|| refused_summary(name, parked)))
             .or_else(|| (refused > 0).then(|| held_summary(name, refused)));
+        // Held off by the managing organization: off, whatever the switch
+        // says until the next pass turns it off.
+        let policy_reason = held.contains(name).then(|| super::policy::held_by(&held_by));
         out.push(SyncCollectionStatus {
             collection: name.into(),
-            enabled: switch.is_some_and(|switch| switch.enabled),
+            enabled: policy_reason.is_none() && switch.is_some_and(|switch| switch.enabled),
             last_synced_at: switch.and_then(|switch| switch.last_synced_at.clone()),
             pending,
             last_error,
+            policy_reason,
         });
     }
+    let managed = match &person {
+        Some(person) if available => store::managed_notice(&db, &person.id)?
+            .map(|notice| SyncManagedNotice { organization_name: notice.org_name, acknowledged: notice.acknowledged }),
+        _ => None,
+    };
     drop(db);
     let worker = core.sync.state();
     Ok(SyncStatus {
@@ -69,7 +82,35 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
         syncing: available && worker.syncing,
         last_error: worker.last_error.filter(|_| available),
         collections: out,
+        managed,
     })
+}
+
+/// `sync/acknowledge_managed_notice`: the person read what their company's
+/// management means. Sync runs again at once.
+pub fn acknowledge_managed_notice(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
+    let account_available = crate::bridge_account::status(core)?.available;
+    acknowledge_managed_notice_with(core, Config::resolve().as_ref(), account_available)
+}
+
+pub(crate) fn acknowledge_managed_notice_with(
+    core: &BridgeCore,
+    config: Option<&Config>,
+    account_available: bool,
+) -> Result<SyncStatus, BridgeError> {
+    if let Some(reason) = status_with(core, config, account_available)?.reason {
+        return Err(BridgeError::Invalid(reason));
+    }
+    let acknowledged = {
+        let db = core.try_db()?;
+        let person = crate::bridge_account::stored_user(&db)?.ok_or_else(|| BridgeError::Invalid(SIGNED_OUT.into()))?;
+        store::acknowledge_managed(&db, &person.id, chrono::Utc::now())?
+    };
+    if acknowledged {
+        wake(core);
+        super::announce(core);
+    }
+    status_with(core, config, account_available)
 }
 
 fn held_summary(collection: &str, held: u32) -> String {
@@ -89,7 +130,8 @@ fn refused_summary(collection: &str, parked: u32) -> String {
 }
 
 /// Turn one collection on or off for the signed-in person. Off stops pushing
-/// and pulling it and clears nothing.
+/// and pulling it and clears nothing. One the managing organization holds
+/// off cannot be turned on.
 pub fn set_collection(core: &BridgeCore, params: &SetSyncCollectionParams) -> Result<SyncStatus, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
     set_collection_with(core, Config::resolve().as_ref(), account_available, params)
@@ -110,6 +152,12 @@ pub(crate) fn set_collection_with(
     {
         let db = core.try_db()?;
         let person = crate::bridge_account::stored_user(&db)?.ok_or_else(|| BridgeError::Invalid(SIGNED_OUT.into()))?;
+        if params.enabled {
+            let (held, held_by) = store::held_collections(&db, &person.id, [params.collection.as_str()])?;
+            if !held.is_empty() {
+                return Err(BridgeError::Invalid(super::policy::held_by(&held_by)));
+            }
+        }
         store::set_enabled(&db, &person.id, &params.collection, params.enabled)?;
     }
     if params.enabled {

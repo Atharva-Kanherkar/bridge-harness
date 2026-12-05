@@ -46,6 +46,7 @@ The latency rows in the `events` table carry durations, counters, and bounded na
 | `latency.launch` | Chat start's resolve, prompt, context, spawn, and persistence timings. |
 | `latency.submit` | Input submission's gates, resume when needed, routing, preparation, and delivery. |
 | `latency.harness` | Claude sidecar milestones from input on stdin through init, requesting, first byte, and first token. |
+| `latency.db_lock` | Per-minute hold time of the database writer lock: the top call sites (`file:line`) by total hold, with calls, p99 and maximum. Holds of 50 ms or more are also logged to stderr. |
 
 Read a live Bridge data directory with a Node version that provides `node:sqlite`, such as Node 22. The report opens the databases read-only. Its `bridge.persist_gap_same_frame` is a historical estimate from the gap between persisted entries belonging to one provider frame. Use it alongside the direct fixture measurement.
 
@@ -75,6 +76,10 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 - Release cache locks before filling them. Refresh once per key and serve the most recent known value while refreshing.
 - Prefer read connections for reads independent of the writer’s uncommitted state. Keep forest persistence and publication in order.
 - Measure the same workload before and after a performance change. Include the synthetic comparison and use the live ledger to explain which hop changed.
+
+### Read pool kill switch
+
+Reads that do not depend on the writer's uncommitted state run on a small pool of read-only connections (`bridge_core::read_pool`, through `BridgeCore::with_read`). Set `BRIDGE_READ_POOL=off` (or `0`, `false`, `disabled`) before Bridge starts to turn the pool off: every such read then takes the writer lock again, exactly as before the pool existed. The value is read once at boot. Use it only to rule the pool out while investigating a wrong or stale read; it brings back the lock waits the pool removed.
 
 ## Build profiles and daily driver
 

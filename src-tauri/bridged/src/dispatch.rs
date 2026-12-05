@@ -177,6 +177,54 @@ pub fn dispatch(
             let p: wire::SetAppEnabledParams = decode(method, params)?;
             reply(api::set_app_enabled(core, &p))
         }
+        MethodName::CreateFactoryInitiative => {
+            let p: wire::InitiativeCreateParams = decode(method, params)?;
+            reply_factory(api::factory_initiative_create(core, &p))
+        }
+        MethodName::ListFactoryInitiatives => {
+            let p: wire::InitiativeListParams = decode(method, params)?;
+            reply_factory(api::factory_initiative_list(core, &p))
+        }
+        MethodName::ReadFactoryInitiative => {
+            let p: wire::InitiativeGetParams = decode(method, params)?;
+            reply_factory(api::factory_initiative_get(core, &p))
+        }
+        MethodName::StartFactoryRun => {
+            let p: wire::RunStartParams = decode(method, params)?;
+            reply_factory(api::factory_run_start(core, &p))
+        }
+        MethodName::ReadFactoryRun => {
+            let p: wire::RunGetParams = decode(method, params)?;
+            reply_factory(api::factory_run_get(core, &p))
+        }
+        MethodName::ListFactoryRuns => {
+            let p: wire::RunListParams = decode(method, params)?;
+            reply_factory(api::factory_run_list(core, &p))
+        }
+        MethodName::PauseFactoryRun => {
+            let p: wire::RunPauseParams = decode(method, params)?;
+            reply_factory(api::factory_run_pause(core, &p))
+        }
+        MethodName::ResumeFactoryRun => {
+            let p: wire::RunResumeParams = decode(method, params)?;
+            reply_factory(api::factory_run_resume(core, &p))
+        }
+        MethodName::StopFactoryRun => {
+            let p: wire::RunStopParams = decode(method, params)?;
+            reply_factory(api::factory_run_stop(core, &p))
+        }
+        MethodName::ApproveFactoryBlueprint => {
+            let p: wire::BlueprintApproveParams = decode(method, params)?;
+            reply_factory(api::factory_blueprint_approve(core, &p))
+        }
+        MethodName::ResolveFactoryDecision => {
+            let p: wire::DecisionResolveParams = decode(method, params)?;
+            reply_factory(api::factory_decision_resolve(core, &p))
+        }
+        MethodName::PreflightFactorySandboxes => {
+            let p: wire::SandboxPreflightParams = decode(method, params)?;
+            reply_factory(api::factory_sandbox_preflight(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -996,6 +1044,7 @@ pub fn dispatch(
         MethodName::SyncStatus => reply(api::sync_status(core)),
         MethodName::SetSyncCollection => { let p:wire::SetSyncCollectionParams=decode(method,params)?; reply(api::set_sync_collection(core,&p)) },
         MethodName::RunSyncNow => reply(api::run_sync_now(core)),
+        MethodName::AcknowledgeManagedNotice => reply(api::acknowledge_managed_notice(core)),
         MethodName::ListSyncDevices => reply(api::list_sync_devices(core)),
         MethodName::RevokeSyncDevice => { let p:wire::RevokeSyncDeviceParams=decode(method,params)?; reply(api::revoke_sync_device(core,&p)) },
         MethodName::DeleteCloudData => reply(api::delete_cloud_data(core)),
@@ -1607,6 +1656,10 @@ pub fn dispatch(
             let p: wire::DraftWorkflowFromSessionParams = decode(method, params)?;
             reply(api::draft_workflow_from_session(core, &p))
         }
+        MethodName::DraftWorkflowFromImport => {
+            let p: wire::DraftWorkflowFromImportParams = decode(method, params)?;
+            reply(api::draft_workflow_from_import(core, &p))
+        }
         MethodName::MarkWorkflowRunsRead => {
             let p: wire::MarkWorkflowRunsReadParams = decode(method, params)?;
             reply(api::mark_workflow_runs_read(core, &p))
@@ -1720,6 +1773,19 @@ fn reply<T: Serialize>(result: Result<T, BridgeError>) -> Result<Value, RpcError
     match result {
         Ok(value) => encode(value),
         Err(error) => Err(RpcError::new(ErrorCode::from(&error), error.to_string())),
+    }
+}
+
+/// Serialize a Factory result. A refusal keeps its stable reason code in the
+/// error's `data.reason` (`self_promotion`, `sha_mismatch`, `lease_held`, ...)
+/// under the generic `invalid` code; a storage failure keeps its own code.
+fn reply_factory<T: Serialize>(result: Result<T, bridge_core::factory::store::FactoryError>) -> Result<Value, RpcError> {
+    match result {
+        Ok(value) => encode(value),
+        Err(bridge_core::factory::store::FactoryError::Store(error)) => {
+            Err(RpcError::new(ErrorCode::from(&error), error.to_string()))
+        }
+        Err(error) => Err(RpcError::with_data(ErrorCode::Invalid, error.to_string(), serde_json::json!({ "reason": error.code() }))),
     }
 }
 
@@ -1903,6 +1969,107 @@ mod tests {
         assert!(missing.is_err());
         let refused = dispatch(&core, MethodName::ListTrails, Some(json!({"bogus": true})));
         assert!(refused.is_err(), "unknown fields are refused");
+    }
+
+    #[test]
+    fn factory_methods_round_trip_and_refuse_unknown_fields() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(
+            &core,
+            MethodName::CreateFactoryInitiative,
+            Some(json!({"title": "Ship onboarding", "goal": "First chat in 60s"})),
+        )
+        .unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["initiative"]["ownerId"], "local:person");
+        assert_eq!(created["initiative"]["orgId"], Value::Null);
+        let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": "l1"}))).unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(started["run"]["stage"], "shaping");
+        assert_eq!(started["run"]["overlay"], "running");
+        assert_eq!(started["run"]["autonomyCeiling"], "l4");
+        let read = dispatch(&core, MethodName::ReadFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(read["revisions"], json!([]));
+        assert_eq!(read["tasks"], json!([]));
+        assert_eq!(read["decisions"], json!([]));
+        let paused = dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(paused["run"]["overlay"], "paused");
+        let again = dispatch(&core, MethodName::PauseFactoryRun, Some(json!({"runId": run_id}))).unwrap_err();
+        assert_eq!(again.code, ErrorCode::Invalid.code());
+        assert_eq!(again.data, Some(json!({"reason": "invalid_overlay_transition"})), "a refusal keeps its stable reason");
+        let resumed = dispatch(&core, MethodName::ResumeFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(resumed["run"]["overlay"], "running");
+        let listed = dispatch(&core, MethodName::ListFactoryRuns, Some(json!({}))).unwrap();
+        assert_eq!(listed["runs"][0]["id"], run_id);
+        let initiatives = dispatch(&core, MethodName::ListFactoryInitiatives, None).unwrap();
+        assert_eq!(initiatives["initiatives"][0]["id"], initiative_id);
+        let initiative = dispatch(&core, MethodName::ReadFactoryInitiative, Some(json!({"initiativeId": initiative_id}))).unwrap();
+        assert_eq!(initiative["runs"][0]["id"], run_id);
+        let approve = dispatch(
+            &core,
+            MethodName::ApproveFactoryBlueprint,
+            Some(json!({"runId": run_id, "revisionId": "nope", "expectedSha256": "0"})),
+        );
+        assert_eq!(approve.unwrap_err().data, Some(json!({"reason": "not_found"})), "no such revision");
+        assert!(dispatch(&core, MethodName::ResolveFactoryDecision, Some(json!({"decisionId": "nope", "answer": "yes"}))).is_err());
+        let over_budget = dispatch(
+            &core,
+            MethodName::StartFactoryRun,
+            Some(json!({"initiativeId": initiative_id, "autonomyTier": "l1", "budgetUsdCents": -1})),
+        )
+        .unwrap_err();
+        assert_eq!(over_budget.data, Some(json!({"reason": "invalid"})));
+        let stopped = dispatch(&core, MethodName::StopFactoryRun, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(stopped["run"]["overlay"], "stopped");
+        let finished = dispatch(&core, MethodName::ResumeFactoryRun, Some(json!({"runId": run_id}))).unwrap_err();
+        assert_eq!(finished.data, Some(json!({"reason": "run_terminal"})));
+        for (method, params) in [
+            (MethodName::StartFactoryRun, json!({"initiativeId": initiative_id, "autonomyTier": "l1", "ownerId": "someone-else"})),
+            (MethodName::CreateFactoryInitiative, json!({"title": "t", "goal": "g", "orgId": "org"})),
+            (MethodName::ApproveFactoryBlueprint, json!({"runId": run_id, "revisionId": "r", "expectedSha256": "x", "approvedBy": "agent"})),
+            (MethodName::ListFactoryRuns, json!({"bogus": true})),
+            (MethodName::StartFactoryRun, json!({"initiativeId": initiative_id, "autonomyTier": "l9"})),
+        ] {
+            assert!(dispatch(&core, method, Some(params.clone())).is_err(), "{} refuses {params}", method.as_str());
+        }
+    }
+
+    #[test]
+    fn sandbox_preflight_answers_admission_per_run_without_touching_the_engine() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Sandboxes", "goal": "Run tasks safely"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        let run = |tier: &str| {
+            let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": tier}))).unwrap();
+            started["run"]["id"].as_str().unwrap().to_owned()
+        };
+        let (low, high) = (run("l1"), run("l3"));
+        // Only the local worktree: the container engine is never asked.
+        let local = |run_id: &str| {
+            let result = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree", "runId": run_id}))).unwrap();
+            assert_eq!(result["providers"].as_array().unwrap().len(), 1);
+            assert_eq!(result["providers"][0]["kind"], "localWorktree");
+            assert_eq!(result["providers"][0]["egressEnforced"], false);
+            assert_eq!(result["egressProxy"]["listening"], false);
+            result["providers"][0]["admission"].clone()
+        };
+        assert_eq!(local(&low), json!({"admitted": true}));
+        let refused = local(&high);
+        assert_eq!(refused["admitted"], false);
+        assert_eq!(refused["code"], "local_worktree_tier");
+        let audit_before = bridge_core::factory::store::list_audit_events(&core.db.lock().unwrap(), &bridge_core::factory::store::OwnerScope::new("local:person", None), Some(&high)).unwrap().len();
+        local(&high);
+        let audit_after = bridge_core::factory::store::list_audit_events(&core.db.lock().unwrap(), &bridge_core::factory::store::OwnerScope::new("local:person", None), Some(&high)).unwrap().len();
+        assert_eq!(audit_before, audit_after, "a preflight is a question: nothing is audited");
+        let unasked = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree"}))).unwrap();
+        assert!(unasked["providers"][0].get("admission").is_none());
+        let missing = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree", "runId": "nope"}))).unwrap_err();
+        assert_eq!(missing.data, Some(json!({"reason": "not_found"})));
+        for params in [json!({"bogus": true}), json!({"provider": "vm"})] {
+            assert!(dispatch(&core, MethodName::PreflightFactorySandboxes, Some(params.clone())).is_err(), "refuses {params}");
+        }
     }
 
     #[test]

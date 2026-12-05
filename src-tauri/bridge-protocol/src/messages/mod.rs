@@ -41,6 +41,7 @@ mod config;
 mod chat_defaults;
 mod chat_tools;
 mod connectors;
+mod factory;
 mod failure;
 mod forest;
 mod github;
@@ -91,6 +92,7 @@ pub use config::*;
 pub use chat_defaults::*;
 pub use chat_tools::*;
 pub use connectors::*;
+pub use factory::*;
 pub use failure::*;
 pub use forest::*;
 pub use github::*;
@@ -441,6 +443,18 @@ typed_methods![
     (PreviewTrailBrief, PreviewTrailBriefParams, PreviewTrailBriefResult),
     (CarryTrailBrief, CarryTrailBriefParams, CarryTrailBriefResult),
     (ListTrailCandidates, ListTrailCandidatesParams, ListTrailCandidatesResult),
+    (CreateFactoryInitiative, InitiativeCreateParams, InitiativeCreateResult),
+    (ListFactoryInitiatives, InitiativeListParams, InitiativeListResult),
+    (ReadFactoryInitiative, InitiativeGetParams, InitiativeGetResult),
+    (StartFactoryRun, RunStartParams, FactoryRunResult),
+    (ReadFactoryRun, RunGetParams, RunGetResult),
+    (ListFactoryRuns, RunListParams, RunListResult),
+    (PauseFactoryRun, RunPauseParams, FactoryRunResult),
+    (ResumeFactoryRun, RunResumeParams, FactoryRunResult),
+    (StopFactoryRun, RunStopParams, FactoryRunResult),
+    (ApproveFactoryBlueprint, BlueprintApproveParams, BlueprintApproveResult),
+    (ResolveFactoryDecision, DecisionResolveParams, DecisionResolveResult),
+    (PreflightFactorySandboxes, SandboxPreflightParams, SandboxPreflightResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),
@@ -486,6 +500,7 @@ typed_methods![
     (SyncStatus, _, SyncStatus),
     (SetSyncCollection, SetSyncCollectionParams, SyncStatus),
     (RunSyncNow, _, SyncStatus),
+    (AcknowledgeManagedNotice, _, SyncStatus),
     (ListSyncDevices, _, SyncDevices),
     (RevokeSyncDevice, RevokeSyncDeviceParams, SyncDevices),
     (DeleteCloudData, _, SyncStatus),
@@ -675,6 +690,7 @@ typed_methods![
     (AlwaysAllowTool, AlwaysAllowToolParams, AlwaysAllowToolResult),
     (DraftWorkflowFromText, DraftWorkflowFromTextParams, WorkflowDraftResult),
     (DraftWorkflowFromSession, DraftWorkflowFromSessionParams, WorkflowDraftResult),
+    (DraftWorkflowFromImport, DraftWorkflowFromImportParams, WorkflowImportResult),
     (MarkWorkflowRunsRead, MarkWorkflowRunsReadParams, UnitResult),
     (PreviewWorkflowTrigger, PreviewWorkflowTriggerParams, WorkflowTriggerPreview),
     (ListWorkflowTemplates, _, WorkflowTemplateList),

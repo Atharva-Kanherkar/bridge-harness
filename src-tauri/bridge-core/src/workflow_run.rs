@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::agent::NormalizedEvent;
 use crate::briefing_policy::{BriefingRuntimePolicy, WorkflowServerScope};
-use crate::runtime::BridgeCore;
+use crate::runtime::{BridgeCore, DbLock};
 use crate::workflow_trigger::{self, ClaimedRun, Outcome};
 use crate::workflows;
 use crate::BridgeError;
@@ -52,6 +52,15 @@ const APPROVAL_WAIT: StdDuration = StdDuration::from_secs(24 * 60 * 60);
 const EVENT_APPROVAL_WAIT: StdDuration = StdDuration::from_secs(2 * 60 * 60);
 /// The largest preview stored for one dry-run write.
 const MAX_PREVIEW_BYTES: usize = 4096;
+
+/// How long a run started this way waits for an answer to one write.
+fn approval_wait(kind: wire::WorkflowTriggerKind) -> StdDuration {
+    use wire::WorkflowTriggerKind as Kind;
+    match kind {
+        Kind::Event => EVENT_APPROVAL_WAIT,
+        Kind::Manual | Kind::Schedule | Kind::CatchUp => APPROVAL_WAIT,
+    }
+}
 
 // --- brief, trigger turn, result ---------------------------------------------------
 
@@ -491,7 +500,107 @@ enum TurnEnd {
     ApprovalExpired,
     ProviderEnded,
     /// A granted connector never connected; the sidecar sent no turn.
-    ConnectorUnavailable(String),
+    /// `unreachable` names each server the session found not connected.
+    ConnectorUnavailable { summary: String, unreachable: Vec<String> },
+}
+
+/// The states the Agent SDK reports for an MCP server, plus the sidecar's own
+/// `not loaded`: what can follow a name in a connector-unavailable sentence.
+const CONNECTOR_STATUSES: [&str; 6] = ["connected", "needs-auth", "failed", "pending", "disabled", "not loaded"];
+
+/// Every server a connector-unavailable end found not `connected`: from the
+/// frame's `connectors` list, or, from a sidecar that predates it, read back
+/// out of its sentence.
+fn unreachable_connectors(data: &serde_json::Value) -> Vec<String> {
+    let reported: Vec<(String, String)> = match data.get("connectors").and_then(serde_json::Value::as_array) {
+        Some(connectors) => connectors
+            .iter()
+            .filter_map(|connector| {
+                Some((connector.get("name")?.as_str()?.to_owned(), connector.get("status")?.as_str()?.to_owned()))
+            })
+            .collect(),
+        None => data.get("result").and_then(serde_json::Value::as_str).map(parse_not_connected).unwrap_or_default(),
+    };
+    reported
+        .into_iter()
+        .filter(|(name, status)| !name.is_empty() && status != "connected")
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// `(name, status)` pairs out of the sidecar's sentence, `Not connected: <name>
+/// (<status>), <name> (<status>). Reconnect it in Claude, then try again.`
+///
+/// Names may hold spaces, commas and parentheses, so it reads from the end:
+/// an item ends in ` (<known status>)`, and the one before it ends where a
+/// `, ` follows another such status. Nothing is returned for text that is not
+/// this sentence.
+fn parse_not_connected(text: &str) -> Vec<(String, String)> {
+    let Some(body) = text.strip_prefix("Not connected: ") else {
+        return Vec::new();
+    };
+    let mut rest = match body.rfind(". Reconnect it in Claude") {
+        Some(end) => &body[..end],
+        None => body.strip_suffix('.').unwrap_or(body),
+    };
+    let mut found = Vec::new();
+    while let Some((before, status)) = split_status(rest) {
+        let start = before
+            .rmatch_indices(", ")
+            .find(|(at, _)| split_status(&before[..*at]).is_some())
+            .map_or(0, |(at, _)| at + 2);
+        let name = &before[start..];
+        if name.is_empty() {
+            break;
+        }
+        found.push((name.to_owned(), status.to_owned()));
+        if start == 0 {
+            break;
+        }
+        rest = &before[..start - 2];
+    }
+    found.reverse();
+    found
+}
+
+/// `text` without its trailing ` (<known status>)`, and that status.
+fn split_status(text: &str) -> Option<(&str, &'static str)> {
+    let inner = text.strip_suffix(')')?;
+    CONNECTOR_STATUSES
+        .iter()
+        .find_map(|status| inner.strip_suffix(status)?.strip_suffix(" (").map(|before| (before, *status)))
+}
+
+/// What a step's end proves about its connectors, written back to the cache
+/// the editor, drafts and the pre-run check read (`claude mcp list` can call a
+/// claude.ai connector connected while every session finds it `needs-auth`).
+///
+/// A connector-unavailable end marks each server it names. A turn that
+/// completed without error on a Claude connector step got past the sidecar's
+/// wait, which sends no turn until every granted account connector is
+/// `connected`: those servers' marks clear. Any other end proves nothing.
+fn record_connector_findings(
+    cache: &mut crate::marketplace::ConnectorCache,
+    end: &TurnEnd,
+    view: &wire::WorkflowDefinition,
+    at: Instant,
+) {
+    match end {
+        TurnEnd::ConnectorUnavailable { unreachable, .. } => {
+            for server in unreachable {
+                cache.mark_needs_sign_in(server, at);
+            }
+        }
+        TurnEnd::Completed { failed: false }
+            if view.files != wire::WorkflowFiles::Worktree
+                && view.steps.first().is_some_and(|step| step.harness.as_str() == "claude") =>
+        {
+            for grant in view.grants.iter().filter(|grant| grant.server.starts_with("claude.ai ")) {
+                cache.mark_connected(&grant.server);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Run a claimed run to a terminal status. Never panics into the caller's
@@ -569,7 +678,7 @@ fn turn_outcome(
     baseline: i64,
 ) -> Result<Option<(wire::WorkflowRunStatus, Outcome)>, BridgeError> {
     Ok(Some(match end {
-        TurnEnd::ConnectorUnavailable(summary) => (
+        TurnEnd::ConnectorUnavailable { summary, .. } => (
             wire::WorkflowRunStatus::Failed,
             Outcome { failure_code: Some(CONNECTOR_UNAVAILABLE.into()), summary: Some(summary), ..Outcome::default() },
         ),
@@ -776,9 +885,9 @@ fn run_step(
         return Ok(StepFlow::Done);
     }
 
-    let approval_wait = if run.trigger_kind == wire::WorkflowTriggerKind::Event { EVENT_APPROVAL_WAIT } else { APPROVAL_WAIT };
     let mut worked = StdDuration::ZERO;
-    let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait, &mut worked)?;
+    let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait(run.trigger_kind), &mut worked)?;
+    crate::marketplace::with_connector_cache(|cache| record_connector_findings(cache, &end, &view, Instant::now()));
     let Some((status, outcome)) = turn_outcome(core, end, &session_id, baseline)? else {
         // Cancelled or reclaimed: someone else settled the run.
         stop(core, &session_id);
@@ -1004,15 +1113,7 @@ fn wait_for_step(
                 return Ok(TurnEnd::Budget("budget_exhausted"));
             }
             if status.as_deref() == Some(CONNECTOR_UNAVAILABLE_FRAME) {
-                let detail: Option<String> = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).query_row(
-                    "SELECT json_extract(payload,'$.data.result') FROM session_entries
-                     WHERE session_id=?1 AND sequence>?2 AND kind='turn.completed' ORDER BY sequence LIMIT 1",
-                    params![session_id, baseline],
-                    |row| row.get(0),
-                ).optional()?.flatten();
-                return Ok(TurnEnd::ConnectorUnavailable(
-                    detail.unwrap_or_else(|| "A connector this workflow uses is not connected. Reconnect it in Claude, then run again.".into()),
-                ));
+                return connector_unavailable_end(&core.db, session_id, baseline);
             }
             return Ok(TurnEnd::Completed { failed: status.is_some_and(|status| status == "failed" || status.starts_with("error")) });
         }
@@ -1051,6 +1152,37 @@ fn wait_for_step(
         }
         std::thread::sleep(POLL);
     }
+}
+
+fn connector_unavailable_end(
+    db: &DbLock,
+    session_id: &str,
+    baseline: i64,
+) -> Result<TurnEnd, BridgeError> {
+    let data: Option<String> = db
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .query_row(
+            "SELECT json_extract(payload,'$.data') FROM session_entries
+             WHERE session_id=?1 AND sequence>?2 AND kind='turn.completed' ORDER BY sequence LIMIT 1",
+            params![session_id, baseline],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let data: serde_json::Value = data
+        .and_then(|data| serde_json::from_str(&data).ok())
+        .unwrap_or_default();
+    Ok(TurnEnd::ConnectorUnavailable {
+        unreachable: unreachable_connectors(&data),
+        summary: data
+            .get("result")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                "A connector this workflow uses is not connected. Reconnect it in Claude, then run again.".into()
+            }),
+    })
 }
 
 fn last_message(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {
@@ -1772,7 +1904,221 @@ mod tests {
             ).unwrap();
         }
         let end = wait_for_turn(&core, &run.run, &run.lease_owner, "run-session", 0, &test_support::definition().budget).unwrap();
-        assert_eq!(end, TurnEnd::ConnectorUnavailable("Not connected: claude.ai Slack (needs-auth). Reconnect it in Claude, then try again.".into()));
+        assert_eq!(end, TurnEnd::ConnectorUnavailable {
+            summary: "Not connected: claude.ai Slack (needs-auth). Reconnect it in Claude, then try again.".into(),
+            unreachable: vec!["claude.ai Slack".into()],
+        });
+    }
+
+    #[test]
+    fn a_connector_unavailable_end_carries_the_frames_structured_connectors() {
+        let (dir, core) = test_support::core();
+        let run = bound_run(&core, dir.path(), &test_support::definition(), false);
+        budget_runtime(&core);
+        {
+            let db = core.db.lock().unwrap();
+            // The list wins over the sentence, and a connected one is not blamed.
+            let payload = serde_json::json!({ "status": "error_connector_unavailable", "data": {
+                "result": "Not connected: claude.ai Slack (needs-auth). Reconnect it in Claude, then try again.",
+                "connectors": [{ "name": "claude.ai Gmail", "status": "needs-auth" }, { "name": "claude.ai Drive", "status": "connected" }],
+            } });
+            db.execute(
+                "INSERT INTO session_entries(id,session_id,sequence,kind,payload,created_at) VALUES('done','run-session',1,'turn.completed',?1,'now')",
+                params![payload.to_string()],
+            ).unwrap();
+        }
+        let end = wait_for_turn(&core, &run.run, &run.lease_owner, "run-session", 0, &test_support::definition().budget).unwrap();
+        assert_eq!(end, TurnEnd::ConnectorUnavailable {
+            summary: "Not connected: claude.ai Slack (needs-auth). Reconnect it in Claude, then try again.".into(),
+            unreachable: vec!["claude.ai Gmail".into()],
+        });
+    }
+
+    fn gmail_definition() -> wire::WorkflowDefinition {
+        let mut definition = test_support::definition();
+        definition.grants = vec![wire::WorkflowGrant { server: "claude.ai Gmail".into(), read: true, write: wire::WorkflowWriteAccess::Never }];
+        definition
+    }
+
+    fn gmail_connected_per_mcp_list() -> crate::marketplace::ClaudeSdkConfiguration {
+        crate::marketplace::ClaudeSdkConfiguration {
+            connector_health: [("claude.ai Gmail".to_owned(), Some(true))].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_session_finding_gmail_needs_auth_stops_the_next_run_and_the_editor_calling_it_healthy() {
+        let definition = gmail_definition();
+        let view = crate::workflow_steps::step_view(&definition, 0, definition.budget);
+        let mut cache = crate::marketplace::ConnectorCache::default();
+        let start = Instant::now();
+        cache.store(gmail_connected_per_mcp_list(), start);
+        assert_eq!(workflows::unavailable_summary(&definition, cache.answer(start).as_ref()), None, "before: `mcp list` says connected");
+
+        let end = TurnEnd::ConnectorUnavailable {
+            summary: "Not connected: claude.ai Gmail (needs-auth). Reconnect it in Claude, then try again.".into(),
+            unreachable: unreachable_connectors(&serde_json::json!({
+                "result": "Not connected: claude.ai Gmail (needs-auth). Reconnect it in Claude, then try again.",
+            })),
+        };
+        record_connector_findings(&mut cache, &end, &view, start);
+
+        // The editor's "Can use" list and a draft read `connector_health`.
+        assert_eq!(cache.answer(start).unwrap().connector_health["claude.ai Gmail"], Some(false));
+        // The next run's pre-check fails it before launch.
+        assert_eq!(
+            workflows::unavailable_summary(&definition, cache.answer(start).as_ref()).as_deref(),
+            Some("Gmail needs you to sign in again in Claude. Reconnect it, then run again."),
+        );
+        // A fresh `mcp list` that still says Connected changes nothing.
+        let probed = start + crate::marketplace::CONNECTOR_FRESH;
+        cache.store(gmail_connected_per_mcp_list(), probed);
+        assert!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()).is_some());
+
+        // Ends that prove nothing leave the mark.
+        for end in [TurnEnd::Completed { failed: true }, TurnEnd::ProviderEnded, TurnEnd::LeaseLost, TurnEnd::ApprovalExpired, TurnEnd::Budget("budget_exhausted")] {
+            record_connector_findings(&mut cache, &end, &view, probed);
+            assert!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()).is_some(), "{end:?}");
+        }
+        // A worktree step, or a Codex step, never waited for its connectors.
+        let mut worktree = view.clone();
+        worktree.files = wire::WorkflowFiles::Worktree;
+        let mut codex = view.clone();
+        codex.steps[0].harness = wire::HarnessId::parse("codex").unwrap();
+        for other in [worktree, codex] {
+            record_connector_findings(&mut cache, &TurnEnd::Completed { failed: false }, &other, probed);
+            assert!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()).is_some());
+        }
+        // A Claude connector step that finished got past the sidecar's wait:
+        // Gmail connected in a live session, so the mark clears.
+        record_connector_findings(&mut cache, &TurnEnd::Completed { failed: false }, &view, probed);
+        assert_eq!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()), None);
+    }
+
+    #[test]
+    fn a_completed_connector_step_clears_only_its_own_account_connectors() {
+        let mut definition = gmail_definition();
+        definition.grants.push(wire::WorkflowGrant { server: "Local Echo".into(), read: true, write: wire::WorkflowWriteAccess::Never });
+        let view = crate::workflow_steps::step_view(&definition, 0, definition.budget);
+        let mut cache = crate::marketplace::ConnectorCache::default();
+        let start = Instant::now();
+        cache.store(crate::marketplace::ClaudeSdkConfiguration {
+            connector_health: [("claude.ai Gmail", Some(true)), ("claude.ai Drive", Some(true)), ("Local Echo", Some(true))]
+                .map(|(server, health)| (server.to_owned(), health))
+                .into(),
+            ..Default::default()
+        }, start);
+        for server in ["claude.ai Gmail", "claude.ai Drive", "Local Echo"] {
+            cache.mark_needs_sign_in(server, start);
+        }
+        record_connector_findings(&mut cache, &TurnEnd::Completed { failed: false }, &view, start);
+        let health = cache.answer(start).unwrap().connector_health;
+        assert_eq!(health["claude.ai Gmail"], Some(true), "granted and waited for");
+        assert_eq!(health["claude.ai Drive"], Some(false), "not granted: this run says nothing about it");
+        assert_eq!(health["Local Echo"], Some(false), "not an account connector: the sidecar did not wait for it");
+    }
+
+    #[test]
+    fn the_not_connected_sentence_is_read_back_into_servers() {
+        let sentence = |items: &[(&str, &str)]| {
+            format!(
+                "Not connected: {}. Reconnect it in Claude, then try again.",
+                items.iter().map(|(name, status)| format!("{name} ({status})")).collect::<Vec<_>>().join(", ")
+            )
+        };
+        let owned = |items: &[(&str, &str)]| items.iter().map(|(n, s)| ((*n).to_owned(), (*s).to_owned())).collect::<Vec<_>>();
+        let cases: &[&[(&str, &str)]] = &[
+            &[("claude.ai Gmail", "needs-auth")],
+            &[("claude.ai Gmail", "needs-auth"), ("claude.ai Google Drive", "failed"), ("Local", "not loaded")],
+            &[("claude.ai Odd (beta) Name", "pending"), ("a, b", "disabled"), ("x (y), z", "needs-auth")],
+            &[("(", "failed"), (")", "failed"), (" (", "failed"), ("claude.ai Drive", "connected")],
+            &[("claude.ai Gmail (needs-auth)", "failed")],
+        ];
+        for items in cases {
+            assert_eq!(parse_not_connected(&sentence(items)), owned(items), "{items:?}");
+        }
+        // A connected one in the list is not marked.
+        let data = serde_json::json!({ "result": sentence(&[("claude.ai Gmail", "needs-auth"), ("claude.ai Drive", "connected"), ("claude.ai Docs", "failed")]) });
+        assert_eq!(unreachable_connectors(&data), ["claude.ai Gmail", "claude.ai Docs"]);
+        // Without the closing sentence, with only a full stop, or with none.
+        assert_eq!(parse_not_connected("Not connected: claude.ai Gmail (needs-auth)."), owned(&[("claude.ai Gmail", "needs-auth")]));
+        assert_eq!(parse_not_connected("Not connected: claude.ai Gmail (needs-auth)"), owned(&[("claude.ai Gmail", "needs-auth")]));
+        // Not this sentence, or an item with no name or no known status.
+        for text in [
+            "",
+            "Not connected: ",
+            "Something else: claude.ai Gmail (needs-auth).",
+            "not connected: claude.ai Gmail (needs-auth).",
+            "Not connected:  (needs-auth). Reconnect it in Claude, then try again.",
+            "Not connected: claude.ai Gmail (weird). Reconnect it in Claude, then try again.",
+            "Not connected: claude.ai Gmail(needs-auth). Reconnect it in Claude, then try again.",
+            "Not connected: claude.ai Gmail (needs-auth. Reconnect it in Claude, then try again.",
+        ] {
+            assert_eq!(parse_not_connected(text), Vec::<(String, String)>::new(), "{text:?}");
+        }
+        // The later, well-formed items survive an earlier one with no name.
+        assert_eq!(parse_not_connected("Not connected:  (failed), claude.ai Gmail (needs-auth)."), owned(&[("claude.ai Gmail", "needs-auth")]));
+        // Structured data: entries without a name or status, or with an empty
+        // name, are skipped.
+        let data = serde_json::json!({ "result": "ignored", "connectors": [
+            { "name": "claude.ai Gmail", "status": "needs-auth" }, { "name": "claude.ai Drive" }, { "status": "failed" },
+            { "name": "", "status": "failed" }, { "name": 3, "status": "failed" }, { "name": "claude.ai Docs", "status": "connected" },
+        ] });
+        assert_eq!(unreachable_connectors(&data), ["claude.ai Gmail"]);
+        assert!(unreachable_connectors(&serde_json::json!({})).is_empty());
+        assert!(unreachable_connectors(&serde_json::json!({ "connectors": [] , "result": sentence(&[("claude.ai Gmail", "failed")]) })).is_empty(), "an empty list is the answer");
+    }
+
+    #[test]
+    fn the_not_connected_sentence_round_trips_for_many_generated_names() {
+        // A small deterministic generator: names drawn from letters, spaces,
+        // commas, dots and parentheses, statuses from every known one.
+        let mut seed: u64 = 0x5eed_1234_abcd_ef01;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        // Fragments, so names often hold what the sentence itself is built of.
+        let fragments = [
+            "a", "Gmail", "é", " ", ".", ",", ", ", "(", ")", " (", "beta", "-", "(failed)", " (needs-auth)", "(pending), ",
+            "not loaded", ". Reconnect it in Claude", "connected)",
+        ];
+        let (mut plain, mut tricky) = (0, 0);
+        for _ in 0..20_000 {
+            let count = 1 + next(4);
+            let items: Vec<(String, String)> = (0..count)
+                .map(|_| {
+                    let len = 1 + next(6);
+                    let mut name: String = (0..len).map(|_| fragments[next(fragments.len())]).collect();
+                    if next(3) == 0 {
+                        name = format!("claude.ai {name}");
+                    }
+                    (name, CONNECTOR_STATUSES[next(CONNECTOR_STATUSES.len())].to_owned())
+                })
+                .collect();
+            let text = format!(
+                "Not connected: {}. Reconnect it in Claude, then try again.",
+                items.iter().map(|(name, status)| format!("{name} ({status})")).collect::<Vec<_>>().join(", ")
+            );
+            // Unambiguous unless a name itself holds what separates two
+            // items, `(<status>), `.
+            let ambiguous = items
+                .iter()
+                .any(|(name, _)| CONNECTOR_STATUSES.iter().any(|status| name.contains(&format!("({status}), "))));
+            let parsed = parse_not_connected(&text);
+            if ambiguous {
+                tricky += 1;
+                // Still never invents a name absent from the text.
+                assert!(parsed.iter().all(|(name, _)| !name.is_empty() && text.contains(name.as_str())), "{text:?} -> {parsed:?}");
+            } else {
+                plain += 1;
+                assert_eq!(parsed, items, "{text:?}");
+            }
+        }
+        assert!(plain > 10_000 && tricky > 100, "both kinds were generated: {plain} plain, {tricky} tricky");
     }
 
     #[test]
@@ -1790,6 +2136,16 @@ mod tests {
         assert!(turn.contains("```workflow-event"));
         assert!(!trigger_turn(&claimed.run, &[]).contains("workflow-event"));
         assert_eq!(EVENT_APPROVAL_WAIT, StdDuration::from_secs(2 * 60 * 60));
+    }
+
+    #[test]
+    fn an_event_run_waits_two_hours_for_an_answer_and_every_other_run_a_day() {
+        use wire::WorkflowTriggerKind as Kind;
+        let hours = |count: u64| StdDuration::from_secs(count * 60 * 60);
+        assert_eq!(approval_wait(Kind::Event), hours(2));
+        for kind in [Kind::Manual, Kind::Schedule, Kind::CatchUp] {
+            assert_eq!(approval_wait(kind), hours(24), "{kind:?}");
+        }
     }
 
     #[test]

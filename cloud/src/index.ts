@@ -1,13 +1,17 @@
 import { parseAllowlist, verifyCaller } from "./auth";
+import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
 import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logRequest } from "./log";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { parseDeviceHeader } from "./validate";
+import { workosApiBase } from "./workos-base";
 
 export { CompanionHub } from "./companion-hub";
 export { OwnerStore } from "./owner-store";
+
+const deviceRevoked = () => new HttpError(401, "device_revoked");
 
 const KNOWN_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
@@ -38,15 +42,18 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     request.headers.get("authorization"),
     parseAllowlist(env.WORKOS_CLIENT_IDS),
     now,
+    workosApiBase(env),
   );
   if (!caller) throw unauthorized();
-  if (await sessionRevoked(env.DB, caller.sessionId)) throw unauthorized();
+  // The caller's own device or session was revoked: say so, so the app can
+  // tell the person why it stopped syncing. Someone else's device id is
+  // only ever `unauthorized`.
+  if (await sessionRevoked(env.DB, caller.sessionId)) throw deviceRevoked();
 
   const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
   const device = await getDevice(env.DB, deviceId);
-  if (device && (device.person_id !== caller.personId || device.revoked_at !== null)) {
-    throw unauthorized();
-  }
+  if (device && device.person_id !== caller.personId) throw unauthorized();
+  if (device && device.revoked_at !== null) throw deviceRevoked();
   if (route.device === "registered" && !device) {
     throw new HttpError(403, "device_not_registered");
   }
@@ -56,10 +63,31 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   return route.handle(ctx);
 }
 
+/** The WorkOS-authenticated routes on this path: the ones a browser may call. */
+function browserRoutes(pathname: string): Route[] {
+  return ROUTES.filter((route): route is Route => !("public" in route) && route.pattern.test(pathname));
+}
+
 export default {
   async fetch(request, env): Promise<Response> {
     const started = Date.now();
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const method = KNOWN_METHODS.has(request.method) ? request.method : "OTHER";
+    if (isConsoleRequest(url, env)) {
+      const response = await serveConsole(request, env);
+      logRequest({ method, route: CONSOLE_ROUTE, status: response.status, ms: Date.now() - started });
+      return response;
+    }
+    const { pathname } = url;
+    // The console's origin, and only it, may call the authenticated API from a
+    // browser. Phone routes and webhooks never answer a browser.
+    const cors = corsOrigin(request, env);
+    const allowed = cors ? browserRoutes(pathname) : [];
+    if (cors && allowed.length > 0 && request.method === "OPTIONS" && request.headers.has("access-control-request-method")) {
+      const response = preflight(cors, [...new Set(allowed.map((route) => route.method))]);
+      logRequest({ method, route: allowed[0]?.name ?? "unmatched", status: response.status, ms: Date.now() - started });
+      return response;
+    }
     const found = match(request.method, pathname);
     const routeName = found && "route" in found ? found.route.name : "unmatched";
     let response: Response;
@@ -82,8 +110,9 @@ export default {
         response = errorResponse(new HttpError(500, "internal"));
       }
     }
+    if (cors && allowed.length > 0) response = withCors(response, cors);
     logRequest({
-      method: KNOWN_METHODS.has(request.method) ? request.method : "OTHER",
+      method,
       route: routeName,
       status: response.status,
       ...(code ? { code } : {}),

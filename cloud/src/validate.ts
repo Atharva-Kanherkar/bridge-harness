@@ -1,4 +1,5 @@
 import { badRequest, HttpError } from "./http";
+import { POLICY_KEYS, type PolicyPatch, type PolicyRefusal } from "./policy";
 
 /**
  * Input rules. A request whose JSON has the wrong shape (a missing or unknown
@@ -110,9 +111,9 @@ const bodyTooLarge = () => new HttpError(413, "body_too_large");
  * (chunked, or HTTP/2) is cut off as soon as it passes the limit instead of
  * being buffered whole first.
  */
-async function readBody(request: Request): Promise<Uint8Array> {
+export async function readBody(request: Request, maxBytes: number = LIMITS.maxBodyBytes): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > LIMITS.maxBodyBytes) throw bodyTooLarge();
+  if (declared > maxBytes) throw bodyTooLarge();
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -121,7 +122,7 @@ async function readBody(request: Request): Promise<Uint8Array> {
     const { done, value } = (await reader.read()) as ReadableStreamReadResult<Uint8Array>;
     if (done) break;
     total += value.byteLength;
-    if (total > LIMITS.maxBodyBytes) {
+    if (total > maxBytes) {
       await reader.cancel();
       throw bodyTooLarge();
     }
@@ -288,7 +289,13 @@ export type Refusal =
   | "payload_required"
   | "payload_too_large"
   | "locked"
-  | "workflow_grants_not_shared";
+  | "workflow_grants_not_shared"
+  | PolicyRefusal;
+
+/** Whether `collection` and `id` name a record the store could hold. */
+export function validRecordRef(collection: string, id: string): boolean {
+  return COLLECTION.test(collection) && RECORD_ID.test(id);
+}
 
 export function validScopeKey(value: string): boolean {
   if (value === "account") return true;
@@ -379,10 +386,22 @@ export function parseCreateOrgInput(body: unknown): { name: string } {
   return { name: trimmedName(obj.name, "body.name") };
 }
 
+/** The Admin Portal screens an org admin may open for their IT team. */
+export const ADMIN_PORTAL_INTENTS = ["sso", "dsync", "domain_verification"] as const;
+export type AdminPortalIntent = (typeof ADMIN_PORTAL_INTENTS)[number];
+
+export function parseAdminPortalInput(body: unknown): { intent: AdminPortalIntent } {
+  const obj = strictObject(body, ["intent"], "body");
+  requireKeys(obj, ["intent"], "body");
+  const intent = ADMIN_PORTAL_INTENTS.find((value) => value === obj.intent);
+  if (!intent) throw badRequest(`body.intent: one of ${ADMIN_PORTAL_INTENTS.join(", ")}`);
+  return { intent };
+}
+
 export interface CreateTeamInput {
   name: string;
   parent_owner_id: string | null;
-  share_requires_approval: boolean;
+  share_requires_approval: boolean | undefined;
 }
 
 export function parseCreateTeamInput(body: unknown): CreateTeamInput {
@@ -395,10 +414,11 @@ export function parseCreateTeamInput(body: unknown): CreateTeamInput {
     if (!OWNER_ID.test(raw)) throw badRequest("body.parent_owner_id: malformed");
     parentOwnerId = raw;
   }
+  // Absent: the team follows the organization's `share_needs_team_admin`.
   const shareRequiresApproval =
     "share_requires_approval" in obj && obj.share_requires_approval !== undefined
       ? boolean(obj.share_requires_approval, "body.share_requires_approval")
-      : false;
+      : undefined;
   return { name, parent_owner_id: parentOwnerId, share_requires_approval: shareRequiresApproval };
 }
 
@@ -505,4 +525,44 @@ export function parseCascadeQuery(raw: string | undefined): boolean {
   if (raw === undefined || raw === "false" || raw === "0") return false;
   if (raw === "true" || raw === "1") return true;
   throw badRequest("cascade: expected true or false");
+}
+
+/** Longest `collections_allowed` list a policy takes. */
+const MAX_POLICY_COLLECTIONS = 32;
+
+/**
+ * `PATCH /v1/organizations/{org_id}/policy`: any subset of the policy's keys.
+ * The collection list is sorted so the same set always reads the same.
+ */
+export function parsePolicyPatch(body: unknown): PolicyPatch {
+  const obj = strictObject(body, POLICY_KEYS, "body");
+  const out: PolicyPatch = {};
+  if ("collections_allowed" in obj) {
+    const value = obj.collections_allowed;
+    if (value === null) {
+      out.collections_allowed = null;
+    } else {
+      if (!Array.isArray(value)) throw badRequest("body.collections_allowed: expected a list or null");
+      if (value.length > MAX_POLICY_COLLECTIONS) {
+        throw badRequest(`body.collections_allowed: at most ${MAX_POLICY_COLLECTIONS} collections`);
+      }
+      const names = value.map((name, index) => {
+        const text = string(name, `body.collections_allowed[${index}]`);
+        if (!COLLECTION.test(text)) throw badRequest(`body.collections_allowed[${index}]: not a collection name`);
+        return text;
+      });
+      if (new Set(names).size !== names.length) throw badRequest("body.collections_allowed: duplicate collection");
+      out.collections_allowed = names.toSorted();
+    }
+  }
+  for (const key of ["about_me_memory", "personal_sync"] as const) {
+    if (!(key in obj)) continue;
+    const value = obj[key];
+    if (value !== "allowed" && value !== "off") throw badRequest(`body.${key}: allowed or off`);
+    out[key] = value;
+  }
+  if ("share_needs_team_admin" in obj) {
+    out.share_needs_team_admin = boolean(obj.share_needs_team_admin, "body.share_needs_team_admin");
+  }
+  return out;
 }

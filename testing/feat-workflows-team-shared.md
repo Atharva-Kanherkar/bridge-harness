@@ -36,10 +36,10 @@ themselves, and learning or sharing can never grant one.
 | T6 | Who is named on a write? | Every effect records `decided_by_person`: the WorkOS id of the person who answered the card or whose grant accepted it. A signed-out device records `local`. A shared workflow cannot run while signed out. | Acceptance: every write in a shared run names the person who approved it. |
 | T7 | Where does a shared run's history live, and who may read it? | On the running member's Mac only. Runs, steps, effects and transcripts never sync, and other members cannot open them. Showing a run to others, chosen by the runner per run, is deferred to #108. | A run that touched someone's Slack is that person's data; run sessions already stay out of memory and search (C1). |
 | T8 | Who may share or edit a shared workflow? | Sharing follows `records:share`, including `share_requires_approval`. Editing the shared definition follows `can_write_owner`; for everyone else it is read-only, with "Copy to personal". Only project-free workflows can be shared (the existing sync refusals apply). | Same roles as shared taste rules; no new roles (out of scope). |
-| T10 | Who is "the person" on a Mac, and what happens to a definition's `alwaysAllow`? | The signed-in person; when signed out, the last person who signed in on this Mac (kept in `bridge_last_person`, which sign-out does not clear), so signing out loses no approval or grant; `local` only if nobody ever signed in here. On sign-in, `local`'s approvals and grants become the signing-in person's (`claim_local`); another person's rows are never claimed, so a second person starts with none. A saved definition's `alwaysAllow` is dropped, not turned into grants: only a card's "Always allow", personal sync, or the migration 124 backfill creates a grant. | Approvals given signed out stay with the person who gave them, and a definition (a repo file, a template, a share) can never hand out a grant. |
+| T10 | Who is "the person" on a Mac, and what happens to a definition's `alwaysAllow`? | The signed-in person; when signed out, the last person who signed in on this Mac (kept in `bridge_last_person`, which sign-out does not clear), so signing out loses no approval or grant; `local` only if nobody ever signed in here. On sign-in, `local`'s approvals and grants become the signing-in person's (`claim_local`); another person's rows are never claimed, so a second person starts with none. A saved definition's `alwaysAllow` is dropped, not turned into grants: only a card's "Always allow", personal sync, or the migration 127 backfill creates a grant. | Approvals given signed out stay with the person who gave them, and a definition (a repo file, a template, a share) can never hand out a grant. |
 | T9 | Removing a member | Before every run of a shared workflow, Bridge refreshes `/v1/me` and confirms membership of the owning team or org. If it cannot be confirmed, the run does not start. When `drop_departed` or a leave forgets an owner, its workflows are switched off with reason `owner_left` and their active runs stop. `drop_departed` also runs when no sync collection is on. | Grants are per person, so no other member ever used the removed person's grants; this makes the removed person stop running the team's workflow at once, not after the next 5-minute pass. |
 
-## Storage (migration 124)
+## Storage (migration 127)
 
 - `workflow_approvals(revision_id, person_id, approved_at)`, primary key `(revision_id, person_id)`.
 - `workflow_grants(workflow_id, person_id, tool_identity, granted_at)`, primary key
@@ -54,22 +54,22 @@ themselves, and learning or sharing can never grant one.
 - Backfill: each `approved_at` becomes an approval and each `always_allow` entry becomes a
   grant, under the signed-in person's id or `local`. `approved_at` and `always_allow` stay
   readable for one release and are no longer written.
-- Migration 125 (team step): the `workflows` change-log triggers fire only for
+- Migration 128 (team step): the `workflows` change-log triggers fire only for
   `cloud_owner_id IS NULL`, and the `workflow_grants` triggers only for a personal workflow, so a
   shared workflow's writes and a member's grants on it never enter `sync_local_changes`. Runs,
   effects, steps and transcripts have no trigger at all.
 
 ## Wire contract
 
-Protocol bump to 1.82, additive only. Step 1 (local per-person approvals and grants) ships
+Protocol bump to 1.87, additive only. Step 1 (local per-person approvals and grants) ships
 `approvedByMe` and `myAlwaysAllow`; `approved` answers for the current person too, for older
-clients. Step 2 (sharing with a team) bumps to 1.83, additive: the two new methods and the
+clients. Step 2 (sharing with a team) bumps to 1.88, additive: the two new methods and the
 optional `owner` and `readOnly`.
 
 | Method or field | Change |
 | --- | --- |
-| `workflows/share_workflow` | New (1.83; named like every other `workflows/*` method rather than `workflows/share`). Params `{ workflowId, teamOwnerId }`, `deny_unknown_fields`. Answers `{ workflowId, teamOwnerId, teamName }`, `workflowId` being the team copy's id. Shares the current revision without grants or approvals. |
-| `workflows/copy_workflow_to_personal` | New (1.83). Params `{ workflowId }`. "Copy to personal": saves the current definition as a new personal workflow, approved by nobody, no grants; answers like `save_workflow`. |
+| `workflows/share_workflow` | New (1.88; named like every other `workflows/*` method rather than `workflows/share`). Params `{ workflowId, teamOwnerId }`, `deny_unknown_fields`. Answers `{ workflowId, teamOwnerId, teamName }`, `workflowId` being the team copy's id. Shares the current revision without grants or approvals. |
+| `workflows/copy_workflow_to_personal` | New (1.88). Params `{ workflowId }`. "Copy to personal": saves the current definition as a new personal workflow, approved by nobody, no grants; answers like `save_workflow`. |
 | `Workflow.owner` | New optional `{ id, kind, name }` for shared workflows (also on `WorkflowSummary`). |
 | `Workflow.readOnly` | New optional bool, always sent: true when `can_write_owner` refuses (also on `WorkflowSummary`). |
 | `Workflow.approvedByMe` | New. Whether the current person approved the current revision. |
@@ -124,7 +124,7 @@ optional `owner` and `readOnly`.
 | 8 | A removed member cannot start a run (membership refresh fails closed); an active run stops when the owner is forgotten; the workflow is off with `owner_left`. | Rust |
 | 9 | `drop_departed` runs with every collection off. | Rust |
 | 10 | Runs, effects and transcripts of a shared workflow never enter the sync outbox. | Rust |
-| 11 | Backfill of migration 124 keeps existing personal workflows approved and their grants intact. | Rust |
+| 11 | Backfill of migration 127 keeps existing personal workflows approved and their grants intact. | Rust |
 | 12 | Workflows page: team badge, read-only definition, "Approve for me", own grants only, approver name on each write. | Vitest (jsdom) |
 
 Before the PR: `cargo mutants` on `workflow_run.rs`, `workflows.rs` and

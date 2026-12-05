@@ -137,7 +137,7 @@ One new migration (the next `LATEST_SCHEMA_VERSION`, 67 at the time of writing).
 - F20. Before dispatch the quota rule (C11) is checked; mid-run, hitting any budget ceiling stops the run as `failed` with `budget_exhausted`.
 - F21. A write approved or always-allowed is recorded before it executes; a second identical call in that run is denied as a duplicate (C13).
 - F22. Teardown, cancel or lease loss resolves any pending ask to decline and settles the run. Cancel stops the run's session at once, not at the next heartbeat. A run that has ended declines every later ask, and a person cannot approve a card left over from it.
-- F22a. Time spent waiting for a person's answer does not count against `maxWallSeconds`. A write nobody answers for 24 hours ends the run as `failed` with `approval_expired`.
+- F22a. Time spent waiting for a person's answer does not count against `maxWallSeconds`. Each write waits up to 24 hours for an answer, 2 hours on an event run (Phase 2 P9); after that the run ends as `failed` with `approval_expired`. The wait is counted for each write on its own, on a clock that stops while the computer sleeps; a sleep longer than the lease ends the run as `lease_expired` first (F11). Both waits are fixed, not settings: a waiting run keeps its slot (Phase 2 R2), so a longer wait would hold other workflows back for longer.
 - F23. Outcome follows C12. Usage lands in `usage_ledger` tagged with the run id and is summed onto the run.
 - F24. Core refuses a user turn to a `workflow` session (C2), through every input method including the legacy `send_turn`.
 
@@ -279,7 +279,7 @@ On a release build (not `tauri dev`), fresh data dir:
 - M5 CLI checks:
   - `bridge exec --json --method workflows/workflow_options --params '{}'` lists Codex and OpenCode as refused for connector grants, with reasons.
   - `bridge exec --json --method workflows/run_workflow --params '{"workflowId":"<id>","requestId":"r1","dryRun":true}'` twice returns the same run, `created: false` the second time.
-- Light and dark screenshots of each step are attached to #853.
+- Light and dark screenshots of each step are attached to #853. #962 asks for the same walk on a release build of main; those screenshots go on #962.
 
 ## This PR
 

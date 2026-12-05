@@ -1,5 +1,6 @@
 import {
   acceptPendingInvite,
+  auditStatement,
   changeMembershipRole,
   countMembers,
   countOrgOwners,
@@ -7,16 +8,23 @@ import {
   createTeamChecked,
   ensurePerson,
   getMemberRole,
+  getMembershipSource,
   getOrgAccess,
   getOrgPolicy,
   getOrgWorkosId,
   getPersonalOwnerId,
   listChildTeams,
+  listOrgDomains,
+  listOrgPeople,
   listOrgTeams,
   listOrgsWithPendingInvites,
+  isDirectoryTeam,
   listOwnerMembers,
+  managedHere,
   markTeamsDeleted,
+  newAuditId,
   ownerAccess,
+  parsePolicy,
   recordPendingInvite,
   removeMembership,
   updateTeam,
@@ -26,27 +34,34 @@ import {
   type Role,
 } from "./directory";
 import type { Env } from "./env";
+import { policyRefusal, policyRestricts, publicPolicy, samePolicy, teamShareNeedsAdmin } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { Context } from "./routes";
 import {
   ORG_ID,
   OWNER_ID,
+  parseAdminPortalInput,
   parseCascadeQuery,
   parseChangeRoleInput,
   parseCreateOrgInput,
   parseCreateTeamInput,
   parseInviteInput,
+  parsePolicyPatch,
   parseShareRecordInput,
   parseUpdateTeamInput,
   readJson,
   strictQuery,
+  validRecordRef,
   withoutWorkflowGrants,
 } from "./validate";
 import {
   createWorkosOrgMembership,
   createWorkosOrganization,
   deleteWorkosOrgMembership,
+  generateWorkosPortalLink,
   listWorkosOrgMemberships,
+  listWorkosConnections,
+  listWorkosDirectories,
   sendWorkosInvitation,
   workosConfigured,
   workosInvitationAcceptedBy,
@@ -79,10 +94,40 @@ async function requireOwnerAccess(ctx: Context): Promise<OwnerAccess> {
   return access;
 }
 
+/**
+ * The organization, for its org owner or org admin. Anyone else, a team admin
+ * or a member included, gets 404, as for the audit log: these lists are the
+ * admin console's, not theirs to know about.
+ */
+async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
+  const access = await requireOrgAccess(ctx);
+  if (!ORG_ADMIN_ROLES.includes(access.role)) throw notFound();
+  return access;
+}
+
 function requireOrgAdmin(role: Role | null): void {
   if (!role || !ORG_ADMIN_ROLES.includes(role)) {
     throw new HttpError(403, "role_required");
   }
+}
+
+const directoryTeam = () =>
+  new HttpError(409, "directory_managed", "This team comes from your company's directory. Change it there.");
+const directoryMembership = () =>
+  new HttpError(
+    409,
+    "directory_managed",
+    "This membership comes from your company's directory or sign-in. Change it there.",
+  );
+
+/**
+ * A membership the company's directory or SSO owns: one made by the
+ * directory, or a managed person's place in the organization that manages
+ * them. Hand edits to it are refused; WorkOS changes it.
+ */
+async function refuseDirectoryMembership(db: D1Database, ownerId: string, personId: string): Promise<void> {
+  if ((await getMembershipSource(db, ownerId, personId)) === "directory") throw directoryMembership();
+  if (await managedHere(db, ownerId, personId)) throw directoryMembership();
 }
 
 /** Best-effort WorkOS org membership removal when a person leaves or is removed from an org. */
@@ -174,6 +219,145 @@ export async function listTeamsHandler(ctx: Context): Promise<Response> {
   return json(200, { teams });
 }
 
+/** GET /v1/organizations/:org_id/policy: any member. */
+export async function getPolicyHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  return json(200, { policy: publicPolicy(access.org.policy) });
+}
+
+/**
+ * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Writes only
+ * the public keys, and only when one changes, with one `policy.update` row.
+ * The write is conditional on the stored policy being the one read, so the
+ * row's `before` is always what was replaced; a concurrent write retries.
+ */
+export async function updatePolicyHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const patch = parsePolicyPatch(await readJson(ctx.request));
+  const db = ctx.env.DB;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const stored = await db
+      .prepare("SELECT policy FROM organizations WHERE id = ?1 AND deleted_at IS NULL")
+      .bind(access.org.id)
+      .first<{ policy: string }>();
+    if (!stored) throw notFound();
+    const before = publicPolicy(parsePolicy(stored.policy));
+    const after = { ...before, ...patch };
+    if (samePolicy(before, after)) return json(200, { policy: before });
+    const [updated] = await db.batch([
+      db
+        .prepare(
+          `UPDATE organizations SET policy = json_set(policy,
+             '$.version', 1,
+             '$.collections_allowed', json(?3),
+             '$.about_me_memory', ?4,
+             '$.personal_sync', ?5,
+             '$.share_needs_team_admin', json(?6))
+           WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
+        )
+        .bind(
+          access.org.id,
+          stored.policy,
+          JSON.stringify(after.collections_allowed),
+          after.about_me_memory,
+          after.personal_sync,
+          JSON.stringify(after.share_needs_team_admin),
+        ),
+      auditStatement(
+        db,
+        { action: "policy.update", targetId: access.orgOwnerId, detail: { before, after } },
+        actorOf(ctx),
+        iso(ctx.now),
+        "changes() = 1",
+      ),
+    ]);
+    if (updated?.meta.changes === 1) return json(200, { policy: after });
+  }
+  throw new HttpError(409, "policy_changed", "The policy changed while saving. Try again.");
+}
+
+/**
+ * POST /v1/owners/:owner_id/records/:collection/:record_id/lock (and
+ * /unlock). Only an organization's own records lock, only by its org owner
+ * or org admin. A locked record refuses every push, theirs included, until
+ * it is unlocked.
+ */
+export async function lockRecordHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const target = await requireOwnerAccess(ctx);
+  let collection: string;
+  let recordId: string;
+  try {
+    collection = decodeURIComponent(ctx.params[1] ?? "");
+    recordId = decodeURIComponent(ctx.params[2] ?? "");
+  } catch {
+    throw notFound();
+  }
+  if (!validRecordRef(collection, recordId)) throw notFound();
+  const { owner } = target;
+  if (owner.kind !== "org" || owner.org_id === null) {
+    throw new HttpError(403, "lock_org_only", "Only an organization's own records can be locked.");
+  }
+  if (!target.canWrite) throw new HttpError(403, "role_required");
+  const result = await storeFor(ctx.env, owner.id).setLocked(
+    { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: { orgId: owner.org_id, ownerId: owner.id } },
+    collection,
+    recordId,
+    ctx.params[3] === "lock",
+    iso(ctx.now),
+  );
+  if (!result || "gone" in result) throw new HttpError(404, "record_not_found");
+  return json(200, { record: result.record });
+}
+
+/** Owners whose stores `remove_records` asks at once. */
+const REMOVE_CONCURRENCY = 8;
+
+/**
+ * POST /v1/organizations/:org_id/policy/remove_records: org owner or org
+ * admin. Setting a policy deletes nothing; this tombstones the live records
+ * the current policy forbids in every owner it governs (the org owner, its
+ * teams, and its managed people's own owners), then writes one
+ * `policy.remove_records` row with the counts.
+ */
+export async function removeForbiddenRecordsHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const policy = publicPolicy(access.org.policy);
+  const { results: owners } = await ctx.env.DB.prepare(
+    "SELECT id, kind FROM owners WHERE org_id = ?1 AND deleted_at IS NULL ORDER BY created_at, id",
+  )
+    .bind(access.org.id)
+    .all<{ id: string; kind: "person" | "team" | "org" }>();
+  const now = iso(ctx.now);
+  const writer = { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: null };
+  const targets = owners.filter((owner) => policyRestricts(policy, owner.kind));
+  const removed: Record<string, number> = {};
+  for (let start = 0; start < targets.length; start += REMOVE_CONCURRENCY) {
+    const counts = await Promise.all(
+      targets
+        .slice(start, start + REMOVE_CONCURRENCY)
+        .map((owner) => storeFor(ctx.env, owner.id).removeForbidden(writer, policy, owner.kind, now)),
+    );
+    for (const count of counts) {
+      if ("gone" in count) continue;
+      for (const [collection, n] of Object.entries(count)) removed[collection] = (removed[collection] ?? 0) + n;
+    }
+  }
+  await auditStatement(
+    ctx.env.DB,
+    { action: "policy.remove_records", targetId: access.orgOwnerId, detail: { removed, policy } },
+    actorOf(ctx),
+    now,
+    "1 = 1",
+  ).run();
+  return json(200, { removed });
+}
+
 /** POST /v1/organizations/:org_id/teams */
 export async function createTeamHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -181,6 +365,7 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
   requireOrgAdmin(access.role);
   const input = parseCreateTeamInput(await readJson(ctx.request));
   const parentOwnerId = input.parent_owner_id ?? access.orgOwnerId;
+  if (await isDirectoryTeam(ctx.env.DB, parentOwnerId)) throw directoryTeam();
   const result = await createTeamChecked(
     ctx.env.DB,
     {
@@ -188,6 +373,7 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
       parentOwnerId,
       name: input.name,
       shareRequiresApproval: input.share_requires_approval,
+      currentPolicy: access.org.policy,
     },
     actorOf(ctx),
     iso(ctx.now),
@@ -218,6 +404,7 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
     throw notFound();
   }
   if (!teamAccess.canWrite) throw new HttpError(403, "role_required");
+  if (await isDirectoryTeam(ctx.env.DB, teamOwnerId)) throw directoryTeam();
 
   const input = parseUpdateTeamInput(await readJson(ctx.request));
   const updated = await updateTeam(
@@ -251,6 +438,7 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
   if (!teamAccess || teamAccess.owner.kind !== "team" || teamAccess.owner.org_id !== orgAccess.org.id) {
     throw notFound();
   }
+  if (await isDirectoryTeam(ctx.env.DB, teamOwnerId)) throw directoryTeam();
 
   const childTeams = await listChildTeams(ctx.env.DB, orgAccess.org.id, teamOwnerId);
   const memberCount = await countMembers(ctx.env.DB, teamOwnerId);
@@ -304,6 +492,7 @@ export async function inviteMemberHandler(ctx: Context): Promise<Response> {
     if (!teamAccess || teamAccess.owner.kind !== "team" || teamAccess.owner.org_id !== access.org.id) {
       throw badRequest("body.team_owner_id: team does not exist in this organization");
     }
+    if (await isDirectoryTeam(ctx.env.DB, input.team_owner_id)) throw directoryTeam();
   }
   if (!access.org.workos_organization_id) {
     throw new HttpError(503, "workos_unavailable");
@@ -373,6 +562,9 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
 
   const currentRole = await getMemberRole(ctx.env.DB, access.owner.id, targetPersonId);
   if (!currentRole) throw notFound();
+  if ((await getMembershipSource(ctx.env.DB, access.owner.id, targetPersonId)) === "directory") {
+    throw directoryMembership();
+  }
 
   if (access.owner.kind === "org") {
     // Only an org_owner may grant or revoke org_owner.
@@ -409,6 +601,7 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
   if (!targetPersonId) throw notFound();
   const currentRole = await getMemberRole(ctx.env.DB, access.owner.id, targetPersonId);
   if (!currentRole) throw notFound();
+  await refuseDirectoryMembership(ctx.env.DB, access.owner.id, targetPersonId);
 
   if (access.owner.kind === "org") {
     if (currentRole === "org_owner" && access.orgRole !== "org_owner") {
@@ -438,6 +631,7 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
   const access = await requireOwnerAccess(ctx);
   if (access.owner.kind === "person") throw new HttpError(403, "not_leavable");
   if (access.role === null) throw notFound();
+  await refuseDirectoryMembership(ctx.env.DB, access.owner.id, ctx.caller.personId);
 
   if (
     access.owner.kind === "org" &&
@@ -477,7 +671,7 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const policy = await getOrgPolicy(ctx.env.DB, target.owner.org_id);
-  const requiresApproval = policy.team_share_approval?.[target.owner.id] === true;
+  const requiresApproval = teamShareNeedsAdmin(policy, target.owner.id);
   if (requiresApproval && !target.canWrite) {
     throw new HttpError(
       403,
@@ -487,6 +681,13 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
+  if (policyRefusal(target.policy, target.owner.kind, input.collection)) {
+    throw new HttpError(
+      403,
+      "policy_collections_allowed",
+      "Your organization does not allow sharing this kind of record.",
+    );
+  }
   const sourceOwnerId =
     input.source_owner_id ?? (await getPersonalOwnerId(ctx.env.DB, ctx.caller.personId));
   if (!sourceOwnerId) throw notFound();
@@ -494,6 +695,14 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   const sourceAccess = await ownerAccess(ctx.env.DB, ctx.caller.personId, sourceOwnerId);
   if (!sourceAccess || sourceAccess.owner.kind !== "person") {
     throw notFound();
+  }
+  const sourceRefusal = policyRefusal(sourceAccess.policy, sourceAccess.owner.kind, input.collection);
+  if (sourceRefusal) {
+    throw new HttpError(
+      403,
+      sourceRefusal,
+      "Your organization does not allow sharing this record from your personal space.",
+    );
   }
 
   const sourceRecord = await storeFor(ctx.env, sourceOwnerId).get(
@@ -573,4 +782,60 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
       seq: applied.seq,
     },
   });
+}
+
+/**
+ * POST /v1/organizations/:org_id/admin_portal
+ * A WorkOS Admin Portal link where the company's IT team sets up SSO, the
+ * directory or domain verification. The link is answered once, never stored,
+ * and its audit row holds only the intent.
+ */
+export async function adminPortalHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const { intent } = parseAdminPortalInput(await readJson(ctx.request));
+  if (!access.org.workos_organization_id) throw new HttpError(503, "workos_unavailable");
+  const link = await generateWorkosPortalLink(ctx.env, access.org.workos_organization_id, intent);
+  await ctx.env.DB.prepare(
+    `INSERT INTO audit_events
+       (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+     VALUES (?1, ?2, ?3, ?4, 'admin_portal.link', 'organization', ?2, json_object('intent', ?5), ?6)`,
+  )
+    .bind(newAuditId(), access.org.id, ctx.caller.personId, ctx.deviceId, intent, iso(ctx.now))
+    .run();
+  return json(200, { link, expires_in_seconds: 300 });
+}
+
+/** GET /v1/organizations/:org_id/people */
+export async function listPeopleHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const people = await listOrgPeople(ctx.env.DB, access.org.id, access.orgOwnerId);
+  return json(200, { people });
+}
+
+/**
+ * GET /v1/organizations/:org_id/sign_in: domains from the directory, and the
+ * SSO connections and directories WorkOS has for the organization. When
+ * WorkOS is not set up both are null; when one call fails, that one is null.
+ * The domains always answer.
+ */
+export async function signInStatusHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const domains = await listOrgDomains(ctx.env.DB, access.org.id);
+  const workosOrg = access.org.workos_organization_id;
+  let connections = null;
+  let directories = null;
+  if (workosOrg && workosConfigured(ctx.env)) {
+    // Asked for apart, so one failing call leaves the other list standing.
+    const [found, synced] = await Promise.allSettled([
+      listWorkosConnections(ctx.env, workosOrg),
+      listWorkosDirectories(ctx.env, workosOrg),
+    ]);
+    connections = found.status === "fulfilled" ? found.value : null;
+    directories = synced.status === "fulfilled" ? synced.value : null;
+  }
+  return json(200, { domains, connections, directories });
 }

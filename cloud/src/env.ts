@@ -25,4 +25,26 @@ export interface Env {
    * `workos_unavailable` and the rest of the API is unaffected.
    */
   WORKOS_API_KEY?: string;
+  /**
+   * The signing secret of the WorkOS webhook endpoint that points at
+   * `/v1/webhooks/workos` (`wrangler secret put WORKOS_WEBHOOK_SECRET`).
+   * Unset, that route answers 503 `webhooks_unavailable` and reads nothing.
+   */
+  WORKOS_WEBHOOK_SECRET?: string;
+  /**
+   * Local browser tests only: a WorkOS stand-in on loopback. Honoured only for
+   * `http://127.0.0.1`, `localhost` or `[::1]` (`workos-base.ts`); unset in
+   * staging and production.
+   */
+  WORKOS_API_BASE?: string;
+  /**
+   * The admin console's origin, such as `https://bridge-admin.agentclash.dev`.
+   * Requests to it get the console's files (`console.ts`), and API responses
+   * allow it, and only it, through CORS. Unset: no console and no CORS.
+   */
+  ADMIN_ORIGIN?: string;
+  /** This API's own origin, which the console calls. */
+  API_ORIGIN?: string;
+  /** The console's built files (`admin/dist`). */
+  ASSETS?: Fetcher;
 }

@@ -1661,6 +1661,90 @@
       "resultSchema": "list-trail-candidates-result.json"
     },
     {
+      "command": "initiative_create",
+      "domain": "factory",
+      "method": "factory/initiative_create",
+      "paramsSchema": "initiative-create-params.json",
+      "resultSchema": "initiative-create-result.json"
+    },
+    {
+      "command": "initiative_list",
+      "domain": "factory",
+      "method": "factory/initiative_list",
+      "paramsSchema": "initiative-list-params.json",
+      "resultSchema": "initiative-list-result.json"
+    },
+    {
+      "command": "initiative_get",
+      "domain": "factory",
+      "method": "factory/initiative_get",
+      "paramsSchema": "initiative-get-params.json",
+      "resultSchema": "initiative-get-result.json"
+    },
+    {
+      "command": "run_start",
+      "domain": "factory",
+      "method": "factory/run_start",
+      "paramsSchema": "run-start-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "run_get",
+      "domain": "factory",
+      "method": "factory/run_get",
+      "paramsSchema": "run-get-params.json",
+      "resultSchema": "run-get-result.json"
+    },
+    {
+      "command": "run_list",
+      "domain": "factory",
+      "method": "factory/run_list",
+      "paramsSchema": "run-list-params.json",
+      "resultSchema": "run-list-result.json"
+    },
+    {
+      "command": "run_pause",
+      "domain": "factory",
+      "method": "factory/run_pause",
+      "paramsSchema": "run-pause-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "run_resume",
+      "domain": "factory",
+      "method": "factory/run_resume",
+      "paramsSchema": "run-resume-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "run_stop",
+      "domain": "factory",
+      "method": "factory/run_stop",
+      "paramsSchema": "run-stop-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "blueprint_approve",
+      "domain": "factory",
+      "method": "factory/blueprint_approve",
+      "paramsSchema": "blueprint-approve-params.json",
+      "resultSchema": "blueprint-approve-result.json"
+    },
+    {
+      "command": "decision_resolve",
+      "domain": "factory",
+      "method": "factory/decision_resolve",
+      "paramsSchema": "decision-resolve-params.json",
+      "resultSchema": "decision-resolve-result.json"
+    },
+    {
+      "command": "sandbox_preflight",
+      "domain": "factory",
+      "method": "factory/sandbox_preflight",
+      "paramsSchema": "sandbox-preflight-params.json",
+      "resultSchema": "sandbox-preflight-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -2147,6 +2231,13 @@
       "command": "run_sync_now",
       "domain": "sync",
       "method": "sync/run_sync_now",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
+      "command": "acknowledge_managed_notice",
+      "domain": "sync",
+      "method": "sync/acknowledge_managed_notice",
       "paramsSchema": null,
       "resultSchema": "sync-status.json"
     },
@@ -2921,6 +3012,13 @@
       "resultSchema": "workflow-draft-result.json"
     },
     {
+      "command": "draft_workflow_from_import",
+      "domain": "workflows",
+      "method": "workflows/draft_workflow_from_import",
+      "paramsSchema": "draft-workflow-from-import-params.json",
+      "resultSchema": "workflow-import-result.json"
+    },
+    {
       "command": "mark_workflow_runs_read",
       "domain": "workflows",
       "method": "workflows/mark_workflow_runs_read",
@@ -3028,7 +3126,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 83
+    "minor": 88
   },
   "reserved": {
     "cancel": "$/cancel",

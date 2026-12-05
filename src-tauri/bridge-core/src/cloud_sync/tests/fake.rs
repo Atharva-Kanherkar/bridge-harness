@@ -55,6 +55,10 @@ pub struct State {
     pub refuse_ids: HashSet<String>,
     /// Refuse any change whose payload contains this text.
     pub refuse_marker: Option<String>,
+    /// The reason those refusals give; `payload_too_large` when unset.
+    pub refuse_reason: Option<String>,
+    /// The policy `/v1/me` lists on every organization owner.
+    pub org_policy: Option<Value>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
     pub team_admin_owners: HashSet<String>,
@@ -73,6 +77,9 @@ pub struct State {
     pub push_not_found: bool,
     /// Answer 500 to an owner delete and delete nothing.
     pub fail_owner_delete: bool,
+    /// The Bridge organization `/v1/me` says manages every person. Its org
+    /// owners carry `org_id` "org_1" and WorkOS id "org_workos_1".
+    pub managed_org: Option<String>,
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
@@ -292,14 +299,19 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
+    // As the cloud does: a person's own revoked device, or a session one
+    // held, hears why; someone else's device id is only unauthorized.
     if state.blocked_sessions.contains(&session) {
-        return (401, json!({ "error": "unauthorized" }));
+        return (401, json!({ "error": "device_revoked" }));
     }
     let Some(device_id) = call.device.clone() else { return (400, json!({ "error": "bad_request" })) };
     let device = state.devices.get(&device_id).map(|device| (device.person.clone(), device.revoked));
     if let Some((owner, revoked)) = &device {
-        if owner != &person || *revoked {
+        if owner != &person {
             return (401, json!({ "error": "unauthorized" }));
+        }
+        if *revoked {
+            return (401, json!({ "error": "device_revoked" }));
         }
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
@@ -314,9 +326,10 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             (
                 200,
                 json!({
-                    "person": { "id": person },
+                    "person": { "id": person, "managed_org_id": state.managed_org },
                     "owners": state.org_owners.iter()
-                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member" }))
+                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
+                            "workos_organization_id": "org_workos_1", "policy": state.org_policy }))
                         .chain(state.team_owners.iter()
                             .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
                                 "role": if state.team_admin_owners.contains(team) { "team_admin" } else { "member" } })))
@@ -443,7 +456,8 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
         let id = change["id"].as_str().unwrap_or_default().to_owned();
         let marked = state.refuse_marker.as_ref().is_some_and(|marker| change["payload"].to_string().contains(marker.as_str()));
         if state.refuse_ids.contains(&id) || marked {
-            results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": "payload_too_large" }));
+            let reason = state.refuse_reason.as_deref().unwrap_or("payload_too_large");
+            results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": reason }));
             continue;
         }
         // As the cloud does: a team or organization workflow never carries

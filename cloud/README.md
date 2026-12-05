@@ -6,6 +6,8 @@ package, not a workspace member of the app, and nothing in `src/` or
 `src-tauri/` imports it (`scripts/test/cloud-isolation.test.mjs` checks).
 
 - **Workers** serve `/v1`.
+- **Workers Static Assets** serve the admin console (`admin/`) on a hostname
+  of its own (see [Admin console](#admin-console)).
 - **D1** holds the directory: organizations, persons, owners, memberships,
   devices, audit events (`migrations/`).
 - **One SQLite Durable Object per owner** (`OwnerStore`) holds that owner's
@@ -26,6 +28,14 @@ npx wrangler d1 migrations apply DB --local
 npx wrangler dev    # http://127.0.0.1:8787
 ```
 
+The admin console builds with the app's toolchain, from the repository root:
+
+```bash
+bun run admin:build   # typecheck, then cloud/admin/dist
+bun run admin:test    # component tests (jsdom)
+bun run admin:e2e     # Chromium against wrangler dev and a WorkOS stand-in
+```
+
 Tests run against local D1 and Durable Objects, with RSA keys generated per run
 and WorkOS replaced by a `fetch` stub. No test reaches the network.
 
@@ -39,8 +49,9 @@ in the future. No `aud` check: AuthKit tokens carry none by default. The person
 is `sub`.
 
 Each device records the WorkOS session (`sid`) that last used it. Revoking a
-device ends that session for this API: any token from it gets 401, whatever
-device id it sends. A device registers only itself (`body.id` must equal
+device ends that session for this API: any token from it gets
+`401 device_revoked`, whatever device id it sends, and so does the revoked
+device itself. Another person's device id stays a plain `401 unauthorized`. A device registers only itself (`body.id` must equal
 `X-Bridge-Device`).
 
 `GET /v1/me` accepts optional display hints in `X-Bridge-Profile`:
@@ -58,6 +69,10 @@ used for access.
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
+| `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `managed`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). `directory_managed` means the directory owns the membership, so role changes and removal are refused; `managed` alone refuses removal only. Org owner or org admin; anyone else 404 |
+| `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. A list is `null` when WorkOS is not set up or that call failed; each is asked for on its own. Org owner or org admin; anyone else 404 |
+| `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
+| `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -124,13 +139,168 @@ the collection, id and rev of each change, never a payload). The row is queued
 in the owner's Durable Object in the same transaction as the records, written
 to D1 before the push answers, and retried on an alarm until D1 has it.
 
-There are no organization or team endpoints yet. `createTeam`,
-`addMembership` and `removeMembership` in `src/directory.ts` keep a team in
-its parent's organization, require an organization membership before a team
-one, and audit each change in the same D1 batch; organization mode's endpoints
-will call them. `test/org-readiness.test.ts` builds a whole organization on
-these tables and pins the schema: a change to `migrations/` or the Durable
-Object schema fails it on purpose.
+`createTeam`, `addMembership` and `removeMembership` in `src/directory.ts` keep
+a team in its parent's organization, require an organization membership
+before a team one, and audit each change in the same D1 batch.
+`test/org-readiness.test.ts` builds a whole organization on these tables and
+pins the schema: a change to `migrations/` or the Durable Object schema fails
+it on purpose.
+
+### Policy
+
+An organization's policy governs the owners inside it: its org owner, its
+teams, and the own owner of each person it manages. A guest's own owner sits
+outside the organization and is never governed. Stored in
+`organizations.policy` beside internal keys (`pending_invites`,
+`team_share_approval`) that are never returned or overwritten through it.
+Missing keys read as their defaults, which allow everything.
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `collections_allowed` | List of collection names (at most 32), or `null` for all | `null` |
+| `about_me_memory` | `allowed` or `off`: `off` keeps `memory` out of a managed person's own owner | `allowed` |
+| `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
+| `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/policy` | `{policy}` with `version: 1` and every key, for any member; anyone else 404. `/v1/me` also lists it on each `org` owner |
+| `PATCH /v1/organizations/{org_id}/policy` | Any subset of the keys, org owner or org admin only (another member `403 role_required`). A change writes one `policy.update` row with the policy before and after; an unchanged write writes none |
+| `POST /v1/organizations/{org_id}/policy/remove_records` | Org owner or org admin. Tombstones the live records the current policy forbids in every governed owner (new `rev` and `seq` each, so devices drop them), answers `{removed: {collection: count}}`, and writes one `policy.remove_records` row |
+
+A push change the policy keeps out of an owner is answered `refused` with
+`policy_collections_allowed`, `policy_personal_sync` or
+`policy_about_me_memory`, never reaches the store, and the rest of the push
+still applies in order. A managed person's own owner pulls an empty page while
+`personal_sync` is `off`. Sharing a forbidden collection into a team answers
+`403 policy_collections_allowed`. Setting a policy deletes nothing; removing
+what it forbids is the separate call above.
+
+### Locked records
+
+| Route | Does |
+| --- | --- |
+| `POST /v1/owners/{owner_id}/records/{collection}/{record_id}/lock` | Lock a live record in an organization's own owner, by its org owner or an org admin |
+| `POST /v1/owners/{owner_id}/records/{collection}/{record_id}/unlock` | Unlock it |
+
+A team or personal owner answers `403 lock_org_only`; a member who can read it
+`403 role_required`; anyone else, or a missing or deleted record, 404. A change
+bumps the record's `rev` and `seq`, so the next pull carries `locked`, and
+writes one `record.lock` or `record.unlock` row in the same Durable Object
+transaction. Setting the state it already has writes nothing. A push over a
+locked record is refused `locked` for everyone, org admins included, until it
+is unlocked; a push cannot set or clear the flag.
+
+### Audit log
+
+`audit_events` is append only: D1 triggers refuse an update or a delete, and
+no code issues one (a test greps `src/` for it). Rows hold ids, kinds, keys,
+and the before and after values of policy and roles, never a record payload.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/audit?after=&actor=&action=&from=&to=&limit=` | One page, newest first (`at`, then `id`), `limit` 1 to 200 (default 50), `next_after` an opaque cursor or `null`. `from` is inclusive, `to` exclusive |
+| `GET /v1/organizations/{org_id}/audit/export?format=jsonl\|csv` | Every matching row, newest first, streamed from D1 a page at a time. CSV is RFC 4180 quoted, and a cell starting with `=`, `+`, `-` or `@` gets a leading `'`. The export writes its own `audit.export` row first |
+
+Both answer the org owner and org admins; anyone else, a team admin or a
+member included, gets 404.
+
+Every action a row may carry, from `AUDIT_ACTIONS` in `src/audit.ts` (a test
+fails when code writes one that is not here):
+
+| Action | Written when |
+| --- | --- |
+| `organization.create` | An organization is created |
+| `team.create`, `team.rename`, `team.update`, `team.delete`, `team.archive` | A team is made, renamed, has its sharing rule changed, is deleted, or its directory group is deleted |
+| `membership.add`, `membership.remove`, `membership.role_change`, `membership.leave` | Someone joins, is removed, changes role, or leaves |
+| `invitation.create` | Someone is invited |
+| `records.push`, `record.share` | Records change in an owner inside an organization, or a personal record is shared with a team |
+| `record.lock`, `record.unlock` | An organization rule is locked or unlocked |
+| `device.revoke`, `owner.delete` | A managed person is offboarded: their devices and own cloud copy |
+| `person.manage`, `person.offboard` | The company's directory or SSO starts managing someone, or offboards them |
+| `directory.event` | A WorkOS event was applied (one per event id) |
+| `admin_portal.link` | An admin opened a WorkOS Admin Portal link |
+| `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
+| `audit.export` | Someone exported the log |
+
+## Enterprise sign-in
+
+A company connects its identity provider and directory through the WorkOS
+Admin Portal. WorkOS then tells Bridge Cloud what changed at
+`POST /v1/webhooks/workos`. The `WorkOS-Signature` header
+(`t=<ms>, v1=<HMAC-SHA256 of "t.body">`) is checked before anything is read,
+and a delivery more than five minutes old is refused. Without
+`WORKOS_WEBHOOK_SECRET` the route answers `503 webhooks_unavailable`.
+
+| Event | Effect |
+| --- | --- |
+| `organization_domain.created`, `.updated`, `.verified`, `.verification_failed`, `.deleted` | Records the domain and whether it is verified; a domain verified by another organization is never taken |
+| `dsync.group.created`, `.updated` | Creates or renames the group's team |
+| `dsync.group.deleted` | Archives the team and drops its memberships; its records stay |
+| `dsync.group.user_added` | Adds the person to the team and marks them managed. A person with no Bridge account yet answers `503 person_unknown`, and WorkOS retries |
+| `dsync.group.user_removed` | Removes their directory team membership |
+| `dsync.user.updated` (not active), `dsync.user.deleted` | Offboards the person |
+| `organization_membership.created`, `.updated`, `.deleted` | Marks an active directory-managed member managed; an inactive or deleted membership offboards |
+| `authentication.sso_succeeded` | Marks the person managed |
+
+A person is managed when their company's directory or SSO vouches for them.
+Their personal owner moves into the company's organization, the desktop
+scopes its WorkOS session to that organization and shows a one-time notice
+before it syncs, and an org admin still cannot read their own records.
+Offboarding a managed person revokes their devices, deletes their personal
+owner and its records, and wipes their paired phones. A guest whom the company
+does not manage only loses their memberships.
+
+Each handled event writes one `audit_events` row whose id comes from the event
+id, in the same D1 batch as its effects, so a repeat delivery changes nothing.
+An older event that arrives after a newer one with the opposite effect for the
+same person and team is ignored. Teams and memberships the directory owns
+answer `409 directory_managed` to renames, deletions, invites, role changes,
+removals and leaving; change them in the identity provider. Teams and people
+rows carry `directory_managed: true` for exactly those, so a client can say so
+before it asks.
+
+Set up per environment: `wrangler secret put WORKOS_WEBHOOK_SECRET --env <env>`,
+a WorkOS webhook endpoint pointing at `<url>/v1/webhooks/workos` with the
+events above, and Directory Provisioning turned on for the WorkOS environment.
+
+## Admin console
+
+`admin/` is a React app for organization owners and admins: teams, people,
+sign-in and directory status, policy, locked rules and the audit log. It holds
+no power of its own. It signs in with AuthKit (authorization code with PKCE, a
+public client, tokens in memory only), registers as a `web` device, and calls
+the same `/v1` routes as the desktop, so every check above applies to it.
+
+The Worker serves it on `ADMIN_ORIGIN` and the API on `API_ORIGIN`; both vars
+must be set and differ, or the console is off. On the console's hostname:
+
+- `GET` and `HEAD` serve its files with the single-page fallback; any other
+  method answers 405, and `/v1` answers 404 there.
+- Pages carry a strict CSP (`script-src 'self'`, `connect-src` the API and
+  WorkOS only, `frame-ancestors 'none'`), `nosniff`, `no-referrer` and HSTS.
+- The Worker writes `{api, client_id, workos}` into
+  `<meta name="bridge-console">` on each page. Pages are never answered 304
+  and carry `no-store` without an `ETag`, so a changed var reaches the next
+  load; only the content-hashed `/assets/` files revalidate.
+
+The API answers CORS for the console's origin only, on routes that take a
+bearer token: a preflight gets the route's methods and
+`authorization, content-type, x-bridge-device, x-bridge-profile`, and every
+answer (refusals included) carries `Access-Control-Allow-Origin` and exposes
+`Content-Disposition` for audit exports. Another origin gets no CORS headers.
+The phone and webhook routes never answer CORS.
+
+`WORKOS_API_BASE` points the Worker at a WorkOS stand-in for the local e2e. It
+is honoured only for a plain `http` loopback origin; anything else uses
+`https://api.workos.com`.
+
+In WorkOS, each environment's client needs the console's
+`<console>/callback` as a redirect URI, its origin as an allowed web origin,
+and `<console>/signed-out` as a sign-out redirect. Signing out revokes the
+console's own device first, which also ends that WorkOS session for Bridge
+Cloud, and lands on a page that waits for "Sign in" rather than starting
+AuthKit again.
 
 ## Environments
 
@@ -140,6 +310,7 @@ production are separate Workers that share nothing:
 | | Staging | Production |
 | --- | --- | --- |
 | URL | `https://bridge-cloud-staging.agentclash.dev` | `https://bridge-cloud.agentclash.dev` |
+| Admin console | `https://bridge-admin-staging.agentclash.dev` | `https://bridge-admin.agentclash.dev` |
 | Worker | `bridge-cloud-staging` | `bridge-cloud-production` |
 | D1 database | `bridge-cloud-staging` | `bridge-cloud-production` |
 | GitHub environment | `cloud-staging` | `cloud-production` (maintainer approval, `main` only) |
@@ -148,9 +319,14 @@ production are separate Workers that share nothing:
 Both accept the app's one WorkOS client for now. `workers.dev` and preview
 URLs are off.
 
-`.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, then
+`.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, builds
+the console (`bun run admin:build`), then
 `wrangler d1 migrations apply DB --env <env> --remote`, then
-`wrangler deploy --env <env>`, then `node scripts/smoke.mjs <url>`. It needs
+`wrangler deploy --env <env>` (the Worker and the console together), then
+`node scripts/smoke.mjs <url>` and
+`node scripts/console-smoke.mjs <console> <url>`, which checks the console's
+CSP and config, that its hostname never serves `/v1`, and that CORS admits
+only the console. It needs
 `CLOUDFLARE_API_TOKEN` in each GitHub environment (Account: Workers Scripts
 Edit and D1 Edit; Zone `agentclash.dev`: Workers Routes Edit) and the
 `CLOUDFLARE_ACCOUNT_ID` repository variable.
@@ -158,6 +334,7 @@ Edit and D1 Edit; Zone `agentclash.dev`: Workers Routes Edit) and the
 ```bash
 gh workflow run "Cloud deploy" -f environment=production   # then approve it in Actions
 node scripts/smoke.mjs https://bridge-cloud-staging.agentclash.dev
+node scripts/console-smoke.mjs https://bridge-admin-staging.agentclash.dev https://bridge-cloud-staging.agentclash.dev
 npx wrangler rollback --env staging                        # code only; data stays
 ```
 

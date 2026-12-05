@@ -1,3 +1,4 @@
+import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
   countMembers,
@@ -27,21 +28,30 @@ import {
   type PublicContext,
 } from "./companion";
 import {
+  adminPortalHandler,
   changeRoleHandler,
   createOrgHandler,
   createTeamHandler,
   deleteTeamHandler,
+  getPolicyHandler,
   inviteMemberHandler,
+  listPeopleHandler,
+  signInStatusHandler,
   leaveOwnerHandler,
   listMembersHandler,
   listTeamsHandler,
+  lockRecordHandler,
   reconcileInvitesOnMe,
+  removeForbiddenRecordsHandler,
   removeMemberHandler,
   shareRecordHandler,
+  updatePolicyHandler,
   updateTeamHandler,
 } from "./orgs";
 import type { Env } from "./env";
-import type { Page } from "./owner-store";
+import type { ChangeResult, Page } from "./owner-store";
+import { policyRefusal } from "./policy";
+import { workosWebhook } from "./webhooks";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
@@ -52,6 +62,7 @@ import {
   parsePushInput,
   queryInt,
   readJson,
+  refusalFor,
   strictQuery,
 } from "./validate";
 
@@ -165,8 +176,13 @@ async function deleteDevice(ctx: Context): Promise<Response> {
   return json(200, { device: deviceView(device) });
 }
 
+/**
+ * Apply a push. A change the organization's policy keeps out of this owner is
+ * refused here and never reaches the store; the rest apply, and the answers
+ * come back in the order the changes were sent.
+ */
 async function pushRecords(ctx: Context): Promise<Response> {
-  const { owner, canWrite } = await accessOwner(ctx);
+  const { owner, canWrite, policy } = await accessOwner(ctx);
   // The caller can see this owner, so a 404 would be a lie: their role is
   // what stops them.
   if (!canWrite) throw new HttpError(403, "role_required");
@@ -175,26 +191,48 @@ async function pushRecords(ctx: Context): Promise<Response> {
   if (input.device_id !== ctx.deviceId) {
     throw badRequest("body.device_id: must match X-Bridge-Device");
   }
-  const result = await storeFor(ctx.env, owner.id).push(
-    {
-      personId: ctx.caller.personId,
-      deviceId: ctx.deviceId,
-      audit: owner.org_id === null ? null : { orgId: owner.org_id, ownerId: owner.id },
-    },
-    input.changes,
-    iso(ctx.now),
+  // A malformed change keeps its own reason; the store would give it anyway.
+  const refusals = input.changes.map((change) =>
+    refusalFor(change) ? null : policyRefusal(policy, owner.kind, change.collection),
   );
-  if (!Array.isArray(result)) throw notFound();
-  return json(200, { results: result });
+  const admitted = input.changes.filter((_, index) => refusals[index] === null);
+  let applied: ChangeResult[] = [];
+  if (admitted.length > 0) {
+    const result = await storeFor(ctx.env, owner.id).push(
+      {
+        personId: ctx.caller.personId,
+        deviceId: ctx.deviceId,
+        audit: owner.org_id === null ? null : { orgId: owner.org_id, ownerId: owner.id },
+      },
+      admitted,
+      iso(ctx.now),
+    );
+    if (!Array.isArray(result)) throw notFound();
+    applied = result;
+  }
+  let next = 0;
+  const results = input.changes.map((change, index): ChangeResult => {
+    const reason = refusals[index];
+    if (reason) return { status: "refused", collection: change.collection, id: change.id, reason };
+    const answer = applied[next];
+    next += 1;
+    if (!answer) throw new Error("store answered fewer changes than it was sent");
+    return answer;
+  });
+  return json(200, { results });
 }
 
 async function pullRecords(ctx: Context): Promise<Response> {
-  const { owner } = await accessOwner(ctx);
+  const { owner, policy } = await accessOwner(ctx);
   const query = strictQuery(ctx.url, ["after", "limit"]);
   const after = queryInt(query.get("after"), 0, "after");
   const limit = queryInt(query.get("limit"), LIMITS.maxPullLimit, "limit");
   if (limit < 1 || limit > LIMITS.maxPullLimit) {
     throw badRequest(`limit: 1 to ${LIMITS.maxPullLimit}`);
+  }
+  // A managed person's own owner, with personal sync off: nothing comes down.
+  if (owner.kind === "person" && policy?.personal_sync === "off") {
+    return json(200, { records: [], next_after: after, has_more: false });
   }
   const page = await storeFor(ctx.env, owner.id).pull(after, limit);
   if ("gone" in page) throw notFound();
@@ -259,6 +297,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/records:share",
     device: "registered",
     handle: shareRecordHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/records\/([^/]+)\/([^/]+)\/(lock|unlock)$/,
+    name: "/v1/owners/:owner_id/records/:collection/:record_id/:lock_or_unlock",
+    device: "registered",
+    handle: lockRecordHandler,
   },
   {
     method: "GET",
@@ -339,6 +384,62 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/admin_portal$/,
+    name: "/v1/organizations/:org_id/admin_portal",
+    device: "registered",
+    handle: adminPortalHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/policy$/,
+    name: "/v1/organizations/:org_id/policy",
+    device: "any",
+    handle: getPolicyHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/policy$/,
+    name: "/v1/organizations/:org_id/policy",
+    device: "registered",
+    handle: updatePolicyHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/policy\/remove_records$/,
+    name: "/v1/organizations/:org_id/policy/remove_records",
+    device: "registered",
+    handle: removeForbiddenRecordsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/audit$/,
+    name: "/v1/organizations/:org_id/audit",
+    device: "registered",
+    handle: auditListHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/audit\/export$/,
+    name: "/v1/organizations/:org_id/audit/export",
+    device: "registered",
+    handle: auditExportHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/people$/,
+    name: "/v1/organizations/:org_id/people",
+    device: "registered",
+    handle: listPeopleHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/sign_in$/,
+    name: "/v1/organizations/:org_id/sign_in",
+    device: "registered",
+    handle: signInStatusHandler,
+  },
+  {
+    method: "POST",
     pattern: /^\/v1\/organizations\/([^/]+)\/invitations$/,
     name: "/v1/organizations/:org_id/invitations",
     device: "registered",
@@ -376,4 +477,11 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: putPhoneTokens,
   },
   { method: "DELETE", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: deletePhone },
+  {
+    method: "POST",
+    pattern: /^\/v1\/webhooks\/workos$/,
+    name: "/v1/webhooks/workos",
+    public: true,
+    handle: workosWebhook,
+  },
 ];
