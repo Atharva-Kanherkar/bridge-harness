@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { attestationState, cockpitColumns, formatRuntime, formatTokens, formatUsd, repoLabel, runControls, spendLevel, spendMeters, verificationRows } from "./factoryCockpit";
-import { checkFixture, cockpitFixture, spend, taskFixture, verificationFixture } from "./components/factory/cockpitFixture";
+import { artifactView, attestationState, cockpitColumns, formatRuntime, formatSize, formatTokens, formatUsd, proofBadge, redactionText, repoLabel, runControls, spendLevel, spendMeters, verificationRows } from "./factoryCockpit";
+import { checkFixture, cockpitFixture, proofFixture, spend, taskFixture, verificationFixture } from "./components/factory/cockpitFixture";
 
 describe("cockpit columns", () => {
   it("puts each lane's task in its lane, keeps free lanes up to the cap, and sorts the rest", () => {
@@ -101,5 +101,29 @@ describe("verification", () => {
     const waiting = { commitSha: "a".repeat(40), checks: [checkFixture({ dimension: "deterministicGates", name: "ci", status: "pending" })], signals: [] };
     expect(attestationState(waiting).label).toBe("Waiting for CI");
     expect(attestationState({ commitSha: "a".repeat(40), checks: [], signals: [] }).label).toBe("Not attested");
+  });
+});
+
+describe("proof", () => {
+  it("views artifacts by content type and sizes them for people", () => {
+    expect(["image/png", "video/mp4", "application/zip", "text/plain", "application/json"].map(artifactView)).toEqual(["image", "video", "archive", "text", "text"]);
+    expect([512, 3_482, 1_258_291].map(formatSize)).toEqual(["512 B", "3.4 KB", "1.2 MB"]);
+  });
+
+  it("names redactions by kind and count, and nothing when there were none", () => {
+    expect(redactionText({ known: 1, email: 2, card: 0 })).toBe("3 redacted (email, known)");
+    expect(redactionText({})).toBeUndefined();
+  });
+
+  it("badges the proved commit as attested, stale, unsigned or not attested", () => {
+    expect(proofBadge(undefined).label).toBe("No commit yet");
+    expect(proofBadge(proofFixture())).toEqual({ tone: "success", label: "Attested" });
+    expect(proofBadge(proofFixture(true))).toEqual({ tone: "warning", label: "Attestation stale" });
+    const bad = proofFixture();
+    bad.attestationValid = false;
+    expect(proofBadge(bad).label).toBe("Signature does not check out");
+    const none = proofFixture();
+    none.attestation = undefined;
+    expect(proofBadge(none).label).toBe("Not attested");
   });
 });

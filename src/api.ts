@@ -49,7 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AttestationVerifyResult, FactoryRunResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
+import type { AttestationVerifyResult, EvidenceGetResult, EvidenceLinkResult, FactoryRunResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -2719,6 +2719,16 @@ export const bridgeApi = {
   /** Check an attestation's signature against this Bridge's key. */
   factoryAttestationVerify: (attestationId: string): Promise<AttestationVerifyResult> =>
     hasBackend() ? call("factory/attestation_verify", { attestationId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** A task's proof: the checks, attestation and stored artifacts of the
+   *  commit its newest attestation signs (or its head, or `commitSha`). */
+  factoryProof: (taskId: string, commitSha?: string): Promise<ProofGetResult> =>
+    hasBackend() ? call("factory/proof_get", { taskId, commitSha }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** An artifact's scrubbed bytes from this Mac's evidence vault. */
+  factoryEvidence: (artifactId: string): Promise<EvidenceGetResult> =>
+    hasBackend() ? call("factory/evidence_get", { artifactId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** A short-lived Bridge Cloud link to an uploaded artifact. */
+  factoryEvidenceLink: (artifactId: string): Promise<EvidenceLinkResult> =>
+    hasBackend() ? call("factory/evidence_link", { artifactId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunPause: (runId: string): Promise<FactoryRunResult> =>
     hasBackend() ? call("factory/run_pause", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunResume: (runId: string): Promise<FactoryRunResult> =>

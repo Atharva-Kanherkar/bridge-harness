@@ -7,7 +7,9 @@ import type {
   FactoryBudgetScope,
   FactoryCheck,
   FactoryCheckStatus,
+  FactoryEvidenceRemote,
   FactoryVerificationDimension,
+  ProofGetResult,
   VerificationGetResult,
   FactoryRunStage,
   FactoryScopeSpend,
@@ -290,4 +292,45 @@ export function attestationState(result: VerificationGetResult | undefined): Att
 /** The first 12 characters of a SHA, as git shows it. */
 export function shortSha(sha: string): string {
   return sha.slice(0, 12);
+}
+
+/** How the Proof page shows an artifact's bytes. */
+export type ArtifactView = "image" | "video" | "text" | "archive";
+
+export function artifactView(contentType: string): ArtifactView {
+  if (contentType.startsWith("image/")) return "image";
+  if (contentType.startsWith("video/")) return "video";
+  if (contentType === "application/zip") return "archive";
+  return "text";
+}
+
+/** A size as people read it: 512 B, 3.4 KB, 1.2 MB. */
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** What the scrubber took out, by kind and count: "2 redacted (email, known)". */
+export function redactionText(redactions: Record<string, number>): string | undefined {
+  const kinds = Object.keys(redactions).filter(kind => (redactions[kind] ?? 0) > 0).sort();
+  if (kinds.length === 0) return undefined;
+  const total = kinds.reduce((sum, kind) => sum + (redactions[kind] ?? 0), 0);
+  return `${total} redacted (${kinds.join(", ")})`;
+}
+
+export const EVIDENCE_REMOTE_LABEL: Record<FactoryEvidenceRemote, string> = {
+  local: "On this Mac",
+  pending: "Uploading",
+  uploaded: "In Bridge Cloud",
+  failed: "Upload refused",
+};
+
+/** What the Proof page's badge says about the proved commit. */
+export function proofBadge(proof: ProofGetResult | undefined): AttestationState {
+  if (!proof?.commitSha) return { tone: "muted", label: "No commit yet" };
+  if (proof.attestation && proof.stale) return { tone: "warning", label: "Attestation stale" };
+  if (proof.attestation && proof.attestationValid === false) return { tone: "warning", label: "Signature does not check out" };
+  if (proof.attestation) return { tone: "success", label: "Attested" };
+  return { tone: "muted", label: "Not attested" };
 }

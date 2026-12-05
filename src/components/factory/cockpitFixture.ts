@@ -1,5 +1,5 @@
 // Test and preview fixtures for the Run Cockpit.
-import type { FactoryBudgetScope, FactoryCheck, FactoryRun, FactoryScopeSpend, FactoryTask, RunCockpitResult, VerificationGetResult } from "../../protocol/generated/protocol";
+import type { EvidenceGetResult, FactoryBudgetScope, FactoryCheck, FactoryEvidence, FactoryRun, FactoryScopeSpend, FactoryTask, ProofGetResult, RunCockpitResult, VerificationGetResult } from "../../protocol/generated/protocol";
 
 export function taskFixture(overrides: Partial<FactoryTask>): FactoryTask {
   return {
@@ -98,4 +98,59 @@ export function cockpitFixture(): RunCockpitResult {
     ],
     decisions: [],
   };
+}
+
+export const PUSHED_HEAD = "b2d4f6a8c0e1f3a5b7c9d0e2f4a6b8c0d1e3f5a7";
+
+export function evidenceFixture(overrides: Partial<FactoryEvidence> & Pick<FactoryEvidence, "id" | "name" | "kind" | "contentType">): FactoryEvidence {
+  return {
+    runId: "run-1", taskId: "t-schema", commitSha: SCHEMA_HEAD, sha256: "5e3c".padEnd(64, "0"), size: 2048, redactions: {},
+    remote: "uploaded", expiresAt: "2027-01-05T10:05:00Z", createdAt: "2026-12-06T10:05:00Z",
+    ...overrides,
+  };
+}
+
+/** The `schema` task's proof: attested and signed; `stale` when a push moved
+ *  its pull request past the signed commit. */
+export function proofFixture(stale = false): ProofGetResult {
+  const checks = verificationFixture("t-schema").checks;
+  return {
+    task: taskFixture({ id: "t-schema", key: "schema", title: "Add the accounts table", state: "prOpen", headSha: stale ? PUSHED_HEAD : SCHEMA_HEAD, prNumber: 412, branch: "factory/run-1/schema" }),
+    commitSha: SCHEMA_HEAD,
+    checks,
+    signals: [],
+    attestation: { id: "att-1", taskId: "t-schema", commitSha: SCHEMA_HEAD, payloadSha256: "e".repeat(64), keyId: "7c3f9a12d4e8b6a05f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778", stale, createdAt: "2026-12-06T10:05:00Z" },
+    attestationValid: true,
+    stale,
+    prHeadSha: stale ? PUSHED_HEAD : SCHEMA_HEAD,
+    artifacts: [
+      evidenceFixture({ id: "ev-log", name: "gate-unit.log", kind: "log", contentType: "text/plain", size: 1843, redactions: { known: 1, email: 1 } }),
+      evidenceFixture({ id: "ev-junit", name: "junit.xml", kind: "junit", contentType: "application/xml", size: 6210, remote: "local" }),
+      evidenceFixture({ id: "ev-shot", name: "signup.png", kind: "screenshot", contentType: "image/png", size: 48211 }),
+      evidenceFixture({ id: "ev-video", name: "checkout.webm", kind: "video", contentType: "video/webm", size: 912_384, remote: "pending" }),
+      evidenceFixture({ id: "ev-trace", name: "trace.zip", kind: "archive", contentType: "application/zip", size: 3_288_120, remote: "failed" }),
+    ],
+  };
+}
+
+export const GATE_LOG = [
+  "$ cargo test -p accounts",
+  "exit: 0",
+  "",
+  "--- stdout ---",
+  "running 14 tests",
+  "test accounts::create_refuses_duplicate_email ... ok",
+  "test accounts::proxy_login_uses [redacted] ... ok",
+  "test accounts::welcome_mail_to [redacted:email] ... ok",
+  "test result: ok. 14 passed; 0 failed",
+  "--- stderr ---",
+  "",
+].join("\n");
+
+/** An artifact's bytes as `factory/evidence_get` answers them. `png` is the
+ *  base64 of an image for the screenshot. */
+export function evidenceBytesFixture(artifact: FactoryEvidence, png = "iVBORw0KGgo="): EvidenceGetResult {
+  const text = artifact.kind === "junit" ? "<testsuite name=\"accounts\" tests=\"14\" failures=\"0\"/>\n" : GATE_LOG;
+  const data = artifact.contentType === "image/png" ? png : artifact.contentType.startsWith("video/") || artifact.contentType === "application/zip" ? "AAAA" : btoa(text);
+  return { artifact, contentType: artifact.contentType, dataBase64: data };
 }
