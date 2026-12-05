@@ -52,7 +52,7 @@ stays a seam until #108 lands. Firecracker and Kata are detected, not driven.
 ### Runners (coordinator: `cloud/src/runners.ts`, migration `0003_runners.sql`)
 
 - An org admin mints a registration token (`POST
-  /v1/orgs/:org_id/factory/runner-tokens`): shown once, valid one hour,
+  /v1/organizations/:org_id/factory/runner-tokens`): shown once, valid one hour,
   stored hashed, single use. Audited `runner.token_create`.
 - A runner registers with it (`POST /v1/factory/runners/register`,
   unauthenticated except for the token) with a name, labels, the sandbox
@@ -68,14 +68,15 @@ stays a seam until #108 lands. Firecracker and Kata are detected, not driven.
   `POST .../runners/:id/heartbeat` marks it online. `POST
   .../runners/:id/claim` leases the oldest queued job of its org whose
   labels it has (or a job whose lease expired, bumping the epoch), for 60
-  seconds. `POST .../jobs/:job_id/renew` and `.../complete` carry the
+  seconds (`{ job: null }` when none waits). `POST .../jobs/:job_id/renew`
+  and `.../complete` carry the
   epoch; a stale epoch is 409 `lease_lost` and changes nothing. A completed
   job records the runner id, the result and the sandbox digest.
 - A desktop in the owner queues a job (`POST
   /v1/owners/:owner_id/factory/jobs`, idempotent by task and attempt) and
   reads it back (`GET .../factory/jobs/:job_id`). Only owners inside an
   organization may queue; a personal owner outside one gets 403.
-- An org admin lists runners (`GET /v1/orgs/:org_id/factory/runners`, with
+- An org admin lists runners (`GET /v1/organizations/:org_id/factory/runners`, with
   online state and current lease) and revokes one (`DELETE`): its secret
   stops working and its leases return to the queue. Audited `runner.revoke`.
 - The 15-minute cron returns expired leases to the queue.
