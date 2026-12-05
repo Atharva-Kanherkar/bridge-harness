@@ -411,6 +411,101 @@ pub struct DecisionResolveResult {
     pub decision: FactoryDecision,
 }
 
+/// `factory/sandbox_preflight` (1.86): what each sandbox provider can do on
+/// this machine. A question, never an attempt: nothing is audited.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxPreflightParams {
+    /// Only this provider. Every provider when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<FactorySandboxProvider>,
+    /// Also say whether each provider is admitted for this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxPreflightResult {
+    pub providers: Vec<FactorySandboxStatus>,
+    pub egress_proxy: FactoryEgressProxyStatus,
+    pub github_app: FactoryGithubAppStatus,
+    pub snapshots: FactorySnapshotCacheStatus,
+    /// Ids of the sandboxes this process has running.
+    pub live_sandboxes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySandboxStatus {
+    pub kind: FactorySandboxProvider,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootless: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_isolated: Option<bool>,
+    /// Whether the provider holds a task to its egress policy at all.
+    pub egress_enforced: bool,
+    pub checks: Vec<FactorySandboxCheck>,
+    /// With a `runId`: whether that run may use this provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<FactorySandboxAdmission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySandboxCheck {
+    /// A stable snake_case name, such as `engine_reachable`.
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySandboxAdmission {
+    pub admitted: bool,
+    /// The refusal's stable code, such as `local_worktree_tier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryEgressProxyStatus {
+    pub listening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Why it is not listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryGithubAppStatus {
+    /// Whether the app id, installation id and key file are all set.
+    pub configured: bool,
+    /// Why a set configuration cannot be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySnapshotCacheStatus {
+    /// Snapshot images this process built or used.
+    pub cached: u32,
+    /// How many it keeps before evicting the least recently used.
+    pub capacity: u32,
+}
+
 // ---------------------------------------------------------------------------
 // Events: refetch hints, delivered live only.
 
@@ -478,5 +573,29 @@ mod tests {
             "runId": "r", "revisionId": "v", "expectedSha256": "x", "approvedBy": "me"
         }))
         .is_err());
+    }
+
+    #[test]
+    fn sandbox_preflight_params_are_optional_and_closed() {
+        let empty: SandboxPreflightParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty, SandboxPreflightParams::default());
+        let narrowed: SandboxPreflightParams =
+            serde_json::from_value(serde_json::json!({"provider": "localWorktree", "runId": "r"})).unwrap();
+        assert_eq!(narrowed.provider, Some(FactorySandboxProvider::LocalWorktree));
+        assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"provider": "vm"})).is_err());
+        assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"bogus": 1})).is_err());
+        let status = FactorySandboxStatus {
+            kind: FactorySandboxProvider::Container,
+            available: false,
+            engine: None,
+            version: None,
+            rootless: None,
+            vm_isolated: None,
+            egress_enforced: true,
+            checks: vec![],
+            admission: None,
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));
     }
 }

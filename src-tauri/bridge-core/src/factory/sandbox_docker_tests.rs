@@ -8,8 +8,6 @@
 //! snapshots, boots a task container and checks from inside it that the
 //! network is closed except through Bridge.
 
-use std::net::IpAddr;
-
 use super::*;
 use crate::factory::egress_proxy::{ProxyConfig, SystemDialer, SystemResolver};
 use crate::factory::git_tokens::{RepoSlug, TaskBranch};
@@ -21,23 +19,6 @@ const BASE_IMAGE: &str = "alpine/git:2.49.1@sha256:c0280cf9572316299b08544065d3b
 
 fn enabled() -> bool {
     std::env::var("BRIDGE_FACTORY_DOCKER_TESTS").is_ok_and(|value| value == "1")
-}
-
-/// Where the proxy must listen for the forwarder to reach it: loopback for a
-/// VM-backed engine, the default bridge's gateway on Linux.
-fn proxy_bind(cli: &dyn ContainerCli) -> IpAddr {
-    if cfg!(target_os = "linux") && cli.engine() == Engine::Docker {
-        let output = cli
-            .run(CliCall {
-                args: ["network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"].map(String::from).to_vec(),
-                stdin: None,
-                timeout: Duration::from_secs(30),
-                max_output: 4096,
-            })
-            .unwrap();
-        return String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
-    }
-    "127.0.0.1".parse().unwrap()
 }
 
 fn spec(script: &str, seconds: u64) -> ExecSpec {
@@ -75,7 +56,7 @@ fn factory_docker_sandbox_end_to_end() {
         return;
     }
     let cli: Arc<dyn ContainerCli> = Arc::new(ProcessCli::detect(|key| std::env::var(key).ok()).expect("docker or podman on PATH"));
-    let bind = proxy_bind(cli.as_ref());
+    let bind = proxy_bind_address(cli.as_ref()).unwrap();
     let proxy = Arc::new(
         EgressProxy::start((bind, 0).into(), Box::new(SystemResolver), Box::new(SystemDialer), ProxyConfig::default()).unwrap(),
     );

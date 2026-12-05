@@ -79,18 +79,29 @@ pub fn auth_source_name(source: AuthSource) -> &'static str {
 
 /// The decision alone, with no side effects.
 pub fn decide(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
-    if request.provider == SandboxProviderKind::LocalWorktree {
-        if request.tier >= AutonomyTier::L2 {
-            return Err(AdmissionRefusal::LocalWorktreeTier(request.tier));
-        }
-        match request.org_id {
-            Some(_) if !policy.granted_by_org(PolicyField::AllowLocalWorktree) => {
-                return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
-            }
-            None if policy.allow_local_worktree == Some(false) => return Err(AdmissionRefusal::LocalWorktreeRefused),
-            _ => {}
-        }
+    decide_provider(request.provider, request.tier, request.org_id.is_some(), policy)?;
+    decide_credential(request, policy)
+}
+
+/// Whether a run at `tier`, in an org or not, may use `provider`. The part
+/// of [`decide`] a preflight can answer before any credential is chosen.
+pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org: bool, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
+    if provider != SandboxProviderKind::LocalWorktree {
+        return Ok(());
     }
+    if tier >= AutonomyTier::L2 {
+        return Err(AdmissionRefusal::LocalWorktreeTier(tier));
+    }
+    if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
+        return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
+    }
+    if !in_org && policy.allow_local_worktree == Some(false) {
+        return Err(AdmissionRefusal::LocalWorktreeRefused);
+    }
+    Ok(())
+}
+
+fn decide_credential(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
     if !credential_policy::admits(request.credential_policy, request.auth_source) {
         return Err(AdmissionRefusal::CredentialPolicyViolation);
     }

@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,9 @@ use super::sandbox::{
 
 pub const LABEL_SANDBOX: &str = "dev.bridge.factory.sandbox";
 pub const LABEL_SNAPSHOT: &str = "dev.bridge.factory.snapshot";
+/// Which Bridge started a sandbox. Orphan reaping only touches its own, so
+/// two Bridges on one engine never remove each other's live sandboxes.
+pub const LABEL_INSTANCE: &str = "dev.bridge.factory.instance";
 /// socat 1.8.1.3, the multi-arch index. Pinned: the forwarder sees every
 /// byte a sandbox sends.
 pub const DEFAULT_FORWARDER_IMAGE: &str =
@@ -137,6 +141,9 @@ pub struct ContainerConfig {
     pub build_timeout: Duration,
     /// How deep the task checkout fetches.
     pub fetch_depth: u32,
+    /// This Bridge's [`LABEL_INSTANCE`] value: stable across restarts so a
+    /// restart reaps what a crash left behind.
+    pub instance: String,
 }
 
 impl ContainerConfig {
@@ -153,6 +160,7 @@ impl ContainerConfig {
             cli_timeout: Duration::from_secs(120),
             build_timeout: Duration::from_secs(30 * 60),
             fetch_depth: 50,
+            instance: "default".into(),
         }
     }
 }
@@ -236,6 +244,32 @@ fn already_gone(output: &ProcessOutput) -> bool {
     stderr.contains("no such") || stderr.contains("not found") || stderr.contains("does not exist")
 }
 
+/// Where the egress proxy must listen for the forwarder to reach it:
+/// loopback when the engine runs in a VM (Docker Desktop, a Podman machine),
+/// the default bridge's gateway for Docker on Linux. Rootless Podman on
+/// Linux reaches the host through pasta, which Bridge does not drive yet.
+pub fn proxy_bind_address(cli: &dyn ContainerCli) -> Result<IpAddr, SandboxError> {
+    if !cfg!(target_os = "linux") {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    if cli.engine() == Engine::Podman {
+        return Err(SandboxError::Unsupported("Podman on Linux is not supported yet: use Docker."));
+    }
+    let output = cli
+        .run(CliCall {
+            args: strings(&["network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"]),
+            stdin: None,
+            timeout: Duration::from_secs(30),
+            max_output: 4096,
+        })
+        .map_err(|error| SandboxError::Runtime(format!("docker could not run: {error}")))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    match text.trim().parse::<IpAddr>() {
+        Ok(address) if output.success() => Ok(address),
+        _ => Err(SandboxError::Runtime(format!("the default bridge network has no gateway: {}", output.stderr_text()))),
+    }
+}
+
 impl ContainerSandboxProvider {
     pub fn new(cli: Arc<dyn ContainerCli>, proxy: Arc<EgressProxy>, minter: Option<Arc<dyn TokenMinter>>, config: ContainerConfig) -> Self {
         let cache = SnapshotCache { capacity: config.snapshot_capacity.max(1), clock: 0, loaded: false, entries: Vec::new() };
@@ -244,6 +278,14 @@ impl ContainerSandboxProvider {
 
     pub fn live_ids(&self) -> Vec<String> {
         self.live.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// How many snapshot images the engine holds for Bridge, and how many
+    /// the cache keeps before evicting.
+    pub fn snapshot_counts(&self) -> (usize, usize) {
+        self.load_cache();
+        let cache = self.cache.lock().unwrap();
+        (cache.entries.len(), cache.capacity)
     }
 
     fn call(&self, args: Vec<String>, stdin: Option<&[u8]>, timeout: Duration, max_output: usize) -> Result<ProcessOutput, SandboxError> {
@@ -291,10 +333,12 @@ impl ContainerSandboxProvider {
         flags
     }
 
-    fn labels(id: &str, run: &str, task: &str) -> Vec<String> {
+    fn labels(&self, id: &str, run: &str, task: &str) -> Vec<String> {
         vec![
             "--label".into(),
             format!("{LABEL_SANDBOX}={id}"),
+            "--label".into(),
+            format!("{LABEL_INSTANCE}={}", self.config.instance),
             "--label".into(),
             format!("dev.bridge.factory.run={run}"),
             "--label".into(),
@@ -329,14 +373,14 @@ impl ContainerSandboxProvider {
     fn open_network(&self, id: &str, run: &str, task: &str, grant: SandboxGrant) -> Result<(), SandboxError> {
         let (_, sidecar, network) = names(id);
         let mut create = strings(&["network", "create", "--internal"]);
-        create.extend(Self::labels(id, run, task));
+        create.extend(self.labels(id, run, task));
         create.push(network.clone());
         self.ensure_image(&self.config.forwarder_image)?;
         self.checked("network create", create, None)?;
 
         let mut forwarder = strings(&["run", "-d", "--name"]);
         forwarder.push(sidecar.clone());
-        forwarder.extend(Self::labels(id, run, task));
+        forwarder.extend(self.labels(id, run, task));
         forwarder.extend(strings(&["--network", "bridge", "--read-only", "--user", "65534:65534"]));
         forwarder.extend(strings(&["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64", "--memory", "64m"]));
         if self.cli.engine() == Engine::Docker {
@@ -414,7 +458,7 @@ impl ContainerSandboxProvider {
         let (container, _, network) = names(id);
         let mut run = strings(&["run", "-d", "--init", "--name"]);
         run.push(container.clone());
-        run.extend(Self::labels(id, &task.run_id, &task.task_id));
+        run.extend(self.labels(id, &task.run_id, &task.task_id));
         run.extend(self.hardening());
         run.extend(["--network".into(), network, "--user".into(), format!("{0}:{0}", self.config.uid)]);
         run.extend(["--workdir".into(), WORKSPACE.into(), "--entrypoint".into(), "tail".into()]);
@@ -527,7 +571,7 @@ impl ContainerSandboxProvider {
         let (container, _, network) = names(id);
         let mut create = strings(&["create", "--init", "--name"]);
         create.push(container.clone());
-        create.extend(Self::labels(id, "snapshot", &digest[..16]));
+        create.extend(self.labels(id, "snapshot", &digest[..16]));
         create.extend(self.hardening());
         create.extend(["--network".into(), network, "--user".into(), format!("{0}:{0}", self.config.uid)]);
         create.extend(["--workdir".into(), WORKSPACE.into(), "--entrypoint".into(), "tail".into()]);
@@ -562,7 +606,7 @@ impl ContainerSandboxProvider {
             Some(id.to_string())
         };
         let mut removed = 0;
-        let filter = format!("label={LABEL_SANDBOX}");
+        let filter = format!("label={LABEL_INSTANCE}={}", self.config.instance);
         let containers = self.checked("list containers", vec!["ps".into(), "-a".into(), "--filter".into(), filter.clone(), "--format".into(), "{{.Names}}".into()], None)?;
         for name in String::from_utf8_lossy(&containers.stdout).lines().map(str::trim) {
             if owner(name).is_some_and(|id| !live.contains(&id)) {

@@ -403,10 +403,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// the transient `factory/run_changed` and `factory/decision_created` hints.
 /// Additive: a 1.84 client pairs and never calls them; a 1.84 daemon refuses
 /// a 1.85 client, which needs the new methods.
+///
+/// **1.86 adds Factory sandboxes**: `factory/sandbox_preflight
+/// { provider?, runId? }` reports each sandbox provider's readiness, the
+/// egress proxy, the GitHub App and, with a `runId`, whether that run may use
+/// each provider. Additive: a 1.85 client pairs and never calls it; a 1.85
+/// daemon refuses a 1.86 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_MINOR,
+    minor: FACTORY_SANDBOX_MINOR,
 };
+
+/// The first minor with `factory/sandbox_preflight`.
+pub const FACTORY_SANDBOX_MINOR: u32 = 86;
 
 /// The first minor with the `factory/*` methods.
 pub const FACTORY_MINOR: u32 = 85;
@@ -1403,11 +1412,21 @@ mod tests {
     fn the_factory_methods_are_additive_over_1_84() {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
         let factory = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
-        assert_eq!(PROTOCOL_VERSION, factory);
+        assert!(PROTOCOL_VERSION.accepts(factory));
         assert!(factory.accepts(before), "a 1.84 client never calls the factory methods");
         assert!(!before.accepts(factory), "a 1.85 client needs them");
         for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn sandbox_preflight_is_additive_over_1_85() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
+        let sandboxes = ProtocolVersion { major: 1, minor: FACTORY_SANDBOX_MINOR };
+        assert_eq!(PROTOCOL_VERSION, sandboxes);
+        assert!(sandboxes.accepts(before), "a 1.85 client never calls the preflight");
+        assert!(!before.accepts(sandboxes), "a 1.86 client needs it");
+        assert!(MethodName::parse("factory/sandbox_preflight").is_some());
     }
 }

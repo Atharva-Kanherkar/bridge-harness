@@ -20,6 +20,7 @@ pub mod machine;
 pub mod policy_merge;
 pub mod sandbox;
 pub mod sandbox_container;
+pub mod sandbox_service;
 pub mod store;
 #[cfg(test)]
 mod test_git;
@@ -159,6 +160,25 @@ pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::
             run,
         })
     })
+}
+
+/// `factory/sandbox_preflight`: each sandbox provider's readiness and, with
+/// a `runId`, whether that run may use it. Nothing is audited. The run is
+/// read under the database lock; the engine is asked after it is released.
+pub fn sandbox_preflight(core: &BridgeCore, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, FactoryError> {
+    let record = match &params.run_id {
+        Some(run_id) => Some(read_personal(core, |db, scope| require(store::get_run_record(db, scope, run_id)?, "run"))?),
+        None => None,
+    };
+    let decide = record.as_ref().map(|record| {
+        move |kind: sandbox::SandboxProviderKind| {
+            admission::decide_provider(kind, record.run.autonomy_tier, record.run.org_id.is_some(), &record.policy)
+        }
+    });
+    let service = core
+        .factory_sandboxes
+        .get_or_init(|| Arc::new(sandbox_service::SandboxService::for_host(&core.database_path, &core.worktrees)));
+    Ok(service.preflight(params.provider, decide.as_ref().map(|decide| decide as &dyn Fn(_) -> _)))
 }
 
 pub fn list_runs(core: &BridgeCore, params: &wire::RunListParams) -> Result<wire::RunListResult, FactoryError> {

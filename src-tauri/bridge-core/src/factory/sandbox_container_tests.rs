@@ -210,6 +210,7 @@ fn assert_hardened(call: &[String]) {
     assert!(call.iter().any(|arg| arg == "--pids-limit"), "{call:?}");
     assert!(call.iter().any(|arg| arg == "--memory"), "{call:?}");
     assert!(call.iter().any(|arg| arg.starts_with(&format!("{LABEL_SANDBOX}="))), "{call:?}");
+    assert!(call.contains(&format!("{LABEL_INSTANCE}=default")), "{call:?}");
 }
 
 #[test]
@@ -464,6 +465,12 @@ fn orphans_from_a_crash_are_reaped_and_live_sandboxes_kept() {
         .map(|call| call.last().unwrap().clone())
         .collect();
     assert_eq!(removed, ["bridge-fx-fxdead-egress", "bridge-fx-fxdead", "bridge-fx-fxdead-net"]);
+    // Only this Bridge's pieces are listed: another Bridge's live sandboxes
+    // carry a different instance label.
+    let instance_filter = format!("label={LABEL_INSTANCE}=default");
+    let listings: Vec<_> = s.cli.calls()[before..].iter().filter(|call| call.contains(&"--filter".to_string())).cloned().collect();
+    assert_eq!(listings.len(), 2, "{listings:?}");
+    assert!(listings.iter().all(|call| call.contains(&instance_filter)), "{listings:?}");
 }
 
 #[test]
