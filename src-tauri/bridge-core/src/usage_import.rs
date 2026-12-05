@@ -445,6 +445,8 @@ mod tests {
     use std::fs;
     use std::io::Write;
 
+    mod plan_property;
+
     struct Harness {
         _dir: tempfile::TempDir,
         db: Connection,
