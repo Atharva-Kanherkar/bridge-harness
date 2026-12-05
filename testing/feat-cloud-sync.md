@@ -52,7 +52,9 @@ knowing what a record means. Real collections are C3; the UI is C4.
 ### A pass (one run of the worker)
 
 1. No address, signed out, or no collection on for this person: return before
-   any request.
+   any request. Since team workflows step 3 (`feat-workflows-team-shared.md`),
+   a signed-in person with team or organization data here still asks
+   `/v1/me` with nothing on, and only that, so a removal takes effect.
 2. Token: `access_token`, or one refresh through `bridge_account` when empty.
    Refreshes are serialized there; a second caller waiting on the first gets
    its result instead of spending the single-use refresh token again.

@@ -37,7 +37,7 @@ themselves, and learning or sharing can never grant one.
 | T7 | Where does a shared run's history live, and who may read it? | On the running member's Mac only. Runs, steps, effects and transcripts never sync, and other members cannot open them. Showing a run to others, chosen by the runner per run, is deferred to #108. | A run that touched someone's Slack is that person's data; run sessions already stay out of memory and search (C1). |
 | T8 | Who may share or edit a shared workflow? | Sharing follows `records:share`, including `share_requires_approval`. Editing the shared definition follows `can_write_owner`; for everyone else it is read-only, with "Copy to personal". Only project-free workflows can be shared (the existing sync refusals apply). | Same roles as shared taste rules; no new roles (out of scope). |
 | T10 | Who is "the person" on a Mac, and what happens to a definition's `alwaysAllow`? | The signed-in person; when signed out, the last person who signed in on this Mac (kept in `bridge_last_person`, which sign-out does not clear), so signing out loses no approval or grant; `local` only if nobody ever signed in here. On sign-in, `local`'s approvals and grants become the signing-in person's (`claim_local`); another person's rows are never claimed, so a second person starts with none. A saved definition's `alwaysAllow` is dropped, not turned into grants: only a card's "Always allow", personal sync, or the migration 127 backfill creates a grant. | Approvals given signed out stay with the person who gave them, and a definition (a repo file, a template, a share) can never hand out a grant. |
-| T9 | Removing a member | Before every run of a shared workflow, Bridge refreshes `/v1/me` and confirms membership of the owning team or org. If it cannot be confirmed, the run does not start. When `drop_departed` or a leave forgets an owner, its workflows are switched off with reason `owner_left` and their active runs stop. `drop_departed` also runs when no sync collection is on. | Grants are per person, so no other member ever used the removed person's grants; this makes the removed person stop running the team's workflow at once, not after the next 5-minute pass. |
+| T9 | Removing a member | Before every run of a shared workflow, Bridge refreshes `/v1/me` and confirms membership of the owning team or org. If it cannot be confirmed, the run does not start. When `drop_departed`, a leave or a revoked device forgets an owner, its workflows are deleted from this Mac with their runs, and their active runs stop (step 3 decision: deleted, not switched off). `drop_departed` also runs when no sync collection is on, for a signed-in person with team data here. | Grants are per person, so no other member ever used the removed person's grants; this makes the removed person stop running the team's workflow at once, not after the next 5-minute pass. |
 
 ## Storage (migration 127)
 
@@ -45,8 +45,8 @@ themselves, and learning or sharing can never grant one.
 - `workflow_grants(workflow_id, person_id, tool_identity, granted_at)`, primary key
   `(workflow_id, person_id, tool_identity)`.
 - `workflow_run_effects.decided_by_person TEXT`.
-- `workflows.cloud_owner_id TEXT` (null for personal) and `disabled_reason` gains `owner_left`
-  (the reason lands with the team step).
+- `workflows.cloud_owner_id TEXT` (null for personal). `disabled_reason` does not gain
+  `owner_left`: a departed owner's workflows are deleted, not switched off (step 3 decisions).
 - `bridge_last_person(user_id)`, one row: who last signed in on this Mac (T10). Backfilled
   from `bridge_account`; sign-out never clears it.
 - Triggers on `workflow_grants` log the workflow for personal sync, whose `always_allow` is the
@@ -110,6 +110,41 @@ optional `owner` and `readOnly`.
 - **Open for step 3.** Shared copies are not hidden from a second person signing in on the same
   Mac; the membership refresh before every run (T9) is what stops them running.
 
+## Step 3 decisions (removing a member)
+
+- **One check, before every start.** `workflow_run::failed_for_membership` runs inside the runner
+  for every claimed run (manual, schedule, event, catch-up, a queued or quota-held run trying
+  again), after the plan check and before the connector check and the slot, so it is the last
+  thing before an agent can start. A personal workflow (`cloud_owner_id` null) returns at once:
+  no token, no request. For a shared one it calls `cloud_sync::orgs::membership_refusal`, which
+  asks `/v1/me` the way a shared taste edit does (`Session::open`, `me`, `sync_owners`, under
+  `sync.exclusive()`), on the run's own thread with the store unlocked. `sync_owners` refreshes
+  the owner list and runs `drop_departed`, so a removal found here also deletes the copy at once.
+- **Fails closed, once.** The run starts only when `/me` lists the owner as a team or org of the
+  signed-in person. Otherwise it is settled `failed` with `failure_code = "membership_unconfirmed"`
+  and a summary that says why (signed out, no address, offline, a cloud error, a refused sign-in,
+  someone else signed in, or "You are no longer a member of ..."). It is not retried; the next
+  trigger asks again. If the refresh already deleted the copy, the run went with it. T6 (no
+  shared run while signed out) is this check.
+- **Deleted, not switched off.** A forgotten owner's workflows are deleted with their runs,
+  effects and private folder, and their live sessions are stopped after commit, as step 2 does
+  for a removed record. A switched-off copy (`owner_left`) was rejected: it would keep the team's
+  definition on a departed member's Mac, against offboarding in `feat-org-teams.md` (a membership
+  that ends drops that owner's records, as it already does for shared rules and memories), and
+  "Copy to personal" on it would let a removed member keep running the team's workflow. The cost,
+  accepted: the member loses this Mac's run history of that workflow. A revoked device now
+  reconciles workflows too, so it keeps no team workflow either.
+- **`drop_departed` with every collection off.** A pass with nothing on still returns before any
+  request (`Idle::NothingOn`) unless the signed-in person has team data here
+  (`cloud_sync::store::has_team_data`: a team or org owner cached for them, a mirrored shared
+  record, or a shared memory, rule or workflow). Then it asks `/v1/me` only (no device
+  registration, no managed-account gate, no pull or push), runs `drop_departed`, and answers
+  `Synced`, so the worker comes back on the normal 5-minute timer. This narrows the "no
+  collection on: no request" rule of `feat-cloud-sync.md` for team members only: signed out, no
+  address, or never in a team still means zero requests, and once the last team is gone the next
+  pass is back to none. Where the two conflict, privacy wins: no request for anyone without team
+  data.
+
 ## Tests
 
 | # | Case | Level |
@@ -121,7 +156,7 @@ optional `owner` and `readOnly`.
 | 5 | Bridge Cloud refuses a team `workflow` record carrying `alwaysAllow`. | Cloud vitest |
 | 6 | Every executed effect of a shared run has `decided_by_person`; a card answer records the answering person. | Rust |
 | 7 | A write request is never answerable from another person's device or id. | Rust |
-| 8 | A removed member cannot start a run (membership refresh fails closed); an active run stops when the owner is forgotten; the workflow is off with `owner_left`. | Rust |
+| 8 | A removed member cannot start a run (membership refresh fails closed); an active run stops when the owner is forgotten; the workflow is deleted with its runs; a personal workflow's run makes no request. | Rust |
 | 9 | `drop_departed` runs with every collection off. | Rust |
 | 10 | Runs, effects and transcripts of a shared workflow never enter the sync outbox. | Rust |
 | 11 | Backfill of migration 127 keeps existing personal workflows approved and their grants intact. | Rust |
