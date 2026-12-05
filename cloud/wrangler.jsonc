@@ -10,6 +10,15 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
+  // The admin console (admin/), built to admin/dist and served on its own
+  // hostname, ADMIN_ORIGIN (src/console.ts). The Worker runs first for every
+  // request so the API hostname never serves a console file.
+  "assets": {
+    "directory": "./admin/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
   // Request logs would carry headers; the Worker writes its own redacted line.
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   // APNs: APNS_TEAM_ID, APNS_KEY_ID and APNS_TOPIC are vars, APNS_PRIVATE_KEY

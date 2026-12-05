@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { HttpError } from "./http";
+import { workosApiBase } from "./workos-base";
 
 /**
  * Server-only calls to the WorkOS API using the Worker secret `WORKOS_API_KEY`.
@@ -8,7 +9,6 @@ import { HttpError } from "./http";
  * cannot leak through our API.
  */
 
-const WORKOS_API = "https://api.workos.com";
 const FETCH_TIMEOUT_MS = 5_000;
 
 export interface WorkosOrganization {
@@ -57,7 +57,7 @@ async function workosRequest(
   }
   let response: Response;
   try {
-    response = await fetch(`${WORKOS_API}${path}`, {
+    response = await fetch(`${workosApiBase(env)}${path}`, {
       method,
       headers,
       ...(payload !== undefined ? { body: payload } : {}),
