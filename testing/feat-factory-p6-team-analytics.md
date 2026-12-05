@@ -58,8 +58,8 @@ Part of #1351. Stacked on #1363.
 - `factory/decision_escalate {decisionId}`: anyone in the owner raises the
   card to `admin`: `escalatedAt` is set, admins may then answer in addition
   to the named approvers, audited `decision_escalated`.
-- The sweep also escalates an open, unsnoozed card older than the policy's
-  `decisionSlaHours` (default 24), once.
+- The sweep also escalates an open, unsnoozed card older than the 24-hour
+  SLA (`DECISION_SLA_HOURS`, the same in the cloud), once.
 
 ### Inbox (`factory/inbox`)
 
@@ -119,7 +119,7 @@ Part of #1351. Stacked on #1363.
 
 - `factory/inbox`, `factory/analytics_get`, `factory/decision_snooze`,
   `factory/decision_escalate`; `FactoryDecision` gains `codeowners`,
-  `escalatedAt`; policy gains `decisionSlaHours`.
+  `escalatedAt`.
 
 ### UI
 
@@ -184,4 +184,5 @@ Part of #1351. Stacked on #1363.
 - Starting runs under a team owner from the desktop (runs stay personal
   until then; the coordinator and RBAC already work per owner).
 - Verified GitHub identities for individual CODEOWNERS entries.
+- A per-organization SLA setting (the SLA is a fixed 24 hours).
 - Mutation testing and fuzzing.
