@@ -47,15 +47,15 @@ to the executable, then the in-repo path.
 
 Always run `bun run build`, `bun run lint` and `bun run test` before opening or merging a PR; all three must be green.
 
-## Pre-PR testing: mutation testing first, then fuzzing, then PR
+## Pre-PR testing: mutation testing and fuzzing only where they pay off
 
-**Do not rely on E2E tests alone.** E2E suites verify happy paths and wiring, not edge cases or weak assertions. Before opening a PR for code changes, run this sequence in order:
+Every PR needs tests for the change plus green `bun run build`, `bun run lint` and `bun run test`. E2E tests alone are not enough: they check happy paths and wiring, not edge cases. Mutation testing and fuzzing are slow and are not required on every PR. Run them only when the change calls for it:
 
-1. **Mutation testing first.** Mutate the code you changed (e.g. `cargo mutants` on affected Rust crates in `src-tauri/`, and mutation testing / targeted fault injection on TypeScript and sidecar logic) against the test suite. Any surviving mutant signals a missing edge-case test, a weak assertion, or dead logic.
-2. **Fuzz those mutants.** Run coverage-guided fuzzing or property-based fuzzing against the mutated and surviving code paths — use the existing `cargo-fuzz` workspace in `src-tauri/bridge-core/fuzz/` (`cargo +nightly fuzz run <target>`) for Rust gates/parsers/state machines (adding or extending targets when introducing new parsing, policy, or persistence logic), and randomized/boundary fuzz inputs for TypeScript/sidecar boundaries. Turn every crash, invariant violation, or surviving-mutant witness into a deterministic regression test until all non-equivalent mutants are killed.
-3. **Then open the PR.** Only open and mark the PR ready for review once mutation testing, fuzzing, `bun run build`, `bun run lint`, and `bun run test` are green, and include the commands and results in the PR's `## Tests I ran` section.
+- **Fuzz** when the change adds or changes code that parses untrusted or model-written input, decodes a wire or file format, or enforces a policy, security or persistence invariant. Use the `cargo-fuzz` workspace in `src-tauri/bridge-core/fuzz/`, adding or extending a target, and property-based inputs for TypeScript and sidecar boundaries.
+- **Mutation-test** when the change adds core decision logic (state machines, policy merges, permission gates, schedulers, migrations) whose tests could pass while the logic is wrong. Scope `cargo mutants` to the files you changed, not whole crates.
+- **Skip both** for UI, copy, styling, docs, config, wiring that only forwards calls, and small fixes covered by a regression test.
 
-**Long-running CI and verification is expected and acceptable.** Mutation testing and fuzzing take longer than unit or E2E runs; do not skip or short-circuit them for speed — paying that cost before merge is what eliminates most bugs.
+When you do run them, turn each crash, invariant violation and non-equivalent surviving mutant into a deterministic regression test, and put the commands and results in the PR's `## Tests I ran` section. When a change touches the areas above and you skip them, say why in that section.
 
 ## Conventions
 
