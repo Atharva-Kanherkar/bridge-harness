@@ -41,8 +41,10 @@ stays a seam until #108 lands. Firecracker and Kata are detected, not driven.
   teams, and the personal owner of a person it manages) merges the Factory
   policy as the `lockedOrg` layer. A lower layer (team, repo, Blueprint,
   agent) that asks for more (a higher tier, CI off, more providers) is
-  refused `policy_weakened`, the refusal audited `transition_rejected`, and
-  the run is not started.
+  refused with the merge's existing `loosening` code (`tier_above_policy`
+  for a requested tier above the ceiling), the refusal audited
+  `transition_rejected`, and the run is not started. Rules this build
+  cannot read refuse the run (`invalid`) rather than lapse.
 - `allowed_providers` is a new constraint: each layer may only narrow it. A
   stage whose routed model's provider is not allowed is refused
   `provider_not_allowed`.
