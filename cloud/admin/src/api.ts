@@ -1,3 +1,4 @@
+import { WorkosUnreachable } from "./auth";
 import type { ConsoleConfig } from "./config";
 import { messageFor } from "./errors";
 
@@ -168,8 +169,14 @@ export class Api {
     extra: Record<string, string> = {},
   ): Promise<Response> {
     const url = this.urlFor(path);
+    let token: string;
+    try {
+      token = await this.tokens.accessToken();
+    } catch (failure) {
+      throw this.#refreshFailed(failure);
+    }
     const headers: Record<string, string> = {
-      authorization: `Bearer ${await this.tokens.accessToken()}`,
+      authorization: `Bearer ${token}`,
       "x-bridge-device": this.deviceId,
       accept: "application/json",
       ...extra,
@@ -199,14 +206,23 @@ export class Api {
     if (response.status === 401 && code === "unauthorized" && !retried) {
       try {
         await this.tokens.refresh();
-      } catch {
-        this.onSignedOut?.("unauthorized");
-        throw new ApiError(401, "unauthorized");
+      } catch (failure) {
+        throw this.#refreshFailed(failure);
       }
       return this.#send(method, path, body, true, extra);
     }
     if (response.status === 401) this.onSignedOut?.(code);
     throw new ApiError(response.status, code);
+  }
+
+  /**
+   * A refresh that did not work. WorkOS refusing it ends the session; WorkOS
+   * not answering is a network error, and the session may still be good.
+   */
+  #refreshFailed(failure: unknown): ApiError {
+    if (failure instanceof WorkosUnreachable) return new ApiError(0, "network");
+    this.onSignedOut?.("unauthorized");
+    return new ApiError(401, "unauthorized");
   }
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -216,6 +232,11 @@ export class Api {
 
   registerDevice(): Promise<unknown> {
     return this.request("POST", "/v1/devices", { id: this.deviceId, name: "Admin console", platform: "web" });
+  }
+
+  /** Revoke this console's own device, which also ends its WorkOS session for Bridge Cloud. */
+  async revokeDevice(): Promise<void> {
+    await this.#send("DELETE", `/v1/devices/${enc(this.deviceId)}`);
   }
 
   /** The person and their owners. `profile` is shown, never used for access, as from the desktop. */

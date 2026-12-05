@@ -10,6 +10,8 @@ import type { ConsoleConfig } from "./config";
  */
 
 export const PENDING_KEY = "bridge-admin-sign-in";
+/** Where WorkOS sends the browser after sign-out. */
+export const SIGNED_OUT_PATH = "/signed-out";
 /** Refresh this long before the access token expires. */
 const REFRESH_MARGIN_MS = 60_000;
 
@@ -63,7 +65,7 @@ export function authorizeUrl(config: ConsoleConfig, state: string, challenge: st
 
 /** Only paths on this origin come back from the callback. */
 function safeReturn(path: string): string {
-  return path.startsWith("/") && !path.startsWith("//") && path !== "/callback" ? path : "/";
+  return path.startsWith("/") && !path.startsWith("//") && path !== "/callback" && path !== SIGNED_OUT_PATH ? path : "/";
 }
 
 /** Send the browser to AuthKit, remembering where to come back to. */
@@ -80,11 +82,22 @@ export async function beginSignIn(
 
 export class SignInError extends Error {}
 
-function decodeClaims(token: string): Record<string, unknown> {
+/** WorkOS did not answer at all: the session may still be good. */
+export class WorkosUnreachable extends SignInError {}
+
+/** The token's claims, read as UTF-8 JSON. */
+export function decodeClaims(token: string): Record<string, unknown> {
   const part = token.split(".")[1];
   if (!part) throw new SignInError("The sign-in answer was not a token.");
-  const text = atob(part.replace(/-/g, "+").replace(/_/g, "/"));
-  return JSON.parse(text) as Record<string, unknown>;
+  try {
+    const binary = atob(part.replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const claims: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (typeof claims !== "object" || claims === null || Array.isArray(claims)) throw new Error("not an object");
+    return claims as Record<string, unknown>;
+  } catch {
+    throw new SignInError("The sign-in answer was not a token.");
+  }
 }
 
 function tokensFrom(body: unknown): Tokens {
@@ -123,7 +136,7 @@ async function authenticate(config: ConsoleConfig, body: Record<string, string>,
       body: JSON.stringify({ client_id: config.clientId, ...body }),
     });
   } catch {
-    throw new SignInError("WorkOS could not be reached. Check your connection.");
+    throw new WorkosUnreachable("WorkOS could not be reached. Check your connection.");
   }
   if (!response.ok) throw new SignInError("WorkOS did not accept the sign-in. Sign in again.");
   return tokensFrom(await response.json());
@@ -195,10 +208,17 @@ export class Session {
     return this.#refreshing;
   }
 
-  /** WorkOS's sign-out, which ends the session and comes back here. */
+  /**
+   * WorkOS's sign-out, which ends the session and comes back to a page that
+   * waits for the person, so an identity provider that still remembers them
+   * cannot sign them straight back in.
+   */
   signOutUrl(): string {
     const url = new URL("/user_management/sessions/logout", this.config.workos);
-    url.search = new URLSearchParams({ session_id: this.#tokens.sessionId, return_to: `${this.config.origin}/` }).toString();
+    url.search = new URLSearchParams({
+      session_id: this.#tokens.sessionId,
+      return_to: `${this.config.origin}${SIGNED_OUT_PATH}`,
+    }).toString();
     return url.toString();
   }
 }

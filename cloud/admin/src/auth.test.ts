@@ -1,6 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { authorizeUrl, beginSignIn, challengeFor, completeSignIn, PENDING_KEY, Session, type Tokens } from "./auth";
+import {
+  authorizeUrl,
+  beginSignIn,
+  challengeFor,
+  completeSignIn,
+  decodeClaims,
+  PENDING_KEY,
+  Session,
+  SignInError,
+  type Tokens,
+  WorkosUnreachable,
+} from "./auth";
 import type { ConsoleConfig } from "./config";
 
 const config: ConsoleConfig = {
@@ -126,6 +137,28 @@ describe("session", () => {
     const session = new Session(config, tokens(Date.now() + 300_000));
     const url = new URL(session.signOutUrl());
     expect(url.origin + url.pathname).toBe("https://workos.test/user_management/sessions/logout");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ session_id: "session_1", return_to: "https://admin.test/" });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ session_id: "session_1", return_to: "https://admin.test/signed-out" });
+  });
+
+  it("says WorkOS was unreachable apart from WorkOS refusing the refresh", async () => {
+    const down = new Session(config, tokens(0), vi.fn<typeof fetch>(async () => Promise.reject(new TypeError("offline"))));
+    await expect(down.accessToken()).rejects.toBeInstanceOf(WorkosUnreachable);
+    const refused = new Session(config, tokens(0), vi.fn<typeof fetch>(async () => Response.json({ error: "invalid_grant" }, { status: 400 })));
+    const failure = await refused.accessToken().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SignInError);
+    expect(failure).not.toBeInstanceOf(WorkosUnreachable);
+  });
+});
+
+describe("claims", () => {
+  it("reads claims as UTF-8 and calls anything else a sign-in error", () => {
+    const utf8 = (value: object) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+    expect(decodeClaims(`h.${utf8({ name: "Zoë Ångström 李" })}.s`)).toEqual({ name: "Zoë Ångström 李" });
+    for (const token of ["nodots", "h.!!!.s", `h.${btoa("not json")}.s`, `h.${btoa("[1]")}.s`, `h.${btoa("\xff\xfe")}.s`]) {
+      expect(() => decodeClaims(token), token).toThrow(SignInError);
+    }
   });
 });

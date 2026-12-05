@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { Api, ApiError } from "./api";
+import { SignInError, WorkosUnreachable } from "./auth";
 import { GENERIC_MESSAGE, messageFor } from "./errors";
 import { API, apiFor, FakeCloud, refusal } from "./test/harness";
 
@@ -40,6 +41,49 @@ describe("api client", () => {
     await expect(stuck.me()).rejects.toThrow(messageFor("unauthorized"));
     expect(always.sent).toHaveLength(2);
     expect(out).toHaveBeenCalledWith("unauthorized");
+  });
+
+  it("ends the session when WorkOS refuses the early refresh, and keeps it when WorkOS is unreachable", async () => {
+    const cloud = new FakeCloud().on("GET /v1/me", { person: { id: "p" }, owners: [] });
+    const refused = new Api(
+      { api: API },
+      { accessToken: async () => Promise.reject(new SignInError("refused")), refresh: async () => {} },
+      "web_0123456789abcdef01234567",
+      cloud.fetch,
+    );
+    const out = vi.fn();
+    refused.onSignedOut = out;
+    await expect(refused.me()).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+    expect(out).toHaveBeenCalledWith("unauthorized");
+
+    const offline = new Api(
+      { api: API },
+      { accessToken: async () => Promise.reject(new WorkosUnreachable("offline")), refresh: async () => {} },
+      "web_0123456789abcdef01234567",
+      cloud.fetch,
+    );
+    const kept = vi.fn();
+    offline.onSignedOut = kept;
+    await expect(offline.me()).rejects.toMatchObject({ status: 0, code: "network" });
+    expect(kept).not.toHaveBeenCalled();
+    expect(cloud.sent).toHaveLength(0);
+
+    const late = new FakeCloud().on("GET /v1/me", () => refusal(401, "unauthorized"));
+    const retry = new Api(
+      { api: API },
+      { accessToken: async () => "t", refresh: async () => Promise.reject(new WorkosUnreachable("offline")) },
+      "web_0123456789abcdef01234567",
+      late.fetch,
+    );
+    retry.onSignedOut = kept;
+    await expect(retry.me()).rejects.toMatchObject({ code: "network" });
+    expect(kept).not.toHaveBeenCalled();
+  });
+
+  it("revokes its own device", async () => {
+    const cloud = new FakeCloud().on("DELETE /v1/devices/web_0123456789abcdef01234567", { device: {} });
+    await apiFor(cloud).revokeDevice();
+    expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["DELETE /v1/devices/web_0123456789abcdef01234567"]);
   });
 
   it("ends the session on device_revoked without retrying", async () => {
