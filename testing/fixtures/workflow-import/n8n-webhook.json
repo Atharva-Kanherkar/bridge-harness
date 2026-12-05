@@ -1,0 +1,68 @@
+{
+  "name": "Alert relay",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "CANARY-webhook-path",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "w1",
+      "name": "Incoming alert",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "CANARY-webhook-id",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CANARY-cred-header",
+          "name": "Alert header",
+          "value": "Bearer CANARY-header-auth-value-0009"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "alerts", "mode": "name" },
+        "text": "={{ $json.body.message }}",
+        "otherOptions": {}
+      },
+      "id": "w2",
+      "name": "Post the alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [220, 0],
+      "credentials": { "slackApi": { "id": "CANARY-cred-webhook-slack", "name": "Slack" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": true, \"key\": \"CANARY-response-body\" }",
+        "options": {}
+      },
+      "id": "w3",
+      "name": "Say OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [440, 0]
+    }
+  ],
+  "pinData": {
+    "Incoming alert": [
+      { "json": { "headers": { "authorization": "Bearer CANARY-pinned-header-0010" }, "body": { "message": "CANARY-pinned-body" } } }
+    ]
+  },
+  "connections": {
+    "Incoming alert": { "main": [[{ "node": "Post the alert", "type": "main", "index": 0 }]] },
+    "Post the alert": { "main": [[{ "node": "Say OK", "type": "main", "index": 0 }]] }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "webhook-version",
+  "meta": { "instanceId": "CANARY-instance-webhook" },
+  "id": "webhook01",
+  "tags": []
+}

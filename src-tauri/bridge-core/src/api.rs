@@ -9511,6 +9511,13 @@ pub fn draft_workflow_from_text(core: &Arc<BridgeCore>, params: &wire::DraftWork
     Ok(wire::WorkflowDraftResult { draft })
 }
 
+/// Drafts from an n8n or Zapier export: no model call, no database. Never
+/// saved, and the export's credentials are never read.
+pub fn draft_workflow_from_import(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromImportParams) -> Result<wire::WorkflowImportResult, BridgeError> {
+    let context = workflow_draft_context(core, workflow_options(core).servers);
+    crate::workflow_import::draft_from_import(&params.content, params.project_id.clone(), &context)
+}
+
 /// Draft from a chat: no model call. Never saved.
 pub fn draft_workflow_from_session(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromSessionParams) -> Result<wire::WorkflowDraftResult, BridgeError> {
     let configured: Vec<String> = crate::marketplace::connectors_now().connector_health.into_keys().collect();
@@ -11662,8 +11669,10 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
     }
     Ok(record)
 }
+/// Only reads, and builds every adapter descriptor (a harness's `--version`
+/// or a Keychain read each), so it runs on a read connection.
 pub fn resolve_chat_settings(core: &Arc<BridgeCore>, params: &wire::ResolveChatSettingsParams) -> Result<wire::ResolvedChatSettings, BridgeError> {
-    crate::chat_defaults::resolve(&core.db.lock().unwrap(), &core.adapter_registry, params)
+    core.with_read(|db| crate::chat_defaults::resolve(db, &core.adapter_registry, params))
 }
 pub fn create_configured_chat(core: &Arc<BridgeCore>, params: &wire::CreateConfiguredChatParams) -> Result<wire::ConfiguredChatResult, BridgeError> {
     crate::chat_defaults::create_with_state(core, params, params.tool_selection.as_ref())

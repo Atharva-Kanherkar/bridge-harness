@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon } from "lucide-react";
-import { bridgeApi } from "../api";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, FileUp, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon, X } from "lucide-react";
+import { MAX_WORKFLOW_IMPORT_BYTES, WORKFLOW_IMPORT_TOO_LARGE, bridgeApi } from "../api";
 import { friendlyError } from "../errors";
-import type { ForkSessionResult, Project, Workflow, WorkflowDefinition, WorkflowDraft, WorkflowOptions, WorkflowRun, WorkflowSettingsSnapshot, WorkflowSummary, WorkflowTemplate } from "../protocol/generated/protocol";
+import type { ForkSessionResult, Project, Workflow, WorkflowDefinition, WorkflowDraft, WorkflowImportResult, WorkflowOptions, WorkflowRun, WorkflowSettingsSnapshot, WorkflowSummary, WorkflowTemplate } from "../protocol/generated/protocol";
 import { openExternalUrl } from "../externalLinks";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
@@ -76,6 +76,16 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [allRuns, setAllRuns] = useState<WorkflowRun[]>([]);
   const [describe, setDescribe] = useState("");
   const [drafting, setDrafting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState<WorkflowImportResult | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+  const importToken = useRef(0);
+  const importRun = useRef(0);
+  // A layout effect runs in the same commit as the change, before an import
+  // that was waiting can resolve and read the token.
+  useLayoutEffect(() => {
+    importToken.current += 1;
+  }, [editing, selected?.id, tab]);
   const [refreshing, setRefreshing] = useState(false);
   const selectedId = useLatest(selected?.id ?? null);
   const now = useNow(60_000);
@@ -147,6 +157,40 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       setError(friendlyError(reason, "Couldn't draft a workflow from that description."));
     } finally {
       setDrafting(false);
+    }
+  };
+
+  const openDraft = (draft: WorkflowDraft) => {
+    setEditorError(null);
+    setSelected(null);
+    setEditing({ workflow: null, initial: draft.definition, notes: draft.notes });
+  };
+
+  // An n8n or Zapier export becomes drafts; nothing is saved until Save.
+  // `importToken` moves on whenever the screen does (an editor opens, a
+  // workflow or tab is chosen) and when another import starts, so a result
+  // that arrives late is dropped instead of replacing what the person opened.
+  const importFile = async (file: File | undefined) => {
+    if (!file) return;
+    const token = ++importToken.current;
+    const run = ++importRun.current;
+    const current = () => importToken.current === token;
+    setError(null);
+    setImported(null);
+    if (file.size > MAX_WORKFLOW_IMPORT_BYTES) {
+      setError(WORKFLOW_IMPORT_TOO_LARGE);
+      return;
+    }
+    setImporting(true);
+    try {
+      const result = await bridgeApi.draftWorkflowFromImport(await file.text());
+      if (!current()) return;
+      if (result.drafts.length === 1) openDraft(result.drafts[0].draft);
+      else setImported(result);
+    } catch (reason) {
+      if (current()) setError(friendlyError(reason, "Couldn't import that file."));
+    } finally {
+      if (importRun.current === run) setImporting(false);
     }
   };
 
@@ -284,7 +328,24 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
         <Input unstyled className="min-w-0 flex-1" aria-label="Describe a job" value={describe} onChange={event => setDescribe(event.target.value)} disabled={drafting}
           placeholder={'Describe a job: "every weekday at 9, summarise my Slack mentions and Linear issues"'}/>
         <Button size="xs" type="submit" loading={drafting} disabled={!describe.trim()}>Draft it</Button>
+        <Button size="xs" variant="secondary" type="button" loading={importing} tooltip="Import an n8n or Zapier export" onClick={() => importInput.current?.click()}><FileUp size={13}/>Import</Button>
+        <input ref={importInput} type="file" accept=".json,application/json" className="hidden" aria-label="Choose an n8n or Zapier export"
+          onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; void importFile(file); }}/>
       </form>
+      {imported && <section aria-label="Imported workflows" className="mb-5 overflow-hidden rounded-panel border border-border bg-card">
+        <div className="flex items-center gap-2 px-4 py-2.5">
+          <p className="min-w-0 flex-1 text-caption text-muted-foreground">{imported.drafts.length} workflows from {imported.format === "zapier" ? "Zapier" : "n8n"}. Open each to review it; nothing is saved until you save it.</p>
+          <Button size="icon-xs" variant="quiet" tooltip="Dismiss" aria-label="Dismiss imported workflows" onClick={() => setImported(null)}><X size={12}/></Button>
+        </div>
+        <div className="divide-y divide-border border-t border-border">{imported.drafts.map((item, index) => (
+          <RowButton key={`${index}-${item.sourceName}`} size="bare" tone="plain" shape="flush" className="w-full" onClick={() => openDraft(item.draft)}>
+            <span className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5">
+              <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">{item.sourceName}</span>
+              <span className="shrink-0 text-caption text-muted-foreground">{triggerSummary(item.draft.definition.trigger)} · {item.draft.notes.length} {item.draft.notes.length === 1 ? "note" : "notes"}</span>
+            </span>
+          </RowButton>
+        ))}</div>
+      </section>}
       <SegmentedGroup tabs label="Workflows sections" className="w-fit">
         <SegmentedItem tab active={tab === "workflows"} onClick={() => setTab("workflows")}>Workflows</SegmentedItem>
         <SegmentedItem tab active={tab === "templates"} onClick={() => setTab("templates")}>Templates</SegmentedItem>

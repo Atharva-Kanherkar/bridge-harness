@@ -687,6 +687,7 @@ typed_methods![
     (AlwaysAllowTool, AlwaysAllowToolParams, AlwaysAllowToolResult),
     (DraftWorkflowFromText, DraftWorkflowFromTextParams, WorkflowDraftResult),
     (DraftWorkflowFromSession, DraftWorkflowFromSessionParams, WorkflowDraftResult),
+    (DraftWorkflowFromImport, DraftWorkflowFromImportParams, WorkflowImportResult),
     (MarkWorkflowRunsRead, MarkWorkflowRunsReadParams, UnitResult),
     (PreviewWorkflowTrigger, PreviewWorkflowTriggerParams, WorkflowTriggerPreview),
     (ListWorkflowTemplates, _, WorkflowTemplateList),

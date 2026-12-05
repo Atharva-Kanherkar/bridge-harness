@@ -120,10 +120,11 @@ pub fn list_history_sources(
 }
 
 /// One bounded pass over the chosen sources (all of them when `source_ids`
-/// is `None`). Discovery and the transcript walk run without the database
-/// lock; the lock is held only while each source's changed files are read
-/// and saved, so other callers are not stalled behind a large transcript
-/// directory.
+/// is `None`). Discovery, the transcript walk and, for Claude and Codex, the
+/// parse of every changed transcript run without the database lock: the
+/// parse reads its cursors on a read connection, and the writer holds the
+/// lock only to check those cursors did not move and save the batch, so
+/// other callers are not stalled behind a large transcript directory.
 pub fn scan_history(
     core: &BridgeCore,
     env: &SourceEnv,
@@ -184,9 +185,15 @@ pub fn scan_history(
                 max_records,
             };
             let listing = usage_import::list_source_files(&source);
+            // With the read pool off, planning would only parse under the
+            // primary lock twice; the scan then parses once, as before.
+            let plan = core
+                .reads
+                .path()
+                .and_then(|_| core.with_read(|read| usage_import::plan_listed(read, &request, listing.as_deref())));
             let result = {
                 let db = core.db.lock().unwrap();
-                usage_import::scan_listed(&db, &request, env, listing)
+                usage_import::scan_planned(&db, &request, env, listing, plan)
             };
             match result {
                 Ok(result) => {

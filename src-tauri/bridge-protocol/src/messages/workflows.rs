@@ -571,6 +571,42 @@ pub struct DraftWorkflowFromSessionParams {
     pub session_id: String,
 }
 
+/// Draft workflows from an n8n or Zapier export. Nothing is saved, and the
+/// export's credentials are never read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftWorkflowFromImportParams {
+    /// The export file's text, at most 2 MiB.
+    pub content: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// Which tool an export came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowImportFormat {
+    N8n,
+    Zapier,
+}
+
+/// One workflow of the export, as an unsaved draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedWorkflowDraft {
+    /// The workflow's name in the source tool.
+    pub source_name: String,
+    pub draft: WorkflowDraft,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowImportResult {
+    pub format: WorkflowImportFormat,
+    /// One per workflow in the file, in file order.
+    pub drafts: Vec<ImportedWorkflowDraft>,
+}
+
 /// "Always allow for this workflow" on a pending card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

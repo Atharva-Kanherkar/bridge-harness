@@ -212,7 +212,7 @@ claude.ai synced items stay with the account.
 | `config/get_shared_capabilities` | `{ harness }` → `{ harness, sharedHome, shared: [{ kind, name }], accounts: [{ id, label, home, layout, onlyHere: [{ kind, name, status }], kept }] }`. Reads only. `claude` and `codex`; other harnesses answer invalid params |
 | `config/adopt_shared_capability` | `{ harness, account, kind, name }` adds an item only that account has (`status: adoptable`) to the shared set, shares it into every account, and answers the fresh view. A conflict is refused |
 
-## Bridge Factory (1.84)
+## Bridge Factory (1.85)
 
 Initiatives and runs that turn a goal into shipped work
 (`bridge_core::factory`; contract in `testing/feat-factory-p1-core.md`). Every

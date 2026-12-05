@@ -531,6 +531,7 @@ methods![
     (AlwaysAllowTool, "workflows", "always_allow_tool"),
     (DraftWorkflowFromText, "workflows", "draft_workflow_from_text"),
     (DraftWorkflowFromSession, "workflows", "draft_workflow_from_session"),
+    (DraftWorkflowFromImport, "workflows", "draft_workflow_from_import"),
     (MarkWorkflowRunsRead, "workflows", "mark_workflow_runs_read"),
     (PreviewWorkflowTrigger, "workflows", "preview_workflow_trigger"),
     (ListWorkflowTemplates, "workflows", "list_workflow_templates"),

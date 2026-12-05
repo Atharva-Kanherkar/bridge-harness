@@ -392,16 +392,27 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// still pairs and ignores the field; a 1.82 daemon refuses a 1.83 client,
 /// which reads it to disable the switch.
 ///
-/// **1.84 adds Bridge Factory**: `factory/initiative_create`, `initiative_list`,
+/// **1.84 imports an n8n or Zapier export as drafts**:
+/// `workflows/draft_workflow_from_import { content, projectId? }` returns one
+/// unsaved draft per workflow in the file. Additive: a 1.83 client still pairs
+/// and never calls it; a 1.83 daemon refuses a 1.84 client.
+///
+/// **1.85 adds Bridge Factory**: `factory/initiative_create`, `initiative_list`,
 /// `initiative_get`, `run_start`, `run_get`, `run_list`, `run_pause`,
 /// `run_resume`, `run_stop`, `blueprint_approve` and `decision_resolve`, and
 /// the transient `factory/run_changed` and `factory/decision_created` hints.
-/// Additive: a 1.83 client pairs and never calls them; a 1.83 daemon refuses
-/// a 1.84 client, which needs the new methods.
+/// Additive: a 1.84 client pairs and never calls them; a 1.84 daemon refuses
+/// a 1.85 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 84,
+    minor: FACTORY_MINOR,
 };
+
+/// The first minor with the `factory/*` methods.
+pub const FACTORY_MINOR: u32 = 85;
+
+/// The first minor with `workflows/draft_workflow_from_import`.
+pub const WORKFLOW_IMPORT_MINOR: u32 = 84;
 
 /// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
@@ -1006,6 +1017,17 @@ mod tests {
     }
 
     #[test]
+    fn workflow_import_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(current));
+        for minor in [78, 79, 80, 81, 82, 83] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1367,6 +1389,7 @@ mod tests {
     fn the_policy_reason_is_additive_over_1_82() {
         let before = ProtocolVersion { major: 1, minor: 82 };
         let policy = ProtocolVersion { major: 1, minor: 83 };
+        assert!(PROTOCOL_VERSION.accepts(policy));
         assert!(policy.accepts(before), "a 1.82 client ignores the optional policyReason");
         assert!(!before.accepts(policy), "a 1.83 client reads policyReason to disable a switch");
         let status: crate::messages::SyncCollectionStatus =
@@ -1377,12 +1400,12 @@ mod tests {
     }
 
     #[test]
-    fn the_factory_methods_are_additive_over_1_83() {
-        let before = ProtocolVersion { major: 1, minor: 83 };
-        let factory = ProtocolVersion { major: 1, minor: 84 };
+    fn the_factory_methods_are_additive_over_1_84() {
+        let before = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
+        let factory = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
         assert_eq!(PROTOCOL_VERSION, factory);
-        assert!(factory.accepts(before), "a 1.83 client never calls the factory methods");
-        assert!(!before.accepts(factory), "a 1.84 client needs them");
+        assert!(factory.accepts(before), "a 1.84 client never calls the factory methods");
+        assert!(!before.accepts(factory), "a 1.85 client needs them");
         for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

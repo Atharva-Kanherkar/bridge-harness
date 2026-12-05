@@ -1,0 +1,138 @@
+{
+  "_synthetic": "Synthetic: built from Zapier's documented export shape, not exported from a real account.",
+  "metadata": {
+    "version": 2
+  },
+  "zaps": [
+    {
+      "id": 301001,
+      "title": "Weekly report",
+      "status": "on",
+      "nodes": [
+        {
+          "id": 10,
+          "parent_id": null,
+          "root_id": null,
+          "type_of": "read",
+          "selected_api": "ScheduleCLIAPI@1.0.0",
+          "action": "every_week",
+          "params": { "day_of_week": "monday", "time_of_day": "9am" },
+          "title": null,
+          "authentication_id": null
+        },
+        {
+          "id": 11,
+          "parent_id": 10,
+          "root_id": 10,
+          "type_of": "write",
+          "selected_api": "BranchingCLIAPI@1.0.0",
+          "action": "branch",
+          "params": {},
+          "title": "Split by day",
+          "authentication_id": null
+        },
+        {
+          "id": 12,
+          "parent_id": 11,
+          "root_id": 10,
+          "type_of": "filter",
+          "selected_api": "BranchingCLIAPI@1.0.0",
+          "action": "path",
+          "params": {
+            "filter_criteria": [[{ "key": "{{10__day}}", "match": "text_exact", "value": "Monday" }]]
+          },
+          "title": "Path A",
+          "authentication_id": null
+        },
+        {
+          "id": 13,
+          "parent_id": 12,
+          "root_id": 10,
+          "type_of": "write",
+          "selected_api": "SlackCLIAPI@1.17.0",
+          "action": "send_channel_message",
+          "params": { "channel": "reports", "text": "Weekly report", "token": "xoxb-CANARY0000000011-abcdefgh" },
+          "title": "Post the report",
+          "authentication_id": "CANARY-auth-paths-slack"
+        },
+        {
+          "id": 14,
+          "parent_id": 11,
+          "root_id": 10,
+          "type_of": "filter",
+          "selected_api": "BranchingCLIAPI@1.0.0",
+          "action": "path",
+          "params": {
+            "filter_criteria": [[{ "key": "{{10__day}}", "match": "regex_match", "value": "^T" }]]
+          },
+          "title": "Path B",
+          "authentication_id": null
+        },
+        {
+          "id": 15,
+          "parent_id": 14,
+          "root_id": 10,
+          "type_of": "write",
+          "selected_api": "LinearCLIAPI@1.3.0",
+          "action": "create_issue",
+          "params": { "team": "Ops", "title": "Write the weekly report" },
+          "title": "Remind in Linear",
+          "authentication_id": "CANARY-auth-paths-linear"
+        }
+      ]
+    },
+    {
+      "id": 301002,
+      "title": "Bug issues to Linear",
+      "status": "off",
+      "nodes": {
+        "20": {
+          "id": 20,
+          "parent_id": null,
+          "root_id": null,
+          "type_of": "read",
+          "selected_api": "GitHubCLIAPI@2.4.1",
+          "action": "new_issue",
+          "params": { "repo_id": "CANARY-repo-id" },
+          "title": null,
+          "authentication_id": "CANARY-auth-paths-github"
+        },
+        "21": {
+          "id": 21,
+          "parent_id": 20,
+          "root_id": 20,
+          "type_of": "filter",
+          "selected_api": "FilterCLIAPI@1.0.0",
+          "action": "filter",
+          "params": {
+            "filter_criteria": [[{ "key": "{{20__labels}}", "match": "text_contains", "value": "bug" }]]
+          },
+          "title": "Only bugs",
+          "authentication_id": null
+        },
+        "22": {
+          "id": 22,
+          "parent_id": 21,
+          "root_id": 20,
+          "type_of": "write",
+          "selected_api": "CodeCLIAPI@1.0.0",
+          "action": "run_javascript",
+          "params": { "code": "const key = 'sk-CANARY000000000000000000000012'; return {};" },
+          "title": "Clean the title",
+          "authentication_id": null
+        },
+        "23": {
+          "id": 23,
+          "parent_id": 22,
+          "root_id": 20,
+          "type_of": "write",
+          "selected_api": "LinearCLIAPI@1.3.0",
+          "action": "create_issue",
+          "params": { "team": "Eng" },
+          "title": "File the bug",
+          "authentication_id": "CANARY-auth-paths-linear-2"
+        }
+      }
+    }
+  ]
+}
