@@ -172,8 +172,14 @@ list. Models propose; Rust decides what a sandbox may reach.
     unregisters the proxy grant and revokes the token. It tries every step
     even when one fails, reports the failures together, and succeeds again
     on a sandbox that is already gone.
-  - `reap_orphans` removes labelled containers and networks that no live
-    sandbox owns (after a crash).
+  - `reap_orphans` removes containers and networks that no live sandbox
+    owns (after a crash). It only lists those labelled with this Bridge's
+    instance, a digest of its database path, so two Bridges on one engine
+    never remove each other's live sandboxes.
+  - The egress proxy listens on loopback when the engine runs in a VM
+    (Docker Desktop, a Podman machine) and on the default bridge's gateway
+    for Docker on Linux. Rootless Podman on Linux is reported as
+    unsupported for now.
 - `LocalWorktreeSandboxProvider`: a detached `git worktree` under Bridge's
   data directory. Commands run with a cleared environment (`PATH`, `HOME` set
   to the sandbox, `LANG`, `GIT_TERMINAL_PROMPT=0`). Preflight reports that
@@ -201,6 +207,8 @@ list. Models propose; Rust decides what a sandbox may reach.
 - With a `runId`, it also returns the admission verdict for each provider
   under that run's scope, tier and policy. It never writes an audit event:
   a preflight is a question, not an attempt.
+- The first preflight that finds an engine starts the egress proxy. Asking
+  for `localWorktree` alone never touches the engine.
 - Errors use the P1 wire contract: code `invalid` (1000) with `data.reason`.
 
 ## Unit Tests
