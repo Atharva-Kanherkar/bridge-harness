@@ -262,6 +262,10 @@ Finish with exactly one JSON object and nothing else, no code fence:
 - Never invent facts: numbers, names, dates and links must come from a source or a tool result. When nothing answers it, say so plainly in one sentence.
 - Write as the person would, in their language. No preamble.";
 
+/// The tool rule of [`LOOKUP_INSTRUCTIONS`], which a lookup without read-only
+/// limits replaces (`connectors::unrestricted_instructions`).
+pub const LOOKUP_TOOL_RULE: &str = "You may call the read-only tools of the person's connected tools to find facts the sources below do not already give. Search narrowly, read at most a few items, and stop as soon as you can answer. Never retry a denied call.";
+
 /// What one request asks the model to do.
 #[derive(Debug, Clone, Copy)]
 pub enum Task<'a> {
