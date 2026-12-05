@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use bridge_protocol::messages::{
-    FactoryCheck, FactoryCheckKind, FactoryCheckStatus, FactoryFinding, FactoryFindingSeverity, FactoryRun, FactoryTask,
+    FactoryCheck, FactoryCheckKind, FactoryCheckStatus, FactoryEvidenceKind, FactoryFinding, FactoryFindingSeverity, FactoryRun, FactoryTask,
     FactoryVerificationDimension as Dimension, FactoryWorkStage,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -37,6 +37,8 @@ use super::attestation::{self, AttestationKey, AttestedCheck, Predicate, Stateme
 use super::blueprint::extract_block;
 use super::budget::{self, Rates, TurnRequest, TurnUsage};
 use super::canonical::{canonical_json_of, sha256_hex};
+use super::evidence_scrub::Scrubber;
+use super::evidence_vault::{LocalEncryptedVault, PutArtifact};
 use super::git_tokens::{CommitChecks, RepoSlug};
 use super::holdouts::{Holdout, Sanitizer};
 use super::machine::{Actor, Rejection, TaskState};
@@ -73,6 +75,9 @@ pub struct VerifierSandbox {
     pub handle: SandboxHandle,
     /// The repository the task's pull request is in.
     pub repo: RepoSlug,
+    /// Values the sandbox was issued (proxy password, tokens). Providers
+    /// already redact them from output; the evidence scrubber checks again.
+    pub issued: Vec<String>,
 }
 
 /// Where verification runs: a fresh read-only sandbox at `commit`.
@@ -117,6 +122,8 @@ pub struct Verifier {
     pub ci: Option<Arc<dyn CiSource>>,
     pub specialist: Option<Arc<dyn Specialist>>,
     pub key: Arc<AttestationKey>,
+    /// Where gate logs are kept. `None` keeps only the summaries.
+    pub evidence: Option<Arc<LocalEncryptedVault>>,
 }
 
 /// Where a verification pass left the task.
@@ -347,6 +354,7 @@ struct Pass<'a, 'b, D: Deref<Target = Connection>> {
     verifier: &'a Verifier,
     run: FactoryRun,
     policy_ci_required: bool,
+    retention_days: u32,
     task: FactoryTask,
     commit: String,
     done: BTreeSet<(Dimension, String)>,
@@ -438,22 +446,65 @@ fn run_signals<D: Deref<Target = Connection>>(pass: &Pass<'_, '_, D>, diffs: Opt
 
 fn run_gates<D: Deref<Target = Connection>>(pass: &Pass<'_, '_, D>, sandbox: &VerifierSandbox) -> Result<(), FactoryError> {
     let gates = store::list_gates(&(pass.context.lock)(), pass.context.scope, Some(&repo_id(&sandbox.repo)))?;
+    let scrubber = Scrubber::new(sandbox.issued.iter().cloned());
     for gate in gates.iter().filter(|gate| !pass.is_done(gate.dimension, &gate.name)) {
         pass.log(&format!("Gate {}: running.", gate.name));
         let spec = ExecSpec { argv: gate.argv.clone(), timeout: StdDuration::from_secs(u64::from(gate.timeout_seconds)), ..ExecSpec::default() };
-        let new = match sandbox.provider.exec(&sandbox.handle, &spec) {
-            Ok(output) if output.timed_out => check(gate.dimension, &gate.name, FactoryCheckKind::Deterministic, FactoryCheckStatus::Error, format!("Timed out after {}s.\n{}", gate.timeout_seconds, tail(&output)), Vec::new()),
+        let ran = sandbox.provider.exec(&sandbox.handle, &spec);
+        let mut new = match &ran {
+            Ok(output) if output.timed_out => check(gate.dimension, &gate.name, FactoryCheckKind::Deterministic, FactoryCheckStatus::Error, format!("Timed out after {}s.\n{}", gate.timeout_seconds, tail(output)), Vec::new()),
             Ok(output) if output.exit_code == Some(0) => check(gate.dimension, &gate.name, FactoryCheckKind::Deterministic, FactoryCheckStatus::Passed, "Passed.", Vec::new()),
             Ok(output) => {
                 let code = output.exit_code.map_or_else(|| "a signal".to_owned(), |code| code.to_string());
-                check(gate.dimension, &gate.name, FactoryCheckKind::Deterministic, FactoryCheckStatus::Failed, format!("Exited with {code}.\n{}", tail(&output)), Vec::new())
+                check(gate.dimension, &gate.name, FactoryCheckKind::Deterministic, FactoryCheckStatus::Failed, format!("Exited with {code}.\n{}", tail(output)), Vec::new())
             }
             Err(error) => check(gate.dimension, &gate.name, FactoryCheckKind::Deterministic, FactoryCheckStatus::Error, format!("Could not run: {error}"), Vec::new()),
         };
+        new.summary = match scrubber.text(&new.summary) {
+            Ok((clean, _)) => clean,
+            Err(error) => format!("{}\nThe output was withheld: {error}", new.summary.lines().next().unwrap_or_default()),
+        };
+        if let Ok(output) = &ran {
+            if let Some(id) = store_gate_log(pass, &scrubber, &gate.name, &gate.argv, output) {
+                new.artifact_refs.push(id);
+            }
+        }
         let stored = pass.record(&new)?;
         pass.log(&format!("Gate {}: {}.", gate.name, stored.status));
     }
     Ok(())
+}
+
+/// Keep a gate's whole output in the evidence vault, scrubbed. Returns the
+/// artifact's id, or `None` (logged) when there is no vault or it refused.
+fn store_gate_log<D: Deref<Target = Connection>>(pass: &Pass<'_, '_, D>, scrubber: &Scrubber, name: &str, argv: &[String], output: &ExecOutput) -> Option<String> {
+    let vault = pass.verifier.evidence.as_ref()?;
+    let code = output.exit_code.map_or_else(|| "none".to_owned(), |code| code.to_string());
+    let log = format!(
+        "$ {}\nexit: {code}{}\n\n--- stdout ---\n{}\n--- stderr ---\n{}\n",
+        argv.join(" "),
+        if output.timed_out { " (timed out)" } else { "" },
+        output.stdout,
+        output.stderr
+    );
+    let put = PutArtifact {
+        run: &pass.run,
+        retention_days: pass.retention_days,
+        task_id: &pass.task.id,
+        commit_sha: &pass.commit,
+        kind: FactoryEvidenceKind::Log,
+        name: &format!("gate-{name}.log"),
+        content_type: "text/plain",
+        bytes: log.as_bytes(),
+        actor: &Actor::System(ACTOR.into()).label(),
+    };
+    match vault.put_scrubbed(&(pass.context.lock)(), scrubber, &put, pass.now()) {
+        Ok(artifact) => Some(artifact.id),
+        Err(error) => {
+            pass.log(&format!("Gate {name}: its log was not kept: {error}"));
+            None
+        }
+    }
 }
 
 fn run_ci<D: Deref<Target = Connection>>(pass: &Pass<'_, '_, D>, repo: &RepoSlug) -> Result<(), FactoryError> {
@@ -651,7 +702,7 @@ pub fn verify<D: Deref<Target = Connection>>(context: &Context<'_, D>, verifier:
         .filter(|check| check.status != FactoryCheckStatus::Pending)
         .map(|check| (check.dimension, check.name))
         .collect();
-    let pass = Pass { context, verifier, run: record.run.clone(), policy_ci_required: record.policy.ci_required, task: task.clone(), commit: commit.clone(), done };
+    let pass = Pass { context, verifier, run: record.run.clone(), policy_ci_required: record.policy.ci_required, retention_days: record.policy.evidence_retention_days, task: task.clone(), commit: commit.clone(), done };
 
     (context.log)(&format!("Verifying {} in a fresh read-only sandbox.", &commit[..12.min(commit.len())]));
     let sandbox = match verifier.sandboxes.open(&record.run, &task, &commit) {
@@ -811,7 +862,7 @@ fn attest<D: Deref<Target = Connection>>(
         sandbox_digest: None,
         checks: attested,
         holdout_digest,
-        evidence_digests: Vec::new(),
+        evidence_digests: store::evidence_digests(&(context.lock)(), &task.id, commit)?,
         signals,
         created_at: store::stamp(now),
     };
