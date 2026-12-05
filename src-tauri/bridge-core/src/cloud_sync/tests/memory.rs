@@ -447,16 +447,38 @@ fn memory_payload_contains_no_session_rationale_evidence_path_or_token() {
         "sess_private_123",
         "Secret local rationale",
         "/Users/alice/private.rs",
-        "9100",
         "sig_private_1",
         "2099-01-01",
         "src/**",
-        "4.5",
         "local pause",
         "tok_a",
     ] {
         assert!(!raw.contains(forbidden), "payload leaked {forbidden}: {raw}");
     }
+    // The confidence and the outcome score are numbers, so they are checked as
+    // values: their digits can turn up inside a timestamp's fractional seconds.
+    for forbidden in [9100.0, 4.5] {
+        assert!(!holds_number(&payload, forbidden), "payload leaked {forbidden}: {raw}");
+    }
+}
+
+fn holds_number(value: &serde_json::Value, wanted: f64) -> bool {
+    match value {
+        serde_json::Value::Number(number) => number.as_f64() == Some(wanted),
+        serde_json::Value::String(text) => text.parse::<f64>().ok() == Some(wanted),
+        serde_json::Value::Array(items) => items.iter().any(|item| holds_number(item, wanted)),
+        serde_json::Value::Object(fields) => fields.values().any(|field| holds_number(field, wanted)),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_timestamp_with_the_forbidden_digits_is_not_a_leak() {
+    let payload = serde_json::json!({ "valid_from": "2026-12-05T05:11:24.557347705+00:00", "created_at": "2026-12-05T05:11:24.349100123+00:00" });
+    assert!(!holds_number(&payload, 4.5));
+    assert!(!holds_number(&payload, 9100.0));
+    assert!(holds_number(&serde_json::json!({ "outcome_score": 4.5 }), 4.5));
+    assert!(holds_number(&serde_json::json!({ "nested": ["9100"] }), 9100.0));
 }
 
 #[test]
