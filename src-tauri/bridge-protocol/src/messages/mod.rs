@@ -468,6 +468,9 @@ typed_methods![
     (DeleteFactoryGate, GateDeleteParams, GateDeleteResult),
     (ReadFactoryVerification, VerificationGetParams, VerificationGetResult),
     (VerifyFactoryAttestation, AttestationVerifyParams, AttestationVerifyResult),
+    (ReadFactoryProof, ProofGetParams, ProofGetResult),
+    (ReadFactoryEvidence, EvidenceGetParams, EvidenceGetResult),
+    (LinkFactoryEvidence, EvidenceLinkParams, EvidenceLinkResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

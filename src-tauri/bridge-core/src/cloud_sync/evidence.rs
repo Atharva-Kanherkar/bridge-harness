@@ -30,7 +30,7 @@ pub enum Upload {
 
 /// A link to an uploaded artifact, or the cloud's refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Link {
+pub(crate) enum Link {
     Url { url: String, expires_at: String },
     Refused(Refusal),
 }
@@ -67,7 +67,7 @@ pub(crate) fn upload_with(
 ) -> Result<Upload, BridgeError> {
     let Some(config) = in_use(core, config, account_available)? else { return Ok(Upload::KeptLocal) };
     let mut session = Session::open(core, config, auth).map_err(failed)?;
-    let mut put = |session: &mut Session<'_>| {
+    let put = |session: &mut Session<'_>| {
         session.call(|client, token, device| {
             client.put_evidence(token, device, owner_id, &artifact.sha256, artifact.kind.as_str(), &artifact.content_type, bytes)
         })
@@ -92,7 +92,7 @@ fn same_origin(url: &str, base: &str) -> bool {
     }
 }
 
-pub fn link(core: &Arc<BridgeCore>, owner_id: &str, sha256: &str) -> Result<Option<Link>, BridgeError> {
+pub(crate) fn link(core: &Arc<BridgeCore>, owner_id: &str, sha256: &str) -> Result<Option<Link>, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
     link_with(core, Config::resolve().as_ref(), account_available, &AccountAuth(core.clone()), owner_id, sha256)
 }

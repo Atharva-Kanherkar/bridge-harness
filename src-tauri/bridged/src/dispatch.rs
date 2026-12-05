@@ -269,6 +269,18 @@ pub fn dispatch(
             let p: wire::AttestationVerifyParams = decode(method, params)?;
             reply_factory(api::factory_attestation_verify(core, &p))
         }
+        MethodName::ReadFactoryProof => {
+            let p: wire::ProofGetParams = decode(method, params)?;
+            reply_factory(api::factory_proof_get(core, &p))
+        }
+        MethodName::ReadFactoryEvidence => {
+            let p: wire::EvidenceGetParams = decode(method, params)?;
+            reply_factory(api::factory_evidence_get(core, &p))
+        }
+        MethodName::LinkFactoryEvidence => {
+            let p: wire::EvidenceLinkParams = decode(method, params)?;
+            reply_factory(api::factory_evidence_link(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -2234,6 +2246,77 @@ mod tests {
         let other = dispatch(&core, MethodName::VerifyFactoryAttestation, Some(json!({"attestationId": "nope"}))).unwrap_err();
         assert_eq!(other.data, Some(json!({"reason": "not_found"})));
         assert!(dispatch(&core, MethodName::VerifyFactoryAttestation, Some(json!({"attestationId": attestation_id, "extra": 1}))).is_err());
+    }
+
+    #[test]
+    fn proof_and_evidence_answer_for_the_owner_only() {
+        use base64::Engine as _;
+        use bridge_core::factory::{evidence_scrub::Scrubber, evidence_vault, machine::Actor, store as factory};
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let mine = factory::OwnerScope::new("local:person", None);
+        let theirs = factory::OwnerScope::new("someone-else", None);
+        let person = Actor::Person("local".into());
+        let vault = evidence_vault::LocalEncryptedVault::beside(&core.database_path);
+        let commit = "c".repeat(40);
+        let blueprint = |db: &rusqlite::Connection, scope: &factory::OwnerScope, run_id: &str| {
+            let body = json!({"version": 1, "title": "T", "goal": "G", "summary": "S", "tasks": [{"key": "a", "title": "Do a", "risk": "low", "dependsOn": []}]});
+            let reply = format!("```bridge-factory-blueprint\n{body}\n```\n");
+            let revision = factory::record_blueprint(db, scope, run_id, &Actor::Agent("planner".into()), &reply, chrono::Utc::now()).unwrap();
+            let (_, tasks) = factory::approve_blueprint(db, scope, run_id, &revision.id, &revision.sha256, &person, chrono::Utc::now()).unwrap();
+            (factory::get_run_record(db, scope, run_id).unwrap().unwrap().run, tasks[0].id.clone())
+        };
+        let store_log = |db: &rusqlite::Connection, run: &wire::FactoryRun, task_id: &str, text: &str| {
+            let put = evidence_vault::PutArtifact {
+                run,
+                retention_days: 30,
+                task_id,
+                commit_sha: &commit,
+                kind: wire::FactoryEvidenceKind::Log,
+                name: "gate-unit.log",
+                content_type: "text/plain",
+                bytes: text.as_bytes(),
+                actor: "system:verifier",
+            };
+            vault.put_scrubbed(db, &Scrubber::new(Vec::new()), &put, chrono::Utc::now()).unwrap()
+        };
+
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Proof", "goal": "Evidence"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": "l2"}))).unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        let (task_id, artifact_id, their_artifact) = {
+            let db = core.db.lock().unwrap();
+            let (run, task_id) = blueprint(&db, &mine, &run_id);
+            let artifact = store_log(&db, &run, &task_id, "ok 1 sums\nmail ada@example.com\n");
+            let initiative = factory::create_initiative(&db, &theirs, &person, "Theirs", "G", None, chrono::Utc::now()).unwrap();
+            let request = factory::StartRun { initiative_id: initiative.id, ..Default::default() };
+            let their_run = factory::start_run(&db, &theirs, &person, &request, &[], chrono::Utc::now()).unwrap();
+            let (their_run, their_task) = blueprint(&db, &theirs, &their_run.id);
+            let theirs_artifact = store_log(&db, &their_run, &their_task, "theirs\n");
+            (task_id, artifact.id, theirs_artifact.id)
+        };
+
+        let proof = dispatch(&core, MethodName::ReadFactoryProof, Some(json!({"taskId": task_id, "commitSha": commit}))).unwrap();
+        assert_eq!(proof["artifacts"].as_array().unwrap().len(), 1, "{proof}");
+        assert_eq!(proof["artifacts"][0]["redactions"]["email"], 1);
+        assert_eq!(proof["stale"], false, "no attestation, nothing stale");
+        assert!(proof.get("attestation").is_none());
+        let read = dispatch(&core, MethodName::ReadFactoryEvidence, Some(json!({"artifactId": artifact_id}))).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(read["dataBase64"].as_str().unwrap()).unwrap();
+        assert_eq!(String::from_utf8(bytes).unwrap(), "ok 1 sums\nmail [redacted:email]\n");
+        assert_eq!(read["contentType"], "text/plain");
+        let link = dispatch(&core, MethodName::LinkFactoryEvidence, Some(json!({"artifactId": artifact_id}))).unwrap_err();
+        assert_eq!(link.data, Some(json!({"reason": "evidence_local_only"})), "not uploaded yet");
+
+        for method in [MethodName::ReadFactoryEvidence, MethodName::LinkFactoryEvidence] {
+            let hidden = dispatch(&core, method, Some(json!({"artifactId": their_artifact}))).unwrap_err();
+            assert_eq!(hidden.data, Some(json!({"reason": "not_found"})), "{method:?}");
+        }
+        let hidden = dispatch(&core, MethodName::ReadFactoryProof, Some(json!({"taskId": "nope"}))).unwrap_err();
+        assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
+        assert!(dispatch(&core, MethodName::ReadFactoryProof, Some(json!({"taskId": task_id, "commitSha": "HEAD"}))).is_err());
+        assert!(dispatch(&core, MethodName::ReadFactoryEvidence, Some(json!({"artifactId": artifact_id, "extra": 1}))).is_err());
     }
 
     #[test]

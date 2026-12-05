@@ -431,10 +431,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// an attestation's signature and staleness. Task logs gain the `verifier`
 /// stream. Additive: a 1.88 client pairs and never calls them; a 1.88 daemon
 /// refuses a 1.89 client.
+///
+/// **1.90 adds the Factory evidence vault and proof**: `factory/proof_get`
+/// answers a task's proof (checks, signals, attestation and its staleness,
+/// stored artifacts), `factory/evidence_get` an artifact's scrubbed bytes
+/// from the local vault, and `factory/evidence_link` a short-lived Bridge
+/// Cloud link to an uploaded one. Policies gain `evidenceRetentionDays`.
+/// Additive: a 1.89 client pairs and never calls them; a 1.89 daemon refuses
+/// a 1.90 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_VERIFY_MINOR,
+    minor: FACTORY_EVIDENCE_MINOR,
 };
+
+/// The first minor with the Factory evidence and proof methods.
+pub const FACTORY_EVIDENCE_MINOR: u32 = 90;
 
 /// The first minor with the Factory verification methods.
 pub const FACTORY_VERIFY_MINOR: u32 = 89;
@@ -1488,7 +1499,7 @@ mod tests {
     fn factory_verification_is_additive_over_1_88() {
         let before = ProtocolVersion { major: 1, minor: FACTORY_DAG_MINOR };
         let verify = ProtocolVersion { major: 1, minor: FACTORY_VERIFY_MINOR };
-        assert_eq!(PROTOCOL_VERSION, verify);
+        assert!(PROTOCOL_VERSION.accepts(verify), "later minors keep verification");
         assert!(verify.accepts(before), "a 1.88 client never calls verification");
         assert!(!before.accepts(verify), "a 1.89 client needs it");
         for method in [
@@ -1505,4 +1516,17 @@ mod tests {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }
+
+    #[test]
+    fn factory_evidence_is_additive_over_1_89() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_VERIFY_MINOR };
+        let evidence = ProtocolVersion { major: 1, minor: FACTORY_EVIDENCE_MINOR };
+        assert_eq!(PROTOCOL_VERSION, evidence);
+        assert!(evidence.accepts(before), "a 1.89 client never calls the evidence methods");
+        assert!(!before.accepts(evidence), "a 1.90 client needs them");
+        for method in ["factory/proof_get", "factory/evidence_get", "factory/evidence_link"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
 }

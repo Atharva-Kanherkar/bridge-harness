@@ -28,6 +28,7 @@ pub mod key_file;
 pub mod scheduler;
 pub mod machine;
 pub mod policy_merge;
+pub mod proof;
 pub mod routing;
 pub mod sandbox;
 pub mod sandbox_container;
@@ -247,17 +248,7 @@ pub fn verification(core: &BridgeCore, params: &wire::VerificationGetParams) -> 
 /// the database lock is released.
 pub fn verify_attestation(core: &BridgeCore, params: &wire::AttestationVerifyParams) -> Result<wire::AttestationVerifyResult, FactoryError> {
     let (summary, envelope) = read_personal(core, |db, scope| require(store::get_attestation(db, scope, &params.attestation_id)?, "attestation"))?;
-    let key = attestation::AttestationKey::load(&core.database_path.with_file_name(attestation::KEY_FILE))
-        .map_err(|error| FactoryError::Invalid(error.to_string()))?;
-    let checked = match &key {
-        None => Err("This Bridge has no attestation key, so it cannot check the signature.".to_owned()),
-        Some(key) => attestation::verify(&envelope, &key.verifying_key(), &summary.commit_sha).and_then(|_| {
-            match attestation::payload_digest(&envelope) {
-                Some(digest) if digest == summary.payload_sha256 => Ok(()),
-                _ => Err("The envelope does not hold the payload that was stored.".to_owned()),
-            }
-        }),
-    };
+    let checked = check_signature(core, &summary, &envelope)?;
     Ok(wire::AttestationVerifyResult {
         valid: checked.is_ok(),
         stale: summary.stale,
@@ -267,6 +258,100 @@ pub fn verify_attestation(core: &BridgeCore, params: &wire::AttestationVerifyPar
         key_id: summary.key_id,
         statement: attestation::decode_statement(&envelope),
     })
+}
+
+/// Check a stored attestation's signature against this Bridge's key and the
+/// commit it names. `Err` carries why it does not hold.
+fn check_signature(core: &BridgeCore, summary: &wire::FactoryAttestationSummary, envelope: &str) -> Result<Result<(), String>, FactoryError> {
+    let key = attestation::AttestationKey::load(&core.database_path.with_file_name(attestation::KEY_FILE))
+        .map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    Ok(match &key {
+        None => Err("This Bridge has no attestation key, so it cannot check the signature.".to_owned()),
+        Some(key) => attestation::verify(envelope, &key.verifying_key(), &summary.commit_sha).and_then(|_| {
+            match attestation::payload_digest(envelope) {
+                Some(digest) if digest == summary.payload_sha256 => Ok(()),
+                _ => Err("The envelope does not hold the payload that was stored.".to_owned()),
+            }
+        }),
+    })
+}
+
+/// `factory/proof_get`: what the Proof page shows for one commit of a task.
+/// Without a commit, the commit of the task's newest attestation, else its
+/// head. The attestation is stale when its commit is not the task's head.
+pub fn proof(core: &BridgeCore, params: &wire::ProofGetParams) -> Result<wire::ProofGetResult, FactoryError> {
+    if params.commit_sha.as_deref().is_some_and(|sha| !store::is_commit_sha(sha)) {
+        return Err(FactoryError::Invalid("A commit is a full lowercase commit SHA.".into()));
+    }
+    let now = Utc::now();
+    let (mut result, envelope) = read_personal(core, |db, scope| {
+        let task = require(store::get_task(db, scope, &params.task_id)?, "task")?;
+        let commit = match &params.commit_sha {
+            Some(commit) => Some(commit.clone()),
+            None => store::latest_attestation(db, scope, &task.id)?.map(|attestation| attestation.commit_sha).or_else(|| task.head_sha.clone()),
+        };
+        let (checks, attestation, artifacts) = match &commit {
+            Some(commit) => (
+                store::list_checks(db, scope, &task.id, commit)?,
+                store::attestation_for(db, scope, &task.id, commit)?,
+                store::list_evidence(db, scope, &task.id, commit)?
+                    .into_iter()
+                    .filter(|artifact| artifact.expires_at.as_str() > store::stamp(now).as_str())
+                    .collect(),
+            ),
+            None => (Vec::new(), None, Vec::new()),
+        };
+        let envelope = match &attestation {
+            Some(summary) => store::get_attestation(db, scope, &summary.id)?.map(|(_, envelope)| envelope),
+            None => None,
+        };
+        let signals = checks
+            .iter()
+            .filter(|check| check.kind == wire::FactoryCheckKind::Signal && check.status == wire::FactoryCheckStatus::Failed)
+            .map(|check| check.name.clone())
+            .collect();
+        let stale = attestation.as_ref().is_some_and(|summary| summary.stale || task.head_sha.as_deref() != Some(summary.commit_sha.as_str()));
+        let pr_head_sha = task.pr_number.and(task.head_sha.clone());
+        let result = wire::ProofGetResult { task, commit_sha: commit, checks, signals, attestation, attestation_valid: None, stale, pr_head_sha, artifacts };
+        Ok((result, envelope))
+    })?;
+    if let (Some(summary), Some(envelope)) = (&result.attestation, &envelope) {
+        result.attestation_valid = Some(check_signature(core, summary, envelope)?.is_ok());
+    }
+    Ok(result)
+}
+
+/// `factory/evidence_get`: an artifact's scrubbed bytes from the local vault.
+pub fn read_evidence(core: &BridgeCore, params: &wire::EvidenceGetParams) -> Result<wire::EvidenceGetResult, FactoryError> {
+    use base64::Engine as _;
+    let vault = evidence_vault::LocalEncryptedVault::beside(&core.database_path);
+    let (artifact, bytes) = read_personal(core, |db, scope| vault.read(db, scope, &params.artifact_id, Utc::now()))?;
+    Ok(wire::EvidenceGetResult {
+        content_type: artifact.content_type.clone(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        artifact,
+    })
+}
+
+/// `factory/evidence_link`: a Bridge Cloud link to an uploaded artifact,
+/// valid for at most 15 minutes. `evidence_local_only` for one that is not
+/// in Bridge Cloud, or when Bridge Cloud is not in use here.
+pub fn link_evidence(core: &Arc<BridgeCore>, params: &wire::EvidenceLinkParams) -> Result<wire::EvidenceLinkResult, FactoryError> {
+    use crate::cloud_sync::evidence::{self as cloud, Link};
+    let (scope, artifact) = read_personal(core, |db, scope| Ok((scope.clone(), require(store::get_evidence(db, scope, &params.artifact_id)?, "artifact")?)))?;
+    if artifact.expires_at.as_str() <= store::stamp(Utc::now()).as_str() {
+        return Err(FactoryError::EvidenceExpired);
+    }
+    if artifact.remote != wire::FactoryEvidenceRemote::Uploaded {
+        return Err(FactoryError::EvidenceLocalOnly);
+    }
+    match cloud::link(core, &scope.owner_id, &artifact.sha256).map_err(|error| FactoryError::Invalid(error.to_string()))? {
+        Some(Link::Url { url, expires_at }) => Ok(wire::EvidenceLinkResult { url, expires_at }),
+        None => Err(FactoryError::EvidenceLocalOnly),
+        Some(Link::Refused(refusal)) if refusal.status == 410 => Err(FactoryError::EvidenceExpired),
+        Some(Link::Refused(refusal)) if refusal.status == 404 => Err(FactoryError::EvidenceLocalOnly),
+        Some(Link::Refused(refusal)) => Err(FactoryError::Invalid(format!("Bridge Cloud refused the link ({}).", refusal.code))),
+    }
 }
 
 /// `factory/sandbox_preflight`: each sandbox provider's readiness and, with

@@ -710,3 +710,59 @@ fn an_unreachable_cloud_retries_with_backoff_and_a_purged_artifact_is_skipped() 
     assert_eq!(report.done, 1);
     assert_eq!(effects.uploads.borrow().len(), 1, "the purged artifact was not sent");
 }
+
+#[test]
+fn the_proof_follows_the_newest_attestation_and_goes_stale_when_the_head_moves() {
+    let (_scratch, core) = core();
+    let scope = OwnerScope::new(LOCAL_PERSONAL_OWNER, None);
+    let first = "1".repeat(40);
+    let second = "2".repeat(40);
+    let key = attestation::AttestationKey::load_or_create(&core.database_path.with_file_name(attestation::KEY_FILE)).unwrap();
+    let task_id = {
+        let db = lock(&core);
+        let run = started(&db, &scope, machine::AutonomyTier::L2);
+        let revision = store::record_blueprint(&db, &scope, &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
+        let (_, tasks) = store::approve_blueprint(&db, &scope, &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
+        let task_id = tasks[0].id.clone();
+        db.execute("UPDATE factory_tasks SET head_sha = ?2, pr_number = 7 WHERE id = ?1", params![task_id, first]).unwrap();
+        let record = store::get_run_record(&db, &scope, &run.id).unwrap().unwrap();
+        let predicate = attestation::Predicate {
+            schema_version: attestation::SCHEMA_VERSION,
+            org_id: None,
+            owner_id: scope.owner_id.clone(),
+            run_id: run.id.clone(),
+            task_id: task_id.clone(),
+            repo: "acme/app".into(),
+            base_sha: "0".repeat(40),
+            commit_sha: first.clone(),
+            blueprint_sha256: None,
+            factory_config_sha256: None,
+            policy_hash: "p".into(),
+            runner_id: None,
+            sandbox_digest: None,
+            checks: Vec::new(),
+            holdout_digest: None,
+            evidence_digests: Vec::new(),
+            signals: Vec::new(),
+            created_at: store::stamp(at(3)),
+        };
+        let signed = attestation::sign(&attestation::Statement::new(predicate), &key).unwrap();
+        let new = store::NewAttestation { commit_sha: &first, envelope_json: &signed.envelope_json, payload_sha256: &signed.payload_sha256, signature: &signed.signature, key_id: &signed.key_id };
+        store::insert_attestation(&db, &record, &task_id, &new, "system:verifier", at(3)).unwrap();
+        task_id
+    };
+    let read = |commit: Option<&str>| proof(&core, &wire::ProofGetParams { task_id: task_id.clone(), commit_sha: commit.map(str::to_owned) }).unwrap();
+
+    let fresh = read(None);
+    assert_eq!(fresh.commit_sha.as_deref(), Some(first.as_str()));
+    assert_eq!((fresh.attestation_valid, fresh.stale, fresh.pr_head_sha.as_deref()), (Some(true), false, Some(first.as_str())));
+
+    lock(&core).execute("UPDATE factory_tasks SET head_sha = ?2 WHERE id = ?1", params![task_id, second]).unwrap();
+    let moved = read(None);
+    assert_eq!(moved.commit_sha.as_deref(), Some(first.as_str()), "the proof stays on what was attested");
+    assert!(moved.stale, "the pull request moved past it");
+    assert_eq!(moved.pr_head_sha.as_deref(), Some(second.as_str()));
+    let head = read(Some(&second));
+    assert!(head.attestation.is_none() && !head.stale);
+    assert!(proof(&core, &wire::ProofGetParams { task_id: task_id.clone(), commit_sha: Some("HEAD".into()) }).is_err());
+}

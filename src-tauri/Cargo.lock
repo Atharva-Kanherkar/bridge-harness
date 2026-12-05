@@ -564,6 +564,7 @@ dependencies = [
 name = "bridged"
 version = "0.10.0"
 dependencies = [
+ "base64 0.22.1",
  "bridge-core",
  "bridge-protocol",
  "chrono",
