@@ -16,6 +16,9 @@ export class WorkosDirectoryFake {
     { id: string; user_id: string; organization_id: string; status: string; directory_managed: boolean }
   >();
   readonly portalRequests: Record<string, unknown>[] = [];
+  /** SSO connections and directories, as WorkOS lists them. */
+  readonly connections: Record<string, unknown>[] = [];
+  readonly directories: Record<string, unknown>[] = [];
   failNext = false;
 
   /** Ids stay unique across a file's tests, which share one D1. */
@@ -92,6 +95,11 @@ export class WorkosDirectoryFake {
         const email = url.searchParams.get("email");
         const data = [...this.users.values()].filter((user) => user.email === email);
         return Response.json({ object: "list", data, list_metadata: {} });
+      }
+      if (request.method === "GET" && (url.pathname === "/connections" || url.pathname === "/directories")) {
+        const list = url.pathname === "/connections" ? this.connections : this.directories;
+        const orgId = url.searchParams.get("organization_id");
+        return Response.json({ object: "list", data: list.filter((item) => item.organization_id === orgId), list_metadata: {} });
       }
       if (request.method === "POST" && url.pathname === "/portal/generate_link") {
         const body = (await request.json()) as Record<string, unknown>;

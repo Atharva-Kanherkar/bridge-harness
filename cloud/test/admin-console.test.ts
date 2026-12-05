@@ -4,16 +4,29 @@
  * console on the API's origin, and lets the console's origin, and no other,
  * call the authenticated API from a browser.
  */
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyCaller } from "../src/auth";
+import { addMembership, createTeam } from "../src/directory";
 import { workosApiBase } from "../src/workos-base";
-import { CLIENT_ID, FakeWorkOS, makeKey, mintToken, signIn, type SigningKey } from "./helpers";
+import {
+  call,
+  callJson,
+  CLIENT_ID,
+  FakeWorkOS,
+  makeKey,
+  mintToken,
+  signIn,
+  type SignedIn,
+  type SigningKey,
+} from "./helpers";
+import { WorkosDirectoryFake } from "./workos-fake";
 
 const CONSOLE = "https://admin.test";
 const API = "https://cloud.test";
 
 let key: SigningKey;
+let directory: WorkosDirectoryFake;
 let unique = 0;
 const next = (prefix: string) => `${prefix}_${(unique += 1).toString().padStart(4, "0")}`;
 
@@ -36,6 +49,8 @@ beforeEach(() => {
   const workos = new FakeWorkOS();
   workos.publish(CLIENT_ID, key);
   workos.install();
+  directory = new WorkosDirectoryFake();
+  directory.install(workos);
 });
 
 afterEach(() => {
@@ -89,10 +104,10 @@ describe("console hostname", () => {
   });
 
   it("never serves the API, so a token sent there reaches no handler", async () => {
-    const person = await signIn(key, next("user"), `${next("device")}_mac`);
+    const someone = await signIn(key, next("user"), `${next("device")}_mac`);
     for (const path of ["/v1", "/v1/me", "/v1/organizations"]) {
       const response = await fetchAt(`${CONSOLE}${path}`, {
-        headers: { authorization: `Bearer ${person.token}`, "x-bridge-device": person.device },
+        headers: { authorization: `Bearer ${someone.token}`, "x-bridge-device": someone.device },
       });
       expect(response.status, path).toBe(404);
       expect(await response.text()).toBe("Not found");
@@ -126,9 +141,9 @@ describe("CORS", () => {
       const response = await preflightFrom(origin);
       expect(response.status, origin).toBe(405);
       expect(response.headers.get("access-control-allow-origin"), origin).toBeNull();
-      const person = await signIn(key, next("user"), `${next("device")}_mac`);
+      const someone = await signIn(key, next("user"), `${next("device")}_mac`);
       const real = await fetchAt(`${API}/v1/me`, {
-        headers: { origin, authorization: `Bearer ${person.token}`, "x-bridge-device": person.device },
+        headers: { origin, authorization: `Bearer ${someone.token}`, "x-bridge-device": someone.device },
       });
       expect(real.status).toBe(200);
       expect(real.headers.get("access-control-allow-origin"), origin).toBeNull();
@@ -136,9 +151,9 @@ describe("CORS", () => {
   });
 
   it("lets the console read answers and refusals alike", async () => {
-    const person = await signIn(key, next("user"), `${next("device")}_mac`);
+    const someone = await signIn(key, next("user"), `${next("device")}_mac`);
     const ok = await fetchAt(`${API}/v1/me`, {
-      headers: { origin: CONSOLE, authorization: `Bearer ${person.token}`, "x-bridge-device": person.device },
+      headers: { origin: CONSOLE, authorization: `Bearer ${someone.token}`, "x-bridge-device": someone.device },
     });
     expect(ok.status).toBe(200);
     expect(ok.headers.get("access-control-allow-origin")).toBe(CONSOLE);
@@ -201,5 +216,190 @@ describe("WorkOS stand-in", () => {
     expect(await verifyCaller(`Bearer ${token}`, new Set([CLIENT_ID]), Date.now(), stand)).not.toBeNull();
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((url) => url.startsWith(`${stand}/`))).toBe(true);
+  });
+});
+
+interface Person extends SignedIn {
+  sub: string;
+}
+
+async function person(prefix = "user"): Promise<Person> {
+  const sub = next(prefix);
+  return { ...(await signIn(key, sub, `${next("device")}_mac`)), sub };
+}
+
+const stamp = () => new Date().toISOString();
+
+interface Org {
+  id: string;
+  ownerId: string;
+  workosId: string;
+  owner: Person;
+  admin: Person;
+  teamAdmin: Person;
+  member: Person;
+  teamId: string;
+}
+
+/** An organization with an owner, an org admin, a team admin and a member. */
+async function organization(): Promise<Org> {
+  const owner = await person("owner");
+  const created = await callJson<{ organization: { id: string }; owner: { id: string } }>("/v1/organizations", {
+    method: "POST",
+    token: owner.token,
+    device: owner.device,
+    body: { name: "Acme" },
+  });
+  expect(created.status).toBe(201);
+  const id = created.body.organization.id;
+  const ownerId = created.body.owner.id;
+  const row = await env.DB.prepare("SELECT workos_organization_id AS w FROM organizations WHERE id = ?1")
+    .bind(id)
+    .first<{ w: string }>();
+  const actor = { personId: owner.sub, deviceId: owner.device };
+  const teamId = await createTeam(env.DB, { orgId: id, parentOwnerId: ownerId, name: "Platform" }, actor, stamp());
+  if (!teamId || !row) throw new Error("no team");
+  const admin = await person("admin");
+  const teamAdmin = await person("teamadmin");
+  const member = await person("member");
+  for (const [who, role] of [
+    [admin, "org_admin"],
+    [teamAdmin, "member"],
+    [member, "member"],
+  ] as const) {
+    await addMembership(env.DB, { ownerId, personId: who.sub, role, source: "manual" }, actor, stamp());
+  }
+  await addMembership(env.DB, { ownerId: teamId, personId: teamAdmin.sub, role: "team_admin", source: "manual" }, actor, stamp());
+  return { id, ownerId, workosId: row.w, owner, admin, teamAdmin, member, teamId };
+}
+
+interface PeopleBody {
+  people: {
+    person_id: string;
+    role: string;
+    source: string;
+    managed: boolean;
+    directory_managed: boolean;
+    teams: { owner_id: string; name: string; role: string; source: string; directory_managed: boolean }[];
+  }[];
+}
+
+describe("people", () => {
+  it("lists every member with their teams for the org owner and admins, and 404s anyone else", async () => {
+    const org = await organization();
+    const actor = { personId: org.owner.sub, deviceId: org.owner.device };
+    const synced = await person("synced");
+    await addMembership(env.DB, { ownerId: org.ownerId, personId: synced.sub, role: "member", source: "directory" }, actor, stamp());
+    await addMembership(env.DB, { ownerId: org.teamId, personId: synced.sub, role: "member", source: "directory" }, actor, stamp());
+    const managed = await person("managed");
+    await addMembership(env.DB, { ownerId: org.ownerId, personId: managed.sub, role: "member", source: "manual" }, actor, stamp());
+    await env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(managed.sub, org.id).run();
+    // A deleted team's memberships are not listed.
+    const gone = await createTeam(env.DB, { orgId: org.id, parentOwnerId: org.ownerId, name: "Gone" }, actor, stamp());
+    if (!gone) throw new Error("no team");
+    await addMembership(env.DB, { ownerId: gone, personId: org.member.sub, role: "member", source: "manual" }, actor, stamp());
+    const deleted = await call(`/v1/organizations/${org.id}/teams/${gone}?cascade=true`, {
+      method: "DELETE",
+      token: org.owner.token,
+      device: org.owner.device,
+    });
+    expect(deleted.status).toBe(200);
+
+    for (const who of [org.owner, org.admin]) {
+      const listed = await callJson<PeopleBody>(`/v1/organizations/${org.id}/people`, { token: who.token, device: who.device });
+      expect(listed.status).toBe(200);
+      const by = new Map(listed.body.people.map((row) => [row.person_id, row]));
+      // Joined within the same millisecond, ties order by person id.
+      expect([...by.keys()].toSorted()).toEqual(
+        [org.owner.sub, org.admin.sub, org.teamAdmin.sub, org.member.sub, synced.sub, managed.sub].toSorted(),
+      );
+      expect(by.get(org.owner.sub)).toMatchObject({ role: "org_owner", managed: false, directory_managed: false, teams: [] });
+      expect(by.get(org.teamAdmin.sub)?.teams).toEqual([
+        { owner_id: org.teamId, name: "Platform", role: "team_admin", source: "manual", directory_managed: false },
+      ]);
+      expect(by.get(org.member.sub)?.teams).toEqual([]);
+      expect(by.get(synced.sub)).toMatchObject({ source: "directory", managed: false, directory_managed: true });
+      expect(by.get(synced.sub)?.teams).toEqual([
+        { owner_id: org.teamId, name: "Platform", role: "member", source: "directory", directory_managed: true },
+      ]);
+      expect(by.get(managed.sub)).toMatchObject({ source: "manual", managed: true, directory_managed: true });
+    }
+    const outsider = await person("outsider");
+    for (const who of [org.teamAdmin, org.member, outsider]) {
+      const refused = await call(`/v1/organizations/${org.id}/people`, { token: who.token, device: who.device });
+      expect(refused.status).toBe(404);
+    }
+    expect((await call(`/v1/organizations/${org.id}/people?x=1`, { token: org.owner.token, device: org.owner.device })).status).toBe(400);
+  });
+});
+
+interface SignInBody {
+  domains: { domain: string; verified: boolean }[];
+  connections: { type: string; state: string; name: string }[] | null;
+  directories: { type: string; state: string; name: string }[] | null;
+}
+
+describe("sign-in status", () => {
+  it("lists domains and WorkOS connections and directories without their ids", async () => {
+    const org = await organization();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO organization_domains (org_id, domain, verified_at) VALUES (?1, 'acme.test', ?2)").bind(org.id, stamp()),
+      env.DB.prepare("INSERT INTO organization_domains (org_id, domain, verified_at) VALUES (?1, 'acme-labs.test', NULL)").bind(org.id),
+    ]);
+    directory.connections.push(
+      { id: "conn_1", organization_id: org.workosId, connection_type: "OktaSAML", state: "active", name: "Okta" },
+      { id: "conn_2", organization_id: "org_workos_other", connection_type: "GoogleOAuth", state: "active", name: "Other" },
+    );
+    directory.directories.push({ id: "directory_1", organization_id: org.workosId, type: "okta scim v2.0", state: "linked", name: "Okta" });
+    for (const who of [org.owner, org.admin]) {
+      const status = await callJson<SignInBody>(`/v1/organizations/${org.id}/sign_in`, { token: who.token, device: who.device });
+      expect(status.status).toBe(200);
+      expect(status.body).toEqual({
+        domains: [
+          { domain: "acme-labs.test", verified: false },
+          { domain: "acme.test", verified: true },
+        ],
+        connections: [{ type: "OktaSAML", state: "active", name: "Okta" }],
+        directories: [{ type: "okta scim v2.0", state: "linked", name: "Okta" }],
+      });
+    }
+    directory.failNext = true;
+    const down = await callJson<SignInBody>(`/v1/organizations/${org.id}/sign_in`, { token: org.owner.token, device: org.owner.device });
+    expect(down.status).toBe(200);
+    expect(down.body.connections).toBeNull();
+    expect(down.body.directories).toBeNull();
+    expect(down.body.domains).toHaveLength(2);
+    for (const who of [org.teamAdmin, org.member]) {
+      expect((await call(`/v1/organizations/${org.id}/sign_in`, { token: who.token, device: who.device })).status).toBe(404);
+    }
+  });
+});
+
+describe("teams", () => {
+  it("say which ones a directory group owns", async () => {
+    const org = await organization();
+    await env.DB.prepare("UPDATE owners SET directory_group_id = 'directory_group_1' WHERE id = ?1").bind(org.teamId).run();
+    const created = await callJson<{ team: { id: string; directory_managed: boolean } }>(`/v1/organizations/${org.id}/teams`, {
+      method: "POST",
+      token: org.owner.token,
+      device: org.owner.device,
+      body: { name: "Design" },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.team.directory_managed).toBe(false);
+    const renamed = await callJson<{ team: { directory_managed: boolean } }>(
+      `/v1/organizations/${org.id}/teams/${created.body.team.id}`,
+      { method: "PATCH", token: org.owner.token, device: org.owner.device, body: { name: "Design team" } },
+    );
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.team.directory_managed).toBe(false);
+    const listed = await callJson<{ teams: { id: string; directory_managed: boolean }[] }>(`/v1/organizations/${org.id}/teams`, {
+      token: org.admin.token,
+      device: org.admin.device,
+    });
+    expect(listed.body.teams.map((team) => [team.id, team.directory_managed])).toEqual([
+      [org.teamId, true],
+      [created.body.team.id, false],
+    ]);
   });
 });

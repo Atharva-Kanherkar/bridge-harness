@@ -14,6 +14,8 @@ import {
   getOrgWorkosId,
   getPersonalOwnerId,
   listChildTeams,
+  listOrgDomains,
+  listOrgPeople,
   listOrgTeams,
   listOrgsWithPendingInvites,
   isDirectoryTeam,
@@ -57,6 +59,8 @@ import {
   deleteWorkosOrgMembership,
   generateWorkosPortalLink,
   listWorkosOrgMemberships,
+  listWorkosConnections,
+  listWorkosDirectories,
   sendWorkosInvitation,
   workosConfigured,
   workosInvitationAcceptedBy,
@@ -86,6 +90,17 @@ async function requireOwnerAccess(ctx: Context): Promise<OwnerAccess> {
   if (!OWNER_ID.test(ownerId)) throw notFound();
   const access = await ownerAccess(ctx.env.DB, ctx.caller.personId, ownerId);
   if (!access) throw notFound();
+  return access;
+}
+
+/**
+ * The organization, for its org owner or org admin. Anyone else, a team admin
+ * or a member included, gets 404, as for the audit log: these lists are the
+ * admin console's, not theirs to know about.
+ */
+async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
+  const access = await requireOrgAccess(ctx);
+  if (!ORG_ADMIN_ROLES.includes(access.role)) throw notFound();
   return access;
 }
 
@@ -785,4 +800,39 @@ export async function adminPortalHandler(ctx: Context): Promise<Response> {
     .bind(newAuditId(), access.org.id, ctx.caller.personId, ctx.deviceId, intent, iso(ctx.now))
     .run();
   return json(200, { link, expires_in_seconds: 300 });
+}
+
+/** GET /v1/organizations/:org_id/people */
+export async function listPeopleHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const people = await listOrgPeople(ctx.env.DB, access.org.id, access.orgOwnerId);
+  return json(200, { people });
+}
+
+/**
+ * GET /v1/organizations/:org_id/sign_in: domains from the directory, and the
+ * SSO connections and directories WorkOS has for the organization. When
+ * WorkOS is not set up or does not answer, those two are null and the domains
+ * still answer.
+ */
+export async function signInStatusHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const domains = await listOrgDomains(ctx.env.DB, access.org.id);
+  const workosOrg = access.org.workos_organization_id;
+  let connections = null;
+  let directories = null;
+  if (workosOrg && workosConfigured(ctx.env)) {
+    try {
+      [connections, directories] = await Promise.all([
+        listWorkosConnections(ctx.env, workosOrg),
+        listWorkosDirectories(ctx.env, workosOrg),
+      ]);
+    } catch {
+      connections = null;
+      directories = null;
+    }
+  }
+  return json(200, { domains, connections, directories });
 }
