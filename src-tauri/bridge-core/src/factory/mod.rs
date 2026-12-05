@@ -9,3 +9,4 @@ pub mod blueprint;
 pub mod canonical;
 pub mod machine;
 pub mod policy_merge;
+pub mod store;
