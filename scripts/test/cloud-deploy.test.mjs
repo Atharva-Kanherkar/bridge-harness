@@ -37,6 +37,11 @@ const ENVIRONMENTS = {
   staging: 'bridge-cloud-staging.agentclash.dev',
   production: 'bridge-cloud.agentclash.dev',
 };
+/** The admin console's hostname in each environment (cloud/src/console.ts). */
+const CONSOLES = {
+  staging: 'bridge-admin-staging.agentclash.dev',
+  production: 'bridge-admin.agentclash.dev',
+};
 const PLACEHOLDER = /^0{8}-0{4}-0{4}-0{4}-0{11}\d$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -81,10 +86,24 @@ test('no workers.dev or preview URLs', () => {
   }
 });
 
-test('each environment has one custom domain for its own hostname', () => {
+test('each environment has custom domains for its own API and console hostnames', () => {
   for (const [envName, host] of Object.entries(ENVIRONMENTS)) {
-    assert.deepEqual(wrangler.env[envName].routes, [{ pattern: host, custom_domain: true }], envName);
+    assert.deepEqual(
+      wrangler.env[envName].routes,
+      [
+        { pattern: host, custom_domain: true },
+        { pattern: CONSOLES[envName], custom_domain: true },
+      ],
+      envName,
+    );
+    const vars = wrangler.env[envName].vars;
+    assert.equal(vars.API_ORIGIN, `https://${host}`, `${envName}: API_ORIGIN`);
+    assert.equal(vars.ADMIN_ORIGIN, `https://${CONSOLES[envName]}`, `${envName}: ADMIN_ORIGIN`);
+    assert.equal(vars.WORKOS_API_BASE, undefined, `${envName}: no WorkOS stand-in`);
+    assert.deepEqual(wrangler.env[envName].assets, wrangler.assets, `${envName}: the console's files`);
   }
+  assert.equal(wrangler.vars.ADMIN_ORIGIN, undefined, 'no console for local dev by default');
+  assert.equal(wrangler.assets.run_worker_first, true, 'the API hostname never serves a console file');
   assert.equal(wrangler.routes, undefined, 'the local top level has no routes to inherit');
   assert.equal(wrangler.route, undefined);
 });
@@ -248,6 +267,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
       environment: 'staging',
       github_environment: 'cloud-staging',
       url: 'https://bridge-cloud-staging.agentclash.dev',
+      console_url: 'https://bridge-admin-staging.agentclash.dev',
     },
   });
   // A push never reaches production, even if an input were somehow set.
@@ -259,6 +279,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
     environment: 'production',
     github_environment: 'cloud-production',
     url: 'https://bridge-cloud.agentclash.dev',
+    console_url: 'https://bridge-admin.agentclash.dev',
   });
   assert.equal(
     pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/feature', CHOSEN: 'staging' }).outputs.environment,
@@ -288,9 +309,12 @@ test('gate before migrations before deploy before smoke', () => {
     'run: npm run lint',
     'run: npm run typecheck',
     'run: npm test',
+    'run: bun install --frozen-lockfile',
+    'run: bun run admin:build',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
     'run: npx wrangler deploy --env "$TARGET"',
     'run: node scripts/smoke.mjs "$URL"',
+    'run: node scripts/console-smoke.mjs "$CONSOLE_URL" "$URL"',
   ];
   const at = order.map((line) => workflow.indexOf(line));
   for (const [i, index] of at.entries()) assert.ok(index > 0, `step present: ${order[i]}`);
@@ -321,6 +345,63 @@ test('one deploy per environment at a time, never cancelled midway', () => {
 
 test('the smoke check targets the hostnames wrangler.jsonc routes', () => {
   for (const [envName, host] of Object.entries(ENVIRONMENTS)) {
-    assert.ok(workflow.includes(`url=https://${host} ;;`), `${envName} url`);
+    assert.ok(workflow.includes(`url=https://${host}\n`), `${envName} url`);
+  }
+});
+
+test('the console smoke check targets the console hostnames wrangler.jsonc routes', () => {
+  for (const [envName, host] of Object.entries(CONSOLES)) {
+    assert.ok(workflow.includes(`console_url=https://${host} ;;`), `${envName} console_url`);
+  }
+});
+
+// ---------------------------------------------------------------- console smoke
+
+const { consoleSmokeCheck } = await import('../../cloud/scripts/console-smoke.mjs');
+const CONSOLE = 'https://bridge-admin-staging.agentclash.dev';
+const API = 'https://bridge-cloud-staging.agentclash.dev';
+
+function consoleStub(overrides = {}) {
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    calls.push({ url, init });
+    const origin = new Headers(init.headers).get('origin');
+    if (init.method === 'OPTIONS') {
+      const allow = overrides.allowAny || origin === CONSOLE ? { 'access-control-allow-origin': origin } : {};
+      return new Response(null, { status: origin === CONSOLE ? 204 : 405, headers: allow });
+    }
+    if (url === `${CONSOLE}/`) {
+      return new Response(overrides.page ?? '<meta name="bridge-console" content="{}">', {
+        status: 200,
+        headers: {
+          'content-security-policy':
+            overrides.csp ?? `default-src 'none'; connect-src ${API} https://api.workos.com; frame-ancestors 'none'`,
+        },
+      });
+    }
+    if (url === `${CONSOLE}/v1/me`) return new Response('Not found', { status: overrides.apiStatus ?? 404 });
+    throw new Error(`unexpected ${url}`);
+  };
+  return { fetch, calls };
+}
+
+test('console smoke passes on the console page, a 404 for the API there, and CORS for that origin only', async () => {
+  const { fetch, calls } = consoleStub();
+  assert.deepEqual(await consoleSmokeCheck(`${CONSOLE}/`, API, { fetch, ...fast }), { ok: true, attempts: 1 });
+  for (const { init } of calls) {
+    assert.equal(new Headers(init.headers).get('authorization'), null, 'sends no credentials');
+    assert.ok(['GET', 'OPTIONS'].includes(init.method ?? 'GET'), 'writes nothing');
+  }
+});
+
+test('console smoke fails on a missing CSP, the API on the console host, or CORS for any origin', async () => {
+  for (const [name, overrides] of Object.entries({
+    csp: { csp: "default-src 'self'" },
+    page: { page: '<html></html>' },
+    api: { apiStatus: 401 },
+    cors: { allowAny: true },
+  })) {
+    const result = await consoleSmokeCheck(CONSOLE, API, { fetch: consoleStub(overrides).fetch, ...fast });
+    assert.equal(result.ok, false, name);
   }
 });

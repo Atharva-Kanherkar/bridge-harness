@@ -47,9 +47,23 @@
       "name": "bridge-cloud-staging",
       "workers_dev": false,
       "preview_urls": false,
-      "routes": [{ "pattern": "bridge-cloud-staging.agentclash.dev", "custom_domain": true }],
+      // The API, and the admin console on its own hostname (src/console.ts).
+      "routes": [
+        { "pattern": "bridge-cloud-staging.agentclash.dev", "custom_domain": true },
+        { "pattern": "bridge-admin-staging.agentclash.dev", "custom_domain": true }
+      ],
+      "assets": {
+        "directory": "./admin/dist",
+        "binding": "ASSETS",
+        "run_worker_first": true,
+        "not_found_handling": "single-page-application"
+      },
       // The app's one WorkOS client, public. A WorkOS staging client can replace it here.
-      "vars": { "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2" },
+      "vars": {
+        "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2",
+        "API_ORIGIN": "https://bridge-cloud-staging.agentclash.dev",
+        "ADMIN_ORIGIN": "https://bridge-admin-staging.agentclash.dev"
+      },
       "d1_databases": [
         {
           "binding": "DB",
@@ -69,8 +83,21 @@
       "name": "bridge-cloud-production",
       "workers_dev": false,
       "preview_urls": false,
-      "routes": [{ "pattern": "bridge-cloud.agentclash.dev", "custom_domain": true }],
-      "vars": { "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2" },
+      "routes": [
+        { "pattern": "bridge-cloud.agentclash.dev", "custom_domain": true },
+        { "pattern": "bridge-admin.agentclash.dev", "custom_domain": true }
+      ],
+      "assets": {
+        "directory": "./admin/dist",
+        "binding": "ASSETS",
+        "run_worker_first": true,
+        "not_found_handling": "single-page-application"
+      },
+      "vars": {
+        "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2",
+        "API_ORIGIN": "https://bridge-cloud.agentclash.dev",
+        "ADMIN_ORIGIN": "https://bridge-admin.agentclash.dev"
+      },
       "d1_databases": [
         {
           "binding": "DB",
