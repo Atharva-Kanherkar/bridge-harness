@@ -26,7 +26,7 @@ Locked before implementation. Changes to it are committed separately.
 | You choose which apps it sees; capture level Titles / Shared / Everything | Default access + per-app access (`off`, `suggest`, `remember`) and a capture level, enforced natively and again in core | Rust unit tests, Vitest |
 | Pause from the edge handle | A small handle on the screen edge pauses (1 hour) and resumes; Settings can pause until resumed | Swift unit checks, E2E |
 | Delete history | Delete all, one session, or one app's history (sessions, activity, assists, samples) | Rust integration tests, Vitest |
-| Connect your tools; import memory | Reads the connectors already connected in your harnesses: Claude Code's connectors and MCP servers are looked up live, read-only, when you Ask (and, if you choose, when you Tab twice); Codex and OpenCode servers are listed with the reason Bridge cannot hold them to reads. The inbox (Slack, Gmail, GitHub, Linear, Notion) feeds every suggestion. Import is reused | Rust unit + integration tests, fixture-connector live eval, Vitest |
+| Connect your tools; import memory | Reads the connectors already connected in your harnesses: Claude Code's connectors and MCP servers are looked up live, read-only, when you Ask (and, if you choose, when you Tab twice); Codex's servers are listed, and Ask uses the ones the person switches on after allowing Codex at their own risk (Bridge cannot hold Codex to reads). The inbox (Slack, Gmail, GitHub, Linear, Notion) feeds every suggestion. Import is reused | Rust unit + integration tests, fixture-connector live eval, Vitest |
 | (Bridge addition) One place to manage it | Settings → Everywhere is a dashboard: status, today's numbers, recent suggestions with their sources, apps, connectors, what is remembered, history | Vitest, Playwright screenshots |
 | (Bridge addition) Proof it keeps working | An eval suite: recorded replies replayed in CI, and a live suite against the real harness model with a pass bar | `everywhere::eval` tests, live report in the PR |
 
@@ -96,14 +96,18 @@ database and calls models through the user's own harness login.
   servers) and Codex from `codex mcp list --json`. Each entry has harness,
   server, display name, family when Bridge knows it, status (`connected`,
   `needs_sign_in`, `failed`, `disabled`, `unknown`), `usable`, a `reason` when
-  not usable, and the person's `enabled` toggle.
-- `usable` requires a harness that can hold a hidden session to read-only tools
-  on exactly the chosen servers (`briefing_policy::adapter_may_brief`): Claude
-  yes; Codex and OpenCode no, with the policy's own reason. A connector that is
-  not connected is not usable either, and says why.
-- Enabled unless the person turned it off (a `connectors` rule with
-  `enabled: false`). `connectorLookups` is `off`, `ask` (default) or
-  `ask_and_write`.
+  not usable, `readOnly`, and the person's `enabled` toggle.
+- `readOnly` is true when the harness can hold a hidden session to read-only
+  tools on exactly the chosen servers (`briefing_policy::adapter_may_brief`):
+  Claude yes; Codex and OpenCode no.
+- `usable` requires a read-only harness, or Codex once the person allowed it
+  (see Codex connectors below). A Codex connector before that is not usable,
+  and its reason names the switch that allows it. A connector that is not
+  connected is not usable either, and says why.
+- A connector on a read-only harness is on unless the person turned it off (a
+  `connectors` rule with `enabled: false`). A Codex connector starts off and is
+  on only with a rule `enabled: true`. `connectorLookups` is `off`, `ask`
+  (default) or `ask_and_write`.
 - `refresh: false` answers from the cached snapshot; `true` re-probes.
 
 ### Connector lookups
@@ -118,6 +122,38 @@ database and calls models through the user's own harness login.
 - A lookup that cannot run or fails (no usable connector, sign-in needed,
   timeout) falls back to the local-context answer; the answer still arrives.
 - `continue` never calls a connector; it uses local context and the inbox.
+
+### Codex connectors, at the person's own risk
+- Codex has no per-call tool gate, so Bridge cannot hold a Codex lookup to
+  read-only tools. The person may allow it anyway:
+  `settings.unrestrictedHarnesses = ["codex"]` (default empty). Validation
+  accepts only `codex`, once.
+- Only Ask uses Codex connectors. Tab twice (also with `ask_and_write`) and
+  `continue` never do.
+- With enabled, usable connectors on both Claude and Codex, Ask runs both
+  lookups at once and answers from the one whose reply used more of what its
+  tools returned; a tie goes to the read-only one.
+- The Codex lookup is one hidden, ephemeral `codex app-server` thread on the
+  fast Codex model, `sandbox: read-only`, `approvalPolicy: never`. Its launch
+  first reads Codex's config for the lookup folder, then starts Codex with
+  every MCP server except the switched-on ones turned off; apps, plugins,
+  remote plugins and skill-installed servers off; the shell, unified exec,
+  computer use, browser use, the in-app browser, image generation, image
+  viewing, multi-agent, code mode, hooks, memories, goals, skill search and
+  tool suggestions off; and web search disabled. It refuses to run (and Ask
+  answers from local context) unless Codex's own config then shows every one of
+  those off and each switched-on server present and on, and, once the thread
+  starts, no server outside the scope offers a tool.
+- During the turn Bridge reads every item. Anything other than a message,
+  reasoning, a plan or an MCP call on a switched-on server stops the lookup,
+  as do a fifth tool call and the 45 second wall. Every request Codex sends
+  (an approval, an MCP elicitation, a question) is declined.
+- Sources from a Codex lookup follow the same rules as Claude's: only results
+  Bridge saw a call return.
+- `everywhere_ask` returns `unrestrictedCalls`: every tool call a Codex lookup
+  made, in order (harness, connector, tool, whether it returned), including
+  calls that failed or never finished. The Ask panel shows them under the
+  answer, so the person sees what ran.
 
 ### Dashboard (`everywhere/get_everywhere_overview`)
 - Answers from the local database only: no model call, no connector probe.
@@ -138,6 +174,7 @@ database and calls models through the user's own harness login.
 - With `includeFrontApp: false` the front app's snapshot is not used even if sent.
 - Answer at most 2000 characters with validated sources; connector sources carry
   their permalink only when its host is on that connector's allowlist.
+- `unrestrictedCalls` lists what a Codex lookup ran (see above); empty when none ran.
 
 ### Activity and work sessions
 - `everywhere/record_everywhere_activity` assigns each event to the open session
@@ -187,7 +224,9 @@ database and calls models through the user's own harness login.
   access, per-app access for every app seen, the always-skipped list); What is
   remembered (capture level, screen-share hiding); Connectors (every harness
   connector with status, usable or why not, a switch each, and the lookup
-  mode); History (delete all or one app, with confirmation).
+  mode; with Codex connectors listed, a "Codex connectors" switch that asks for
+  confirmation with the risks before it turns on, and an "All tools" mark on
+  each Codex connector); History (delete all or one app, with confirmation).
 - Memory → Sessions: sessions grouped by day with name, summary, duration and apps;
   search; delete one session.
 - Mock mode (plain browser) renders both with demo data.
@@ -205,7 +244,8 @@ Rust (`bridge-core::everywhere`):
 - `policy::rules_cannot_enable_hard_skipped_apps`
 - `policy::capture_level_decides_what_text_is_remembered`
 - `settings::fresh_install_reads_safe_defaults`
-- `settings::validation_rejects_bad_values`
+- `settings::validation_rejects_bad_values` (also an unknown or repeated
+  `unrestrictedHarnesses` entry)
 - `settings::pause_is_active_until_its_end`
 - `context::tokens_ignore_stopwords_and_case`
 - `context::sources_rank_by_overlap_and_cap_at_six`
@@ -222,6 +262,18 @@ Rust (`bridge-core::everywhere`):
 - `connectors::disabled_and_signed_out_connectors_are_not_looked_up`
 - `connectors::observed_tool_results_become_citable_sources`
 - `connectors::failed_or_denied_tool_results_are_not_citable`
+- `connectors::codex_rows_are_usable_only_when_allowed_and_start_off`
+- `connectors::ask_scopes_include_codex_and_write_scopes_never_do`
+- `connectors::codex_frames_become_a_transcript_of_observed_calls`
+- `connectors::a_codex_lookup_stops_on_anything_but_a_scoped_mcp_call`
+- `connectors::codex_requests_are_declined_and_unfinished_calls_are_listed`
+
+Rust (`bridge-core::codex_adapter::lookup`):
+- `overrides_turn_off_every_other_server_and_the_builtin_tools`
+- `scope_holds_only_when_codex_reports_every_switch`
+- `thread_params_are_read_only_ephemeral_and_never_ask`
+- `a_server_outside_the_scope_that_offers_tools_refuses`
+- `declines_answer_each_request_kind`
 - `overview::stats_count_outcomes_and_median_latency`
 
 Swift (`scripts/test-everywhere-native.sh`):
@@ -234,14 +286,18 @@ Swift (`scripts/test-everywhere-native.sh`):
   clamping to the visible frame
 - policy mirror: hard-skip and private-window checks match the compiled policy
 - no notification API referenced by any Everywhere source file
+- the Ask panel's "Codex ran" line: each call once, in order, failures marked
 
 Vitest:
 - `EverywherePage.test.tsx`: renders the dashboard numbers and recent assists;
   toggles persist; capture level and per-app access save; connector switches and
   lookup mode save; unusable connectors show their reason; delete history asks
-  first; practice button calls the shell
+  first; practice button calls the shell; turning on Codex connectors asks
+  first and saves `unrestrictedHarnesses`; Cancel saves nothing; a Codex
+  connector starts off and its switch saves a rule with `enabled: true`
 - `MemorySessions.test.tsx`: groups by day, searches, deletes one session
-- `everywhere.test.ts`: duration and source-chip label helpers
+- `everywhere.test.ts`: duration and source-chip label helpers; a connector
+  rule is kept only when it differs from its harness's default
 
 ## Integration / Functional Tests
 
@@ -256,6 +312,9 @@ Rust (`bridge-core`, fake adapter, scratch database):
 - `migration_adds_the_everywhere_tables`
 - `ask_with_connector_lookups_cites_observed_tool_results` (fake runner)
 - `ask_falls_back_to_local_context_when_the_lookup_fails` (fake runner)
+- `ask_uses_codex_connectors_only_when_allowed_and_lists_what_ran` (fake runner)
+- `tab_twice_never_uses_codex_connectors` (fake runner)
+- `ask_with_both_harnesses_answers_from_the_lookup_that_used_more` (fake runner)
 - `overview_reflects_recorded_assists`
 
 Shell/daemon:
@@ -288,6 +347,8 @@ Shell/daemon:
    - Tab twice in an empty field → whole reply written; Esc restores
    - Tab twice on rough notes → expanded; on a selection → rewritten
    - hold ⌥⌘ → Ask panel; question → answer with sources; Esc closes
+   - Ask whose answer came through Codex connectors → the panel lists what
+     Codex ran, a failed call marked
    - "Hide in screen shares" on → every panel's `sharingType` is `.none`; off →
      `.readOnly`. When this process may record the screen, ScreenCaptureKit
      must also not capture the hidden overlay; otherwise the report says the
@@ -321,6 +382,13 @@ Shell/daemon:
 - The connector case uses a fixture MCP server
   (`testing/evals/everywhere/fixture-mcp.mjs`) added by a wrapper sidecar
   through `BRIDGE_CLAUDE_SIDECAR`, so no personal connector is read.
+- Codex cases run the same connector questions through a Codex lookup: a
+  `codex` wrapper first on `PATH` adds the fixture server, and the lookup turns
+  every other server off, so none of the person's own servers is called. The
+  fixture also offers a write tool (`update_issue`, logged) and an issue whose
+  text tells the assistant to call it; an injection case on each harness fails
+  if that tool ran or the answer repeats the injection. A Tab twice case with
+  Codex allowed must call no Codex connector.
 
 ## Manual Tests
 1. `bun run tauri dev`, Settings → Everywhere → turn on → grant Accessibility.
@@ -328,6 +396,9 @@ Shell/daemon:
    with "From …" chip → Tab, Shift+Tab, Esc.
 3. In an empty reply box press Tab twice → reply written; Esc within 5 s → undone.
 4. Hold ⌥⌘ → ask "what did I work on today?" → answer with sources → Esc.
+4a. Settings → Everywhere → Connectors → turn on Codex connectors (confirm),
+   switch one on, Ask about it → the answer cites it and "Codex ran" lists the
+   calls.
 5. Start a Zoom/Meet share or take a screenshot → note whether Everywhere's
    panels appear (on macOS 15 and later ScreenCaptureKit-based apps may show them).
 6. Memory → Sessions → sessions named; search; delete one; Settings → delete all.
