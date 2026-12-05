@@ -247,3 +247,145 @@ fn constraints_refuse_unknown_fields() {
     assert!(serde_json::from_str::<PolicyConstraints>(r#"{"maxAutonomyTier":"l1"}"#).is_ok());
     assert!(serde_json::from_str::<PolicyConstraints>(r#"{"maxAutonomyTier":"l1","allowEverything":true}"#).is_err());
 }
+
+fn grants(local: Option<bool>, subscriptions: Option<bool>) -> PolicyConstraints {
+    PolicyConstraints { allow_local_worktree: local, allow_consumer_subscriptions: subscriptions, ..Default::default() }
+}
+
+fn cidrs(list: &[&str]) -> PolicyConstraints {
+    PolicyConstraints {
+        egress_allow_private_cidrs: Some(list.iter().map(ToString::to_string).collect()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_grant_is_undecided_until_a_layer_decides_and_a_refusal_is_final() {
+    let undecided = merge(&[]).unwrap();
+    assert_eq!(undecided.allow_local_worktree, None);
+    assert!(!undecided.granted_by_org(PolicyField::AllowLocalWorktree));
+
+    let org = merge(&[layer(PolicyLayerKind::LockedOrg, grants(Some(true), Some(true)))]).unwrap();
+    assert_eq!(org.allow_local_worktree, Some(true));
+    assert!(org.granted_by_org(PolicyField::AllowLocalWorktree));
+    assert!(org.granted_by_org(PolicyField::AllowConsumerSubscriptions));
+
+    // true over true keeps the org's provenance.
+    let kept = merge(&[
+        layer(PolicyLayerKind::LockedOrg, grants(Some(true), None)),
+        layer(PolicyLayerKind::Repo, grants(Some(true), None)),
+    ])
+    .unwrap();
+    assert!(kept.granted_by_org(PolicyField::AllowLocalWorktree));
+
+    // A lower layer may refuse what the org granted.
+    let refused = merge(&[
+        layer(PolicyLayerKind::LockedOrg, grants(Some(true), None)),
+        layer(PolicyLayerKind::Team, grants(Some(false), None)),
+    ])
+    .unwrap();
+    assert_eq!(refused.allow_local_worktree, Some(false));
+    assert!(!refused.granted_by_org(PolicyField::AllowLocalWorktree));
+
+    // Nobody grants after a refusal.
+    let error = merge(&[
+        layer(PolicyLayerKind::LockedOrg, grants(None, Some(false))),
+        layer(PolicyLayerKind::Repo, grants(None, Some(true))),
+    ])
+    .unwrap_err();
+    assert_eq!(error.code(), "loosening");
+    assert!(error.to_string().contains("allowConsumerSubscriptions"), "{error}");
+    assert!(error.to_string().contains("lockedOrg"), "{error}");
+}
+
+#[test]
+fn a_grant_from_below_the_org_is_not_an_org_grant() {
+    let team = merge(&[layer(PolicyLayerKind::Team, grants(Some(true), Some(true)))]).unwrap();
+    assert_eq!(team.allow_local_worktree, Some(true));
+    assert!(!team.granted_by_org(PolicyField::AllowLocalWorktree));
+    assert!(!team.granted_by_org(PolicyField::AllowConsumerSubscriptions));
+    assert!(!team.granted_by_org(PolicyField::MaxAutonomyTier));
+}
+
+#[test]
+fn private_cidrs_are_opened_by_the_org_and_only_narrowed_below_it() {
+    let org = merge(&[layer(PolicyLayerKind::LockedOrg, cidrs(&["10.20.3.4/16", "fd00::/8", "10.20.0.0/16"]))]).unwrap();
+    assert_eq!(org.egress_allow_private_cidrs, vec!["10.20.0.0/16".to_string(), "fd00::/8".to_string()]);
+    assert_eq!(org.provenance.get(&PolicyField::EgressAllowPrivateCidrs), Some(&PolicyLayerKind::LockedOrg));
+
+    let narrowed = merge(&[
+        layer(PolicyLayerKind::LockedOrg, cidrs(&["10.20.0.0/16"])),
+        layer(PolicyLayerKind::Repo, cidrs(&["10.20.5.0/24"])),
+    ])
+    .unwrap();
+    assert_eq!(narrowed.egress_allow_private_cidrs, vec!["10.20.5.0/24".to_string()]);
+
+    let closed = merge(&[
+        layer(PolicyLayerKind::LockedOrg, cidrs(&["10.20.0.0/16"])),
+        layer(PolicyLayerKind::Team, cidrs(&[])),
+    ])
+    .unwrap();
+    assert!(closed.egress_allow_private_cidrs.is_empty());
+
+    for (higher, lower) in [(vec!["10.20.0.0/16"], vec!["10.0.0.0/8"]), (vec!["10.20.0.0/16"], vec!["192.168.0.0/16"]), (vec![], vec!["10.0.0.0/8"])] {
+        let error = merge(&[layer(PolicyLayerKind::LockedOrg, cidrs(&higher)), layer(PolicyLayerKind::Team, cidrs(&lower))]).unwrap_err();
+        assert_eq!(error.code(), "loosening", "{higher:?} then {lower:?}");
+    }
+    // Only the platform or org layer may open a network in the first place.
+    for kind in [PolicyLayerKind::Team, PolicyLayerKind::Repo, PolicyLayerKind::Blueprint, PolicyLayerKind::Agent] {
+        let error = merge(&[layer(kind, cidrs(&["10.0.0.0/8"]))]).unwrap_err();
+        assert_eq!(error.code(), "loosening", "{kind:?}");
+    }
+    assert!(merge(&[layer(PolicyLayerKind::Platform, cidrs(&["10.0.0.0/8"]))]).is_ok());
+    // The org may not widen what the platform opened.
+    let error = merge(&[
+        layer(PolicyLayerKind::Platform, cidrs(&["10.20.0.0/16"])),
+        layer(PolicyLayerKind::LockedOrg, cidrs(&["10.0.0.0/8"])),
+    ])
+    .unwrap_err();
+    assert_eq!(error.code(), "loosening");
+}
+
+#[test]
+fn public_link_local_and_malformed_cidrs_are_refused() {
+    for bad in ["8.8.8.0/24", "169.254.0.0/16", "127.0.0.0/8", "0.0.0.0/0", "not a cidr"] {
+        let error = merge(&[layer(PolicyLayerKind::LockedOrg, cidrs(&[bad]))]).unwrap_err();
+        assert_eq!(error.code(), "invalid_cidr", "{bad}");
+        assert!(error.to_string().contains("lockedOrg"), "{error}");
+    }
+    let many: Vec<String> = (0..=egress::MAX_PRIVATE_CIDRS).map(|i| format!("10.{i}.0.0/16")).collect();
+    let error = merge(&[layer(
+        PolicyLayerKind::LockedOrg,
+        PolicyConstraints { egress_allow_private_cidrs: Some(many), ..Default::default() },
+    )])
+    .unwrap_err();
+    assert_eq!(error.code(), "invalid_cidr");
+}
+
+#[test]
+fn a_p1_policy_serializes_and_hashes_as_it_did() {
+    // The exact canonical JSON P1 stored for the platform defaults.
+    let p1 = r#"{"maxAutoMergeRisk":"high","maxAutonomyTier":"l4","maxBudgetTokens":null,"maxBudgetUsdCents":null,"maxParallelTasks":16,"provenance":{},"requireHumanBlueprintApproval":false}"#;
+    let defaults = EffectivePolicy::platform_defaults();
+    assert_eq!(canonical_json_of(&defaults).unwrap(), p1);
+    assert_eq!(defaults.hash().unwrap(), sha256_hex(p1.as_bytes()));
+    // A stored P1 row still reads back.
+    let read: EffectivePolicy = serde_json::from_str(p1).unwrap();
+    assert_eq!(read, defaults);
+    // The new fields appear only once decided.
+    let decided = merge(&[layer(PolicyLayerKind::LockedOrg, grants(Some(false), None))]).unwrap();
+    let json = canonical_json_of(&decided).unwrap();
+    assert!(json.contains(r#""allowLocalWorktree":false"#), "{json}");
+    assert!(!json.contains("allowConsumerSubscriptions"), "{json}");
+    assert_ne!(decided.hash().unwrap(), defaults.hash().unwrap());
+}
+
+#[test]
+fn every_new_field_has_a_stable_name() {
+    assert_eq!(PolicyField::AllowLocalWorktree.as_str(), "allowLocalWorktree");
+    assert_eq!(PolicyField::AllowConsumerSubscriptions.as_str(), "allowConsumerSubscriptions");
+    assert_eq!(PolicyField::EgressAllowPrivateCidrs.as_str(), "egressAllowPrivateCidrs");
+    let parsed: PolicyConstraints =
+        serde_json::from_str(r#"{"allowLocalWorktree":true,"egressAllowPrivateCidrs":["10.0.0.0/8"]}"#).unwrap();
+    assert_eq!(parsed.allow_local_worktree, Some(true));
+}
