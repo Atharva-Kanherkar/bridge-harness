@@ -5,6 +5,7 @@
 //! every run state change, `policy_merge` the precedence lattice that caps a
 //! run's autonomy, and `canonical` the hashing both rely on.
 
+pub mod blueprint;
 pub mod canonical;
 pub mod machine;
 pub mod policy_merge;
