@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { newAuditId } from "./directory";
 import type { Env } from "./env";
-import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
+import { LIMITS, refusalFor, sharedRefusalFor, type Change, type Refusal } from "./validate";
 
 /**
  * One owner's records: one SQLite-backed Durable Object per owner, addressed
@@ -164,7 +164,9 @@ export class OwnerStore extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     return changes.map((change): ChangeResult => {
       const { collection, id } = change;
-      const reason = refusalFor(change);
+      // An owner inside an organization is exactly one whose writes are
+      // audited, and only there are a workflow's grants refused (T3).
+      const reason = refusalFor(change) ?? (writer.audit ? sharedRefusalFor(change) : null);
       if (reason) return { status: "refused", collection, id, reason };
 
       const current = sql
