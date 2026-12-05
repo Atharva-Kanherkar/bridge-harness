@@ -66,20 +66,20 @@ fn a_moved_branch_marks_live_tasks_on_it_in_the_same_repository() {
 // ---------------------------------------------------------------------------
 // A real repository
 
-fn sha_of(dir: &Path, home: &Path, rev: &str) -> String {
+pub(crate) fn sha_of(dir: &Path, home: &Path, rev: &str) -> String {
     let output = git(dir, home, &["rev-parse", rev]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-fn run_git(dir: &Path, home: &Path, args: &[&str]) {
+pub(crate) fn run_git(dir: &Path, home: &Path, args: &[&str]) {
     let output = git(dir, home, args);
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// Commit `content` to `file` on `branch` (made from `from`), push it, and
 /// leave the clone on `main`. Returns the new head.
-fn commit_on(repo: &Repo, branch: &str, from: &str, file: &str, content: &str) -> String {
+pub(crate) fn commit_on(repo: &Repo, branch: &str, from: &str, file: &str, content: &str) -> String {
     run_git(&repo.clone, &repo.home, &["checkout", "-q", "-B", branch, from]);
     std::fs::write(repo.clone.join(file), content).unwrap();
     run_git(&repo.clone, &repo.home, &["add", "."]);
@@ -92,7 +92,7 @@ fn commit_on(repo: &Repo, branch: &str, from: &str, file: &str, content: &str) -
 
 /// Squash-merge `branch` into `main` upstream, as GitHub's squash button
 /// does. Returns the new `main`.
-fn squash_merge(repo: &Repo, branch: &str) -> String {
+pub(crate) fn squash_merge(repo: &Repo, branch: &str) -> String {
     run_git(&repo.clone, &repo.home, &["fetch", "-q", "origin"]);
     run_git(&repo.clone, &repo.home, &["checkout", "-q", "main"]);
     run_git(&repo.clone, &repo.home, &["reset", "-q", "--hard", "origin/main"]);
@@ -102,14 +102,14 @@ fn squash_merge(repo: &Repo, branch: &str) -> String {
     sha_of(&repo.clone, &repo.home, "HEAD")
 }
 
-struct Repo {
-    _dir: tempfile::TempDir,
-    home: PathBuf,
-    bare: PathBuf,
-    clone: PathBuf,
+pub(crate) struct Repo {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) home: PathBuf,
+    pub(crate) bare: PathBuf,
+    pub(crate) clone: PathBuf,
 }
 
-fn repo() -> Repo {
+pub(crate) fn repo() -> Repo {
     let dir = tempfile::tempdir().unwrap();
     let (_, home, bare) = seed_repo(dir.path());
     let clone = dir.path().join("clone");
@@ -120,17 +120,17 @@ fn repo() -> Repo {
 type Hook = Box<dyn FnOnce() + Send>;
 
 /// Sandboxes are local worktrees of the clone, fetched fresh first.
-struct LocalSandboxes {
-    provider: Arc<LocalWorktreeSandboxProvider>,
+pub(crate) struct LocalSandboxes {
+    pub(crate) provider: Arc<LocalWorktreeSandboxProvider>,
     clone: PathBuf,
     home: PathBuf,
     /// Runs right after the sandbox opens: a race to simulate.
     after_open: Mutex<Option<Hook>>,
-    opened: Mutex<Vec<String>>,
+    pub(crate) opened: Mutex<Vec<String>>,
 }
 
 impl LocalSandboxes {
-    fn new(repo: &Repo) -> Self {
+    pub(crate) fn new(repo: &Repo) -> Self {
         let root = repo._dir.path().join("sandboxes");
         Self {
             provider: Arc::new(LocalWorktreeSandboxProvider::new(root)),

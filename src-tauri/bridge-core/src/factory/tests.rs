@@ -14,14 +14,14 @@ use super::*;
 /// Effects that remember everything, and Notes pages by tag, the way the
 /// real Notes service would.
 #[derive(Default)]
-struct Recorder {
+pub(crate) struct Recorder {
     run_changes: RefCell<Vec<wire::FactoryRunChanged>>,
     decisions: RefCell<Vec<wire::FactoryDecisionCreated>>,
     pages: RefCell<HashMap<String, (String, String)>>,
     created: Cell<usize>,
     discarded: RefCell<Vec<String>>,
-    verifications: RefCell<Vec<wire::FactoryVerificationRequested>>,
-    retargets: RefCell<Vec<(String, u64, String)>>,
+    pub(crate) verifications: RefCell<Vec<wire::FactoryVerificationRequested>>,
+    pub(crate) retargets: RefCell<Vec<(String, u64, String)>>,
     /// The next retarget fails, as GitHub would when the App is missing.
     retarget_fails: Cell<bool>,
     /// Simulate a crash right after a page is created, before it is recorded.
