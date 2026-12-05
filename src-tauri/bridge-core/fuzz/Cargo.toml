@@ -7,6 +7,8 @@
 #   cargo +nightly fuzz run chats_history corpus/chats_history seeds/chats_history -- -max_total_time=300
 #   cargo +nightly fuzz run recovery_record corpus/recovery_record seeds/recovery_record -- -max_total_time=300
 #   cargo +nightly fuzz run shared_capabilities corpus/shared_capabilities seeds/shared_capabilities -- -max_total_time=300
+#   cargo +nightly fuzz run workflow_grants corpus/workflow_grants seeds/workflow_grants -- -max_total_time=300
+#   cargo +nightly fuzz run workflow_backfill corpus/workflow_backfill seeds/workflow_backfill -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -84,6 +86,20 @@ bench = false
 [[bin]]
 name = "completion_reverify"
 path = "fuzz_targets/completion_reverify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workflow_grants"
+path = "fuzz_targets/workflow_grants.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workflow_backfill"
+path = "fuzz_targets/workflow_backfill.rs"
 test = false
 doc = false
 bench = false
