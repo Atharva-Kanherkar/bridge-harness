@@ -80,7 +80,9 @@ database and calls models through the user's own harness login.
   full replacement text, at most 1500 characters.
 - Context sources: S1 is the window you're in (when it has text), then up to 5
   ranked by keyword overlap from work-session activity, Bridge memory, the
-  connector inbox, and Bridge chats; each excerpt at most 600 characters.
+  connector inbox, and Bridge chats; each excerpt at most 600 characters,
+  except S1, which keeps the last 1,800 characters of the window (the thread
+  being replied to is the context that matters most).
 - Untrusted text is fenced; a `</` inside it cannot close a fence.
 - The model answers JSON `{"text": "...", "sources": ["S1"]}`; JSON inside a code
   fence is accepted; anything unparseable returns empty text (never raw model
