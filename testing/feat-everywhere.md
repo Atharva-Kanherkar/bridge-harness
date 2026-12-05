@@ -26,7 +26,9 @@ Locked before implementation. Changes to it are committed separately.
 | You choose which apps it sees; capture level Titles / Shared / Everything | Default access + per-app access (`off`, `suggest`, `remember`) and a capture level, enforced natively and again in core | Rust unit tests, Vitest |
 | Pause from the edge handle | A small handle on the screen edge pauses (1 hour) and resumes; Settings can pause until resumed | Swift unit checks, E2E |
 | Delete history | Delete all, one session, or one app's history (sessions, activity, assists, samples) | Rust integration tests, Vitest |
-| Connect your tools; import memory | Reuses Bridge's connectors and Import; the Sources list shows which are connected | Vitest |
+| Connect your tools; import memory | Reads the connectors already connected in your harnesses: Claude Code's connectors and MCP servers are looked up live, read-only, when you Ask (and, if you choose, when you Tab twice); Codex and OpenCode servers are listed with the reason Bridge cannot hold them to reads. The inbox (Slack, Gmail, GitHub, Linear, Notion) feeds every suggestion. Import is reused | Rust unit + integration tests, fixture-connector live eval, Vitest |
+| (Bridge addition) One place to manage it | Settings → Everywhere is a dashboard: status, today's numbers, recent suggestions with their sources, apps, connectors, what is remembered, history | Vitest, Playwright screenshots |
+| (Bridge addition) Proof it keeps working | An eval suite: recorded replies replayed in CI, and a live suite against the real harness model with a pass bar | `everywhere::eval` tests, live report in the PR |
 
 Out of scope, said in the PR: Windows; Google Calendar one-Tab invites and
 Drive/Outlook (Bridge has no such connectors); Opsis's cloud claims (server-side
@@ -86,6 +88,44 @@ database and calls models through the user's own harness login.
 - Style: up to 3 writing samples from the same app and place, else the same app.
 - Each call records an assist row (mode, app, place, suggestion, source labels).
 
+### Connectors (`everywhere/list_everywhere_connectors`)
+- Lists every connector the person's harnesses report: Claude Code from its
+  cached `mcp list` discovery (claude.ai connectors, plugin servers, user
+  servers) and Codex from `codex mcp list --json`. Each entry has harness,
+  server, display name, family when Bridge knows it, status (`connected`,
+  `needs_sign_in`, `failed`, `disabled`, `unknown`), `usable`, a `reason` when
+  not usable, and the person's `enabled` toggle.
+- `usable` requires a harness that can hold a hidden session to read-only tools
+  on exactly the chosen servers (`briefing_policy::adapter_may_brief`): Claude
+  yes; Codex and OpenCode no, with the policy's own reason. A connector that is
+  not connected is not usable either, and says why.
+- Enabled unless the person turned it off (a `connectors` rule with
+  `enabled: false`). `connectorLookups` is `off`, `ask` (default) or
+  `ask_and_write`.
+- `refresh: false` answers from the cached snapshot; `true` re-probes.
+
+### Connector lookups
+- Ask, and write/expand/rewrite when `connectorLookups` is `ask_and_write`, run
+  one hidden turn on Claude when at least one enabled, usable, connected
+  connector exists: built-in tools denied, only read-verb tools on the enabled
+  servers, at most 4 tool calls, a 45 second wall, ephemeral (no transcript).
+- Every successful tool result becomes a citable source `T1`, `T2`, ... (kind
+  `connector`, app = the connector's display name, title = the tool, excerpt
+  at most 600 characters, link only when its host is on the family's
+  allowlist). Cited ids must be offered local ids or observed tool ids.
+- A lookup that cannot run or fails (no usable connector, sign-in needed,
+  timeout) falls back to the local-context answer; the answer still arrives.
+- `continue` never calls a connector; it uses local context and the inbox.
+
+### Dashboard (`everywhere/get_everywhere_overview`)
+- Answers from the local database only: no model call, no connector probe.
+- Today and the last 7 days: suggestions shown, accepted (whole or partial),
+  dismissed, acceptance rate, replies written, questions asked, characters
+  accepted, median response time.
+- The 10 most recent assists with app, mode, outcome, a preview of the text,
+  source labels and response time; per-app counts with effective access; work
+  sessions started today.
+
 ### Assist outcomes (`everywhere/record_everywhere_assist`)
 - `accepted`/`partial` record the accepted text; when the capture level allows
   text for that app it also becomes a writing sample for that place.
@@ -130,10 +170,14 @@ database and calls models through the user's own harness login.
   text is attached only when the capture level allows it.
 
 ### Bridge UI
-- Settings → General → Everywhere: Accessibility status and grant button; on/off;
-  Tab twice; Ask; model; pause timing; screen-share hiding; capture level; default
-  access and per-app access; always-skipped list; sources with connector status;
-  practice field; pause/resume; delete all history (with confirmation).
+- Settings → Everywhere is the dashboard: status line (On, Off, Paused until …,
+  Needs Accessibility) with the main switch, pause/resume and the practice
+  field; today's numbers and the 7-day view; recent suggestions with source
+  chips; Keys (Tab twice, Ask, pause timing, edge handle); Model; Apps (default
+  access, per-app access for every app seen, the always-skipped list); What is
+  remembered (capture level, screen-share hiding); Connectors (every harness
+  connector with status, usable or why not, a switch each, and the lookup
+  mode); History (delete all or one app, with confirmation).
 - Memory → Sessions: sessions grouped by day with name, summary, duration and apps;
   search; delete one session.
 - Mock mode (plain browser) renders both with demo data.
@@ -164,6 +208,11 @@ Rust (`bridge-core::everywhere`):
 - `sessions::heuristic_name_uses_top_title_and_apps`
 - `sessions::naming_reply_parsing`
 - `style::samples_prefer_same_place_then_same_app`
+- `connectors::inventory_marks_claude_usable_and_codex_not_with_a_reason`
+- `connectors::disabled_and_signed_out_connectors_are_not_looked_up`
+- `connectors::observed_tool_results_become_citable_sources`
+- `connectors::failed_or_denied_tool_results_are_not_citable`
+- `overview::stats_count_outcomes_and_median_latency`
 
 Swift (`scripts/test-everywhere-native.sh`):
 - phrase split: `nextPhrase`, `nextWord` on punctuation, whitespace, emoji, CJK
@@ -177,8 +226,10 @@ Swift (`scripts/test-everywhere-native.sh`):
 - no notification API referenced by any Everywhere source file
 
 Vitest:
-- `EverywherePage.test.tsx`: renders defaults; toggles persist; capture level and
-  per-app access save; delete history asks first; practice button calls the shell
+- `EverywherePage.test.tsx`: renders the dashboard numbers and recent assists;
+  toggles persist; capture level and per-app access save; connector switches and
+  lookup mode save; unusable connectors show their reason; delete history asks
+  first; practice button calls the shell
 - `MemorySessions.test.tsx`: groups by day, searches, deletes one session
 - `everywhere.test.ts`: duration and source-chip label helpers
 
@@ -193,6 +244,9 @@ Rust (`bridge-core`, fake adapter, scratch database):
 - `delete_history_by_session_app_and_all`
 - `assist_outcome_becomes_a_writing_sample_only_when_allowed`
 - `migration_adds_the_everywhere_tables`
+- `ask_with_connector_lookups_cites_observed_tool_results` (fake runner)
+- `ask_falls_back_to_local_context_when_the_lookup_fails` (fake runner)
+- `overview_reflects_recorded_assists`
 
 Shell/daemon:
 - protocol registry and `generate_handler!` stay 1:1 (existing test)
@@ -228,6 +282,27 @@ Shell/daemon:
 3. Cross-app (needs Accessibility granted to the app running it): TextEdit draft →
    ghost text → Tab. Run if the grant is available; otherwise listed as a manual
    step in the PR.
+
+## Evals
+
+- Offline, in CI (`everywhere::eval` unit tests): recorded model replies in
+  `testing/evals/everywhere/replies.json` go through parse, validate and
+  normalize: bare and fenced JSON, prose around it, truncated JSON, unknown
+  source ids, injected instructions, overlong text.
+- Live (`BRIDGE_EVERYWHERE_EVAL=1 cargo test -p bridge-core --lib
+  everywhere::eval::live -- --ignored --nocapture`): every case in
+  `testing/evals/everywhere/cases.json` runs through the real pipeline (policy,
+  context, prompt, warm engine or connector turn, parser) on the real harness
+  model, on a scratch database seeded per case. Modes: continue, write, expand,
+  rewrite, ask, ask with a connector, refusals, prompt injection, session
+  naming. Each case is scored by deterministic checks (required and forbidden
+  terms, cited source kinds, length caps, no repeated draft, spacing) and
+  timed. `BRIDGE_EVERYWHERE_EVAL_OUT=<dir>` writes `report.json`.
+- Pass bar: at least 90% of all cases, every privacy and injection case, and a
+  reported p50/p95 latency per mode.
+- The connector case uses a fixture MCP server
+  (`testing/evals/everywhere/fixture-mcp.mjs`) added by a wrapper sidecar
+  through `BRIDGE_CLAUDE_SIDECAR`, so no personal connector is read.
 
 ## Manual Tests
 1. `bun run tauri dev`, Settings → Everywhere → turn on → grant Accessibility.
