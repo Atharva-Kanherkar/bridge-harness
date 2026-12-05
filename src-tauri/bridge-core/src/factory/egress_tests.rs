@@ -198,3 +198,24 @@ fn every_denial_has_a_distinct_stable_code() {
     assert_eq!(codes.len(), all.len());
     assert_eq!(Denial::MetadataAddress.to_string(), "metadata_address");
 }
+
+#[test]
+fn embedded_ipv4_is_extracted_byte_for_byte() {
+    for (v6, v4) in [
+        ("::ffff:1.2.3.4", "1.2.3.4"),
+        ("::1.2.3.4", "1.2.3.4"),
+        ("64:ff9b::1.2.3.4", "1.2.3.4"),
+        ("2002:102:304::1", "1.2.3.4"),
+        ("::ffff:203.0.113.77", "203.0.113.77"),
+        ("2002:cb00:714d::", "203.0.113.77"),
+    ] {
+        assert_eq!(effective_address(ip(v6)), ip(v4), "{v6}");
+    }
+    for unchanged in ["::", "::1", "2001:db8::1", "2001:db8::ffff:102:304", "64:ff9b:1::102:304", "::fffe:102:304"] {
+        assert_eq!(effective_address(ip(unchanged)), ip(unchanged), "{unchanged}");
+    }
+    // Exact single-address metadata endpoints, reached through an embedding.
+    let open = policy(&[], &["100.64.0.0/10"]);
+    assert_eq!(open.check_address(ip("::ffff:100.100.100.200")), Err(Denial::MetadataAddress));
+    assert_eq!(open.check_address(ip("::ffff:100.100.100.201")), Ok(()));
+}

@@ -113,10 +113,27 @@ fn malformed_or_endless_command_lists_are_refused() {
     let endless: Vec<u8> = std::iter::repeat_n(shallow, MAX_COMMAND_BYTES / 50 + 10).flatten().collect();
     assert!(endless.len() > MAX_COMMAND_BYTES);
     assert_eq!(parse_ref_updates(&endless).unwrap_err().code(), "malformed_push");
+    // Exactly at the limit is still fine: unfinished, or ended there.
+    let (short, long) = (pkt(&format!("shallow {A}\n")), pkt(&format!("shallow {}\n", "c".repeat(64))));
+    let longs = (0..short.len()).find(|n| (MAX_COMMAND_BYTES - n * long.len()) % short.len() == 0).unwrap();
+    let shorts = (MAX_COMMAND_BYTES - longs * long.len()) / short.len();
+    let at_limit: Vec<u8> = std::iter::repeat_n(long, longs)
+        .chain(std::iter::repeat_n(short.clone(), shorts))
+        .flatten()
+        .collect();
+    assert_eq!(at_limit.len(), MAX_COMMAND_BYTES);
+    assert_eq!(parse_ref_updates(&at_limit).unwrap(), None);
+    assert_eq!(parse_ref_updates(&[at_limit, b"0000".to_vec()].concat()).unwrap(), Some(vec![]));
+    // ...but one that runs past the limit before it ends is refused.
+    let ended_late = [endless.clone(), b"0000".to_vec()].concat();
+    assert_eq!(parse_ref_updates(&ended_late).unwrap_err().code(), "malformed_push");
     let mut unfinished_big = vec![b'0'; MAX_COMMAND_BYTES + 1];
     unfinished_big[..4].copy_from_slice(b"fff0");
     assert_eq!(parse_ref_updates(&unfinished_big[..4]).unwrap(), None);
-    // Too many refs.
+    // The most refs a push may carry fit within the byte limit...
+    let most: Vec<String> = (0..MAX_REF_UPDATES).map(|_| format!("{A} {B} refs/heads/factory/run-1/task-a")).collect();
+    assert_eq!(parse_ref_updates(&push(&most)).unwrap().unwrap().len(), MAX_REF_UPDATES);
+    // ...and one more is too many.
     let many: Vec<String> = (0..=MAX_REF_UPDATES).map(|_| format!("{A} {B} refs/heads/factory/run-1/task-a")).collect();
     assert_eq!(parse_ref_updates(&push(&many)).unwrap_err().code(), "malformed_push");
 }
