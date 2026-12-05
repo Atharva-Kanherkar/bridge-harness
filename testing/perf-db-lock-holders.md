@@ -77,10 +77,19 @@ its own threads with no lock).
   `usage_import::tests::an_importer_reset_after_the_plan_is_redone_under_the_lock`,
   `usage_import::tests::a_stale_plan_of_a_partly_read_file_is_redone_under_the_lock`,
   `usage_import::tests::only_supported_jsonl_sources_plan`.
+  Randomized: `usage_import::tests::plan_property::a_plan_saves_what_one_locked_scan_would`
+  changes transcripts between plan and save (appends, half-written lines,
+  rewrites, truncation, removal, another scan, an importer reset) and
+  checks the store equals one fully locked scan. The default suite runs a
+  few dozen cases; `BRIDGE_USAGE_PLAN_SECS=900` runs it for that many
+  seconds.
 - **Terminal queue reports.** Reported once, with the same forest entry,
   input and audit event, in queue order; nothing is announced twice. Tests:
   `worker_pool::tests` cases on `report_terminal_queue_outcomes` (unchanged)
-  and `worker_pool::tests::the_probe_agrees_with_the_locked_pass`.
+  `worker_pool::tests::the_probe_agrees_with_the_locked_pass`, and
+  `live_turn::retry_settlement_tests::the_terminal_queue_pass_reports_a_due_item_once_and_publishes`
+  (the pass reports a due item once, publishes the change, and stays quiet
+  when nothing is due).
 - **Queued input delivery.** One delivery per row, never while a prompt
   mutation is pending, never mid-turn, never to an archived chat, never
   without a live adapter. Tests: `live_turn` queued input tests (unchanged)

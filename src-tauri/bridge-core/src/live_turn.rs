@@ -22186,6 +22186,51 @@ mod retry_settlement_tests {
         );
     }
 
+    /// The pass behind the read-connection probe: a terminal queue item is
+    /// reported to its parent once, the parent is told through the session
+    /// input queue, and a pass with nothing due writes and publishes nothing.
+    #[test]
+    fn the_terminal_queue_pass_reports_a_due_item_once_and_publishes() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        let mut published = core.events.subscribe();
+        report_terminal_queue_outcomes_pass(&core);
+        assert!(
+            !matches!(published.try_recv(), Ok(CoreEvent::StateChanged)),
+            "nothing is due, so nothing is published"
+        );
+        core.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,created_at,updated_at)
+                 VALUES('q-terminal','parent','w','turn','{}','codex','expired','now','now')",
+                [],
+            )
+            .unwrap();
+
+        report_terminal_queue_outcomes_pass(&core);
+
+        let reported = |db: &Connection| -> i64 {
+            db.query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='worker.queue.terminal_reported' AND entity_id='q-terminal'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(reported(&core.db.lock().unwrap()), 1, "the item was reported");
+        let mut state_changes = 0;
+        while let Ok(event) = published.try_recv() {
+            if matches!(event, CoreEvent::StateChanged) {
+                state_changes += 1;
+            }
+        }
+        assert!(state_changes >= 1, "the report is published");
+
+        report_terminal_queue_outcomes_pass(&core);
+        assert_eq!(reported(&core.db.lock().unwrap()), 1, "reported once");
+    }
+
     /// The verb the vocabulary was missing. A stop is carried out by Bridge,
     /// so it lands whether or not the worker cooperates.
     #[test]
