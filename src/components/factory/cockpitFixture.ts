@@ -1,5 +1,5 @@
 // Test and preview fixtures for the Run Cockpit.
-import type { FactoryBudgetScope, FactoryRun, FactoryScopeSpend, FactoryTask, RunCockpitResult } from "../../protocol/generated/protocol";
+import type { FactoryBudgetScope, FactoryCheck, FactoryRun, FactoryScopeSpend, FactoryTask, RunCockpitResult, VerificationGetResult } from "../../protocol/generated/protocol";
 
 export function taskFixture(overrides: Partial<FactoryTask>): FactoryTask {
   return {
@@ -18,15 +18,70 @@ const run: FactoryRun = {
   policyHash: "h", baseBranch: "main", spentTokens: 0, spentUsdCents: 0, createdAt: "2026-12-06T09:00:00Z", createdBy: "person:me", updatedAt: "2026-12-06T10:00:00Z",
 };
 
+export const SCHEMA_HEAD = "4f1c2a9be07d5e8813c6f0a2d9b47e15c3a8f60d";
+export const WEB_HEAD = "9a7e3b1c0d2f4e6a8b9c1d3e5f7a9b0c2d4e6f81";
+
+export function checkFixture(overrides: Partial<FactoryCheck> & Pick<FactoryCheck, "dimension" | "name">): FactoryCheck {
+  return {
+    id: `check-${overrides.dimension}-${overrides.name}`, runId: "run-1", taskId: "t-x", commitSha: SCHEMA_HEAD, kind: "deterministic", status: "passed",
+    summary: "", findings: [], artifactRefs: [], createdAt: "2026-12-06T10:00:00Z",
+    ...overrides,
+  };
+}
+
+/** What the verifier found on a task's head: `schema` is attested, `web` is
+ *  held for a person with a failed holdout, the rest have no head yet. */
+export function verificationFixture(taskId: string): VerificationGetResult {
+  if (taskId === "t-schema") {
+    const on = { taskId, commitSha: SCHEMA_HEAD };
+    return {
+      commitSha: SCHEMA_HEAD,
+      checks: [
+        checkFixture({ ...on, dimension: "deterministicGates", name: "unit", summary: "The command passed." }),
+        checkFixture({ ...on, dimension: "deterministicGates", name: "ci", kind: "deterministic", summary: "4 check run(s) and 1 status(es) passed." }),
+        checkFixture({ ...on, dimension: "securityAndSecrets", name: "secrets", summary: "No secrets in the added lines." }),
+        checkFixture({ ...on, dimension: "accessControlAndTenancy", name: "review", kind: "specialist", modelFamily: "openai", summary: "Every query is scoped by owner." }),
+        checkFixture({ ...on, dimension: "architectureAndTaste", name: "review", kind: "specialist", modelFamily: "openai", summary: "Fits the store's patterns." }),
+        checkFixture({ ...on, dimension: "correctnessAndEdgeCases", name: "test_mutation", kind: "signal", summary: "No existing test was weakened." }),
+        checkFixture({ ...on, dimension: "correctnessAndEdgeCases", name: "review", kind: "specialist", modelFamily: "openai", summary: "Edge cases are covered." }),
+        checkFixture({ ...on, dimension: "performanceAndRegression", name: "review", kind: "specialist", status: "skipped", summary: "No reviewer is set up for this dimension." }),
+        checkFixture({ ...on, dimension: "designAndLiveAppQa", name: "review", kind: "specialist", status: "skipped", summary: "No reviewer is set up for this dimension." }),
+        checkFixture({ ...on, dimension: "releaseAndRollback", name: "review", kind: "specialist", modelFamily: "openai", summary: "The migration is additive." }),
+        checkFixture({ ...on, dimension: "holdoutScenarios", name: "duplicate-emails", kind: "holdout", summary: "Two accounts with the same email are refused." }),
+      ],
+      signals: [],
+      attestation: { id: "att-1", taskId, commitSha: SCHEMA_HEAD, payloadSha256: "e".repeat(64), keyId: "7c3f9a12d4e8b6a05f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778", stale: false, createdAt: "2026-12-06T10:05:00Z" },
+    };
+  }
+  if (taskId === "t-web") {
+    const on = { taskId, commitSha: WEB_HEAD };
+    return {
+      commitSha: WEB_HEAD,
+      checks: [
+        checkFixture({ ...on, dimension: "deterministicGates", name: "unit", summary: "The command passed." }),
+        checkFixture({ ...on, dimension: "securityAndSecrets", name: "secrets", summary: "No secrets in the added lines." }),
+        checkFixture({
+          ...on, dimension: "correctnessAndEdgeCases", name: "test_mutation", kind: "signal", status: "failed",
+          summary: "1 change(s) weaken existing tests; a person must accept them.",
+          findings: [{ severity: "warning", message: "An assertion was removed from an existing test.", path: "web/signup.test.tsx", line: 42 }],
+        }),
+        checkFixture({ ...on, dimension: "holdoutScenarios", name: "signup-with-plus-address", kind: "holdout", status: "failed", summary: "Signing up with a plus address shows a blank screen." }),
+      ],
+      signals: ["test_mutation"],
+    };
+  }
+  return { checks: [], signals: [] };
+}
+
 /** A run in build: two lanes busy, one free, a stacked child, a queue. */
 export function cockpitFixture(): RunCockpitResult {
   return {
     run: { ...run },
     tasks: [
       taskFixture({ id: "t-setup", key: "setup", title: "Set up the workspace", state: "merged", attempt: 1 }),
-      taskFixture({ id: "t-schema", key: "schema", title: "Add the accounts schema", state: "prOpen", attempt: 1, prNumber: 41, prUrl: "https://github.com/acme/app/pull/41", branch: "factory/run-1/schema", integrationState: "pending" }),
+      taskFixture({ id: "t-schema", key: "schema", title: "Add the accounts schema", state: "prOpen", attempt: 1, prNumber: 41, prUrl: "https://github.com/acme/app/pull/41", branch: "factory/run-1/schema", integrationState: "pending", headSha: SCHEMA_HEAD }),
       taskFixture({ id: "t-api", key: "api", title: "Serve the accounts API", state: "running", attempt: 2, laneId: "lane-1", stackedOn: "schema", branch: "factory/run-1/api", repoId: "acme/app" }),
-      taskFixture({ id: "t-web", key: "web", title: "Build the sign-up screen", state: "verifying", attempt: 1, laneId: "lane-2", branch: "factory/run-1/web", repoId: "acme/web", integrationState: "conflict" }),
+      taskFixture({ id: "t-web", key: "web", title: "Build the sign-up screen", state: "verifying", attempt: 1, laneId: "lane-2", branch: "factory/run-1/web", repoId: "acme/web", integrationState: "conflict", headSha: WEB_HEAD }),
       taskFixture({ id: "t-docs", key: "docs", title: "Document the flow", state: "pending", dependsOn: ["api", "web"] }),
     ],
     lanes: { runCap: 3, cap: 3, held: [{ laneId: "lane-1", taskId: "t-api" }, { laneId: "lane-2", taskId: "t-web" }] },

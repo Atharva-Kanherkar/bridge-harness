@@ -49,7 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { FactoryRunResult, RunCockpitResult, TaskLogResult } from "./protocol/generated/protocol";
+import type { AttestationVerifyResult, FactoryRunResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -2712,6 +2712,13 @@ export const bridgeApi = {
     hasBackend() ? call("factory/run_cockpit", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryTaskLog: (taskId: string, afterSeq?: number): Promise<TaskLogResult> =>
     hasBackend() ? call("factory/task_log", { taskId, afterSeq }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** A task's verification: the checks on its head (or `commitSha`), its
+   *  signals and its attestation. */
+  factoryVerification: (taskId: string, commitSha?: string): Promise<VerificationGetResult> =>
+    hasBackend() ? call("factory/verification_get", { taskId, commitSha }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Check an attestation's signature against this Bridge's key. */
+  factoryAttestationVerify: (attestationId: string): Promise<AttestationVerifyResult> =>
+    hasBackend() ? call("factory/attestation_verify", { attestationId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunPause: (runId: string): Promise<FactoryRunResult> =>
     hasBackend() ? call("factory/run_pause", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunResume: (runId: string): Promise<FactoryRunResult> =>

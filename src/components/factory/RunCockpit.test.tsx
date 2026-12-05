@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FactoryTaskLogLine, RunCockpitResult } from "../../protocol/generated/protocol";
-import { cockpitFixture, spend } from "./cockpitFixture";
+import type { FactoryTaskLogLine, RunCockpitResult, VerificationGetResult } from "../../protocol/generated/protocol";
+import { cockpitFixture, spend, verificationFixture } from "./cockpitFixture";
 import { RunCockpit, type CockpitApi } from "./RunCockpit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,13 +24,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-type Fake = CockpitApi & { calls: string[]; cockpit: RunCockpitResult; log: FactoryTaskLogLine[] };
+type Fake = CockpitApi & { calls: string[]; cockpit: RunCockpitResult; log: FactoryTaskLogLine[]; verification: (taskId: string) => VerificationGetResult };
 
 function fakeApi(cockpit = cockpitFixture()): Fake {
   const fake = {
     calls: [] as string[],
     cockpit,
     log: [] as FactoryTaskLogLine[],
+    verification: verificationFixture,
+    factoryVerification: vi.fn(async (taskId: string) => { fake.calls.push(`verification:${taskId}`); return structuredClone(fake.verification(taskId)); }),
+    factoryAttestationVerify: vi.fn(async (attestationId: string) => {
+      fake.calls.push(`attestation:${attestationId}`);
+      return { valid: true, stale: false, commitSha: "4f1c2a9be07d5e8813c6f0a2d9b47e15c3a8f60d", payloadSha256: "e".repeat(64), keyId: "7c3f9a12d4e8b6a05f1e2d3c4b5a6978" };
+    }),
     factoryRunCockpit: vi.fn(async (runId: string) => { fake.calls.push(`cockpit:${runId}`); return structuredClone(fake.cockpit); }),
     factoryTaskLog: vi.fn(async (taskId: string, afterSeq?: number) => {
       fake.calls.push(`log:${taskId}:${afterSeq ?? "start"}`);
@@ -138,12 +144,63 @@ describe("RunCockpit", () => {
     expect(lines()).toEqual(["Building api on factory/run-1/api.", "Wrote api.rs", "Pushed abc on main."]);
     expect(api.calls).toContain("log:t-api:2");
 
-    await click(button("Close log"));
+    await click(button("Close task"));
     expect(container.querySelector('[aria-label="Log lines"]')).toBeNull();
     const asked = api.calls.length;
     act(() => { vi.advanceTimersByTime(3_000); });
     await settle();
     expect(api.calls.slice(asked).some(call => call.startsWith("log:"))).toBe(false);
+  });
+
+  it("shows an opened task's checks per dimension, its attestation, and checks the signature", async () => {
+    const api = fakeApi();
+    await render(api);
+    await click(container.querySelector('[aria-label="schema: Add the accounts schema"]') as HTMLElement);
+    const panel = container.querySelector('[aria-label="Verification"]') as HTMLElement;
+    expect(panel.querySelector('[aria-label="Attestation: Attested"]')).toBeTruthy();
+    expect(panel.textContent).toContain("4f1c2a9be07d");
+    const rows = [...panel.querySelectorAll('[aria-label="Checks"] > li')].map(row => [row.querySelector("button")?.getAttribute("aria-label"), row.getAttribute("data-tone")]);
+    expect(rows).toHaveLength(9);
+    expect(rows[0]).toEqual(["Gates and CI: Passed", "passed"]);
+    expect(rows[5]).toEqual(["Performance: Skipped", "skipped"]);
+    expect(rows[8]).toEqual(["Holdout scenarios: Passed", "passed"]);
+
+    await click(button("Access control: Passed"));
+    const detail = panel.querySelector('[aria-label="Access control checks"]')?.textContent ?? "";
+    expect(detail).toContain("Every query is scoped by owner.");
+    expect(detail).toContain("openai");
+
+    await click(button("Check signature"));
+    expect(api.calls).toContain("attestation:att-1");
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain("Signature valid: signed by this Bridge (key 7c3f9a12d4e8) for 4f1c2a9be07d.");
+  });
+
+  it("holds a task whose tests changed for a person and names a failed holdout by its symptom", async () => {
+    await render(fakeApi());
+    await click(container.querySelector('[aria-label="web: Build the sign-up screen"]') as HTMLElement);
+    const panel = container.querySelector('[aria-label="Verification"]') as HTMLElement;
+    expect(panel.querySelector('[aria-label="Attestation: Waiting on you"]')).toBeTruthy();
+    expect(panel.textContent).toContain("changes existing tests");
+    expect(button("Check signature")).toBeUndefined();
+    expect(button("Correctness: Needs you")).toBeTruthy();
+    expect(button("Access control: Not run")?.disabled).toBe(true);
+    await click(button("Holdout scenarios: Failed"));
+    expect(panel.querySelector('[aria-label="Holdout scenarios checks"]')?.textContent).toContain("Signing up with a plus address shows a blank screen.");
+    await click(button("Correctness: Needs you"));
+    expect(panel.querySelector('[aria-label="Correctness checks"]')?.textContent).toContain("web/signup.test.tsx:42 An assertion was removed");
+  });
+
+  it("marks a stale attestation and offers no signature check for it", async () => {
+    const api = fakeApi();
+    api.verification = taskId => {
+      const result = verificationFixture(taskId);
+      if (result.attestation) result.attestation.stale = true;
+      return result;
+    };
+    await render(api);
+    await click(container.querySelector('[aria-label="schema: Add the accounts schema"]') as HTMLElement);
+    expect(container.querySelector('[aria-label="Attestation: Attestation stale"]')).toBeTruthy();
+    expect(button("Check signature")).toBeUndefined();
   });
 
   it("names the models each stage routes to and says when one has none", async () => {

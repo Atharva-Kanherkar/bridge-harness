@@ -5,6 +5,10 @@
 
 import type {
   FactoryBudgetScope,
+  FactoryCheck,
+  FactoryCheckStatus,
+  FactoryVerificationDimension,
+  VerificationGetResult,
   FactoryRunStage,
   FactoryScopeSpend,
   FactoryTask,
@@ -213,4 +217,77 @@ export function runControls(cockpit: RunCockpitResult): { pause: boolean; resume
   const { stage, overlay } = cockpit.run;
   const live = stage !== "done" && overlay !== "stopped" && overlay !== "failed";
   return { pause: live && overlay === "running", resume: live && overlay === "paused", stop: live };
+}
+
+// ---------------------------------------------------------------------------
+// Verification
+
+/** The verification dimensions, in the order the verifier runs them. */
+export const VERIFICATION_DIMENSIONS: { dimension: FactoryVerificationDimension; label: string }[] = [
+  { dimension: "deterministicGates", label: "Gates and CI" },
+  { dimension: "securityAndSecrets", label: "Security and secrets" },
+  { dimension: "accessControlAndTenancy", label: "Access control" },
+  { dimension: "architectureAndTaste", label: "Architecture" },
+  { dimension: "correctnessAndEdgeCases", label: "Correctness" },
+  { dimension: "performanceAndRegression", label: "Performance" },
+  { dimension: "designAndLiveAppQa", label: "Design and live QA" },
+  { dimension: "releaseAndRollback", label: "Release and rollback" },
+  { dimension: "holdoutScenarios", label: "Holdout scenarios" },
+];
+
+/** A check's status as a row shows it; `flagged` is a signal a person must answer. */
+export type CheckTone = FactoryCheckStatus | "flagged" | "none";
+
+export const CHECK_TONE_LABEL: Record<CheckTone, string> = {
+  passed: "Passed",
+  failed: "Failed",
+  error: "Error",
+  pending: "Running",
+  skipped: "Skipped",
+  flagged: "Needs you",
+  none: "Not run",
+};
+
+export function checkTone(check: FactoryCheck): CheckTone {
+  return check.kind === "signal" && check.status === "failed" ? "flagged" : check.status;
+}
+
+// Worst first: what a row shows when its checks disagree.
+const TONE_RANK: CheckTone[] = ["failed", "error", "flagged", "pending", "passed", "skipped", "none"];
+
+export interface DimensionRow {
+  dimension: FactoryVerificationDimension;
+  label: string;
+  tone: CheckTone;
+  checks: FactoryCheck[];
+}
+
+/** One row per dimension with its checks and the worst tone among them. */
+export function verificationRows(checks: FactoryCheck[]): DimensionRow[] {
+  return VERIFICATION_DIMENSIONS.map(({ dimension, label }) => {
+    const mine = checks.filter(check => check.dimension === dimension);
+    const tones = mine.map(checkTone);
+    const tone = TONE_RANK.find(rank => tones.includes(rank)) ?? "none";
+    return { dimension, label, tone, checks: mine };
+  });
+}
+
+export interface AttestationState {
+  tone: "success" | "warning" | "muted";
+  label: string;
+}
+
+/** What the attestation badge says about a task's commit. */
+export function attestationState(result: VerificationGetResult | undefined): AttestationState {
+  if (!result?.commitSha) return { tone: "muted", label: "No commit yet" };
+  if (result.attestation?.stale) return { tone: "warning", label: "Attestation stale" };
+  if (result.attestation) return { tone: "success", label: "Attested" };
+  if (result.checks.some(check => check.status === "pending")) return { tone: "muted", label: "Waiting for CI" };
+  if (result.signals.length > 0) return { tone: "warning", label: "Waiting on you" };
+  return { tone: "muted", label: "Not attested" };
+}
+
+/** The first 12 characters of a SHA, as git shows it. */
+export function shortSha(sha: string): string {
+  return sha.slice(0, 12);
 }
