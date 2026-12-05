@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { cockpitColumns, formatRuntime, formatTokens, formatUsd, repoLabel, runControls, spendLevel, spendMeters } from "./factoryCockpit";
+import { cockpitFixture, spend, taskFixture } from "./components/factory/cockpitFixture";
+
+describe("cockpit columns", () => {
+  it("puts each lane's task in its lane, keeps free lanes up to the cap, and sorts the rest", () => {
+    const columns = cockpitColumns(cockpitFixture());
+    expect(columns.map(column => [column.id, column.tasks.map(task => task.key)])).toEqual([
+      ["lane-1", ["api"]],
+      ["lane-2", ["web"]],
+      ["lane-3", []],
+      ["review", ["schema"]],
+      ["queued", ["docs"]],
+      ["finished", ["setup"]],
+    ]);
+  });
+
+  it("shows a lane held above the cap rather than hiding its task", () => {
+    const cockpit = cockpitFixture();
+    cockpit.lanes = { runCap: 1, cap: 1, held: [{ laneId: "lane-2", taskId: "t-web" }] };
+    expect(cockpitColumns(cockpit).slice(0, 2).map(column => [column.id, column.tasks.map(task => task.key)])).toEqual([["lane-1", []], ["lane-2", ["web"]]]);
+  });
+});
+
+describe("spend", () => {
+  it("is normal below 80%, warning from 80% and exhausted at the limit", () => {
+    expect([0, 0.79, 0.8, 0.99, 1, 1.5].map(spendLevel)).toEqual(["normal", "normal", "warning", "warning", "exhausted", "exhausted"]);
+  });
+
+  it("meters each limited dimension against its tightest scope", () => {
+    const meters = spendMeters([
+      spend("run", { limitUsdCents: 1_000, spentMicrousd: 5_000_000, limitTokens: 100_000, spentTokens: 10_000 }),
+      spend("team", { monthly: true, limitUsdCents: 2_000, spentMicrousd: 19_000_000 }),
+      spend("project", { monthly: true, limitRuntimeSeconds: 0 }),
+    ]);
+    expect(meters.map(meter => [meter.dimension, meter.scope, meter.level, meter.spent, meter.limit])).toEqual([
+      ["usd", "team", "warning", "$19.00", "$20.00"],
+      ["tokens", "run", "normal", "10k", "100k"],
+      ["runtime", "project", "exhausted", "0s", "0s"],
+    ]);
+    expect(spendMeters([spend("run")])).toEqual([]);
+  });
+
+  it("formats money up to the cent, tokens and runtime", () => {
+    expect([formatUsd(0), formatUsd(1), formatUsd(12_345_678)]).toEqual(["$0.00", "$0.01", "$12.35"]);
+    expect([formatTokens(950), formatTokens(12_345), formatTokens(4_100_000), formatTokens(250_000)]).toEqual(["950", "12.3k", "4.1M", "250k"]);
+    expect([formatRuntime(45_000), formatRuntime(12 * 60_000), formatRuntime(125 * 60_000), formatRuntime(120 * 60_000)]).toEqual(["45s", "12m", "2h 5m", "2h"]);
+  });
+});
+
+describe("tasks and controls", () => {
+  it("names a task's repository from its id or its pull request", () => {
+    expect(repoLabel(taskFixture({ repoId: "acme/api" }))).toBe("acme/api");
+    expect(repoLabel(taskFixture({ prUrl: "https://github.com/acme/web/pull/4" }))).toBe("acme/web");
+    expect(repoLabel(taskFixture({}))).toBeUndefined();
+  });
+
+  it("offers pause while running, resume while paused, and nothing once finished", () => {
+    const cockpit = cockpitFixture();
+    expect(runControls(cockpit)).toEqual({ pause: true, resume: false, stop: true });
+    cockpit.run = { ...cockpit.run, overlay: "paused" };
+    expect(runControls(cockpit)).toEqual({ pause: false, resume: true, stop: true });
+    cockpit.run = { ...cockpit.run, overlay: "stopped" };
+    expect(runControls(cockpit)).toEqual({ pause: false, resume: false, stop: false });
+    cockpit.run = { ...cockpit.run, overlay: "running", stage: "done" };
+    expect(runControls(cockpit)).toEqual({ pause: false, resume: false, stop: false });
+  });
+});
