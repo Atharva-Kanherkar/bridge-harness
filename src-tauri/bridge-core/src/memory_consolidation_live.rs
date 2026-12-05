@@ -471,8 +471,29 @@ mod tests {
         for (read_pool, claude) in [(false, true), (true, true), (false, false), (true, false)] {
             let scratch = tempfile::tempdir().unwrap();
             let core = memory_core(scratch.path(), read_pool, claude);
-            // Dreaming is off by default: nothing is due either way.
-            assert!(taste_learning_due(&core).unwrap().is_none(), "read pool {read_pool}, claude {claude}");
+            let case = format!("read pool {read_pool}, claude {claude}");
+            // No review signals yet: nothing is due either way.
+            assert!(taste_learning_due(&core).unwrap().is_none(), "{case}");
+            {
+                let db = core.db.lock().unwrap();
+                crate::taste::replay::fixture::build(&db);
+                memory_consolidation::update_settings(&db, memory_ledger::account_memory_scope(), "off", None, None, None).unwrap();
+            }
+            assert!(taste_learning_due(&core).unwrap().is_none(), "{case}: dreaming off, signals waiting");
+            {
+                let db = core.db.lock().unwrap();
+                memory_consolidation::update_settings(&db, memory_ledger::account_memory_scope(), "propose", None, None, None).unwrap();
+            }
+            // Dreaming on and a grown group waiting: the repository is due,
+            // on the memory model when there is one.
+            let due = taste_learning_due(&core).unwrap();
+            if claude {
+                let (scope, model) = due.unwrap_or_else(|| panic!("{case}: due"));
+                assert_eq!(scope, "project:octo/repo", "{case}");
+                assert_eq!((model.harness.as_str(), model.model.as_deref()), ("claude", Some("haiku")), "{case}");
+            } else {
+                assert!(due.is_none(), "{case}: no memory model, nothing runs");
+            }
         }
     }
 }
