@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::agent::NormalizedEvent;
 use crate::briefing_policy::{BriefingRuntimePolicy, WorkflowServerScope};
-use crate::runtime::BridgeCore;
+use crate::runtime::{BridgeCore, DbLock};
 use crate::workflow_trigger::{self, ClaimedRun, Outcome};
 use crate::workflows;
 use crate::BridgeError;
@@ -1070,19 +1070,7 @@ fn wait_for_step(
                 return Ok(TurnEnd::Budget("budget_exhausted"));
             }
             if status.as_deref() == Some(CONNECTOR_UNAVAILABLE_FRAME) {
-                let data: Option<String> = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).query_row(
-                    "SELECT json_extract(payload,'$.data') FROM session_entries
-                     WHERE session_id=?1 AND sequence>?2 AND kind='turn.completed' ORDER BY sequence LIMIT 1",
-                    params![session_id, baseline],
-                    |row| row.get(0),
-                ).optional()?.flatten();
-                let data: serde_json::Value = data.and_then(|data| serde_json::from_str(&data).ok()).unwrap_or_default();
-                return Ok(TurnEnd::ConnectorUnavailable {
-                    unreachable: unreachable_connectors(&data),
-                    summary: data.get("result").and_then(serde_json::Value::as_str).map(str::to_owned).unwrap_or_else(|| {
-                        "A connector this workflow uses is not connected. Reconnect it in Claude, then run again.".into()
-                    }),
-                });
+                return connector_unavailable_end(&core.db, session_id, baseline);
             }
             return Ok(TurnEnd::Completed { failed: status.is_some_and(|status| status == "failed" || status.starts_with("error")) });
         }
@@ -1121,6 +1109,37 @@ fn wait_for_step(
         }
         std::thread::sleep(POLL);
     }
+}
+
+fn connector_unavailable_end(
+    db: &DbLock,
+    session_id: &str,
+    baseline: i64,
+) -> Result<TurnEnd, BridgeError> {
+    let data: Option<String> = db
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .query_row(
+            "SELECT json_extract(payload,'$.data') FROM session_entries
+             WHERE session_id=?1 AND sequence>?2 AND kind='turn.completed' ORDER BY sequence LIMIT 1",
+            params![session_id, baseline],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let data: serde_json::Value = data
+        .and_then(|data| serde_json::from_str(&data).ok())
+        .unwrap_or_default();
+    Ok(TurnEnd::ConnectorUnavailable {
+        unreachable: unreachable_connectors(&data),
+        summary: data
+            .get("result")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                "A connector this workflow uses is not connected. Reconnect it in Claude, then run again.".into()
+            }),
+    })
 }
 
 fn last_message(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {

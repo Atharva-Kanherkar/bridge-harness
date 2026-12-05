@@ -2642,6 +2642,19 @@ fn normalize_claude_user(message: &Value, state: &mut ClaudeStreamState) -> Vec<
     events
 }
 
+fn claude_result_data(message: &Value, subtype: &str) -> Value {
+    let mut data = json!({
+        "turn": {"status": subtype},
+        "result": message.get("result").cloned().unwrap_or(Value::Null),
+    });
+    // The workflow runner uses these connector states to mark which
+    // connectors need sign-in.
+    if let Some(connectors) = message.get("connectors").filter(|connectors| connectors.is_array()) {
+        data["connectors"] = connectors.clone();
+    }
+    data
+}
+
 fn normalize_claude_result(
     message: &Value,
     state: &mut ClaudeStreamState,
@@ -2652,16 +2665,7 @@ fn normalize_claude_result(
         .get("subtype")
         .and_then(Value::as_str)
         .unwrap_or("completed");
-    let mut turn = with_data(
-        "turn.completed",
-        message,
-        json!({"turn": {"status": subtype}, "result": message.get("result").cloned().unwrap_or(Value::Null)}),
-    );
-    // A workflow run's sidecar names the connectors it could not reach, and
-    // their states, as data: Bridge marks them needing sign-in from it.
-    if let Some(connectors) = message.get("connectors").filter(|connectors| connectors.is_array()) {
-        turn.data["connectors"] = connectors.clone();
-    }
+    let mut turn = with_data("turn.completed", message, claude_result_data(message, subtype));
     turn.status = Some(if subtype == "success" {
         "completed".into()
     } else {
