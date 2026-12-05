@@ -142,6 +142,7 @@ fn private_networks_are_closed_until_an_org_cidr_opens_them() {
     assert_eq!(staging.check_address(ip("::ffff:10.20.3.4")), Ok(()));
     assert_eq!(staging.check_address(ip("10.21.0.1")), Err(Denial::PrivateAddress));
     assert_eq!(staging.check_destination("10.20.3.4", 8080), Ok(Destination::Literal(ip("10.20.3.4"))));
+    assert_eq!(staging.check_destination("10.20.3.4", 0), Err(Denial::InvalidHost));
     assert_eq!(staging.check_destination("10.21.0.1", 443), Err(Denial::PrivateAddress));
     let ula = policy(&[], &["fd12::/16"]);
     assert_eq!(ula.check_destination("[fd12::7]", 443), Ok(Destination::Literal(ip("fd12::7"))));

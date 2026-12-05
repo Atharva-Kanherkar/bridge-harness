@@ -389,7 +389,11 @@ impl EgressPolicy {
         let bare = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(host);
         if let Ok(ip) = bare.parse::<IpAddr>() {
             // A literal is never public: names are declared, addresses are
-            // not. Only an org-opened private network takes a literal.
+            // not. Only an org-opened private network takes a literal, on
+            // any port: an org CIDR opens the whole network.
+            if port == 0 {
+                return Err(Denial::InvalidHost);
+            }
             self.check_address(ip)?;
             return match classify(ip) {
                 AddressClass::Private => Ok(Destination::Literal(ip)),

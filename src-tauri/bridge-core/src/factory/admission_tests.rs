@@ -121,6 +121,40 @@ fn a_refusal_is_audited_on_the_chain_and_an_admission_writes_nothing() {
 }
 
 #[test]
+fn every_refusal_code_is_audited_with_its_code_and_the_chain_holds() {
+    let db = memory_db();
+    let scope = solo();
+    let run = started(&db, &scope, AutonomyTier::L2);
+    let actor = person();
+    let target = AdmissionTarget { scope: &scope, run_id: &run.id, task_id: None, actor: &actor };
+    let undecided = EffectivePolicy::platform_defaults();
+    let off = merge(&[layer(PolicyLayerKind::Repo, Some(false), None)]).unwrap();
+    let org = Some("org-1");
+    let mut api_key_only = request(CONTAINER, AutonomyTier::L1, None, AuthSource::Subscription);
+    api_key_only.credential_policy = CredentialPolicy::ApiKeyOnly;
+    let cases = [
+        ("local_worktree_tier", request(LOCAL, AutonomyTier::L3, None, AuthSource::ApiKey), &undecided),
+        ("local_worktree_org_disabled", request(LOCAL, AutonomyTier::L1, org, AuthSource::ApiKey), &undecided),
+        ("local_worktree_refused", request(LOCAL, AutonomyTier::L0, None, AuthSource::ApiKey), &off),
+        ("credential_policy_violation", api_key_only, &undecided),
+        ("consumer_subscription", request(CONTAINER, AutonomyTier::L1, org, AuthSource::Subscription), &undecided),
+        ("credential_unverified", request(CONTAINER, AutonomyTier::L1, org, AuthSource::SignedOut), &undecided),
+    ];
+    let before = store::list_audit_events(&db, &scope, Some(&run.id)).unwrap().len();
+    for (code, asked, policy) in &cases {
+        let Err(AdmitError::Refused(refusal)) = admit(&db, &target, asked, policy, t0()) else { panic!("{code} was admitted") };
+        assert_eq!(refusal.code(), *code);
+        let events = store::list_audit_events(&db, &scope, Some(&run.id)).unwrap();
+        let event = events.last().unwrap();
+        assert_eq!(event.event_kind, AUDIT_ADMISSION_REFUSED);
+        let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
+        assert_eq!(payload["code"], *code);
+    }
+    assert_eq!(store::list_audit_events(&db, &scope, Some(&run.id)).unwrap().len(), before + cases.len());
+    store::verify_audit_chain(&db, &scope.owner_id).unwrap();
+}
+
+#[test]
 fn every_refusal_and_source_has_a_distinct_stable_name() {
     let refusals = [
         AdmissionRefusal::LocalWorktreeTier(AutonomyTier::L2),

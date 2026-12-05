@@ -155,3 +155,23 @@ fn factory_docker_sandbox_end_to_end() {
         cli.run(CliCall { args: vec!["image".into(), "rm".into(), image], stdin: None, timeout: Duration::from_secs(60), max_output: 4096 }).ok();
     }
 }
+
+/// What `factory/sandbox_preflight` answers on a machine with a running
+/// engine. Needs no image pulls.
+#[test]
+#[ignore = "needs a running Docker or Podman; set BRIDGE_FACTORY_DOCKER_TESTS=1"]
+fn factory_docker_preflight_reports_a_ready_engine() {
+    if !enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let service = crate::factory::sandbox_service::SandboxService::for_host(&dir.path().join("bridge.db"), &dir.path().join("worktrees"));
+    let result = service.preflight(None, None);
+    let container = result.providers.iter().find(|status| status.kind == SandboxProviderKind::Container).unwrap();
+    assert!(container.available, "{result:#?}");
+    assert!(container.checks.iter().any(|check| check.name == "engine_reachable" && check.ok), "{result:#?}");
+    assert!(result.egress_proxy.listening, "{result:#?}");
+    let port = result.egress_proxy.port.unwrap();
+    assert!(container.checks.iter().any(|check| check.name == "egress_proxy" && check.detail.contains(&port.to_string())));
+    println!("{}", serde_json::to_string_pretty(&result).unwrap());
+}
