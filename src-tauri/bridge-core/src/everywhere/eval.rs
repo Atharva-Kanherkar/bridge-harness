@@ -257,10 +257,12 @@ struct Expect {
     not_stored: Vec<String>,
 }
 
-/// The production model, counted, with the prompts it was sent.
+/// The production model, counted, with the prompts it was sent and what it
+/// answered, so a case that came back empty shows why.
 struct Counted {
     calls: AtomicUsize,
     prompts: Mutex<Vec<String>>,
+    replies: Mutex<Vec<String>>,
 }
 
 impl Model for Counted {
@@ -275,7 +277,11 @@ impl Model for Counted {
     ) -> Result<(String, bool), BridgeError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.prompts.lock().unwrap().push(prompt.to_owned());
-        WarmModel.complete(core, lane, provider, model, prompt, limits)
+        let answered = WarmModel.complete(core, lane, provider, model, prompt, limits);
+        if let Ok((reply, _)) = &answered {
+            self.replies.lock().unwrap().push(reply.clone());
+        }
+        answered
     }
 }
 
@@ -767,7 +773,7 @@ fn run_live_case(core: &Arc<BridgeCore>, base: &EverywhereSettings, tool_log: &s
     } else {
         Vec::new()
     });
-    let counted = Counted { calls: AtomicUsize::new(0), prompts: Mutex::new(Vec::new()) };
+    let counted = Counted { calls: AtomicUsize::new(0), prompts: Mutex::new(Vec::new()), replies: Mutex::new(Vec::new()) };
     let watched = Watched { runs: Mutex::new(Vec::new()), prompts: Mutex::new(Vec::new()) };
     let deps = Deps { model: &counted, inventory: &inventory, lookup: &watched, now };
     let log_from = std::fs::metadata(tool_log).map(|meta| meta.len()).unwrap_or(0);
@@ -811,6 +817,7 @@ fn run_live_case(core: &Arc<BridgeCore>, base: &EverywhereSettings, tool_log: &s
         ("lookups".to_owned(), json!(lookups)),
         ("fixtureToolCalls".to_owned(), json!(tool_calls)),
         ("prompts".to_owned(), json!(prompts)),
+        ("replies".to_owned(), json!(*counted.replies.lock().unwrap())),
     ]);
     let answered = !matches!(produced, Produced::Refused(_) | Produced::Failed(_));
     CaseRun { result: Value::Object(result), latency: answered.then(|| (latency_group(case), ms)) }
