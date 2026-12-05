@@ -2156,6 +2156,9 @@ pub fn resolve_decision<'c>(
 #[path = "store_dag.rs"]
 mod scheduling;
 pub use scheduling::*;
+/// The scheduling test fixtures, for sibling modules' tests.
+#[cfg(test)]
+pub(crate) use scheduling::tests as scheduling_tests;
 
 #[cfg(test)]
 #[path = "store_tests.rs"]

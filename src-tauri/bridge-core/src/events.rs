@@ -125,6 +125,8 @@ pub enum CoreEvent {
     FactoryRunChanged(bridge_protocol::messages::FactoryRunChanged),
     /// Refetch hint: a Factory run asks a person to decide something.
     FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated),
+    /// A rebased Factory task must be verified again.
+    FactoryVerificationRequested(bridge_protocol::messages::FactoryVerificationRequested),
     /// Refetch hint: the attention ledger may have moved. Never constructed
     /// by callers for forest changes: [`EventBus::publish`] derives it from
     /// the durable agent event that moved the ledger. See `attention`.
@@ -184,6 +186,7 @@ impl CoreEvent {
             CoreEvent::TrailsChanged(_) => NotificationName::TrailsChanged,
             CoreEvent::FactoryRunChanged(_) => NotificationName::FactoryRunChanged,
             CoreEvent::FactoryDecisionCreated(_) => NotificationName::FactoryDecisionCreated,
+            CoreEvent::FactoryVerificationRequested(_) => NotificationName::FactoryVerificationRequested,
             CoreEvent::AttentionChanged => NotificationName::AttentionChanged,
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
@@ -267,6 +270,7 @@ impl CoreEvent {
             CoreEvent::TrailsChanged(changed) => serde_json::to_value(changed).expect("trails change serializes"),
             CoreEvent::FactoryRunChanged(changed) => serde_json::to_value(changed).unwrap_or(serde_json::Value::Null),
             CoreEvent::FactoryDecisionCreated(created) => serde_json::to_value(created).unwrap_or(serde_json::Value::Null),
+            CoreEvent::FactoryVerificationRequested(requested) => serde_json::to_value(requested).unwrap_or(serde_json::Value::Null),
             CoreEvent::WorkflowsChanged { workflow_id } => serde_json::json!({ "workflowId": workflow_id }),
             CoreEvent::WorkflowRunChanged { run } => serde_json::json!({ "run": run }),
             CoreEvent::ReviewJobUpdated { job } => serde_json::json!({ "job": job }),
@@ -546,7 +550,8 @@ impl EventBus {
                 | CoreEvent::ImportProgress(_)
                 | CoreEvent::TrailsChanged(_)
                 | CoreEvent::FactoryRunChanged(_)
-                | CoreEvent::FactoryDecisionCreated(_) => {}
+                | CoreEvent::FactoryDecisionCreated(_)
+                | CoreEvent::FactoryVerificationRequested(_) => {}
             }
             if moves_attention {
                 state.attention_changed = true;
@@ -802,6 +807,11 @@ mod tests {
                 overlay: bridge_protocol::messages::FactoryRunOverlay::Paused,
             }),
             CoreEvent::FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated { decision_id: "d1".into(), run_id: "r1".into() }),
+            CoreEvent::FactoryVerificationRequested(bridge_protocol::messages::FactoryVerificationRequested {
+                run_id: "r1".into(),
+                task_id: "t1".into(),
+                head_sha: "a".repeat(40),
+            }),
             CoreEvent::AttentionChanged,
             CoreEvent::AppsChanged,
             CoreEvent::AppPreferencesChanged,

@@ -313,8 +313,9 @@ fn refusal(response: reqwest::blocking::Response) -> TokenError {
     TokenError::Refused { status, message: message.chars().take(300).collect() }
 }
 
-impl TokenMinter for GithubAppMinter {
-    fn mint(&self, repo: &RepoSlug) -> Result<EphemeralToken, TokenError> {
+impl GithubAppMinter {
+    /// A token for `repo` with only `permissions`.
+    fn mint_with(&self, repo: &RepoSlug, permissions: Value) -> Result<EphemeralToken, TokenError> {
         let jwt = Zeroizing::new(self.app_jwt((self.clock)())?);
         let response = self
             .request(
@@ -322,10 +323,7 @@ impl TokenMinter for GithubAppMinter {
                 &format!("/app/installations/{}/access_tokens", self.installation_id),
                 &format!("Bearer {}", jwt.as_str()),
             )
-            .json(&json!({
-                "repositories": [repo.name()],
-                "permissions": {"contents": "write", "metadata": "read"},
-            }))
+            .json(&json!({"repositories": [repo.name()], "permissions": permissions}))
             .send()
             .map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
         if !response.status().is_success() {
@@ -342,6 +340,29 @@ impl TokenMinter for GithubAppMinter {
             (Some(token), Some(expires_at)) => Ok(EphemeralToken::new(token.to_string(), repo.clone(), expires_at)),
             _ => Err(TokenError::Response("no token and expires_at".into())),
         }
+    }
+
+    /// Point pull request `number` in `repo` at `base`, with a token that
+    /// may only write pull requests, revoked as soon as the call returns.
+    pub fn retarget_pull_request(&self, repo: &RepoSlug, number: u64, base: &str) -> Result<(), TokenError> {
+        let token = self.mint_with(repo, json!({"pull_requests": "write", "metadata": "read"}))?;
+        let authorization = Zeroizing::new(format!("Bearer {}", token.expose()));
+        let sent = self
+            .request(reqwest::Method::PATCH, &format!("/repos/{}/{}/pulls/{number}", repo.owner(), repo.name()), &authorization)
+            .json(&json!({"base": base}))
+            .send();
+        let revoked = self.revoke(&token);
+        let response = sent.map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(refusal(response));
+        }
+        revoked
+    }
+}
+
+impl TokenMinter for GithubAppMinter {
+    fn mint(&self, repo: &RepoSlug) -> Result<EphemeralToken, TokenError> {
+        self.mint_with(repo, json!({"contents": "write", "metadata": "read"}))
     }
 
     fn revoke(&self, token: &EphemeralToken) -> Result<(), TokenError> {

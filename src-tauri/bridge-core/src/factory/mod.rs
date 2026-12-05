@@ -269,6 +269,11 @@ pub trait OutboxEffects {
     /// Remove a page this worker created but could not record, because its
     /// claim was taken over or another attempt recorded a page first.
     fn discard_note(&self, page_id: &str) -> Result<(), BridgeError>;
+    /// Tell verifiers a rebased task needs verifying again.
+    fn verification_requested(&self, requested: wire::FactoryVerificationRequested);
+    /// Point pull request `number` in `repo` at `base`. Repeating it is
+    /// harmless: GitHub accepts the base a pull request already has.
+    fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError>;
 }
 
 struct CoreEffects<'a>(&'a BridgeCore);
@@ -304,6 +309,18 @@ impl OutboxEffects for CoreEffects<'_> {
 
     fn discard_note(&self, page_id: &str) -> Result<(), BridgeError> {
         self.0.notes.delete(page_id, NOTES_ACTOR)
+    }
+
+    fn verification_requested(&self, requested: wire::FactoryVerificationRequested) {
+        self.0.events.publish(CoreEvent::FactoryVerificationRequested(requested));
+    }
+
+    fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError> {
+        let failed = |error: git_tokens::TokenError| BridgeError::Invalid(format!("Retargeting pull request #{number} failed: {error}"));
+        let config = git_tokens::GithubAppConfig::from_env(|key| std::env::var(key).ok())
+            .ok_or_else(|| BridgeError::Invalid("The Factory GitHub App is not set up, so pull requests cannot be retargeted.".into()))?
+            .map_err(failed)?;
+        git_tokens::GithubAppMinter::new(config).map_err(failed)?.retarget_pull_request(repo, number, base).map_err(failed)
     }
 }
 
@@ -381,6 +398,24 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
                 effects.discard_note(&page)?;
             }
             recorded.map(|_| ())
+        }
+        integrator::OUTBOX_REQUEST_VERIFICATION => {
+            let task_id = payload_str(&item.payload, "taskId")?;
+            let head_sha = payload_str(&item.payload, "headSha")?;
+            // Only while the task still waits on that head: a newer rebase
+            // asks for its own.
+            let task = store::get_task(&lock(), &scope, task_id)?;
+            if let Some(task) = task.filter(|task| task.state == machine::TaskState::Verifying && task.head_sha.as_deref() == Some(head_sha)) {
+                effects.verification_requested(wire::FactoryVerificationRequested { run_id: task.run_id, task_id: task.id, head_sha: head_sha.to_owned() });
+            }
+            Ok(())
+        }
+        integrator::OUTBOX_RETARGET_PULL_REQUEST => {
+            let repo = git_tokens::RepoSlug::parse(payload_str(&item.payload, "repo")?).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+            let number = item.payload.get("number").and_then(Value::as_u64).filter(|number| *number > 0);
+            let number = number.ok_or_else(|| FactoryError::Invalid("outbox payload has no number".into()))?;
+            effects.retarget_pull_request(&repo, number, payload_str(&item.payload, "base")?)?;
+            Ok(())
         }
         other => Err(FactoryError::Invalid(format!("unknown outbox kind {other}"))),
     }

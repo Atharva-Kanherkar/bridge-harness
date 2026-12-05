@@ -192,6 +192,35 @@ fn minting_asks_for_one_repository_with_contents_write_and_revoking_deletes_it()
 }
 
 #[test]
+fn retargeting_a_pull_request_uses_a_pull_requests_only_token_and_revokes_it() {
+    let (_, pkcs1) = generated_keys();
+    let token = r#"{"token":"ghs_pr","expires_at":"2026-12-05T11:00:00Z"}"#;
+    let (base, seen) = fake_api(vec![
+        (201, token),
+        (200, r#"{"number":12}"#),
+        (204, ""),
+        (201, token),
+        (422, r#"{"message":"Validation Failed"}"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    minter.retarget_pull_request(&repo, 12, "main").unwrap();
+    let refused = minter.retarget_pull_request(&repo, 12, "gone").unwrap_err();
+    assert_eq!(refused, TokenError::Refused { status: 422, message: "Validation Failed".into() });
+
+    let seen = seen.lock().unwrap();
+    let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body, json!({"repositories": ["app"], "permissions": {"pull_requests": "write", "metadata": "read"}}));
+    assert_eq!((seen[1].method.as_str(), seen[1].url.as_str()), ("PATCH", "/repos/acme/app/pulls/12"));
+    assert_eq!(seen[1].headers["authorization"], "Bearer ghs_pr");
+    assert_eq!(serde_json::from_str::<Value>(&seen[1].body).unwrap(), json!({"base": "main"}));
+    assert_eq!((seen[2].method.as_str(), seen[2].url.as_str()), ("DELETE", "/installation/token"));
+    assert_eq!(seen[5].method, "DELETE", "revoked even when GitHub refused the change");
+    assert_eq!(seen.len(), 6);
+}
+
+#[test]
 fn a_refusal_or_a_tokenless_answer_is_an_error_and_an_expired_revoke_is_fine() {
     let (_, pkcs1) = generated_keys();
     let (base, _) = fake_api(vec![

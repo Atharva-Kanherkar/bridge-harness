@@ -947,6 +947,7 @@ export type BridgeNotification =
   | "trails/changed"
   | "factory/run_changed"
   | "factory/decision_created"
+  | "factory/verification_requested"
   | "apps/changed"
   | "config/app_preferences_changed"
   | "account/changed"
@@ -985,6 +986,7 @@ export const BRIDGE_NOTIFICATIONS = [
   { notification: "trails/changed", delivery: "transient" },
   { notification: "factory/run_changed", delivery: "transient" },
   { notification: "factory/decision_created", delivery: "transient" },
+  { notification: "factory/verification_requested", delivery: "transient" },
   { notification: "apps/changed", delivery: "transient" },
   { notification: "config/app_preferences_changed", delivery: "transient" },
   { notification: "account/changed", delivery: "transient" },

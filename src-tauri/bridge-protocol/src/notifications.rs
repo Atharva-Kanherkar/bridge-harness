@@ -140,6 +140,10 @@ notifications![
     // `factory/run_get`; the outbox publishes each at least once.
     (FactoryRunChanged, "factory/run_changed", Transient),
     (FactoryDecisionCreated, "factory/decision_created", Transient),
+    // A rebased task branch needs verifying again. Transient like the hints
+    // above: the task stays `verifying` until a verifier records a result,
+    // so a verifier that missed it finds the task on its next `run_get`.
+    (FactoryVerificationRequested, "factory/verification_requested", Transient),
     // Refetch hint: an app was turned on or off, pinned or unpinned, or one of
     // its badges may have moved. Empty payload; clients reread
     // `apps/list_apps`, whose answer is the truth.

@@ -663,6 +663,16 @@ pub struct FactoryDecisionCreated {
     pub run_id: String,
 }
 
+/// A task's branch was rebased onto a new head and must be verified again
+/// before anything stacks on it or it merges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryVerificationRequested {
+    pub run_id: String,
+    pub task_id: String,
+    pub head_sha: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
