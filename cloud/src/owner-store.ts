@@ -497,7 +497,7 @@ export class OwnerStore extends DurableObject<Env> {
     for (const row of rows) {
       sql.exec(
         `UPDATE records
-         SET payload = NULL, rev = ?, seq = ?, updated_at = ?,
+         SET payload = NULL, locked = 0, rev = ?, seq = ?, updated_at = ?,
              updated_by_person = ?, updated_by_device = ?, deleted_at = ?
          WHERE collection = ? AND id = ?`,
         row.rev + 1,

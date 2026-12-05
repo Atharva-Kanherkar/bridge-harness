@@ -680,6 +680,14 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   if (!sourceAccess || sourceAccess.owner.kind !== "person") {
     throw notFound();
   }
+  const sourceRefusal = policyRefusal(sourceAccess.policy, sourceAccess.owner.kind, input.collection);
+  if (sourceRefusal) {
+    throw new HttpError(
+      403,
+      sourceRefusal,
+      "Your organization does not allow sharing this record from your personal space.",
+    );
+  }
 
   const sourceRecord = await storeFor(ctx.env, sourceOwnerId).get(
     input.collection,

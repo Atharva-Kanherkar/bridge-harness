@@ -44,9 +44,10 @@ export const AUDIT_ACTIONS = [
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 const ACTIONS: ReadonlySet<string> = new Set(AUDIT_ACTIONS);
-const PERSON_ID = /^[A-Za-z0-9_]{1,255}$/;
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+const PERSON_ID = /^[A-Za-z0-9_.:|-]{1,255}$/;
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?Z$/;
 const AUDIT_ID = /^aud_[A-Za-z0-9_]{1,200}$/;
+const BASE64URL = /^[A-Za-z0-9_-]{1,512}$/;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 /** Rows an export reads from D1 at a time. */
@@ -101,6 +102,32 @@ async function requireAuditReader(ctx: Context): Promise<OrgAccess> {
   return access;
 }
 
+/** Parse a UTC ISO timestamp, rejecting calendar rollovers like Feb 31. */
+function parseIsoTime(value: string): string | null {
+  const match = ISO_TIME.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return null;
+  const date = new Date(ms);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() + 1 !== month ||
+    date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour ||
+    date.getUTCMinutes() !== minute ||
+    date.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return date.toISOString();
+}
+
 function parseFilters(query: Map<string, string>): Filters {
   const filters: Filters = {};
   const actor = query.get("actor");
@@ -116,12 +143,13 @@ function parseFilters(query: Map<string, string>): Filters {
   for (const key of ["from", "to"] as const) {
     const value = query.get(key);
     if (value === undefined) continue;
-    if (!ISO_TIME.test(value) || Number.isNaN(Date.parse(value))) {
+    // Rows store `toISOString()` (milliseconds, `Z`); compare like with like,
+    // or "...00Z" would sort after "...00.000Z" as text.
+    const normalized = parseIsoTime(value);
+    if (!normalized) {
       throw badRequest(`${key}: expected an ISO time like 2026-01-31T00:00:00Z`);
     }
-    // Rows store `toISOString()` (milliseconds, `Z`); compare like with like,
-    // or "…00Z" would sort after "…00.000Z" as text.
-    filters[key] = new Date(value).toISOString();
+    filters[key] = normalized;
   }
   return filters;
 }
@@ -131,6 +159,7 @@ function encodeCursor(cursor: Cursor): string {
 }
 
 function decodeCursor(raw: string): Cursor {
+  if (!BASE64URL.test(raw)) throw badRequest("after: not a cursor from this log");
   let text: string;
   try {
     text = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
@@ -138,10 +167,11 @@ function decodeCursor(raw: string): Cursor {
     throw badRequest("after: not a cursor from this log");
   }
   const [at, id, ...rest] = text.split("|");
-  if (rest.length || !at || !id || !ISO_TIME.test(at) || !AUDIT_ID.test(id)) {
+  const normalizedAt = at ? parseIsoTime(at) : null;
+  if (rest.length || !normalizedAt || !id || !AUDIT_ID.test(id)) {
     throw badRequest("after: not a cursor from this log");
   }
-  return { at, id };
+  return { at: normalizedAt, id };
 }
 
 /** One page, newest first: `at`, then `id`, so equal times never reorder. */
@@ -231,7 +261,7 @@ const CSV_COLUMNS = [
  */
 export function csvCell(value: string | null): string {
   let text = value ?? "";
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

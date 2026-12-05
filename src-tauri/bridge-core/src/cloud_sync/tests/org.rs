@@ -916,3 +916,115 @@ fn a_locked_org_rule_cannot_be_paused_edited_or_deleted_on_the_device() {
     assert_eq!(cloud.requests_matching("records:push"), pushes, "nothing was sent");
     assert_eq!(cloud.records("own_org_acme")["tr_org"].payload["body"], "Never log tokens");
 }
+
+#[test]
+fn managed_admin_can_edit_unlocked_shared_rule_with_personal_sync_off_and_cannot_share_personal_rule() {
+    use super::super::orgs::{edit_shared_taste_with, share_taste_rule_with, SharedTasteEdit};
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| {
+        state.org_owners.push("own_org_acme".into());
+        state.team_owners.push("own_team_eng".into());
+        state.team_admin_owners.insert("own_team_eng".into());
+        state.managed_org = Some("org_1".into());
+    });
+    cloud.seed("own_team_eng", "taste_rule", "tr_team", json!({ "kind": "code_prefer", "body": "Prefer small PRs", "status": "active" }));
+
+    let install = Install::new(Some("ana"), "tok_ana");
+    store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
+    let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    assert_eq!(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()), Ok(Outcome::Held));
+    super::status::acknowledge_managed_notice_with(&install.core, Some(&cloud.config), true).unwrap();
+    synced(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()));
+
+    let personal_rule = crate::memory_ledger::save_taste_rule(
+        &install.core.db.lock().unwrap(),
+        bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE,
+        "code_prefer",
+        "Keep tests isolated",
+        None,
+    )
+    .unwrap();
+
+    // Flip personal_sync off on the server before the next sync pass:
+    // sharing must still be refused locally from fresh /me without uploading.
+    cloud.with(|state| state.org_policy = Some(json!({ "personal_sync": "off" })));
+    let before_sent = cloud.requests_matching("records:push") + cloud.requests_matching("records:share");
+    let refused = share_taste_rule_with(&install.core, Some(&cloud.config), true, &install.auth, &personal_rule.id, "own_team_eng").unwrap_err();
+    assert_eq!(refused.to_string(), crate::BridgeError::Invalid(HELD_BY_ORG.into()).to_string());
+    assert_eq!(cloud.requests_matching("records:push") + cloud.requests_matching("records:share"), before_sent);
+    assert!(cloud.records(&owner_of("ana")).is_empty());
+
+    // After a sync pass holds the personal taste_rule switch off, the managed
+    // team admin can still edit unlocked team rules.
+    synced(engine::run(&install.core, Some(&cloud.config), &install.auth, &[taste], chrono::Utc::now()));
+    assert!(!store::collection_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule").unwrap());
+    let team_rule = store::shared_record_by_id(&install.core.db.lock().unwrap(), "ana", "tr_team").unwrap().unwrap();
+    let paused = edit_shared_taste_with(
+        &install.core,
+        &cloud.config,
+        &install.auth,
+        "ana",
+        team_rule,
+        SharedTasteEdit::State { status: Some("paused"), pinned: None },
+    )
+    .unwrap();
+    assert_eq!(paused.status, "paused");
+    assert_eq!(cloud.records("own_team_eng")["tr_team"].payload["status"], "paused");
+}
+
+#[test]
+fn policy_lift_notifies_held_clears_pending_outbox_and_disallowed_shared_drops_when_switch_off() {
+    // 1. Lifting a policy reports changed = true even with every switch off.
+    let (cloud, ben) = managed_ben(json!({ "personal_sync": "off" }));
+    synced(ben.sync(&cloud));
+    cloud.with(|state| state.org_policy = None);
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Synced { changed: true }));
+
+    // 2. When a policy later holds a collection off, queued personal outbox rows
+    // and stale errors are dropped instead of lingering as ghost pending items.
+    super::status::set_collection_with(&ben.core, Some(&cloud.config), true, &switch(ITEMS, true)).unwrap();
+    synced(ben.sync(&cloud));
+    {
+        let db = ben.core.db.lock().unwrap();
+        let now = chrono::Utc::now();
+        store::queue(
+            &db,
+            &store::Queued {
+                owner_id: &owner_of("ben"),
+                collection: ITEMS,
+                record_id: "pending-local",
+                scope_key: "global",
+                schema_version: 1,
+                base_rev: 0,
+                payload: Some(&json!({ "text": "unsent" })),
+            },
+            now,
+        )
+        .unwrap();
+        store::mark_error(&db, "ben", ITEMS, "stale error").unwrap();
+    }
+    assert!(!ben.outbox().is_empty());
+    cloud.with(|state| state.org_policy = Some(json!({ "personal_sync": "off" })));
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Synced { changed: true }));
+    assert!(ben.outbox().is_empty(), "held collection must drop queued personal changes");
+    assert_eq!(ben.collection_error("ben"), None, "held collection must clear stale errors");
+
+    // 3. A guest with personal items switch OFF still drops newly disallowed org
+    // records when another collection keeps passes running.
+    let guest_cloud = bens_cloud();
+    let guest = bens_install();
+    let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    register_collection(&guest.core, guest.items.clone()).unwrap();
+    register_collection(&guest.core, taste.clone()).unwrap();
+    store::set_enabled(&guest.core.db.lock().unwrap(), "ben", "taste_rule", true).unwrap();
+    let both = vec![guest.items.clone() as Arc<dyn Collection>, taste.clone()];
+    synced(engine::run(&guest.core, Some(&guest_cloud.config), &guest.auth, &both, chrono::Utc::now()));
+    assert!(!guest.shared().is_empty());
+
+    // Turn off the guest's own ITEMS switch, then forbid ITEMS in the org policy.
+    store::set_enabled(&guest.core.db.lock().unwrap(), "ben", ITEMS, false).unwrap();
+    guest_cloud.with(|state| state.org_policy = Some(json!({ "collections_allowed": ["taste_rule"] })));
+    assert_eq!(engine::run(&guest.core, Some(&guest_cloud.config), &guest.auth, &both, chrono::Utc::now()), Ok(Outcome::Synced { changed: true }));
+    assert!(guest.shared().is_empty(), "disallowed org records must drop even when the personal switch is off");
+}

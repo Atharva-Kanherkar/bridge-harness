@@ -162,9 +162,20 @@ describe("audit log", () => {
     expect(created.body.events).toHaveLength(1);
     expect(created.body.events[0]?.actor_person_id).toBe(org.owner.sub);
 
-    for (const bad of ["?action=records.delete", "?actor=a%20b", "?from=yesterday", "?limit=0", "?limit=201", "?after=nope", "?extra=1"]) {
+    for (const bad of [
+      "?action=records.delete",
+      "?actor=a%20b",
+      "?from=yesterday",
+      "?from=2026-02-31T00:00:00Z",
+      "?limit=0",
+      "?limit=201",
+      "?after=nope",
+      `?after=${btoa("2026-02-31T00:00:00.000Z|aud_0123456789").replace(/=+$/, "")}`,
+      "?extra=1",
+    ]) {
       expect((await readLog(org, org.owner, bad)).status, bad).toBe(400);
     }
+    expect((await readLog(org, org.owner, "?actor=user-with-hyphen.1")).status).toBe(200);
   });
 
   it("exports 10,000 rows as JSON Lines and CSV, streamed, newest first, and audits each export", async () => {
@@ -226,7 +237,10 @@ describe("audit log", () => {
     expect(csvCell("plain")).toBe("plain");
     expect(csvCell('say "hi", then go')).toBe('"say ""hi"", then go"');
     expect(csvCell("line\nbreak")).toBe('"line\nbreak"');
-    for (const risky of ["=SUM(A1)", "+1", "-1", "@cmd"]) expect(csvCell(risky)).toBe(`'${risky}`);
+    for (const risky of ["=SUM(A1)", "+1", "-1", "@cmd", "\t=1+1", " =HYPERLINK(1)"]) {
+      expect(csvCell(risky)).toBe(`'${risky}`);
+    }
+    expect(csvCell("\r=1+1")).toBe(`"'\r=1+1"`);
   });
 
   it("writes only actions on the documented list, and every listed action is documented", () => {
@@ -521,6 +535,14 @@ describe("policy enforcement", () => {
     expect((await pull(org.member)).body).toEqual({ records: [], next_after: 0, has_more: false });
     expect((await pull(org.member, "?after=7")).body).toEqual({ records: [], next_after: 7, has_more: false });
     expect((await pull(org.member, "?limit=0")).status).toBe(400);
+    const shareBlocked = await callJson<{ error?: string }>(`/v1/owners/${org.teamId}/records:share`, {
+      method: "POST",
+      token: org.member.token,
+      device: org.member.device,
+      body: { collection: "taste_rule", record_id: "before" },
+    });
+    expect(shareBlocked.status).toBe(403);
+    expect(shareBlocked.body.error).toBe("policy_personal_sync");
 
     // The guest's own owner, and the team the managed person reads, carry on.
     const guest = org.teamAdmin;
@@ -549,6 +571,7 @@ describe("policy enforcement", () => {
     const guest = org.teamAdmin;
     await push(guest, [memory("team_m"), rule("team_t")], org.teamId);
     await push(org.admin, [memory("org_m"), rule("org_t")], org.ownerId);
+    expect((await lock(org.admin, org.ownerId, "org_m", "lock", "memory")).status).toBe(200);
     await push(org.member, [memory("own_m"), rule("own_t")]);
     await push(guest, [memory("guest_m")]);
     await writePolicy(org, org.owner, { collections_allowed: ["taste_rule"] });
@@ -574,9 +597,18 @@ describe("policy enforcement", () => {
     expect(memorySeq).toBeGreaterThan(team.find((record) => record.id === "team_t")?.seq ?? Infinity);
     expect((await pull(org.member)).body.records.find((record) => record.id === "own_m")?.deleted).toBe(true);
     expect((await pull(guest)).body.records.find((record) => record.id === "guest_m")?.deleted).toBe(false);
+    // A locked org record removed by policy clears its lock so it can be recreated once re-allowed.
+    const orgTombstone = (await pull(org.admin, "", org.ownerId)).body.records.find((record) => record.id === "org_m");
+    expect(orgTombstone).toMatchObject({ deleted: true, locked: false, rev: 3, payload: null });
 
     await writePolicy(org, org.owner, { personal_sync: "off" });
     expect((await remove(org.owner)).body.removed).toEqual({ taste_rule: 1 });
+
+    // Re-allowing memory lets org_m be recreated cleanly instead of staying permanently locked.
+    await writePolicy(org, org.owner, { collections_allowed: null });
+    expect((await push(org.admin, [{ ...memory("org_m"), base_rev: 3 }], org.ownerId)).body.results.map(outcome)).toEqual([
+      "applied",
+    ]);
 
     const rows = (await readLog(org, org.owner, "?action=policy.remove_records")).body.events;
     expect(rows.map((event) => (event.detail as { removed: unknown }).removed)).toEqual([{ taste_rule: 1 }, { memory: 3 }]);

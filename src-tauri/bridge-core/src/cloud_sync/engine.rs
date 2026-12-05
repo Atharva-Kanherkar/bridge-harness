@@ -166,7 +166,7 @@ pub(crate) fn run(
     if on.is_empty() {
         return Ok(Outcome::Idle(Idle::NothingOn));
     }
-    let mut pass = Pass::open(core, config, auth, person, on, now)?;
+    let mut pass = Pass::open(core, config, auth, person, on, collections.iter().map(|collection| collection.name()).collect(), now)?;
     let me = pass.who_am_i()?;
     pass.register(&me)?;
     pass.drop_departed(&me)?;
@@ -191,6 +191,9 @@ struct Pass<'a> {
     device: Device,
     person: AccountUser,
     on: Vec<Arc<dyn Collection>>,
+    /// Every registered collection name, including ones whose personal switch
+    /// is off, so disallowed shared collections are still forgotten.
+    all_collections: Vec<&'static str>,
     now: DateTime<Utc>,
     changed: bool,
     /// Collections this pass found a problem with; their error stays.
@@ -219,7 +222,7 @@ impl<'a> Session<'a> {
     /// Fails before any request when nobody is signed in.
     pub fn open(core: &'a BridgeCore, config: &Config, auth: &'a dyn Auth) -> Result<Self, PassError> {
         let Some(person) = signed_in(core)? else { return Err(PassError::PersonChanged) };
-        Ok(Self { pass: Pass::open(core, config, auth, person, Vec::new(), Utc::now())? })
+        Ok(Self { pass: Pass::open(core, config, auth, person, Vec::new(), Vec::new(), Utc::now())? })
     }
 
     pub fn person_id(&self) -> &str {
@@ -260,6 +263,7 @@ impl<'a> Pass<'a> {
         auth: &'a dyn Auth,
         person: AccountUser,
         on: Vec<Arc<dyn Collection>>,
+        all_collections: Vec<&'static str>,
         now: DateTime<Utc>,
     ) -> Result<Self, PassError> {
         let device = {
@@ -285,6 +289,7 @@ impl<'a> Pass<'a> {
             device,
             person,
             on,
+            all_collections,
             now,
             changed: false,
             errored: BTreeSet::new(),
@@ -432,7 +437,7 @@ impl Pass<'_> {
                 }
             }
             store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
-            store::replace_org_policies(&tx, &self.person.id, &policies, self.now)?;
+            self.changed |= store::replace_org_policies(&tx, &self.person.id, &policies, self.now)?;
             tx.commit()?;
         }
         if dropped_any {
@@ -456,6 +461,7 @@ impl Pass<'_> {
                 store::forget_owner(&tx, owner_id)?;
             }
             store::clear_managed(&tx, &self.person.id)?;
+            store::replace_org_policies(&tx, &self.person.id, &[], self.now)?;
             tx.commit()?;
             !owners.is_empty()
         };
@@ -474,7 +480,9 @@ impl Pass<'_> {
         self.same_person()?;
         let Some(org_id) = me.person.managed_org_id.clone() else {
             let db = self.core.try_db()?;
-            store::clear_managed(&db, &self.person.id)?;
+            if store::clear_managed(&db, &self.person.id)? {
+                self.changed = true;
+            }
             return Ok(true);
         };
         let org = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id.as_str()));
@@ -503,13 +511,18 @@ impl Pass<'_> {
     /// policy is lifted, until the person turns them on again.
     fn hold(&mut self, collections: &[Arc<dyn Collection>]) -> Result<(), PassError> {
         self.same_person()?;
-        let db = self.core.try_db()?;
+        let mut db = self.core.try_db()?;
         let (held, _) = store::held_collections(&db, &self.person.id, collections.iter().map(|collection| collection.name()))?;
-        for name in &held {
-            if store::collection_enabled(&db, &self.person.id, name)? {
-                store::set_enabled(&db, &self.person.id, name, false)?;
-                self.changed = true;
+        if !held.is_empty() {
+            let tx = db.transaction()?;
+            for name in &held {
+                if store::collection_enabled(&tx, &self.person.id, name)? {
+                    store::set_enabled(&tx, &self.person.id, name, false)?;
+                    self.changed = true;
+                }
+                self.changed |= store::drop_personal_pending(&tx, &self.person.id, name)?;
             }
+            tx.commit()?;
         }
         self.held = held;
         Ok(())
@@ -570,15 +583,22 @@ impl Pass<'_> {
         let policy = owner.org_id.as_ref().and_then(|org_id| self.policies.get(org_id)).cloned();
         let mut active = Vec::new();
         let mut forgot = false;
+        if let Some(policy) = &policy {
+            self.same_person()?;
+            let mut db = self.core.try_db()?;
+            let tx = db.transaction()?;
+            // Drop any disallowed collection from this owner even when the
+            // person's own switch for that collection is currently off.
+            for &name in &self.all_collections {
+                if !policy.allows(name) {
+                    forgot |= store::forget_owner_collection(&tx, &owner.id, name)?;
+                }
+            }
+            tx.commit()?;
+        }
         for collection in self.on.clone() {
             self.same_person()?;
-            // The organization does not allow it: not pulled, and what this
-            // Mac held of it from this owner goes.
             if policy.as_ref().is_some_and(|policy| !policy.allows(collection.name())) {
-                let mut db = self.core.try_db()?;
-                let tx = db.transaction()?;
-                forgot |= store::forget_owner_collection(&tx, &owner.id, collection.name())?;
-                tx.commit()?;
                 continue;
             }
             let enabled = {
@@ -970,7 +990,7 @@ fn org_name(owner: &Owner) -> String {
     if name.is_empty() { "your company".to_owned() } else { name.to_owned() }
 }
 
-fn refused_message(collection: &str, reason: &str) -> String {
+pub(crate) fn refused_message(collection: &str, reason: &str) -> String {
     let why = match reason {
         "payload_too_large" => "it is larger than Bridge Cloud takes",
         "locked" => "your organization locked that record",

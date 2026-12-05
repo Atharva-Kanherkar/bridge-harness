@@ -7,7 +7,7 @@ use crate::BridgeError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
@@ -465,7 +465,20 @@ pub(crate) struct OrgPolicyRow {
 }
 
 /// Replace what this install knows of `person_id`'s organizations' policies.
-pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: &[OrgPolicyRow], now: DateTime<Utc>) -> Result<(), BridgeError> {
+/// Returns true when the stored policies changed.
+pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: &[OrgPolicyRow], now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let existing: BTreeMap<String, (String, OrgPolicy)> = {
+        let mut statement = tx.prepare("SELECT org_id, org_name, policy FROM sync_org_policy WHERE person_id = ?1")?;
+        let mapped = statement.query_map([person_id], |row| {
+            let org_id: String = row.get(0)?;
+            let org_name: String = row.get(1)?;
+            let policy: String = row.get(2)?;
+            Ok((org_id, (org_name, serde_json::from_str(&policy).unwrap_or_default())))
+        })?;
+        mapped.collect::<Result<_, _>>()?
+    };
+    let incoming: BTreeMap<String, (String, OrgPolicy)> =
+        rows.iter().map(|row| (row.org_id.clone(), (row.org_name.clone(), row.policy.clone()))).collect();
     tx.execute("DELETE FROM sync_org_policy WHERE person_id = ?1", [person_id])?;
     for row in rows {
         let policy = serde_json::to_string(&row.policy).map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -476,7 +489,7 @@ pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: 
             params![person_id, row.org_id, row.org_name, policy, stamp(now)],
         )?;
     }
-    Ok(())
+    Ok(existing != incoming)
 }
 
 /// The policy of the organization that manages `person_id`, with the name
@@ -501,6 +514,33 @@ pub(crate) fn held_collections<'a>(db: &Connection, person_id: &str, names: impl
         Some((org_name, policy)) => (names.into_iter().filter(|name| policy.blocks_personal(name)).collect(), org_name),
         None => (BTreeSet::new(), String::new()),
     })
+}
+
+/// Clear queued personal changes, local refusals, stale errors, and the local
+/// gather watermark for a collection held off by organization policy. Returns
+/// true when anything visible to status was cleared.
+pub(crate) fn drop_personal_pending(tx: &Transaction<'_>, person_id: &str, collection: &str) -> Result<bool, BridgeError> {
+    let owners = "SELECT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind = 'person' AND collection = ?2";
+    let mut dropped = 0;
+    dropped += tx.execute(
+        &format!("DELETE FROM sync_outbox WHERE collection = ?2 AND owner_id IN ({owners})"),
+        params![person_id, collection],
+    )?;
+    dropped += tx.execute(
+        &format!("DELETE FROM sync_local_refusals WHERE collection = ?2 AND owner_id IN ({owners})"),
+        params![person_id, collection],
+    )?;
+    tx.execute(
+        "UPDATE sync_state SET local_watermark = NULL
+         WHERE person_id = ?1 AND owner_kind = 'person' AND collection = ?2 AND local_watermark IS NOT NULL",
+        params![person_id, collection],
+    )?;
+    let cleared_error = tx.execute(
+        "UPDATE sync_collections SET last_error = NULL
+         WHERE person_id = ?1 AND collection = ?2 AND last_error IS NOT NULL",
+        params![person_id, collection],
+    )?;
+    Ok(dropped > 0 || cleared_error > 0)
 }
 
 /// Drop what this install holds of one collection from a team or
@@ -548,9 +588,8 @@ pub(crate) fn record_managed(db: &Connection, person_id: &str, org_id: &str, org
     Ok(managed_notice(db, person_id)?.is_some_and(|notice| notice.acknowledged))
 }
 
-pub(crate) fn clear_managed(db: &Connection, person_id: &str) -> Result<(), BridgeError> {
-    db.execute("DELETE FROM sync_managed WHERE person_id = ?1", [person_id])?;
-    Ok(())
+pub(crate) fn clear_managed(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.execute("DELETE FROM sync_managed WHERE person_id = ?1", [person_id])? > 0)
 }
 
 /// The person read the notice. False when there is none to read.
