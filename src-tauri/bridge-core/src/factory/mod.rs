@@ -29,6 +29,7 @@ pub mod integrator;
 pub mod key_file;
 pub mod scheduler;
 pub mod machine;
+pub mod org_policy;
 pub mod policy_merge;
 pub mod proof;
 pub mod roles;
@@ -152,10 +153,15 @@ pub fn read_initiative(
     })
 }
 
-/// Start a solo run under the platform policy. Organization, team and repo
-/// layers join the merge when those policies exist.
+/// Start a run under the platform policy and, in an owner an organization
+/// governs, its locked Factory rules. Team and repo layers join the merge
+/// when those policies exist.
 pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
+        let layers: Vec<policy_merge::PolicyLayer> = match actor {
+            Actor::Person(person) => org_policy::locked_org_layer(db, scope, person)?.into_iter().collect(),
+            _ => Vec::new(),
+        };
         let request = store::StartRun {
             initiative_id: params.initiative_id.clone(),
             autonomy_tier: Some(params.autonomy_tier),
@@ -167,7 +173,7 @@ pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wir
             budget_runtime_seconds: params.budget_runtime_seconds,
             base_branch: params.base_branch.clone(),
         };
-        Ok(wire::FactoryRunResult { run: store::start_run(db, scope, actor, &request, &[], Utc::now())? })
+        Ok(wire::FactoryRunResult { run: store::start_run(db, scope, actor, &request, &layers, Utc::now())? })
     })
 }
 
