@@ -28,7 +28,7 @@ function StatusList({ title, empty, items }: { title: string; empty: string; ite
             <li key={`${item.type}-${index}`} className="flex flex-wrap items-center gap-2 text-ui">
               <span>{item.name || item.type}</span>
               <span className="text-muted-foreground">{item.type}</span>
-              <Badge variant={item.state === "active" || item.state === "linked" ? "success" : "outline"}>{item.state}</Badge>
+              <Badge variant={item.state === "active" || item.state === "linked" ? "outline" : "muted"}>{item.state}</Badge>
             </li>
           ))}
         </ul>
@@ -110,7 +110,7 @@ export function SignInScreen({ api, org }: ScreenProps) {
                 {status.domains.map((domain) => (
                   <li key={domain.domain} className="flex flex-wrap items-center gap-2 text-ui">
                     <span>{domain.domain}</span>
-                    <Badge variant={domain.verified ? "success" : "outline"}>{domain.verified ? "Verified" : "Not verified"}</Badge>
+                    <Badge variant={domain.verified ? "outline" : "muted"}>{domain.verified ? "Verified" : "Not verified"}</Badge>
                   </li>
                 ))}
               </ul>

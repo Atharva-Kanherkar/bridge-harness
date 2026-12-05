@@ -6,15 +6,25 @@ import { AUDIT_ACTIONS, dayBound } from "../audit";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, ORG, render, type } from "../test/harness";
 import { AuditScreen, filtersFor } from "./AuditScreen";
 
-const event = (id: string, action = "policy.update") => ({
+const event = (id: string, action = "policy.update", target_kind = "organization", target_id = "org_1") => ({
   id,
   at: "2026-12-05T10:00:00.000Z",
   action,
   actor_person_id: "p_ada",
   actor_device_id: "web_1",
-  target_kind: "organization",
-  target_id: "org_1",
+  target_kind,
+  target_id,
   detail: {},
+});
+
+const team = (id: string, name: string) => ({
+  id,
+  name,
+  org_id: "org_1",
+  parent_owner_id: "own_org1",
+  share_requires_approval: false,
+  directory_managed: false,
+  created_at: "2026-12-01T00:00:00.000Z",
 });
 
 afterEach(async () => {
@@ -37,6 +47,25 @@ describe("audit log", () => {
       actor: "p_ada",
       from: "2026-12-01T00:00:00.000Z",
     });
+  });
+
+  it("names what each event acted on where the console knows it", async () => {
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/people", { people: [{ person_id: "p_cy", name: "Cy", email: "cy@acme.test", teams: [] }] })
+      .on("GET /v1/organizations/org_1/teams", { teams: [team("own_t1", "Region East")] })
+      .on("GET /v1/organizations/org_1/audit", {
+        events: [
+          event("aud_1"),
+          event("aud_2", "policy.update", "owner", "own_org1"),
+          event("aud_3", "team.create", "owner", "own_t1"),
+          event("aud_4", "member.update", "person", "p_cy"),
+          event("aud_5", "team.delete", "owner", "own_gone"),
+        ],
+        next_after: null,
+      });
+    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const on = [...host.querySelectorAll("tbody tr")].map((row) => row.querySelector("td:last-child")?.textContent);
+    expect(on).toEqual(["Acme", "Acme", "Region East", "Cy", "owner own_gone"]);
   });
 
   it("filters, loads more, and exports the same filter as a file named by the API, then reloads", async () => {

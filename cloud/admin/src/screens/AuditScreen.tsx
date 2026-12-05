@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import type { AuditEvent, AuditFilters, PersonRow } from "../api";
+import type { AuditEvent, AuditFilters, PersonRow, Team } from "../api";
 import { AUDIT_ACTION_LABELS, AUDIT_ACTIONS, dayBound } from "../audit";
 import type { ScreenProps } from "../Console";
 import { Heading, Notice } from "../ui";
@@ -49,6 +49,7 @@ function saveFile(blob: Blob, filename: string): void {
 export function AuditScreen({ api, org }: ScreenProps) {
   const [chosen, setChosen] = useState<Chosen>({ actor: ANY, action: ANY, from: "", to: "" });
   const [people, setPeople] = useState<PersonRow[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [events, setEvents] = useState<AuditEvent[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -57,6 +58,7 @@ export function AuditScreen({ api, org }: ScreenProps) {
 
   useEffect(() => {
     api.people(org.id).then(setPeople, () => setPeople([]));
+    api.teams(org.id).then(setTeams, () => setTeams([]));
   }, [api, org.id]);
 
   const loadFirst = useCallback(async () => {
@@ -79,6 +81,16 @@ export function AuditScreen({ api, org }: ScreenProps) {
     if (!personId) return "Directory";
     const person = people.find((row) => row.person_id === personId);
     return person?.name || person?.email || personId;
+  };
+
+  /** What an event acted on, by name where the console knows it. */
+  const targetOf = (event: AuditEvent) => {
+    const { target_kind: kind, target_id: id } = event;
+    if (!kind) return "";
+    if (id && kind === "person") return nameOf(id);
+    if ((kind === "organization" && id === org.id) || (kind === "owner" && id === org.ownerId)) return org.name;
+    const team = kind === "owner" ? teams.find((row) => row.id === id) : undefined;
+    return team ? team.name : `${kind} ${id ?? ""}`.trim();
   };
 
   const more = async () => {
@@ -205,7 +217,7 @@ export function AuditScreen({ api, org }: ScreenProps) {
                   <td className="px-4 py-2">{nameOf(event.actor_person_id)}</td>
                   <td className="px-4 py-2">{AUDIT_ACTION_LABELS[event.action] ?? event.action}</td>
                   <td className="px-4 py-2 text-muted-foreground">
-                    {event.target_kind ? `${event.target_kind} ${event.target_id ?? ""}`.trim() : ""}
+                    {targetOf(event)}
                   </td>
                 </tr>
               ))}
