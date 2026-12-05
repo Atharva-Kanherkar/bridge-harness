@@ -332,6 +332,10 @@ methods![
     (ReadFactoryProof, "factory", "proof_get"),
     (ReadFactoryEvidence, "factory", "evidence_get"),
     (LinkFactoryEvidence, "factory", "evidence_link"),
+    (ReadFactoryInbox, "factory", "inbox"),
+    (SnoozeFactoryDecision, "factory", "decision_snooze"),
+    (EscalateFactoryDecision, "factory", "decision_escalate"),
+    (ReadFactoryAnalytics, "factory", "analytics_get"),
     // outgoing: messages a chat drafts for a person or a place
     (ListOutgoing, "outgoing", "list_outgoing"),
     (UpdateOutgoing, "outgoing", "update_outgoing"),

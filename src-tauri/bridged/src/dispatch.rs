@@ -281,6 +281,22 @@ pub fn dispatch(
             let p: wire::EvidenceLinkParams = decode(method, params)?;
             reply_factory(api::factory_evidence_link(core, &p))
         }
+        MethodName::ReadFactoryInbox => {
+            let p: wire::InboxParams = decode(method, params)?;
+            reply_factory(api::factory_inbox(core, &p))
+        }
+        MethodName::SnoozeFactoryDecision => {
+            let p: wire::DecisionSnoozeParams = decode(method, params)?;
+            reply_factory(api::factory_decision_snooze(core, &p))
+        }
+        MethodName::EscalateFactoryDecision => {
+            let p: wire::DecisionEscalateParams = decode(method, params)?;
+            reply_factory(api::factory_decision_escalate(core, &p))
+        }
+        MethodName::ReadFactoryAnalytics => {
+            let p: wire::AnalyticsGetParams = decode(method, params)?;
+            reply_factory(api::factory_analytics_get(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -2317,6 +2333,59 @@ mod tests {
         assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
         assert!(dispatch(&core, MethodName::ReadFactoryProof, Some(json!({"taskId": task_id, "commitSha": "HEAD"}))).is_err());
         assert!(dispatch(&core, MethodName::ReadFactoryEvidence, Some(json!({"artifactId": artifact_id, "extra": 1}))).is_err());
+    }
+
+    #[test]
+    fn the_inbox_snooze_escalate_and_analytics_answer_for_the_callers_owner() {
+        use bridge_core::factory::{machine::Actor, store as factory};
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Inbox", "goal": "One queue"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        let started = dispatch(&core, MethodName::StartFactoryRun, Some(json!({"initiativeId": initiative_id, "autonomyTier": "l2"}))).unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        let mine = factory::OwnerScope::new("local:person", None);
+        let (held, waiting) = {
+            let db = core.db.lock().unwrap();
+            let card = |kind: &str| factory::NewDecision {
+                kind: kind.into(),
+                question: "Go on?".into(),
+                options: vec!["approve".into(), "reject".into()],
+                ..Default::default()
+            };
+            let agent = Actor::Agent("builder".into());
+            let held = factory::create_decision(&db, &mine, &run_id, &agent, &card("budget_exceeded"), chrono::Utc::now()).unwrap();
+            let waiting = factory::create_decision(&db, &mine, &run_id, &agent, &card("release"), chrono::Utc::now()).unwrap();
+            (held.id, waiting.id)
+        };
+
+        let inbox = dispatch(&core, MethodName::ReadFactoryInbox, Some(json!({}))).unwrap();
+        let groups: Vec<(&str, &str)> = inbox["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| (card["decision"]["id"].as_str().unwrap(), card["group"].as_str().unwrap()))
+            .collect();
+        assert!(groups.contains(&(held.as_str(), "blocked")) && groups.contains(&(waiting.as_str(), "needsApproval")), "{inbox}");
+        assert_eq!(inbox["cards"][0]["canResolve"], true);
+
+        let until = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        let snoozed = dispatch(&core, MethodName::SnoozeFactoryDecision, Some(json!({"decisionId": waiting, "until": until}))).unwrap();
+        assert!(snoozed["decision"]["snoozeUntil"].is_string());
+        let too_long = (chrono::Utc::now() + chrono::Duration::days(8)).to_rfc3339();
+        assert!(dispatch(&core, MethodName::SnoozeFactoryDecision, Some(json!({"decisionId": held, "until": too_long}))).is_err());
+        let raised = dispatch(&core, MethodName::EscalateFactoryDecision, Some(json!({"decisionId": held}))).unwrap();
+        assert!(raised["decision"]["escalatedAt"].is_string());
+        let inbox = dispatch(&core, MethodName::ReadFactoryInbox, Some(json!({}))).unwrap();
+        assert_eq!(inbox["cards"][0]["decision"]["id"], held.as_str(), "escalated first");
+        let hidden = dispatch(&core, MethodName::EscalateFactoryDecision, Some(json!({"decisionId": "nope"}))).unwrap_err();
+        assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
+
+        let analytics = dispatch(&core, MethodName::ReadFactoryAnalytics, Some(json!({}))).unwrap();
+        assert_eq!((analytics["runs"].as_i64(), analytics["costCents"].as_i64()), (Some(1), Some(0)));
+        assert_eq!(analytics["failuresByDimension"].as_array().unwrap().len(), 9);
+        assert!(analytics.get("costPerPrCents").is_none(), "no pull requests yet");
+        assert!(dispatch(&core, MethodName::ReadFactoryAnalytics, Some(json!({"since": "yesterday"}))).is_err());
     }
 
     #[test]

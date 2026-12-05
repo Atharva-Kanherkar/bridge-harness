@@ -564,6 +564,30 @@ async fn evidence_get(artifact_id: String, state: State<'_, Arc<BridgeCore>>) ->
 }
 
 #[tauri::command]
+async fn inbox(repo_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::InboxResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read the factory inbox", move || api::factory_inbox(&core, &wire::InboxParams { repo_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn decision_snooze(decision_id: String, until: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryDecisionResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("snooze a factory decision", move || api::factory_decision_snooze(&core, &wire::DecisionSnoozeParams { decision_id, until }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn decision_escalate(decision_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::FactoryDecisionResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("escalate a factory decision", move || api::factory_decision_escalate(&core, &wire::DecisionEscalateParams { decision_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn analytics_get(repo_id: Option<String>, since: Option<String>, until: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AnalyticsGetResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read factory analytics", move || api::factory_analytics_get(&core, &wire::AnalyticsGetParams { repo_id, since, until }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn evidence_link(artifact_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::EvidenceLinkResult, BridgeError> {
     let core = state.inner().clone();
     blocking("link a factory artifact", move || api::factory_evidence_link(&core, &wire::EvidenceLinkParams { artifact_id }).map_err(BridgeError::from)).await
@@ -4914,6 +4938,10 @@ pub fn run() -> i32 {
             proof_get,
             evidence_get,
             evidence_link,
+            inbox,
+            decision_snooze,
+            decision_escalate,
+            analytics_get,
             list_trails,
             read_trail,
             create_trail,

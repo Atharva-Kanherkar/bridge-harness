@@ -471,6 +471,10 @@ typed_methods![
     (ReadFactoryProof, ProofGetParams, ProofGetResult),
     (ReadFactoryEvidence, EvidenceGetParams, EvidenceGetResult),
     (LinkFactoryEvidence, EvidenceLinkParams, EvidenceLinkResult),
+    (ReadFactoryInbox, InboxParams, InboxResult),
+    (SnoozeFactoryDecision, DecisionSnoozeParams, FactoryDecisionResult),
+    (EscalateFactoryDecision, DecisionEscalateParams, FactoryDecisionResult),
+    (ReadFactoryAnalytics, AnalyticsGetParams, AnalyticsGetResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

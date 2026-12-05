@@ -1176,6 +1176,22 @@ pub fn factory_evidence_link(core: &Arc<BridgeCore>, params: &wire::EvidenceLink
     crate::factory::link_evidence(core, params)
 }
 
+pub fn factory_inbox(core: &Arc<BridgeCore>, params: &wire::InboxParams) -> Result<wire::InboxResult, crate::factory::store::FactoryError> {
+    crate::factory::inbox(core, params)
+}
+
+pub fn factory_decision_snooze(core: &Arc<BridgeCore>, params: &wire::DecisionSnoozeParams) -> Result<wire::FactoryDecisionResult, crate::factory::store::FactoryError> {
+    crate::factory::snooze_decision(core, params)
+}
+
+pub fn factory_decision_escalate(core: &Arc<BridgeCore>, params: &wire::DecisionEscalateParams) -> Result<wire::FactoryDecisionResult, crate::factory::store::FactoryError> {
+    crate::factory::escalate_decision(core, params)
+}
+
+pub fn factory_analytics_get(core: &Arc<BridgeCore>, params: &wire::AnalyticsGetParams) -> Result<wire::AnalyticsGetResult, crate::factory::store::FactoryError> {
+    crate::factory::analytics_get(core, params)
+}
+
 pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
     crate::factory::sandbox_preflight(core, params)
 }
