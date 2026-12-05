@@ -4,6 +4,7 @@ import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { purgeExpiredEvidence } from "./evidence-vault";
 import { sweepFactory } from "./factory";
+import { requeueExpiredLeases } from "./runners";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logCron, logRequest } from "./log";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
@@ -129,13 +130,15 @@ export default {
 
   /**
    * The crons (wrangler.jsonc `triggers`): every 15 minutes, bring back due
-   * Factory cards and escalate overdue ones; once a day, also delete evidence
+   * Factory cards, escalate overdue ones and return expired runner leases to
+   * the queue; once a day, also delete evidence
    * past its retention.
    */
   async scheduled(controller, env): Promise<void> {
     let started = Date.now();
     const swept = await sweepFactory(env, controller.scheduledTime);
-    logCron({ job: "factory_sweep", ...swept, ms: Date.now() - started });
+    const requeued = await requeueExpiredLeases(env, controller.scheduledTime);
+    logCron({ job: "factory_sweep", ...swept, requeued, ms: Date.now() - started });
     if (controller.cron === DAILY_CRON) {
       started = Date.now();
       const deleted = await purgeExpiredEvidence(env, controller.scheduledTime);

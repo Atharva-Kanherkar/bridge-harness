@@ -50,6 +50,18 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import { linkEvidence, putEvidence, readEvidence } from "./evidence-vault";
+import {
+  claimJob,
+  completeJob,
+  createRunnerToken,
+  heartbeatRunner,
+  listRunners,
+  queueJob,
+  readJob,
+  registerRunner,
+  renewJob,
+  revokeRunner,
+} from "./runners";
 import { escalateFactoryDecision, factoryInbox, resolveFactoryDecision, snoozeFactoryDecision, syncFactory } from "./factory";
 import type { ChangeResult, Page } from "./owner-store";
 import { policyRefusal } from "./policy";
@@ -397,6 +409,76 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/factory/decisions/:decision_id/escalate",
     device: "any",
     handle: escalateFactoryDecision,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/jobs$/,
+    name: "/v1/owners/:owner_id/factory/jobs",
+    device: "registered",
+    handle: queueJob,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/factory\/jobs\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/factory/jobs/:job_id",
+    device: "any",
+    handle: readJob,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/factory\/runner-tokens$/,
+    name: "/v1/organizations/:org_id/factory/runner-tokens",
+    device: "registered",
+    handle: createRunnerToken,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/factory\/runners$/,
+    name: "/v1/organizations/:org_id/factory/runners",
+    device: "registered",
+    handle: listRunners,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/factory\/runners\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/factory/runners/:runner_id",
+    device: "registered",
+    handle: revokeRunner,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/factory\/runners\/register$/,
+    name: "/v1/factory/runners/register",
+    public: true,
+    handle: registerRunner,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/factory\/runners\/([^/]+)\/heartbeat$/,
+    name: "/v1/factory/runners/:runner_id/heartbeat",
+    public: true,
+    handle: heartbeatRunner,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/factory\/runners\/([^/]+)\/claim$/,
+    name: "/v1/factory/runners/:runner_id/claim",
+    public: true,
+    handle: claimJob,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/factory\/runners\/([^/]+)\/jobs\/([^/]+)\/renew$/,
+    name: "/v1/factory/runners/:runner_id/jobs/:job_id/renew",
+    public: true,
+    handle: renewJob,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/factory\/runners\/([^/]+)\/jobs\/([^/]+)\/complete$/,
+    name: "/v1/factory/runners/:runner_id/jobs/:job_id/complete",
+    public: true,
+    handle: completeJob,
   },
   {
     method: "GET",
