@@ -1794,6 +1794,37 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_is_new_once_and_only_for_its_person_and_tool() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        assert!(grant(&db, &created.id, "person-a", send).unwrap(), "the first grant is new");
+        assert!(!grant(&db, &created.id, "person-a", send).unwrap(), "the same grant again is not");
+        assert!(grant(&db, &created.id, "person-b", send).unwrap(), "another person's is their own");
+        assert!(grant(&db, &created.id, "person-a", "mcp__claude_ai_Slack__slack_delete_message").unwrap());
+        assert!(!has_grant(&db, &created.id, "person-c", send).unwrap());
+        assert_eq!(grants_of(&db, &created.id, "person-a").unwrap().len(), 2);
+    }
+
+    /// An older client sends its last `alwaysAllow` back on save. Save drops
+    /// it before validation, so a list the definition could not carry (here,
+    /// a tool on a server with no write grant) neither refuses the save nor
+    /// grants anything.
+    #[test]
+    fn saving_through_the_api_drops_a_stale_always_allow_before_validating() {
+        let (_scratch, core) = test_support::core();
+        let mut candidate = definition();
+        // No connector grants, so validation never asks Claude's configuration.
+        candidate.grants.clear();
+        candidate.always_allow = vec!["mcp__claude_ai_Slack__slack_send_message".into()];
+        let saved = crate::api::save_workflow(&core, &wire::SaveWorkflowParams { workflow_id: None, definition: candidate })
+            .expect("a stale always_allow is dropped, not refused")
+            .workflow;
+        assert!(saved.definition.always_allow.is_empty());
+        assert_eq!(saved.my_always_allow, Some(vec![]));
+    }
+
+    #[test]
     fn deleting_a_workflow_forgets_its_approvals_and_grants() {
         let (dir, db) = db();
         let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
