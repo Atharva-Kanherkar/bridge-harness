@@ -21,6 +21,7 @@ pub mod effective;
 pub(crate) mod engine;
 pub(crate) mod memory;
 pub(crate) mod orgs;
+pub(crate) mod policy;
 pub(crate) mod settings;
 mod status;
 pub(crate) mod store;

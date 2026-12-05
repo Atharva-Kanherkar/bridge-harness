@@ -386,9 +386,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/acknowledge_managed_notice`, plus an optional `managed` notice on
 /// `SyncStatus`. Additive: a 1.81 client still pairs and ignores the field; a
 /// 1.81 daemon refuses a 1.82 client, which needs the new method.
+///
+/// **1.83 says when a company's policy holds a collection off**: optional
+/// `policyReason` on each `SyncCollectionStatus`. Additive: a 1.82 client
+/// still pairs and ignores the field; a 1.82 daemon refuses a 1.83 client,
+/// which reads it to disable the switch.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 82,
+    minor: 83,
 };
 
 /// The first minor with the lean chat create and start methods.
@@ -1346,9 +1351,22 @@ mod tests {
     fn the_managed_notice_is_additive_over_1_81() {
         let before = ProtocolVersion { major: 1, minor: 81 };
         let managed = ProtocolVersion { major: 1, minor: 82 };
-        assert_eq!(PROTOCOL_VERSION, managed);
         assert!(managed.accepts(before), "a 1.81 client ignores the optional managed notice");
         assert!(!before.accepts(managed), "a 1.82 client needs sync/acknowledge_managed_notice");
         assert!(MethodName::parse("sync/acknowledge_managed_notice").is_some());
+    }
+
+    #[test]
+    fn the_policy_reason_is_additive_over_1_82() {
+        let before = ProtocolVersion { major: 1, minor: 82 };
+        let policy = ProtocolVersion { major: 1, minor: 83 };
+        assert_eq!(PROTOCOL_VERSION, policy);
+        assert!(policy.accepts(before), "a 1.82 client ignores the optional policyReason");
+        assert!(!before.accepts(policy), "a 1.83 client reads policyReason to disable a switch");
+        let status: crate::messages::SyncCollectionStatus =
+            serde_json::from_value(serde_json::json!({ "collection": "memory", "enabled": false, "pending": 0 })).unwrap();
+        assert_eq!(status.policy_reason, None, "a 1.82 daemon's status still reads");
+        let held = crate::messages::SyncCollectionStatus { policy_reason: Some("Set by Acme, which manages this account.".into()), ..status };
+        assert_eq!(serde_json::to_value(&held).unwrap()["policyReason"], "Set by Acme, which manages this account.");
     }
 }

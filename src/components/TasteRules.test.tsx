@@ -272,7 +272,8 @@ describe("TasteRules", () => {
     const orgRow = row("org-locked");
     expect(orgRow.textContent).toContain("Org · Acme");
     expect(orgRow.textContent).toContain("Locked");
-    expect(orgRow.textContent).toContain("Organization policy · read-only");
+    expect(orgRow.textContent).toContain("Locked by Acme · read-only");
+    expect(orgRow.textContent).not.toContain("Organization policy");
     expect(button(orgRow, "Edit rule")).toBeUndefined();
     expect(button(orgRow, "Pause rule")).toBeUndefined();
     expect(button(orgRow, "Delete rule")).toBeUndefined();

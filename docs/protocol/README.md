@@ -159,8 +159,8 @@ cloud address, or with every collection off it makes no request at all.
 
 | Method | Answers |
 | --- | --- |
-| `sync/sync_status` | `{ available, reason?, syncing, lastError?, managed?: { organizationName, acknowledged }, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError? }] }`; `managed` is present while a company manages the signed-in person, and sync holds before any owner until it is acknowledged |
-| `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing |
+| `sync/sync_status` | `{ available, reason?, syncing, lastError?, managed?: { organizationName, acknowledged }, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError?, policyReason? }] }`; `managed` is present while a company manages the signed-in person, and sync holds before any owner until it is acknowledged; `policyReason` is set on a collection that company's policy keeps out of the person's own cloud copy, which is then off |
+| `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing; turning on a collection with a `policyReason` is refused with that reason |
 | `sync/run_sync_now` | wakes the worker and answers the status without waiting for it |
 | `sync/acknowledge_managed_notice` | no params; records that the person read the managed notice, wakes the worker, and answers the status |
 | `sync/list_sync_devices` | `{ devices: [{ id, name, platform, lastSeenAt?, current }] }`: the person's devices, this one first, revoked ones left out |

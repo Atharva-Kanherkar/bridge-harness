@@ -4,9 +4,10 @@
 //! status's unavailable reason without making a request when sync is
 //! unavailable.
 
-use super::client::{CallError, Owner, Refusal, WireChange};
+use super::client::{CallError, Me, Owner, Refusal, WireChange};
 use super::config::Config;
 use super::engine::{Auth, PassError, Session};
+use super::policy;
 use super::status::status_with;
 use super::store;
 use super::taste_rules;
@@ -25,6 +26,7 @@ const NOT_A_TEAM: &str = "Choose a team you belong to before sharing.";
 const NO_PERSONAL_OWNER: &str = "Bridge Cloud has no personal space to share this rule from.";
 const RULE_CHANGED: &str = "The rule changed in Bridge Cloud. Sync Taste rules and try sharing again.";
 const APPROVAL_REQUIRED: &str = "Sharing with this team requires a team admin.";
+const ORG_DOES_NOT_ALLOW: &str = "Your organization does not allow sharing taste rules.";
 
 pub fn list_cloud_owners(core: &Arc<BridgeCore>) -> Result<CloudOwners, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
@@ -90,10 +92,16 @@ pub(crate) fn edit_shared_taste_with(
     }
     let me = session.me().map_err(failed)?;
     session.sync_owners(&me).map_err(failed)?;
+    if let Some(refused) = taste_rules_refused(&me, &record.owner_id) {
+        return Err(BridgeError::Invalid(refused));
+    }
     {
         let db = core.try_db()?;
-        if record.locked || !store::can_write_owner(&db, person_id, &record.owner_id)? ||
-            !store::collection_enabled(&db, person_id, taste_rules::NAME)? {
+        let (held, _) = store::held_collections(&db, person_id, [taste_rules::NAME])?;
+        let syncing_taste = store::collection_enabled(&db, person_id, taste_rules::NAME)?
+            || held.contains(taste_rules::NAME)
+            || personal_taste_rules_refused(&me).is_some();
+        if record.locked || !store::can_write_owner(&db, person_id, &record.owner_id)? || !syncing_taste {
             return Err(BridgeError::Invalid("This organization or team rule is read-only.".into()));
         }
     }
@@ -269,6 +277,12 @@ pub(crate) fn share_taste_rule_with(
         let db = core.try_db()?;
         let person = crate::bridge_account::stored_user(&db)?
             .ok_or_else(|| failed(PassError::PersonChanged))?;
+        // A rule is shared from the person's own copy, which their company
+        // keeps out of the cloud.
+        let (held, held_by) = store::held_collections(&db, &person.id, [taste_rules::NAME])?;
+        if !held.is_empty() {
+            return Err(BridgeError::Invalid(policy::held_by(&held_by)));
+        }
         if !store::collection_enabled(&db, &person.id, taste_rules::NAME)? {
             return Err(BridgeError::Invalid("Turn on Taste rules sync before sharing with a team.".into()));
         }
@@ -282,11 +296,17 @@ pub(crate) fn share_taste_rule_with(
     }
     let me = session.me().map_err(failed)?;
     session.sync_owners(&me).map_err(failed)?;
+    if let Some(refused) = personal_taste_rules_refused(&me) {
+        return Err(BridgeError::Invalid(refused));
+    }
     let team = me
         .owners
         .iter()
         .find(|owner| owner.id == team_owner_id && owner.kind == "team")
         .ok_or_else(|| BridgeError::Invalid(NOT_A_TEAM.into()))?;
+    if let Some(refused) = taste_rules_refused(&me, team_owner_id) {
+        return Err(BridgeError::Invalid(refused));
+    }
     let team_name = if team.name.is_empty() { team.id.clone() } else { team.name.clone() };
     let personal = me
         .owners
@@ -356,12 +376,10 @@ fn ensure_personal_rule_uploaded(
             Ok(rev)
         }
         "stale" => Err(BridgeError::Invalid(RULE_CHANGED.into())),
-        _ => Err(BridgeError::Invalid(
-            first
-                .reason
-                .clone()
-                .unwrap_or_else(|| "Bridge Cloud refused to upload this rule before sharing.".into()),
-        )),
+        _ => Err(BridgeError::Invalid(match first.reason.as_deref() {
+            Some(reason) => super::engine::refused_message(taste_rules::NAME, reason),
+            None => "Bridge Cloud refused to upload this rule before sharing.".into(),
+        })),
     }
 }
 
@@ -398,8 +416,35 @@ fn map_leave_refusal(refusal: &Refusal) -> BridgeError {
     }
 }
 
+/// Why the person's managing organization keeps `taste_rule` out of their own
+/// owner, checked against fresh `/me` before uploading.
+fn personal_taste_rules_refused(me: &Me) -> Option<String> {
+    let org_id = me.person.managed_org_id.as_deref()?;
+    let org = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id))?;
+    if !org.policy.as_ref()?.blocks_personal(taste_rules::NAME) {
+        return None;
+    }
+    let name = org.name.trim();
+    Some(policy::held_by(if name.is_empty() { "your company" } else { name }))
+}
+
+/// Why `owner_id`'s organization refuses taste rules, when its policy does.
+/// Checked before anything is sent.
+fn taste_rules_refused(me: &Me, owner_id: &str) -> Option<String> {
+    let org_id = me.owners.iter().find(|owner| owner.id == owner_id)?.org_id.as_deref()?;
+    let org = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id))?;
+    if org.policy.as_ref()?.allows(taste_rules::NAME) {
+        return None;
+    }
+    let name = org.name.trim();
+    Some(policy::taste_rules_not_allowed(if name.is_empty() { "Your organization" } else { name }))
+}
+
 fn map_share_refusal(refusal: &Refusal) -> BridgeError {
     match refusal.code.as_str() {
+        "policy_collections_allowed" => BridgeError::Invalid(ORG_DOES_NOT_ALLOW.into()),
+        "policy_personal_sync" => BridgeError::Invalid("Your organization turned off personal sync for this account.".into()),
+        "policy_about_me_memory" => BridgeError::Invalid("Your organization does not allow syncing memories about you.".into()),
         "approval_required" => BridgeError::Invalid(APPROVAL_REQUIRED.into()),
         "source_changed" => BridgeError::Invalid(RULE_CHANGED.into()),
         "not_found" => BridgeError::Invalid("That rule or team could not be found in Bridge Cloud.".into()),

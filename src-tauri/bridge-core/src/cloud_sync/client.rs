@@ -67,6 +67,9 @@ pub(crate) struct Owner {
     pub role: String,
     #[serde(default)]
     pub workos_organization_id: Option<String>,
+    /// On an `org` owner: the organization's policy.
+    #[serde(default)]
+    pub policy: Option<super::policy::OrgPolicy>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

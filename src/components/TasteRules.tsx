@@ -119,7 +119,7 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
       {showRepository && <span className="font-mono">{repositoryLabel(rule.scopeKey)}</span>}
       {rule.pathGlobs?.length ? <span className="font-mono">{rule.pathGlobs.join(", ")}</span> : null}
       {rule.visibility === "org"
-        ? <span>{rule.locked ? "Organization policy · read-only" : isReadOnly ? "Organization rule · read-only" : "Organization rule"}</span>
+        ? <span>{rule.locked ? `Locked by ${rule.cloudOwnerName?.trim() || "your organization"} · read-only` : isReadOnly ? "Organization rule · read-only" : "Organization rule"}</span>
         : rule.visibility === "team"
           ? <span>{isReadOnly ? "Team rule · read-only" : "Team rule"}</span>
           : rule.provenance === "user_explicit"

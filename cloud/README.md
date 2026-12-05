@@ -127,13 +127,89 @@ the collection, id and rev of each change, never a payload). The row is queued
 in the owner's Durable Object in the same transaction as the records, written
 to D1 before the push answers, and retried on an alarm until D1 has it.
 
-There are no organization or team endpoints yet. `createTeam`,
-`addMembership` and `removeMembership` in `src/directory.ts` keep a team in
-its parent's organization, require an organization membership before a team
-one, and audit each change in the same D1 batch; organization mode's endpoints
-will call them. `test/org-readiness.test.ts` builds a whole organization on
-these tables and pins the schema: a change to `migrations/` or the Durable
-Object schema fails it on purpose.
+`createTeam`, `addMembership` and `removeMembership` in `src/directory.ts` keep
+a team in its parent's organization, require an organization membership
+before a team one, and audit each change in the same D1 batch.
+`test/org-readiness.test.ts` builds a whole organization on these tables and
+pins the schema: a change to `migrations/` or the Durable Object schema fails
+it on purpose.
+
+### Policy
+
+An organization's policy governs the owners inside it: its org owner, its
+teams, and the own owner of each person it manages. A guest's own owner sits
+outside the organization and is never governed. Stored in
+`organizations.policy` beside internal keys (`pending_invites`,
+`team_share_approval`) that are never returned or overwritten through it.
+Missing keys read as their defaults, which allow everything.
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `collections_allowed` | List of collection names (at most 32), or `null` for all | `null` |
+| `about_me_memory` | `allowed` or `off`: `off` keeps `memory` out of a managed person's own owner | `allowed` |
+| `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
+| `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/policy` | `{policy}` with `version: 1` and every key, for any member; anyone else 404. `/v1/me` also lists it on each `org` owner |
+| `PATCH /v1/organizations/{org_id}/policy` | Any subset of the keys, org owner or org admin only (another member `403 role_required`). A change writes one `policy.update` row with the policy before and after; an unchanged write writes none |
+| `POST /v1/organizations/{org_id}/policy/remove_records` | Org owner or org admin. Tombstones the live records the current policy forbids in every governed owner (new `rev` and `seq` each, so devices drop them), answers `{removed: {collection: count}}`, and writes one `policy.remove_records` row |
+
+A push change the policy keeps out of an owner is answered `refused` with
+`policy_collections_allowed`, `policy_personal_sync` or
+`policy_about_me_memory`, never reaches the store, and the rest of the push
+still applies in order. A managed person's own owner pulls an empty page while
+`personal_sync` is `off`. Sharing a forbidden collection into a team answers
+`403 policy_collections_allowed`. Setting a policy deletes nothing; removing
+what it forbids is the separate call above.
+
+### Locked records
+
+| Route | Does |
+| --- | --- |
+| `POST /v1/owners/{owner_id}/records/{collection}/{record_id}/lock` | Lock a live record in an organization's own owner, by its org owner or an org admin |
+| `POST /v1/owners/{owner_id}/records/{collection}/{record_id}/unlock` | Unlock it |
+
+A team or personal owner answers `403 lock_org_only`; a member who can read it
+`403 role_required`; anyone else, or a missing or deleted record, 404. A change
+bumps the record's `rev` and `seq`, so the next pull carries `locked`, and
+writes one `record.lock` or `record.unlock` row in the same Durable Object
+transaction. Setting the state it already has writes nothing. A push over a
+locked record is refused `locked` for everyone, org admins included, until it
+is unlocked; a push cannot set or clear the flag.
+
+### Audit log
+
+`audit_events` is append only: D1 triggers refuse an update or a delete, and
+no code issues one (a test greps `src/` for it). Rows hold ids, kinds, keys,
+and the before and after values of policy and roles, never a record payload.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/audit?after=&actor=&action=&from=&to=&limit=` | One page, newest first (`at`, then `id`), `limit` 1 to 200 (default 50), `next_after` an opaque cursor or `null`. `from` is inclusive, `to` exclusive |
+| `GET /v1/organizations/{org_id}/audit/export?format=jsonl\|csv` | Every matching row, newest first, streamed from D1 a page at a time. CSV is RFC 4180 quoted, and a cell starting with `=`, `+`, `-` or `@` gets a leading `'`. The export writes its own `audit.export` row first |
+
+Both answer the org owner and org admins; anyone else, a team admin or a
+member included, gets 404.
+
+Every action a row may carry, from `AUDIT_ACTIONS` in `src/audit.ts` (a test
+fails when code writes one that is not here):
+
+| Action | Written when |
+| --- | --- |
+| `organization.create` | An organization is created |
+| `team.create`, `team.rename`, `team.update`, `team.delete`, `team.archive` | A team is made, renamed, has its sharing rule changed, is deleted, or its directory group is deleted |
+| `membership.add`, `membership.remove`, `membership.role_change`, `membership.leave` | Someone joins, is removed, changes role, or leaves |
+| `invitation.create` | Someone is invited |
+| `records.push`, `record.share` | Records change in an owner inside an organization, or a personal record is shared with a team |
+| `record.lock`, `record.unlock` | An organization rule is locked or unlocked |
+| `device.revoke`, `owner.delete` | A managed person is offboarded: their devices and own cloud copy |
+| `person.manage`, `person.offboard` | The company's directory or SSO starts managing someone, or offboards them |
+| `directory.event` | A WorkOS event was applied (one per event id) |
+| `admin_portal.link` | An admin opened a WorkOS Admin Portal link |
+| `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
+| `audit.export` | Someone exported the log |
 
 ## Enterprise sign-in
 
