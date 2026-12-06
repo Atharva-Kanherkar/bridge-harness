@@ -56,6 +56,8 @@ final class EverywhereController {
     private var routerTimer: Timer?
     private var resumeTimer: Timer?
     private var activationObserver: NSObjectProtocol?
+    private var terminationObserver: NSObjectProtocol?
+    private var electron = ElectronAccess()
 
     private(set) var current: Suggestion?
     private(set) var pending: Pending?
@@ -76,9 +78,24 @@ final class EverywhereController {
         tap.onClick = { [weak self] in self?.clicked() }
         edge.onToggle = { [weak self] in self?.togglePause() }
         ask.onAsk = { [weak self] question, include in self?.asked(question, include: include) }
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+        let workspace = NSWorkspace.shared.notificationCenter
+        activationObserver = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             self?.clicked()
+            self?.prepare(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
         }
+        terminationObserver = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.electron.forget(app.processIdentifier)
+        }
+    }
+
+    /// An app in front that hides its text until asked (Electron) is asked,
+    /// once, when Everywhere may read it.
+    private func prepare(_ app: NSRunningApplication?) {
+        guard let app, watching, active, let config, let bundle = app.bundleIdentifier else { return }
+        let readable = config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable
+        guard electron.shouldAsk(pid: app.processIdentifier, readable: readable, electron: ElectronAccess.isElectron(bundleURL: app.bundleURL)) else { return }
+        ElectronAccess.enable(app.processIdentifier)
     }
 
     var watching: Bool { tap.running }
@@ -107,6 +124,7 @@ final class EverywhereController {
             activity.start()
             trustTimer?.invalidate()
             trustTimer = nil
+            prepare(NSWorkspace.shared.frontmostApplication)
         } else {
             tap.stop()
             activity.stop()

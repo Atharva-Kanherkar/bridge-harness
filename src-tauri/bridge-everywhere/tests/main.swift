@@ -211,6 +211,28 @@ do {
     check(long.before.count == FieldText.beforeLimit && long.length == 5000, "the same limits as other fields")
 }
 
+// MARK: Electron apps are asked for their text once
+
+do {
+    let slack = URL(fileURLWithPath: "/Applications/Slack.app")
+    let present: Set<String> = ["/Applications/Slack.app/Contents/Frameworks/Electron Framework.framework"]
+    check(ElectronAccess.isElectron(bundleURL: slack, exists: present.contains), "an app bundling Electron's framework is Electron")
+    check(!ElectronAccess.isElectron(bundleURL: URL(fileURLWithPath: "/System/Applications/Mail.app"), exists: present.contains), "Mail is not")
+    check(!ElectronAccess.isElectron(bundleURL: nil, exists: { _ in true }), "no bundle, no Electron")
+
+    var access = ElectronAccess()
+    var looked = 0
+    func electron(_ answer: Bool) -> Bool { looked += 1; return answer }
+    check(!access.shouldAsk(pid: 500, readable: false, electron: electron(true), own: 1) && looked == 0, "an app Everywhere may not read is never asked, and not even looked at")
+    check(access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "a readable Electron app is asked")
+    check(!access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "never twice for the same process: Electron would wait two seconds more")
+    check(!access.shouldAsk(pid: 1, readable: true, electron: electron(true), own: 1), "never Bridge itself")
+    check(!access.shouldAsk(pid: 501, readable: true, electron: electron(false), own: 1), "an app that is not Electron is not asked")
+    check(access.shouldAsk(pid: 501, readable: true, electron: electron(true), own: 1), "a refusal for one reason does not stick")
+    access.forget(500)
+    check(access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "a process number that comes back after a quit is asked again")
+}
+
 // MARK: The policy mirror agrees with core
 
 do {
