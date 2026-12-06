@@ -150,7 +150,7 @@ fn credential_denies_are_absolute_paths_under_the_real_home() {
     let person = dir.path().join("Users/someone");
     std::fs::create_dir_all(&person).unwrap();
     let data = dir.path().join("bridge-data");
-    let settings = render_srt_settings(&dir.path().join("clone"), &dir.path().join("h"), &EgressPolicy::guardrail(), Some(&person), &[data.clone()]);
+    let settings = render_srt_settings(&dir.path().join("clone"), &dir.path().join("h"), &EgressPolicy::guardrail(), Some(&person), std::slice::from_ref(&data));
     let deny: Vec<&str> = settings["filesystem"]["denyRead"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     assert!(deny.iter().all(|path| !path.starts_with('~')), "{deny:?}");
     let person = person.canonicalize().unwrap().to_string_lossy().to_string();
@@ -294,7 +294,7 @@ fn a_github_token_is_never_handed_to_an_srt_sandbox() {
     let (_, _, repo) = seed_repo(dir.path());
     let provider = SandboxRuntimeProvider::new(dir.path().join("sandboxes"), Ok(Arc::new(FakeSrt::new())), Vec::new()).with_real_home(None);
     let token = crate::factory::git_tokens::EphemeralToken::new("ghs_0123456789abcdef0123456789abcdef0123".into(), RepoSlug::parse("acme/widget").unwrap(), chrono::Utc::now() + chrono::Duration::minutes(5));
-    let grant = ScopedSecretGrant { git_token: Some(Arc::new(token)), ..ScopedSecretGrant::default() };
+    let grant = ScopedSecretGrant { git_token: Some(Arc::new(token)) };
     assert_eq!(provider.prepare(&task(repo), &EgressPolicy::guardrail(), &grant).unwrap_err().code(), "token_not_allowed");
 }
 

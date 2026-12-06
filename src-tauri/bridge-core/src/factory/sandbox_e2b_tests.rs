@@ -267,7 +267,7 @@ fn prepare_needs_a_local_repo_and_refuses_a_github_token() {
         RepoSlug::parse("acme/widget").unwrap(),
         Utc::now() + chrono::Duration::minutes(5),
     );
-    let grant = ScopedSecretGrant { git_token: Some(Arc::new(token)), ..ScopedSecretGrant::default() };
+    let grant = ScopedSecretGrant { git_token: Some(Arc::new(token)) };
     assert_eq!(provider.prepare(&task(None), &EgressPolicy::guardrail(), &grant).unwrap_err().code(), "token_not_allowed");
     assert!(vm.created.lock().unwrap().is_empty(), "no VM is billed for a refused task");
 }
