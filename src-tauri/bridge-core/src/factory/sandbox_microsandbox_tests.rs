@@ -250,6 +250,12 @@ fn the_repo_goes_in_as_a_bundle_and_only_the_task_branch_comes_back() {
     }
     let hidden = crate::factory::test_git::git(&repo, &home, &["for-each-ref", "refs/bridge-factory"]);
     assert!(hidden.stdout.is_empty(), "the bundle's temporary ref is gone");
+    let staging = std::env::temp_dir().join(format!("bridge-msb-{}", handle.id));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&staging).unwrap().permissions().mode() & 0o777, 0o700, "only this user reads the staged bundle");
+    }
 
     let head = sh(&provider, &handle, "git rev-parse HEAD && git symbolic-ref --short HEAD && git config user.email");
     assert_eq!(head.stdout, format!("{base}\nfactory/t1\n{}\n", FALLBACK_COMMITTER.1));
@@ -270,6 +276,7 @@ fn the_repo_goes_in_as_a_bundle_and_only_the_task_branch_comes_back() {
     provider.teardown(&handle).unwrap();
     provider.teardown(&handle).unwrap();
     assert_eq!(*msb.removed.lock().unwrap(), vec![name]);
+    assert!(!staging.exists(), "teardown removes the staging directory");
     assert!(provider.live_ids().is_empty());
 }
 

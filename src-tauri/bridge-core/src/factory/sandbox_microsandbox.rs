@@ -342,6 +342,15 @@ impl MicrosandboxProvider {
     }
 }
 
+/// A directory only this user can read: it holds the repository bundle, and
+/// on Linux the temp directory is shared.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
 /// `msb --version` prints `msb 0.8.4`.
 fn parse_version(stdout: &str) -> Option<String> {
     let token = stdout.split_whitespace().last()?.trim_start_matches('v');
@@ -417,7 +426,7 @@ impl SandboxProvider for MicrosandboxProvider {
         let base = resolve_base(&repo, &task.base_ref)?;
         let id = new_sandbox_id()?;
         let staging = std::env::temp_dir().join(format!("bridge-msb-{id}"));
-        std::fs::create_dir_all(&staging).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+        create_private_dir(&staging).map_err(|error| SandboxError::Runtime(format!("create {}: {error}", staging.display())))?;
         let bundle = staging.join("base.bundle");
         if let Err(error) = write_base_bundle(&repo, &base, &bundle) {
             std::fs::remove_dir_all(&staging).ok();
