@@ -229,7 +229,7 @@ nothing but the hash-chained audit log.
 | `factory/initiative_create` | `{ title, goal, budgetUsdCents? }` → `{ initiative }` |
 | `factory/initiative_list` | `{ includeArchived? }` → `{ initiatives }`, newest first |
 | `factory/initiative_get` | `{ initiativeId }` → `{ initiative, runs }`, finished runs included |
-| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens? }` → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
+| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens?, budgetRuntimeSeconds?, baseBranch? }` (the last two since 1.88) → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
 | `factory/run_get` | `{ runId }` → `{ run, revisions, tasks, decisions }` |
 | `factory/run_list` | `{ initiativeId?, includeFinished? }` → `{ runs }`; done, stopped and failed runs only with `includeFinished` |
 | `factory/run_pause`, `run_resume`, `run_stop` | `{ runId }` → `{ run }`; pausing a paused run, resuming a running one or touching a finished one is refused. Only a person resumes |
@@ -264,6 +264,42 @@ L1 only, and under an organization only when the locked org policy allows it.
 | Method | Answers |
 | --- | --- |
 | `factory/sandbox_preflight` | `{ provider?, runId? }` → `{ providers: [{ kind, available, engine?, version?, rootless?, vmIsolated?, egressEnforced, checks: [{ name, ok, detail }], admission? }], egressProxy: { listening, port?, error? }, githubApp: { configured, error? }, snapshots: { cached, capacity }, liveSandboxes }`. With `runId`, `admission` is `{ admitted, code?, reason? }` for that run's tier, organization and policy, for example `local_worktree_tier` or `local_worktree_org_disabled`. Nothing is audited. An engine that is missing or stopped is reported as unavailable with a failed check, not as an error. The first call that finds an engine starts the egress proxy |
+
+## Bridge Factory DAG and Run Cockpit (1.88)
+
+Parallel tasks, stacking and stage routing
+(`bridge_core::factory::{dag, scheduler, integrator, budget, routing,
+cockpit}`; contract in `testing/feat-factory-p3-dag-routing.md`). A task
+starts when every task it depends on merged, or when all but one merged and
+that one has a verified pull request in the same repository: then it stacks
+on that parent's branch and targets it. When the parent merges, the child is
+retargeted to the run's base branch, rebased in a fresh sandbox and verified
+again. Every model turn passes a budget gate first (run, initiative, then the
+monthly team, organization and project limits, in USD, tokens and runtime)
+and runs on the profile its stage routes to: planning stages on the planner,
+building stages on the implementer, verification on the verifier. A budget
+that runs out pauses the run and opens one `budget_exceeded` decision.
+
+`factory/run_start` also takes `baseBranch` (default `main`) and
+`budgetRuntimeSeconds`. Runs carry `baseBranch`, `budgetRuntimeSeconds` and
+what they spent; tasks carry `stackedOn`, `prBaseBranch`, `baseSha`,
+`verifiedSha`, `integrationState` (`none`, `pending`, `conflict`),
+`integrationAttempts` and what they spent.
+
+| Method | Answers |
+| --- | --- |
+| `factory/run_cockpit` | `{ runId }` → `{ run, tasks, lanes: { runCap, cap, held: [{ laneId, taskId }] }, routes: [{ stage, purpose, provider?, model? }], budgets: [{ scope, scopeId, monthly, limitUsdCents?, limitTokens?, limitRuntimeSeconds?, spentMicrousd, spentTokens, spentRuntimeMs }], decisions }`. `cap` is what the run may hold now, after organization and project caps other runs share; a route without a model has no profile, and a turn of that stage is refused with `no_profile`. Only unanswered decisions are listed |
+| `factory/task_log` | `{ taskId, afterSeq?, limit? }` → `{ lines: [{ seq, stream, text, createdAt }] }`, oldest first, 200 lines when `limit` is absent and 500 at most. `stream` is `builder`, `integrator` or `system`. A task keeps its newest 2,000 lines |
+
+New refusal reasons: `head_missing`, `no_profile`, `budget_exceeded` and
+`budget_unpriced`. `factory/verification_requested`
+(`{ runId, taskId, headSha }`) is a transient event, published by the outbox
+when a rebased task needs verifying again and only while it still waits on
+that head.
+
+Automatic pull request reviews leave a pull request alone while a Factory
+task that is running, verifying or has it open, in a run that has not
+finished, owns its number or its head.
 
 ## Clients
 

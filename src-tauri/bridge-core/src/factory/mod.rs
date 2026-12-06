@@ -11,13 +11,19 @@
 
 pub mod admission;
 pub mod blueprint;
+pub mod budget;
+pub mod cockpit;
 pub mod canonical;
+pub mod dag;
 pub mod egress;
 pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
+pub mod integrator;
+pub mod scheduler;
 pub mod machine;
 pub mod policy_merge;
+pub mod routing;
 pub mod sandbox;
 pub mod sandbox_container;
 pub mod sandbox_service;
@@ -145,6 +151,8 @@ pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wir
             workflow_ref: params.workflow_ref.clone(),
             budget_usd_cents: params.budget_usd_cents,
             budget_tokens: params.budget_tokens,
+            budget_runtime_seconds: params.budget_runtime_seconds,
+            base_branch: params.base_branch.clone(),
         };
         Ok(wire::FactoryRunResult { run: store::start_run(db, scope, actor, &request, &[], Utc::now())? })
     })
@@ -160,6 +168,18 @@ pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::
             run,
         })
     })
+}
+
+/// `factory/run_cockpit`: the run with its tasks, lanes, stage routes, spend
+/// and open decisions. The adapter catalog is read before the lock.
+pub fn run_cockpit(core: &BridgeCore, params: &wire::RunCockpitParams) -> Result<wire::RunCockpitResult, FactoryError> {
+    let descriptors = core.adapter_registry.descriptors();
+    read_personal(core, |db, scope| cockpit::cockpit(db, scope, &params.run_id, &descriptors, Utc::now()))
+}
+
+/// `factory/task_log`: one page of a task's log.
+pub fn task_log(core: &BridgeCore, params: &wire::TaskLogParams) -> Result<wire::TaskLogResult, FactoryError> {
+    read_personal(core, |db, scope| cockpit::task_log(db, scope, params))
 }
 
 /// `factory/sandbox_preflight`: each sandbox provider's readiness and, with
@@ -263,6 +283,11 @@ pub trait OutboxEffects {
     /// Remove a page this worker created but could not record, because its
     /// claim was taken over or another attempt recorded a page first.
     fn discard_note(&self, page_id: &str) -> Result<(), BridgeError>;
+    /// Tell verifiers a rebased task needs verifying again.
+    fn verification_requested(&self, requested: wire::FactoryVerificationRequested);
+    /// Point pull request `number` in `repo` at `base`. Repeating it is
+    /// harmless: GitHub accepts the base a pull request already has.
+    fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError>;
 }
 
 struct CoreEffects<'a>(&'a BridgeCore);
@@ -298,6 +323,18 @@ impl OutboxEffects for CoreEffects<'_> {
 
     fn discard_note(&self, page_id: &str) -> Result<(), BridgeError> {
         self.0.notes.delete(page_id, NOTES_ACTOR)
+    }
+
+    fn verification_requested(&self, requested: wire::FactoryVerificationRequested) {
+        self.0.events.publish(CoreEvent::FactoryVerificationRequested(requested));
+    }
+
+    fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError> {
+        let failed = |error: git_tokens::TokenError| BridgeError::Invalid(format!("Retargeting pull request #{number} failed: {error}"));
+        let config = git_tokens::GithubAppConfig::from_env(|key| std::env::var(key).ok())
+            .ok_or_else(|| BridgeError::Invalid("The Factory GitHub App is not set up, so pull requests cannot be retargeted.".into()))?
+            .map_err(failed)?;
+        git_tokens::GithubAppMinter::new(config).map_err(failed)?.retarget_pull_request(repo, number, base).map_err(failed)
     }
 }
 
@@ -375,6 +412,24 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
                 effects.discard_note(&page)?;
             }
             recorded.map(|_| ())
+        }
+        integrator::OUTBOX_REQUEST_VERIFICATION => {
+            let task_id = payload_str(&item.payload, "taskId")?;
+            let head_sha = payload_str(&item.payload, "headSha")?;
+            // Only while the task still waits on that head: a newer rebase
+            // asks for its own.
+            let task = store::get_task(&lock(), &scope, task_id)?;
+            if let Some(task) = task.filter(|task| task.state == machine::TaskState::Verifying && task.head_sha.as_deref() == Some(head_sha)) {
+                effects.verification_requested(wire::FactoryVerificationRequested { run_id: task.run_id, task_id: task.id, head_sha: head_sha.to_owned() });
+            }
+            Ok(())
+        }
+        integrator::OUTBOX_RETARGET_PULL_REQUEST => {
+            let repo = git_tokens::RepoSlug::parse(payload_str(&item.payload, "repo")?).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+            let number = item.payload.get("number").and_then(Value::as_u64).filter(|number| *number > 0);
+            let number = number.ok_or_else(|| FactoryError::Invalid("outbox payload has no number".into()))?;
+            effects.retarget_pull_request(&repo, number, payload_str(&item.payload, "base")?)?;
+            Ok(())
         }
         other => Err(FactoryError::Invalid(format!("unknown outbox kind {other}"))),
     }
@@ -536,4 +591,4 @@ pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

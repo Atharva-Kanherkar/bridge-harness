@@ -119,6 +119,11 @@
         "autonomyTier": {
           "$ref": "#/definitions/FactoryAutonomyTier"
         },
+        "baseBranch": {
+          "default": "main",
+          "description": "The branch task pull requests target, in every repository of the run.",
+          "type": "string"
+        },
         "blueprintRevisionId": {
           "description": "The approved Blueprint revision, once one is approved.",
           "type": [
@@ -130,6 +135,14 @@
           "description": "The approved Blueprint's SHA-256, pinned at approval.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "budgetRuntimeSeconds": {
+          "description": "Wall-clock seconds of model turns the run may use.",
+          "format": "int64",
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -199,11 +212,33 @@
             "null"
           ]
         },
+        "spentInputTokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentMicrousd": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentOutputTokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentRuntimeMs": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
         "spentTokens": {
+          "description": "Input plus output tokens.",
           "format": "int64",
           "type": "integer"
         },
         "spentUsdCents": {
+          "description": "Shown in whole cents, rounded up from `spent_microusd`.",
           "format": "int64",
           "type": "integer"
         },

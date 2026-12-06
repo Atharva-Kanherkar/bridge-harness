@@ -265,8 +265,10 @@ pub fn starts_attempt(from: TaskState, to: TaskState) -> bool {
 }
 
 /// The task edges. A failed task goes back to ready, and a verifying task
-/// back to running for rework, only while it has attempts left. Any task that
-/// has not merged can be cancelled. Merged and cancelled are terminal.
+/// back to running for rework, only while it has attempts left. A task with
+/// an open pull request goes back to verifying when its head changes (a
+/// rebase); that is not a new attempt. Any task that has not merged can be
+/// cancelled. Merged and cancelled are terminal.
 pub fn task_transition(from: TaskState, to: TaskState, attempt: u32, max_attempts: u32) -> Result<(), Rejection> {
     use TaskState::*;
     let allowed = matches!(
@@ -282,6 +284,7 @@ pub fn task_transition(from: TaskState, to: TaskState, attempt: u32, max_attempt
             | (Verifying, Failed)
             | (Verifying, Running)
             | (Verifying, Cancelled)
+            | (PrOpen, Verifying)
             | (PrOpen, Merged)
             | (PrOpen, Failed)
             | (PrOpen, Cancelled)

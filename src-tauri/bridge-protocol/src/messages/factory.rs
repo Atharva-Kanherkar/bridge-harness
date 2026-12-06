@@ -140,6 +140,80 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// Whether a task's branch must be rebased onto a base that moved.
+    FactoryIntegrationState {
+        /// Up to date with its base.
+        None => "none",
+        /// Its base moved, or its parent merged: the integrator rebases it.
+        Pending => "pending",
+        /// The rebase hit conflicts Bridge could not resolve: a person must.
+        Conflict => "conflict",
+    }
+}
+
+wire_enum! {
+    /// The kind of work a model turn does, which decides its model profile.
+    FactoryWorkStage {
+        Shaping => "shaping",
+        Blueprint => "blueprint",
+        SecurityReview => "securityReview",
+        ArchitectureReview => "architectureReview",
+        Build => "build",
+        LintFix => "lintFix",
+        RebaseConflict => "rebaseConflict",
+        Verify => "verify",
+    }
+}
+
+wire_enum! {
+    /// Whose budget a model turn counts against.
+    FactoryBudgetScope {
+        /// The run's own budget, for its whole life.
+        Run => "run",
+        /// The initiative's budget, across its runs.
+        Initiative => "initiative",
+        /// A team's monthly budget, across the runs it owns.
+        Team => "team",
+        /// An organization's monthly budget.
+        Org => "org",
+        /// A project's monthly budget.
+        Project => "project",
+    }
+}
+
+wire_enum! {
+    /// What a budget limits.
+    FactoryBudgetDimension {
+        Usd => "usd",
+        /// Input plus output tokens.
+        Tokens => "tokens",
+        /// Wall-clock time of model turns.
+        Runtime => "runtime",
+    }
+}
+
+wire_enum! {
+    /// Who wrote a task log line.
+    FactoryLogStream {
+        Builder => "builder",
+        Integrator => "integrator",
+        System => "system",
+    }
+}
+
+wire_enum! {
+    /// What a scope limit applies to, across runs.
+    FactoryScopeKind {
+        /// Every run a team owns.
+        Team => "team",
+        /// Every run in an organization.
+        Org => "org",
+        /// Every run of a project.
+        Project => "project",
+    }
+}
+
+wire_enum! {
     FactoryInitiativeStatus {
         Active => "active",
         Archived => "archived",
@@ -191,8 +265,24 @@ pub struct FactoryRun {
     pub autonomy_ceiling: FactoryAutonomyTier,
     pub budget_usd_cents: Option<i64>,
     pub budget_tokens: Option<i64>,
+    /// Shown in whole cents, rounded up from `spent_microusd`.
     pub spent_usd_cents: i64,
+    /// Input plus output tokens.
     pub spent_tokens: i64,
+    /// The branch task pull requests target, in every repository of the run.
+    #[serde(default = "default_base_branch")]
+    pub base_branch: String,
+    /// Wall-clock seconds of model turns the run may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_runtime_seconds: Option<i64>,
+    #[serde(default)]
+    pub spent_microusd: i64,
+    #[serde(default)]
+    pub spent_input_tokens: i64,
+    #[serde(default)]
+    pub spent_output_tokens: i64,
+    #[serde(default)]
+    pub spent_runtime_ms: i64,
     pub lease_holder: Option<String>,
     pub lease_expires_at: Option<String>,
     pub created_by: String,
@@ -240,7 +330,49 @@ pub struct FactoryTask {
     pub head_sha: Option<String>,
     pub pr_number: Option<u64>,
     pub pr_url: Option<String>,
+    /// The parent task this one is stacked on, while the parent's pull
+    /// request is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked_on: Option<String>,
+    /// The branch this task's pull request targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_base_branch: Option<String>,
+    /// The commit of the base this task's branch sits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    /// The head that last passed verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_sha: Option<String>,
+    #[serde(default = "default_integration_state")]
+    pub integration_state: FactoryIntegrationState,
+    /// Conflict-resolution attempts the last rebase used.
+    #[serde(default)]
+    pub integration_attempts: u32,
+    #[serde(default)]
+    pub spent_microusd: i64,
+    #[serde(default)]
+    pub spent_input_tokens: i64,
+    #[serde(default)]
+    pub spent_output_tokens: i64,
     pub updated_at: String,
+}
+
+fn default_base_branch() -> String {
+    "main".to_owned()
+}
+
+fn default_integration_state() -> FactoryIntegrationState {
+    FactoryIntegrationState::None
+}
+
+/// One line of a task's log, already scrubbed of secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryTaskLogLine {
+    pub seq: i64,
+    pub stream: FactoryLogStream,
+    pub text: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -322,6 +454,12 @@ pub struct RunStartParams {
     pub budget_usd_cents: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_tokens: Option<i64>,
+    /// Wall-clock seconds of model turns the run may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_runtime_seconds: Option<i64>,
+    /// The branch task pull requests target. `main` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
 }
 
 /// One run, after a method changed it.
@@ -507,6 +645,100 @@ pub struct FactorySnapshotCacheStatus {
 }
 
 // ---------------------------------------------------------------------------
+// The Run Cockpit (1.88)
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunCockpitParams {
+    pub run_id: String,
+}
+
+/// A lane and the task holding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLane {
+    pub lane_id: String,
+    pub task_id: String,
+}
+
+/// How many tasks of the run may build at once, and who builds now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLanes {
+    /// The run policy's `maxParallelTasks`.
+    pub run_cap: u32,
+    /// What this run may hold now: the run cap, lowered by organization and
+    /// project caps that other runs share.
+    pub cap: u32,
+    pub held: Vec<FactoryLane>,
+}
+
+/// The model a work stage runs on. `model` is absent when no profile
+/// resolves for the stage, and a turn of it would be refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryStageRoute {
+    pub stage: FactoryWorkStage,
+    pub purpose: super::ProfilePurpose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// One budget scope's limits and what it spent. Team, organization and
+/// project spend counts from the start of the month (UTC).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryScopeSpend {
+    pub scope: FactoryBudgetScope,
+    pub scope_id: String,
+    pub monthly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_usd_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_runtime_seconds: Option<i64>,
+    pub spent_microusd: i64,
+    /// Input plus output tokens.
+    pub spent_tokens: i64,
+    pub spent_runtime_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCockpitResult {
+    pub run: FactoryRun,
+    pub tasks: Vec<FactoryTask>,
+    pub lanes: FactoryLanes,
+    /// Every work stage, in pipeline order.
+    pub routes: Vec<FactoryStageRoute>,
+    /// The run's budget scopes, in the order the gate checks them.
+    pub budgets: Vec<FactoryScopeSpend>,
+    /// Decisions still waiting on a person.
+    pub decisions: Vec<FactoryDecision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskLogParams {
+    pub task_id: String,
+    /// Lines after this sequence number; from the oldest kept when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<i64>,
+    /// At most this many lines (500 at most, 200 when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLogResult {
+    pub lines: Vec<FactoryTaskLogLine>,
+}
+
+// ---------------------------------------------------------------------------
 // Events: refetch hints, delivered live only.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -523,6 +755,16 @@ pub struct FactoryRunChanged {
 pub struct FactoryDecisionCreated {
     pub decision_id: String,
     pub run_id: String,
+}
+
+/// A task's branch was rebased onto a new head and must be verified again
+/// before anything stacks on it or it merges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryVerificationRequested {
+    pub run_id: String,
+    pub task_id: String,
+    pub head_sha: String,
 }
 
 #[cfg(test)]

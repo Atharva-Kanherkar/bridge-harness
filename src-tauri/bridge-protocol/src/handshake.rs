@@ -414,10 +414,22 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// complete, ask, activity, assists, work sessions, history, the dashboard
 /// overview and the harness connectors). Additive: a 1.86 client still pairs
 /// and never calls them; a 1.86 daemon refuses a 1.87 client.
+///
+/// **1.88 adds the Factory Run Cockpit**: `factory/run_cockpit { runId }`
+/// answers a run with its tasks, lanes, stage routes, spend per budget scope
+/// and open decisions; `factory/task_log { taskId, afterSeq?, limit? }`
+/// pages a task's log. `factory/run_start` accepts `baseBranch` and
+/// `budgetRuntimeSeconds`, runs and tasks carry their stacking, integration
+/// and spend fields, and the transient `factory/verification_requested`
+/// event asks for a rebased task to be verified again. Additive: a 1.87
+/// client pairs and never calls them; a 1.87 daemon refuses a 1.88 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: EVERYWHERE_MINOR,
+    minor: FACTORY_DAG_MINOR,
 };
+
+/// The first minor with `factory/run_cockpit` and `factory/task_log`.
+pub const FACTORY_DAG_MINOR: u32 = 88;
 
 /// The first minor with the `everywhere/*` methods.
 pub const EVERYWHERE_MINOR: u32 = 87;
@@ -1047,7 +1059,7 @@ mod tests {
     #[test]
     fn everywhere_is_additive() {
         let current = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
-        assert_eq!(PROTOCOL_VERSION, current);
+        assert!(PROTOCOL_VERSION.accepts(current), "later minors keep everywhere");
         for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR, FACTORY_SANDBOX_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
@@ -1447,5 +1459,17 @@ mod tests {
         assert!(sandboxes.accepts(before), "a 1.85 client never calls the preflight");
         assert!(!before.accepts(sandboxes), "a 1.86 client needs it");
         assert!(MethodName::parse("factory/sandbox_preflight").is_some());
+    }
+
+    #[test]
+    fn the_run_cockpit_is_additive_over_1_87() {
+        let before = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
+        let cockpit = ProtocolVersion { major: 1, minor: FACTORY_DAG_MINOR };
+        assert_eq!(PROTOCOL_VERSION, cockpit);
+        assert!(cockpit.accepts(before), "a 1.87 client never calls the cockpit");
+        assert!(!before.accepts(cockpit), "a 1.88 client needs it");
+        for method in ["factory/run_cockpit", "factory/task_log"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

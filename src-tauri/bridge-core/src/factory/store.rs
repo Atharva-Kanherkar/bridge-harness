@@ -18,11 +18,12 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use bridge_protocol::messages::{
-    FactoryDecision, FactoryInitiative, FactoryInitiativeStatus, FactoryRevision, FactoryRevisionKind, FactoryRun,
-    FactoryTask, MAX_FACTORY_GOAL_CHARS, MAX_FACTORY_TITLE_CHARS,
+    FactoryDecision, FactoryInitiative, FactoryInitiativeStatus, FactoryIntegrationState, FactoryRevision, FactoryRevisionKind,
+    FactoryRun, FactoryTask, MAX_FACTORY_GOAL_CHARS, MAX_FACTORY_TITLE_CHARS,
 };
 
 use super::blueprint::{self, BlueprintError};
+use super::dag::{self, Readiness};
 use super::canonical::{canonical_json, sha256_hex};
 use super::machine::{self, Actor, AutonomyTier, Rejection, RunCommand, RunOverlay, RunSnapshot, RunStage, TaskState};
 use super::policy_merge::{self, EffectivePolicy, PolicyLayer, PolicyMergeError};
@@ -197,6 +198,92 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// P3 columns: stacking, integration and spend on tasks, runs and
+/// initiatives. Added only where missing, so the migration can run twice.
+const COLUMNS_P3: [(&str, &str, &str); 16] = [
+    ("factory_tasks", "stacked_on", "TEXT"),
+    ("factory_tasks", "pr_base_branch", "TEXT"),
+    ("factory_tasks", "base_sha", "TEXT"),
+    ("factory_tasks", "verified_sha", "TEXT"),
+    (
+        "factory_tasks",
+        "integration_state",
+        "TEXT NOT NULL DEFAULT 'none' CHECK (integration_state IN ('none', 'pending', 'conflict'))",
+    ),
+    ("factory_tasks", "integration_attempts", "INTEGER NOT NULL DEFAULT 0 CHECK (integration_attempts >= 0)"),
+    ("factory_tasks", "spent_microusd", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_microusd >= 0)"),
+    ("factory_tasks", "spent_input_tokens", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_input_tokens >= 0)"),
+    ("factory_tasks", "spent_output_tokens", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_output_tokens >= 0)"),
+    ("factory_runs", "base_branch", "TEXT NOT NULL DEFAULT 'main'"),
+    ("factory_runs", "budget_runtime_seconds", "INTEGER CHECK (budget_runtime_seconds IS NULL OR budget_runtime_seconds >= 0)"),
+    ("factory_runs", "spent_microusd", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_microusd >= 0)"),
+    ("factory_runs", "spent_input_tokens", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_input_tokens >= 0)"),
+    ("factory_runs", "spent_output_tokens", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_output_tokens >= 0)"),
+    ("factory_runs", "spent_runtime_ms", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_runtime_ms >= 0)"),
+    ("factory_initiatives", "spent_microusd", "INTEGER NOT NULL DEFAULT 0 CHECK (spent_microusd >= 0)"),
+];
+
+/// P3 tables: the spend ledger (one row per model turn), limits for teams,
+/// organizations and projects, and task logs.
+const SCHEMA_P3: &str = "CREATE INDEX IF NOT EXISTS idx_factory_tasks_pr ON factory_tasks(pr_number) WHERE pr_number IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_factory_tasks_head ON factory_tasks(head_sha) WHERE head_sha IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_factory_runs_active ON factory_runs(stage, overlay);
+
+        CREATE TABLE IF NOT EXISTS factory_spend (
+            turn_id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            org_id TEXT,
+            project_id TEXT,
+            initiative_id TEXT NOT NULL,
+            run_id TEXT NOT NULL REFERENCES factory_runs(id),
+            task_id TEXT,
+            stage TEXT NOT NULL,
+            purpose TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL CHECK (input_tokens >= 0),
+            output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0),
+            cost_microusd INTEGER CHECK (cost_microusd IS NULL OR cost_microusd >= 0),
+            cost_source TEXT NOT NULL,
+            runtime_ms INTEGER NOT NULL CHECK (runtime_ms >= 0),
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_factory_spend_owner ON factory_spend(owner_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_factory_spend_org ON factory_spend(org_id, created_at) WHERE org_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_factory_spend_project ON factory_spend(project_id, created_at) WHERE project_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_factory_spend_run ON factory_spend(run_id);
+
+        CREATE TABLE IF NOT EXISTS factory_scope_limits (
+            scope_kind TEXT NOT NULL CHECK (scope_kind IN ('team', 'org', 'project')),
+            scope_id TEXT NOT NULL,
+            budget_usd_cents INTEGER CHECK (budget_usd_cents IS NULL OR budget_usd_cents >= 0),
+            budget_tokens INTEGER CHECK (budget_tokens IS NULL OR budget_tokens >= 0),
+            budget_runtime_seconds INTEGER CHECK (budget_runtime_seconds IS NULL OR budget_runtime_seconds >= 0),
+            max_parallel_tasks INTEGER CHECK (max_parallel_tasks IS NULL OR max_parallel_tasks >= 0),
+            set_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (scope_kind, scope_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS factory_task_log (
+            task_id TEXT NOT NULL REFERENCES factory_tasks(id),
+            seq INTEGER NOT NULL CHECK (seq >= 1),
+            owner_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            stream TEXT NOT NULL CHECK (stream IN ('builder', 'integrator', 'system')),
+            text TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (task_id, seq)
+        );";
+
+pub fn install_p3(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    for (table, column, definition) in COLUMNS_P3 {
+        crate::store::add_column_if_missing(transaction, table, column, definition)?;
+    }
+    transaction.execute_batch(SCHEMA_P3)?;
+    Ok(())
+}
+
 /// Whose rows a call may see. A solo run's scope is the person's own owner
 /// with no organization.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,8 +328,22 @@ pub enum FactoryError {
     NotAnApprover,
     #[error("The audit log for this owner is broken at event {seq}: {reason}.")]
     AuditChainBroken { seq: i64, reason: &'static str },
-    #[error("A task can start only after {} merged.", keys.join(", "))]
+    #[error("A task can start only after {} merged, or one of them has a verified pull request.", keys.join(", "))]
     DependenciesOpen { keys: Vec<String> },
+    #[error("A task needs a pushed head before its pull request opens.")]
+    HeadMissing,
+    #[error("No model is set up for {stage} work. Finish model setup, or pick a model for that profile.")]
+    NoProfile { stage: bridge_protocol::messages::FactoryWorkStage },
+    #[error("{}", super::budget::exceeded_message(*.scope, *.dimension, *.limit, *.spent))]
+    BudgetExceeded {
+        scope: bridge_protocol::messages::FactoryBudgetScope,
+        dimension: bridge_protocol::messages::FactoryBudgetDimension,
+        /// In the dimension's unit: micro-USD, tokens or milliseconds.
+        limit: i64,
+        spent: i64,
+    },
+    #[error("Bridge has no price for {model}, and a USD budget applies to this run.")]
+    BudgetUnpriced { model: String },
     #[error("Bridge is still loading your account. Try again in a moment.")]
     OwnerPending,
     #[error(transparent)]
@@ -267,6 +368,10 @@ impl FactoryError {
             Self::NotAnApprover => "not_an_approver",
             Self::AuditChainBroken { .. } => "audit_chain_broken",
             Self::DependenciesOpen { .. } => "dependencies_open",
+            Self::HeadMissing => "head_missing",
+            Self::NoProfile { .. } => "no_profile",
+            Self::BudgetExceeded { .. } => "budget_exceeded",
+            Self::BudgetUnpriced { .. } => "budget_unpriced",
             Self::OwnerPending => "owner_pending",
             Self::Store(_) => "store",
         }
@@ -311,11 +416,11 @@ pub fn stamp(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     Uuid::now_v7().to_string()
 }
 
-fn begin(db: &Connection) -> Result<Transaction<'_>, FactoryError> {
+pub(super) fn begin(db: &Connection) -> Result<Transaction<'_>, FactoryError> {
     Ok(Transaction::new_unchecked(db, TransactionBehavior::Immediate)?)
 }
 
@@ -823,7 +928,8 @@ pub fn list_initiatives(db: &Connection, scope: &OwnerScope, include_archived: b
 
 const RUN_COLUMNS: &str = "r.id, r.initiative_id, r.owner_id, r.org_id, r.project_id, r.trail_id, r.workflow_ref, r.autonomy_tier, r.stage, r.overlay,
      r.blueprint_revision_id, v.sha256, r.runner_id, r.policy_hash, r.policy_json, r.budget_usd_cents, r.budget_tokens,
-     r.spent_usd_cents, r.spent_tokens, r.lease_holder, r.lease_expires_at, r.created_by, r.created_at, r.updated_at, r.lease_epoch";
+     r.spent_usd_cents, r.spent_tokens, r.lease_holder, r.lease_expires_at, r.created_by, r.created_at, r.updated_at, r.lease_epoch,
+     r.base_branch, r.budget_runtime_seconds, r.spent_microusd, r.spent_input_tokens, r.spent_output_tokens, r.spent_runtime_ms";
 const RUN_FROM: &str = "factory_runs r LEFT JOIN factory_revisions v ON v.id = r.blueprint_revision_id";
 
 /// A run with the policy it is held to.
@@ -882,6 +988,12 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
             budget_tokens: row.get(16)?,
             spent_usd_cents: row.get(17)?,
             spent_tokens: row.get(18)?,
+            base_branch: row.get(25)?,
+            budget_runtime_seconds: row.get(26)?,
+            spent_microusd: row.get(27)?,
+            spent_input_tokens: row.get(28)?,
+            spent_output_tokens: row.get(29)?,
+            spent_runtime_ms: row.get(30)?,
             lease_holder: row.get(19)?,
             lease_expires_at: row.get(20)?,
             created_by: row.get(21)?,
@@ -899,7 +1011,7 @@ pub fn get_run_record(db: &Connection, scope: &OwnerScope, id: &str) -> Result<O
         .optional()?)
 }
 
-fn require_run(db: &Connection, scope: &OwnerScope, id: &str) -> Result<RunRecord, FactoryError> {
+pub(super) fn require_run(db: &Connection, scope: &OwnerScope, id: &str) -> Result<RunRecord, FactoryError> {
     get_run_record(db, scope, id)?.ok_or(FactoryError::NotFound { what: "run" })
 }
 
@@ -936,6 +1048,9 @@ pub struct StartRun {
     pub workflow_ref: Option<String>,
     pub budget_usd_cents: Option<i64>,
     pub budget_tokens: Option<i64>,
+    pub budget_runtime_seconds: Option<i64>,
+    /// `main` when absent.
+    pub base_branch: Option<String>,
 }
 
 /// The tighter of two optional caps; `None` is unlimited.
@@ -993,7 +1108,7 @@ fn refuse<T>(
     Err(error)
 }
 
-fn notify_run_changed(db: &Connection, scope: &OwnerScope, run_id: &str, event: &AuditEvent, now: DateTime<Utc>) -> Result<(), FactoryError> {
+pub(super) fn notify_run_changed(db: &Connection, scope: &OwnerScope, run_id: &str, event: &AuditEvent, now: DateTime<Utc>) -> Result<(), FactoryError> {
     enqueue(
         db,
         scope,
@@ -1040,12 +1155,17 @@ pub fn start_run(
     let usd_cap = tighter(policy.max_budget_usd_cents, initiative.budget_usd_cents);
     let checked = within_budget("budgetUsdCents", request.budget_usd_cents, usd_cap).and_then(|usd| {
         let tokens = within_budget("budgetTokens", request.budget_tokens, policy.max_budget_tokens)?;
+        let runtime = within_budget("budgetRuntimeSeconds", request.budget_runtime_seconds, None)?;
         let project_id = optional_ref("project id", request.project_id.as_deref())?;
         let trail_id = optional_ref("trail id", request.trail_id.as_deref())?;
         let workflow_ref = optional_ref("workflow reference", request.workflow_ref.as_deref())?;
-        Ok((usd, tokens, project_id, trail_id, workflow_ref))
+        let base_branch = request.base_branch.as_deref().map_or("main", str::trim).to_owned();
+        if !dag::is_valid_base_branch(&base_branch) {
+            return Err(FactoryError::Invalid(format!("{base_branch:?} is not a branch a run can target.")));
+        }
+        Ok(((usd, tokens, runtime), project_id, trail_id, workflow_ref, base_branch))
     });
-    let (budget_usd_cents, budget_tokens, project_id, trail_id, workflow_ref) = match checked {
+    let ((budget_usd_cents, budget_tokens, budget_runtime_seconds), project_id, trail_id, workflow_ref, base_branch) = match checked {
         Ok(checked) => checked,
         Err(error) => return refuse(tx, scope, None, actor, "run_start", error, now),
     };
@@ -1056,8 +1176,8 @@ pub fn start_run(
     // A run belongs to its initiative's owner, whatever scope asked.
     tx.execute(
         "INSERT INTO factory_runs(id, initiative_id, owner_id, org_id, project_id, trail_id, workflow_ref, autonomy_tier, stage, overlay,
-             policy_hash, policy_json, budget_usd_cents, budget_tokens, created_by, created_at, updated_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+             policy_hash, policy_json, budget_usd_cents, budget_tokens, created_by, created_at, updated_at, base_branch, budget_runtime_seconds)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18)",
         params![
             id,
             initiative.id,
@@ -1074,7 +1194,9 @@ pub fn start_run(
             budget_usd_cents,
             budget_tokens,
             actor.label(),
-            at
+            at,
+            base_branch,
+            budget_runtime_seconds
         ],
     )?;
     tx.execute("UPDATE factory_initiatives SET updated_at = ?2 WHERE id = ?1", params![initiative.id, at])?;
@@ -1141,7 +1263,7 @@ impl<'a> From<(&'a Actor, &'a RunLease)> for Caller<'a> {
 /// A caller naming a lease must hold it, live, at its epoch. A caller naming
 /// none may act only if it is a person, or if nobody holds a live lease: an
 /// agent or system actor never acts around another worker's lease.
-fn check_lease(record: &RunRecord, caller: &Caller<'_>, now: DateTime<Utc>) -> Result<(), FactoryError> {
+pub(super) fn check_lease(record: &RunRecord, caller: &Caller<'_>, now: DateTime<Utc>) -> Result<(), FactoryError> {
     let live = record.live_lease(now);
     match (caller.lease, live) {
         (Some(lease), Some((holder, _))) if holder == lease.holder && record.lease_epoch == lease.epoch => Ok(()),
@@ -1484,7 +1606,8 @@ pub fn record_blueprint<'c>(
 // Tasks
 
 const TASK_COLUMNS: &str = "id, run_id, repo_id, key, title, risk_class, depends_on_json, lane_id, stack_base_branch, branch, state, attempt,
-     max_attempts, builder_chat_id, sandbox_id, head_sha, pr_number, pr_url, updated_at";
+     max_attempts, builder_chat_id, sandbox_id, head_sha, pr_number, pr_url, updated_at, stacked_on, pr_base_branch, base_sha, verified_sha,
+     integration_state, integration_attempts, spent_microusd, spent_input_tokens, spent_output_tokens";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<FactoryTask> {
     Ok(FactoryTask {
@@ -1507,6 +1630,15 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<FactoryTask> {
         pr_number: row.get(16)?,
         pr_url: row.get(17)?,
         updated_at: row.get(18)?,
+        stacked_on: row.get(19)?,
+        pr_base_branch: row.get(20)?,
+        base_sha: row.get(21)?,
+        verified_sha: row.get(22)?,
+        integration_state: parse_column(23, row.get(23)?, FactoryIntegrationState::parse)?,
+        integration_attempts: row.get(24)?,
+        spent_microusd: row.get(25)?,
+        spent_input_tokens: row.get(26)?,
+        spent_output_tokens: row.get(27)?,
     })
 }
 
@@ -1651,15 +1783,14 @@ fn task_gate(db: &Connection, scope: &OwnerScope, record: &RunRecord, task: &Fac
         }
     }
     machine::task_transition(task.state, to, task.attempt, task.max_attempts)?;
-    if (task.state, to) == (TaskState::Pending, TaskState::Ready) {
-        let open: Vec<String> = list_tasks(db, scope, &task.run_id)?
-            .into_iter()
-            .filter(|other| task.depends_on.contains(&other.key) && other.state != TaskState::Merged)
-            .map(|other| other.key)
-            .collect();
-        if !open.is_empty() {
-            return Err(FactoryError::DependenciesOpen { keys: open });
-        }
+    match (task.state, to) {
+        (TaskState::Pending, TaskState::Ready) => match dag::readiness(task, &list_tasks(db, scope, &task.run_id)?) {
+            Readiness::Ready { .. } => {}
+            Readiness::Wait { open } => return Err(FactoryError::DependenciesOpen { keys: open }),
+            Readiness::Cancel { cancelled } => return Err(FactoryError::DependenciesOpen { keys: vec![cancelled] }),
+        },
+        (TaskState::Verifying, TaskState::PrOpen) if task.head_sha.is_none() => return Err(FactoryError::HeadMissing),
+        _ => {}
     }
     Ok(())
 }
@@ -1688,6 +1819,14 @@ pub fn transition_task<'c>(
         "UPDATE factory_tasks SET state = ?2, attempt = ?3, updated_at = ?4 WHERE id = ?1",
         params![task_id, to.as_str(), attempt, stamp(now)],
     )?;
+    // Verification passed on this head: a child may stack on it.
+    if (task.state, to) == (TaskState::Verifying, TaskState::PrOpen) {
+        tx.execute("UPDATE factory_tasks SET verified_sha = head_sha WHERE id = ?1", params![task_id])?;
+    }
+    // A merged parent's stacked children move to the base branch.
+    if to == TaskState::Merged {
+        super::integrator::mark_after_merge(&tx, &record, &task, &actor.label(), now)?;
+    }
     let event = append_audit_event(
         &tx,
         scope,
@@ -1809,6 +1948,95 @@ fn clean_decision(decision: &NewDecision) -> Result<CleanDecision, FactoryError>
     Ok(CleanDecision { kind, question, options, recommended, required_role, required_approvers })
 }
 
+/// Insert a cleaned decision on `record`'s run with its audit event and its
+/// `decision_created` notification, inside the caller's transaction.
+fn insert_decision(
+    tx: &Connection,
+    record: &RunRecord,
+    actor: &str,
+    clean: &CleanDecision,
+    task_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<String, FactoryError> {
+    let scope = &record.scope();
+    let run_id = record.run.id.as_str();
+    if let Some(task_id) = task_id {
+        match get_task(tx, scope, task_id)? {
+            Some(task) if task.run_id == run_id => {}
+            _ => return Err(FactoryError::NotFound { what: "task" }),
+        }
+    }
+    let id = new_id();
+    let options_json = serde_json::to_string(&clean.options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let approvers_json =
+        serde_json::to_string(&clean.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    tx.execute(
+        &format!("INSERT INTO factory_decisions({DECISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12)"),
+        params![
+            id,
+            run_id,
+            task_id,
+            clean.kind,
+            clean.question,
+            options_json,
+            clean.recommended,
+            clean.required_role,
+            approvers_json,
+            stamp(now),
+            record.run.owner_id,
+            record.run.org_id
+        ],
+    )?;
+    append_audit_event(
+        tx,
+        scope,
+        Some(run_id),
+        task_id,
+        actor,
+        "decision_created",
+        &json!({"decisionId": id, "kind": clean.kind, "options": clean.options}),
+        now,
+    )?;
+    enqueue(
+        tx,
+        scope,
+        &NewOutboxItem {
+            run_id: Some(run_id),
+            task_id,
+            idempotency_key: format!("decision:{id}:{OUTBOX_NOTIFY_DECISION_CREATED}"),
+            kind: OUTBOX_NOTIFY_DECISION_CREATED,
+            payload: json!({"decisionId": id, "runId": run_id}),
+            max_attempts: DEFAULT_OUTBOX_MAX_ATTEMPTS,
+        },
+        now,
+    )?;
+    Ok(id)
+}
+
+/// Open a card Bridge raises itself (a budget stop, a rebase conflict)
+/// inside the caller's transaction, unless one of the same kind for the same
+/// task is still unanswered on the run. Returns the open card's id.
+pub(super) fn open_card_in(
+    tx: &Connection,
+    record: &RunRecord,
+    actor: &str,
+    decision: &NewDecision,
+    now: DateTime<Utc>,
+) -> Result<String, FactoryError> {
+    let open: Option<String> = tx
+        .query_row(
+            "SELECT id FROM factory_decisions WHERE run_id = ?1 AND kind = ?2 AND task_id IS ?3 AND answered_at IS NULL ORDER BY created_at LIMIT 1",
+            params![record.run.id, decision.kind, decision.task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = open {
+        return Ok(id);
+    }
+    let clean = clean_decision(decision)?;
+    insert_decision(tx, record, actor, &clean, decision.task_id.as_deref(), now)
+}
+
 pub fn create_decision<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -1833,56 +2061,7 @@ pub fn create_decision<'c>(
     if let Err(error) = gate {
         return refuse(tx, scope, Some(run_id), actor, "create_decision", error, now);
     }
-    if let Some(task_id) = &decision.task_id {
-        match get_task(&tx, scope, task_id)? {
-            Some(task) if task.run_id == run_id => {}
-            _ => return Err(FactoryError::NotFound { what: "task" }),
-        }
-    }
-    let id = new_id();
-    let options_json = serde_json::to_string(&clean.options).map_err(|error| FactoryError::Invalid(error.to_string()))?;
-    let approvers_json =
-        serde_json::to_string(&clean.required_approvers).map_err(|error| FactoryError::Invalid(error.to_string()))?;
-    tx.execute(
-        &format!("INSERT INTO factory_decisions({DECISION_COLUMNS}, owner_id, org_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12)"),
-        params![
-            id,
-            run_id,
-            decision.task_id,
-            clean.kind,
-            clean.question,
-            options_json,
-            clean.recommended,
-            clean.required_role,
-            approvers_json,
-            stamp(now),
-            record.run.owner_id,
-            record.run.org_id
-        ],
-    )?;
-    append_audit_event(
-        &tx,
-        scope,
-        Some(run_id),
-        decision.task_id.as_deref(),
-        &actor.label(),
-        "decision_created",
-        &json!({"decisionId": id, "kind": clean.kind, "options": clean.options}),
-        now,
-    )?;
-    enqueue(
-        &tx,
-        scope,
-        &NewOutboxItem {
-            run_id: Some(run_id),
-            task_id: decision.task_id.as_deref(),
-            idempotency_key: format!("decision:{id}:{OUTBOX_NOTIFY_DECISION_CREATED}"),
-            kind: OUTBOX_NOTIFY_DECISION_CREATED,
-            payload: json!({"decisionId": id, "runId": run_id}),
-            max_attempts: DEFAULT_OUTBOX_MAX_ATTEMPTS,
-        },
-        now,
-    )?;
+    let id = insert_decision(&tx, &record, &actor.label(), &clean, decision.task_id.as_deref(), now)?;
     tx.commit()?;
     get_decision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }
@@ -1973,6 +2152,13 @@ pub fn resolve_decision<'c>(
     tx.commit()?;
     get_decision(db, scope, decision_id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }
+
+#[path = "store_dag.rs"]
+mod scheduling;
+pub use scheduling::*;
+/// The scheduling test fixtures, for sibling modules' tests.
+#[cfg(test)]
+pub(crate) use scheduling::tests as scheduling_tests;
 
 #[cfg(test)]
 #[path = "store_tests.rs"]

@@ -49,6 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
+import type { FactoryRunResult, RunCockpitResult, TaskLogResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -238,6 +239,8 @@ const COMMAND_BY_METHOD = Object.fromEntries(
 // of the lanes used by settings, sessions, and health.
 const generalInvokes = createInvokeQueue(4);
 const githubInvokes = createInvokeQueue(2);
+
+const FACTORY_NEEDS_DAEMON = "Bridge Factory runs in the Bridge daemon, which this window is not connected to.";
 
 function call<M extends BridgeMethod>(
   method: M,
@@ -2703,6 +2706,18 @@ export const bridgeApi = {
     mockWorkflowRunListeners.add(relay);
     return () => { offApps(); offTrails(); memoryListeners.delete(relay); mockWorkflowRunListeners.delete(relay); };
   },
+  // Bridge Factory: the Run Cockpit and the run controls. The Factory runs in
+  // the daemon only, so mock mode has nothing to show.
+  factoryRunCockpit: (runId: string): Promise<RunCockpitResult> =>
+    hasBackend() ? call("factory/run_cockpit", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  factoryTaskLog: (taskId: string, afterSeq?: number): Promise<TaskLogResult> =>
+    hasBackend() ? call("factory/task_log", { taskId, afterSeq }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  factoryRunPause: (runId: string): Promise<FactoryRunResult> =>
+    hasBackend() ? call("factory/run_pause", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  factoryRunResume: (runId: string): Promise<FactoryRunResult> =>
+    hasBackend() ? call("factory/run_resume", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  factoryRunStop: (runId: string): Promise<FactoryRunResult> =>
+    hasBackend() ? call("factory/run_stop", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   // Trails: one page per piece of work. Mock mode serves demo trails.
   listTrails: (includeArchived = false): Promise<ListTrailsResult> =>
     hasBackend() ? call("trails/list_trails", { includeArchived }) : Promise.resolve(mockListTrails(includeArchived)),

@@ -334,6 +334,35 @@ fn a_partial_listing_keeps_what_it_left_out_and_only_new_numbers_are_new() {
 }
 
 #[test]
+fn a_factory_tasks_own_pull_request_is_left_to_the_factory_until_the_task_merges() {
+    use crate::factory::machine::TaskState;
+    use crate::factory::store::{self as factory, scheduling_tests::building, tests::{agent, at, person, solo}};
+    let fixture = Fixture::new();
+    fixture.mode(ReviewAutoMode::All);
+    let task = {
+        let db = fixture.core.db.lock().unwrap();
+        let (run, tasks) = building(&db, &[("a", &[])]);
+        factory::schedule(&db, &solo(), &run.id, &agent(), at(5)).unwrap();
+        let task = tasks[0].id.clone();
+        factory::transition_task(&db, &solo(), &task, TaskState::Verifying, &agent(), at(6)).unwrap();
+        factory::record_head(&db, &solo(), &task, &"a".repeat(40), &"0".repeat(40), &agent(), at(6)).unwrap();
+        factory::transition_task(&db, &solo(), &task, TaskState::PrOpen, &agent(), at(6)).unwrap();
+        factory::record_pull_request(&db, &solo(), &task, 103, "https://github.com/fixture/project/pull/103", &agent(), at(6)).unwrap();
+        task
+    };
+    let start = Instant::now();
+    fixture.pending_change(start);
+    tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
+    assert_eq!(fixture.all_jobs(), 0, "the Factory verifies its own pull request");
+
+    factory::transition_task(&fixture.core.db.lock().unwrap(), &solo(), &task, TaskState::Merged, &person(), at(7)).unwrap();
+    fixture.heads(&[(103, "another-head-sha", false, "review-author")]);
+    tick(&fixture.core, start + LIST_EVERY * 4);
+    tick(&fixture.core, start + LIST_EVERY * 4 + DEBOUNCE);
+    assert_eq!(fixture.all_jobs(), 1, "a merged task's pull request is anyone's");
+}
+
+#[test]
 fn saving_off_while_the_head_is_read_starts_nothing() {
     let fixture = Fixture::new();
     fixture.mode(ReviewAutoMode::All);

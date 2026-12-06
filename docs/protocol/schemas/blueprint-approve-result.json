@@ -42,6 +42,32 @@
         }
       ]
     },
+    "FactoryIntegrationState": {
+      "description": "Whether a task's branch must be rebased onto a base that moved.",
+      "oneOf": [
+        {
+          "description": "Up to date with its base.",
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Its base moved, or its parent merged: the integrator rebases it.",
+          "enum": [
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The rebase hit conflicts Bridge could not resolve: a person must.",
+          "enum": [
+            "conflict"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "FactoryRiskClass": {
       "description": "How much damage a task could do. Ordered from least to most.",
       "enum": [
@@ -65,6 +91,11 @@
         "autonomyTier": {
           "$ref": "#/definitions/FactoryAutonomyTier"
         },
+        "baseBranch": {
+          "default": "main",
+          "description": "The branch task pull requests target, in every repository of the run.",
+          "type": "string"
+        },
         "blueprintRevisionId": {
           "description": "The approved Blueprint revision, once one is approved.",
           "type": [
@@ -76,6 +107,14 @@
           "description": "The approved Blueprint's SHA-256, pinned at approval.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "budgetRuntimeSeconds": {
+          "description": "Wall-clock seconds of model turns the run may use.",
+          "format": "int64",
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -145,11 +184,33 @@
             "null"
           ]
         },
+        "spentInputTokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentMicrousd": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentOutputTokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentRuntimeMs": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
         "spentTokens": {
+          "description": "Input plus output tokens.",
           "format": "int64",
           "type": "integer"
         },
         "spentUsdCents": {
+          "description": "Shown in whole cents, rounded up from `spent_microusd`.",
           "format": "int64",
           "type": "integer"
         },
@@ -263,6 +324,13 @@
           "minimum": 0.0,
           "type": "integer"
         },
+        "baseSha": {
+          "description": "The commit of the base this task's branch sits on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "branch": {
           "type": [
             "string",
@@ -290,6 +358,21 @@
         "id": {
           "type": "string"
         },
+        "integrationAttempts": {
+          "default": 0,
+          "description": "Conflict-resolution attempts the last rebase used.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "integrationState": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FactoryIntegrationState"
+            }
+          ],
+          "default": "none"
+        },
         "key": {
           "description": "The task's key in the Blueprint, unique within the run.",
           "type": "string"
@@ -304,6 +387,13 @@
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "prBaseBranch": {
+          "description": "The branch this task's pull request targets.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "prNumber": {
           "format": "uint64",
@@ -337,7 +427,29 @@
             "null"
           ]
         },
+        "spentInputTokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentMicrousd": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "spentOutputTokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
         "stackBaseBranch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stackedOn": {
+          "description": "The parent task this one is stacked on, while the parent's pull request is open.",
           "type": [
             "string",
             "null"
@@ -351,6 +463,13 @@
         },
         "updatedAt": {
           "type": "string"
+        },
+        "verifiedSha": {
+          "description": "The head that last passed verification.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

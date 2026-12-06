@@ -129,6 +129,8 @@ fn migration_is_idempotent() {
     let tx = db.transaction().unwrap();
     install_store(&tx).unwrap();
     install_store(&tx).unwrap();
+    install_p3(&tx).unwrap();
+    install_p3(&tx).unwrap();
     tx.commit().unwrap();
     assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap(), run);
 }
@@ -919,12 +921,15 @@ fn tasks_respect_the_run_their_dependencies_and_the_rework_budget() {
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(11)).unwrap();
     assert_eq!(step(a, TaskState::PrOpen, 12).unwrap_err().code(), "run_not_running");
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(13)).unwrap();
-    step(a, TaskState::PrOpen, 14).unwrap();
+    assert_eq!(step(a, TaskState::PrOpen, 14).unwrap_err().code(), "head_missing", "no pull request without a pushed head");
+    record_head(&db, &solo(), a, &"a".repeat(40), &"0".repeat(40), &agent(), at(14)).unwrap();
+    assert_eq!(step(a, TaskState::PrOpen, 14).unwrap().verified_sha.as_deref(), Some("a".repeat(40).as_str()));
     step(a, TaskState::Merged, 15).unwrap();
     assert_eq!(step(b, TaskState::Ready, 16).unwrap().state, TaskState::Ready);
     // Once the run stops, only cancelling remains, even from verifying.
     step(b, TaskState::Running, 17).unwrap();
     step(b, TaskState::Verifying, 18).unwrap();
+    record_head(&db, &solo(), b, &"b".repeat(40), &"a".repeat(40), &agent(), at(18)).unwrap();
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(19)).unwrap();
     assert_eq!(step(b, TaskState::PrOpen, 20).unwrap_err().code(), "run_terminal");
     assert_eq!(step(b, TaskState::Cancelled, 21).unwrap().state, TaskState::Cancelled);

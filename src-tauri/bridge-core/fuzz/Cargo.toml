@@ -149,3 +149,10 @@ path = "fuzz_targets/everywhere_policy.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "factory_dag"
+path = "fuzz_targets/factory_dag.rs"
+test = false
+doc = false
+bench = false

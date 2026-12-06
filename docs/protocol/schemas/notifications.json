@@ -111,6 +111,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "factory/verification_requested"
+    },
+    {
+      "delivery": "transient",
       "notification": "apps/changed"
     },
     {

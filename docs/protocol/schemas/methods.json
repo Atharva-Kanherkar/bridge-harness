@@ -1745,6 +1745,20 @@
       "resultSchema": "sandbox-preflight-result.json"
     },
     {
+      "command": "run_cockpit",
+      "domain": "factory",
+      "method": "factory/run_cockpit",
+      "paramsSchema": "run-cockpit-params.json",
+      "resultSchema": "run-cockpit-result.json"
+    },
+    {
+      "command": "task_log",
+      "domain": "factory",
+      "method": "factory/task_log",
+      "paramsSchema": "task-log-params.json",
+      "resultSchema": "task-log-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3182,7 +3196,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 87
+    "minor": 88
   },
   "reserved": {
     "cancel": "$/cancel",

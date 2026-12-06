@@ -1120,6 +1120,14 @@ pub fn factory_decision_resolve(core: &Arc<BridgeCore>, params: &wire::DecisionR
     crate::factory::resolve_decision(core, params)
 }
 
+pub fn factory_run_cockpit(core: &Arc<BridgeCore>, params: &wire::RunCockpitParams) -> Result<wire::RunCockpitResult, crate::factory::store::FactoryError> {
+    crate::factory::run_cockpit(core, params)
+}
+
+pub fn factory_task_log(core: &Arc<BridgeCore>, params: &wire::TaskLogParams) -> Result<wire::TaskLogResult, crate::factory::store::FactoryError> {
+    crate::factory::task_log(core, params)
+}
+
 pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
     crate::factory::sandbox_preflight(core, params)
 }

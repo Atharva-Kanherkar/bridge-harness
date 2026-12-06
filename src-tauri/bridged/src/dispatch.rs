@@ -225,6 +225,14 @@ pub fn dispatch(
             let p: wire::SandboxPreflightParams = decode(method, params)?;
             reply_factory(api::factory_sandbox_preflight(core, &p))
         }
+        MethodName::ReadFactoryRunCockpit => {
+            let p: wire::RunCockpitParams = decode(method, params)?;
+            reply_factory(api::factory_run_cockpit(core, &p))
+        }
+        MethodName::ReadFactoryTaskLog => {
+            let p: wire::TaskLogParams = decode(method, params)?;
+            reply_factory(api::factory_task_log(core, &p))
+        }
         MethodName::ListTrails => {
             let p: wire::ListTrailsParams = decode(method, params)?;
             reply(api::list_trails(core, p.include_archived))
@@ -2084,6 +2092,75 @@ mod tests {
         assert_eq!(missing.data, Some(json!({"reason": "not_found"})));
         for params in [json!({"bogus": true}), json!({"provider": "vm"})] {
             assert!(dispatch(&core, MethodName::PreflightFactorySandboxes, Some(params.clone())).is_err(), "refuses {params}");
+        }
+    }
+
+    #[test]
+    fn the_run_cockpit_and_task_log_answer_for_owned_runs_only() {
+        use bridge_core::factory::{machine::Actor, store as factory};
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let created = dispatch(&core, MethodName::CreateFactoryInitiative, Some(json!({"title": "Cockpit", "goal": "See the run"}))).unwrap();
+        let initiative_id = created["initiative"]["id"].as_str().unwrap().to_owned();
+        let params = json!({"initiativeId": initiative_id, "autonomyTier": "l2", "baseBranch": "trunk", "budgetRuntimeSeconds": 600});
+        let started = dispatch(&core, MethodName::StartFactoryRun, Some(params)).unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(started["run"]["baseBranch"], "trunk");
+
+        // A Blueprint with one task, so there is a log to read.
+        let mine = factory::OwnerScope::new("local:person", None);
+        let person = Actor::Person("local".into());
+        let task_id = {
+            let db = core.db.lock().unwrap();
+            let body = json!({"version": 1, "title": "T", "goal": "G", "summary": "S", "tasks": [{"key": "a", "title": "Do a", "risk": "low", "dependsOn": []}]});
+            let reply = format!("```bridge-factory-blueprint\n{body}\n```\n");
+            let revision = factory::record_blueprint(&db, &mine, &run_id, &Actor::Agent("planner".into()), &reply, chrono::Utc::now()).unwrap();
+            let (_, tasks) = factory::approve_blueprint(&db, &mine, &run_id, &revision.id, &revision.sha256, &person, chrono::Utc::now()).unwrap();
+            for line in ["one", "two", "three"] {
+                factory::append_task_log(&db, &mine, &tasks[0].id, wire::FactoryLogStream::Builder, line, chrono::Utc::now()).unwrap();
+            }
+            tasks[0].id.clone()
+        };
+
+        let cockpit = dispatch(&core, MethodName::ReadFactoryRunCockpit, Some(json!({"runId": run_id}))).unwrap();
+        assert_eq!(cockpit["run"]["id"], run_id.as_str());
+        assert_eq!(cockpit["tasks"][0]["key"], "a");
+        assert!(cockpit["lanes"]["runCap"].as_u64().unwrap() >= 1);
+        assert_eq!(cockpit["lanes"]["held"], json!([]));
+        let stages: Vec<&str> = cockpit["routes"].as_array().unwrap().iter().map(|route| route["stage"].as_str().unwrap()).collect();
+        assert_eq!(stages, ["shaping", "blueprint", "securityReview", "architectureReview", "build", "lintFix", "rebaseConflict", "verify"]);
+        assert_eq!(cockpit["routes"][4]["purpose"], "implementer");
+        assert_eq!(cockpit["budgets"][0]["scope"], "run");
+        assert_eq!(cockpit["budgets"][0]["limitRuntimeSeconds"], 600);
+        assert_eq!(cockpit["budgets"][0]["spentMicrousd"], 0);
+
+        let page = dispatch(&core, MethodName::ReadFactoryTaskLog, Some(json!({"taskId": task_id, "limit": 2}))).unwrap();
+        let texts: Vec<&str> = page["lines"].as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["one", "two"]);
+        let after = page["lines"][1]["seq"].as_i64().unwrap();
+        let rest = dispatch(&core, MethodName::ReadFactoryTaskLog, Some(json!({"taskId": task_id, "afterSeq": after}))).unwrap();
+        assert_eq!(rest["lines"][0]["text"], "three");
+        assert_eq!(rest["lines"].as_array().unwrap().len(), 1);
+
+        // Another owner's run and task are not found.
+        let theirs = factory::OwnerScope::new("someone-else", None);
+        let (their_run, their_task) = {
+            let db = core.db.lock().unwrap();
+            let initiative = factory::create_initiative(&db, &theirs, &person, "Theirs", "Not yours", None, chrono::Utc::now()).unwrap();
+            let request = factory::StartRun { initiative_id: initiative.id, ..Default::default() };
+            let run = factory::start_run(&db, &theirs, &person, &request, &[], chrono::Utc::now()).unwrap();
+            let body = json!({"version": 1, "title": "T", "goal": "G", "summary": "S", "tasks": [{"key": "b", "title": "Do b", "risk": "low", "dependsOn": []}]});
+            let reply = format!("```bridge-factory-blueprint\n{body}\n```\n");
+            let revision = factory::record_blueprint(&db, &theirs, &run.id, &Actor::Agent("planner".into()), &reply, chrono::Utc::now()).unwrap();
+            let (_, tasks) = factory::approve_blueprint(&db, &theirs, &run.id, &revision.id, &revision.sha256, &person, chrono::Utc::now()).unwrap();
+            (run.id, tasks[0].id.clone())
+        };
+        let hidden = dispatch(&core, MethodName::ReadFactoryRunCockpit, Some(json!({"runId": their_run}))).unwrap_err();
+        assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
+        let hidden = dispatch(&core, MethodName::ReadFactoryTaskLog, Some(json!({"taskId": their_task}))).unwrap_err();
+        assert_eq!(hidden.data, Some(json!({"reason": "not_found"})));
+        for (method, params) in [(MethodName::ReadFactoryRunCockpit, json!({"runId": run_id, "extra": 1})), (MethodName::ReadFactoryTaskLog, json!({"taskId": task_id, "limit": -1}))] {
+            assert!(dispatch(&core, method, Some(params.clone())).is_err(), "refuses {params}");
         }
     }
 

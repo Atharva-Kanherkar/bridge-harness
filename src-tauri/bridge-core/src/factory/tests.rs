@@ -14,12 +14,16 @@ use super::*;
 /// Effects that remember everything, and Notes pages by tag, the way the
 /// real Notes service would.
 #[derive(Default)]
-struct Recorder {
+pub(crate) struct Recorder {
     run_changes: RefCell<Vec<wire::FactoryRunChanged>>,
     decisions: RefCell<Vec<wire::FactoryDecisionCreated>>,
     pages: RefCell<HashMap<String, (String, String)>>,
     created: Cell<usize>,
     discarded: RefCell<Vec<String>>,
+    pub(crate) verifications: RefCell<Vec<wire::FactoryVerificationRequested>>,
+    pub(crate) retargets: RefCell<Vec<(String, u64, String)>>,
+    /// The next retarget fails, as GitHub would when the App is missing.
+    retarget_fails: Cell<bool>,
     /// Simulate a crash right after a page is created, before it is recorded.
     die_after_create: Cell<bool>,
     /// Runs once, inside the next `create_note`, before the page exists: a
@@ -57,6 +61,18 @@ impl OutboxEffects for Recorder {
 
     fn discard_note(&self, page_id: &str) -> Result<(), BridgeError> {
         self.discarded.borrow_mut().push(page_id.to_owned());
+        Ok(())
+    }
+
+    fn verification_requested(&self, requested: wire::FactoryVerificationRequested) {
+        self.verifications.borrow_mut().push(requested);
+    }
+
+    fn retarget_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, base: &str) -> Result<(), BridgeError> {
+        if self.retarget_fails.replace(false) {
+            return Err(BridgeError::Invalid("The Factory GitHub App is not set up".into()));
+        }
+        self.retargets.borrow_mut().push((format!("{}/{}", repo.owner(), repo.name()), number, base.to_owned()));
         Ok(())
     }
 }
@@ -218,6 +234,42 @@ fn a_failing_effect_backs_off_and_an_unknown_kind_goes_dead() {
     .unwrap();
     assert_eq!(drain_outbox(&lock, &effects, "w", &|| at(6)).unwrap().done, 1);
     assert!(effects.run_changes.borrow().is_empty());
+}
+
+#[test]
+fn integration_rows_ask_for_verification_of_the_current_head_and_retarget_until_github_takes_it() {
+    use super::store::tests::memory_db;
+    use super::store::scheduling_tests::{building, sha};
+    let db = memory_db();
+    let (run, _) = building(&db, &[("a", &[])]);
+    let task = store::schedule(&db, &solo(), &run.id, &agent(), at(4)).unwrap().dispatched.remove(0);
+    store::transition_task(&db, &solo(), &task.id, machine::TaskState::Verifying, &agent(), at(5)).unwrap();
+    store::record_head(&db, &solo(), &task.id, &sha('b'), &sha('0'), &agent(), at(5)).unwrap();
+    let queue = |key: &str, kind: &'static str, payload: Value| {
+        let item = store::NewOutboxItem { run_id: Some(&run.id), task_id: Some(&task.id), idempotency_key: key.into(), kind, payload, max_attempts: 5 };
+        store::enqueue(&db, &solo(), &item, at(6)).unwrap();
+    };
+    queue("v-current", integrator::OUTBOX_REQUEST_VERIFICATION, serde_json::json!({"runId": run.id, "taskId": task.id, "headSha": sha('b')}));
+    queue("v-stale", integrator::OUTBOX_REQUEST_VERIFICATION, serde_json::json!({"runId": run.id, "taskId": task.id, "headSha": sha('c')}));
+    queue("retarget", integrator::OUTBOX_RETARGET_PULL_REQUEST, serde_json::json!({"repo": "acme/app", "number": 12, "base": "main"}));
+    queue("bad-number", integrator::OUTBOX_RETARGET_PULL_REQUEST, serde_json::json!({"repo": "acme/app", "number": 0, "base": "main"}));
+
+    let effects = Recorder::default();
+    effects.retarget_fails.set(true);
+    let lock = || &db;
+    let first = drain_outbox(&lock, &effects, "w", &|| at(6)).unwrap();
+    assert_eq!(first.retried, 2, "the failed retarget and the malformed row");
+    assert_eq!(store::outbox_by_key(&db, &solo(), "v-stale").unwrap().unwrap().status, OutboxStatus::Done);
+    let sent = effects.verifications.borrow().clone();
+    assert_eq!(sent, [wire::FactoryVerificationRequested { run_id: run.id.clone(), task_id: task.id.clone(), head_sha: sha('b') }], "the stale head asks for nothing");
+    assert!(effects.retargets.borrow().is_empty());
+    let failed = store::outbox_by_key(&db, &solo(), "retarget").unwrap().unwrap();
+    assert!(failed.last_error.unwrap().contains("not set up"));
+    assert_eq!(store::outbox_by_key(&db, &solo(), "bad-number").unwrap().unwrap().last_error.as_deref(), Some("outbox payload has no number"));
+
+    drain_outbox(&lock, &effects, "w", &|| at(60)).unwrap();
+    assert_eq!(*effects.retargets.borrow(), [("acme/app".to_owned(), 12, "main".to_owned())]);
+    assert_eq!(store::outbox_by_key(&db, &solo(), "retarget").unwrap().unwrap().status, OutboxStatus::Done);
 }
 
 #[test]
@@ -403,6 +455,8 @@ fn service_run(core: &BridgeCore) -> (wire::FactoryInitiative, wire::FactoryRun)
             workflow_ref: Some("factory/default".into()),
             budget_usd_cents: Some(2500),
             budget_tokens: None,
+            budget_runtime_seconds: None,
+            base_branch: None,
         },
     )
     .unwrap()
