@@ -144,6 +144,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "factory_pr_body"
+path = "fuzz_targets/factory_pr_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "everywhere_reply"
 path = "fuzz_targets/everywhere_reply.rs"
 test = false
