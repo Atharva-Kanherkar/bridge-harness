@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ScreenHeading } from "../ui/screen";
 import { Markdown } from "../Markdown";
 import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, formatCost, harnessName, ordinal, relativeTime, runTone } from "./format";
-import { Card, ErrorNote, StatusChip, errorText } from "./parts";
+import { Card, ErrorNote, StatusChip, errorText, membershipFailureText } from "./parts";
 import { SkeletonDot, SkeletonRows } from "@/components/ui/skeleton";
 import { useNow } from "../../useNow";
 
@@ -231,7 +231,11 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
         ? <Button variant="link" size="inline" onClick={() => void openExternalUrl(run.event!.url!)}>{run.event.title}<ExternalLink size={11}/></Button>
         : run.event.title}</p></Card>}
     {run.status === "queued" && !run.sessionId && <Card className="mb-3"><p className="text-ui text-foreground">{queuedLine(queuePosition)}</p><p className="mt-0.5 text-caption text-muted-foreground">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Card>}
-    {run.summary && <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{run.summary}</p>{run.failureCode && <p className="mt-1 font-mono text-caption text-muted-foreground">{run.failureCode}</p>}
+    {/* A shared run that could not confirm the person is still in the team:
+        one plain line, with core's reason (signed out, offline) under it. */}
+    {run.failureCode === "membership_unconfirmed" ? <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{membershipFailureText(workflow.owner)}</p>
+      {run.summary && <p className="mt-1 text-caption text-muted-foreground">{run.summary}</p>}</Card>
+    : run.summary && <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{run.summary}</p>{run.failureCode && <p className="mt-1 font-mono text-caption text-muted-foreground">{run.failureCode}</p>}
       {run.failureCode === "connector_unavailable" && <Button size="xs" variant="secondary" className="mt-2" onClick={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}><ExternalLink size={11}/>Reconnect in Claude</Button>}</Card>}
     {stepRows.length > 1 && <ol aria-label="Steps" className="mb-3 divide-y divide-border overflow-hidden rounded-panel border border-border">
       {stepRows.map(row => <li key={row.index}>

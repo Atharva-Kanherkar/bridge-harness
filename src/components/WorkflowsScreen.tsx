@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, FileUp, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon, X } from "lucide-react";
+import { Radio } from "@base-ui/react/radio";
+import { Check, ExternalLink, FileUp, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon, X } from "lucide-react";
 import { MAX_WORKFLOW_IMPORT_BYTES, WORKFLOW_IMPORT_TOO_LARGE, bridgeApi } from "../api";
 import { friendlyError } from "../errors";
-import type { ForkSessionResult, Project, Workflow, WorkflowDefinition, WorkflowDraft, WorkflowImportResult, WorkflowOptions, WorkflowRun, WorkflowSettingsSnapshot, WorkflowSummary, WorkflowTemplate } from "../protocol/generated/protocol";
+import type { CloudOwner, ForkSessionResult, Project, Workflow, WorkflowDefinition, WorkflowDraft, WorkflowImportResult, WorkflowOptions, WorkflowRun, WorkflowSettingsSnapshot, WorkflowSummary, WorkflowTemplate } from "../protocol/generated/protocol";
 import { openExternalUrl } from "../externalLinks";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
@@ -14,7 +15,8 @@ import { WorkflowEditor, type EditorSubmit } from "./workflows/WorkflowEditor";
 import { CLAUDE_CONNECTORS_URL, WorkflowRunView } from "./workflows/WorkflowRunView";
 import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, costLine, relativeTime, runTone, triggerSummary } from "./workflows/format";
 import { WorkflowTemplates } from "./workflows/WorkflowTemplates";
-import { CHIP, Dot, ErrorNote, StatusChip } from "./workflows/parts";
+import { CHIP, Dot, ErrorNote, OwnerBadge, StatusChip, shareErrorText } from "./workflows/parts";
+import { RadioGroup } from "@/components/ui/radio-group";
 import { WorkflowInbox } from "./workflows/WorkflowInbox";
 import { needsYouCount } from "./workflows/notify";
 import { RowButton } from "@/components/ui/row";
@@ -89,6 +91,39 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [refreshing, setRefreshing] = useState(false);
   const selectedId = useLatest(selected?.id ?? null);
   const now = useNow(60_000);
+  const [owners, setOwners] = useState<CloudOwner[]>([]);
+  const [sharing, setSharing] = useState<Workflow | null>(null);
+  const [shareTeamId, setShareTeamId] = useState("");
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareFailure, setShareFailure] = useState<string | null>(null);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const teams = owners.filter(owner => owner.kind === "team");
+
+  // The teams a workflow can be shared with, read only while Workflows sync
+  // is on: with sync off, sharing is refused anyway and Bridge Cloud is not
+  // asked anything.
+  useEffect(() => {
+    let ticket = 0;
+    const loadOwners = async () => {
+      const request = ++ticket;
+      try {
+        const status = await bridgeApi.syncStatus();
+        if (request !== ticket) return;
+        const next = status.available && status.collections.some(entry => entry.collection === "workflow" && entry.enabled)
+          ? (await bridgeApi.listCloudOwners()).owners
+          : [];
+        if (request === ticket) setOwners(next);
+      } catch {
+        if (request === ticket) setOwners([]);
+      }
+    };
+    void loadOwners();
+    const stop = bridgeApi.onAccountChanged(() => {
+      setOwners([]);
+      void loadOwners();
+    });
+    return () => { ticket += 1; void stop.then(unlisten => unlisten()).catch(() => undefined); };
+  }, []);
 
   const refreshList = useCallback(async () => {
     try {
@@ -243,6 +278,47 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     setOpenRun(result.run);
   });
 
+  // "Copy to personal": the copy is the person's own, approved by nobody, and
+  // opens at once so they can review and approve it.
+  // Not through `act`: it would refresh the shared workflow again, by the id
+  // the screen held before this render.
+  const copyToPersonal = async (workflowId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await bridgeApi.copyWorkflowToPersonal(workflowId);
+      setOpenRun(null);
+      await refreshList();
+      await refreshSelected(saved.workflow.id);
+    } catch (reason) {
+      setError(friendlyError(reason, "Couldn't copy the workflow."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openShare = (workflow: Workflow) => {
+    setSharing(workflow);
+    setShareTeamId(teams[0]?.id ?? "");
+    setShareFailure(null);
+    setShareNotice(null);
+  };
+  const confirmShare = async () => {
+    if (!sharing || !shareTeamId) return;
+    setShareBusy(true);
+    setShareFailure(null);
+    try {
+      const result = await bridgeApi.shareWorkflow(sharing.id, shareTeamId);
+      setSharing(null);
+      setShareNotice(`Shared with ${result.teamName}. Your own workflow is unchanged.`);
+      await refreshList();
+    } catch (reason) {
+      setShareFailure(shareErrorText(reason));
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
   const refreshConnectors = async () => {
     setRefreshing(true);
     try {
@@ -319,6 +395,8 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       onApprove={() => void act(() => bridgeApi.approveWorkflow(selected.id, selected.revisionId))}
       onEdit={() => { setEditorError(null); setEditing({ workflow: selected }); }}
       onDelete={() => setConfirmDelete(true)}
+      onCopy={() => void copyToPersonal(selected.id)}
+      onShare={teams.length > 0 ? () => openShare(selected) : undefined}
       onOpenRun={run => void act(() => openRunOf(run))}/>;
   } else {
     body = <>
@@ -378,7 +456,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
                   <WorkflowIcon size={15}/>{needsYou && <span aria-label="Needs you" className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-foreground ring-2 ring-card"/>}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2"><h3 className="truncate text-ui font-semibold text-foreground">{row.name}</h3><StatusChip label={status.label} tone={status.tone}/></div>
+                  <div className="flex items-center gap-2"><h3 className="truncate text-ui font-semibold text-foreground">{row.name}</h3><OwnerBadge owner={row.owner}/><StatusChip label={status.label} tone={status.tone}/></div>
                   <p className="mt-1 text-meta text-muted-foreground">{triggerSummary(row.trigger)}{row.files === "worktree" ? " · worktree" : ""}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
                     <span className={CHIP}>{row.projectId ? <span className="inline-flex items-center gap-1"><FolderGit2 size={10}/>{projectName.get(row.projectId) ?? "missing project"}</span> : "No project"}</span>
@@ -401,6 +479,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
 
   return <div className="h-full min-h-0 overflow-y-auto"><div className={SCREEN_CONTENT}>
     {body}
+    {shareNotice && <p role="status" className="mt-3 rounded-panel border border-border bg-card px-4 py-2.5 text-caption text-foreground">{shareNotice}</p>}
     <ErrorNote message={error}/>
     <WorkflowEditor key={editing ? (editing.workflow?.revisionId ?? (editing.initial ? `draft-${editing.initial.name}` : "new")) : "closed"} open={!!editing} workflow={editing?.workflow ?? null} initial={editing?.initial ?? null} notes={editing?.notes ?? []}
       options={options} projects={projects} busy={busy} error={editorError} onCancel={() => setEditing(null)} onSubmit={submit => void submitEditor(submit)}
@@ -414,6 +493,38 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
         setSelected(null);
       })}>Delete</Button></DialogFooter>
     </DialogContent>}</Dialog>
+    <Dialog open={Boolean(sharing)} onOpenChange={next => { if (!next && !shareBusy) setSharing(null); }}>
+      <DialogContent aria-label="Share workflow with team" className="max-w-md" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>Share workflow with team</DialogTitle>
+          <DialogDescription>The team gets the definition only. Each member approves it for themselves and runs it with their own connectors. Your workflow stays as it is.</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-3 px-6 pb-2">
+          {sharing && <p className="rounded-md border border-border bg-background px-3 py-2 text-caption text-foreground">{sharing.definition.name}</p>}
+          <RadioGroup aria-label="Choose a team" value={shareTeamId} onValueChange={setShareTeamId} disabled={shareBusy}>
+            <div className="grid gap-1.5">
+              {teams.map(team => {
+                const parent = team.parentOwnerId ? owners.find(owner => owner.id === team.parentOwnerId) : undefined;
+                const chosen = shareTeamId === team.id;
+                return <Radio.Root key={team.id} value={team.id} nativeButton
+                  render={<Button variant={chosen ? "secondary" : "outline"} size="lg" className="w-full justify-between text-left" />}>
+                  <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                    <span className="truncate font-medium">{team.name}</span>
+                    {parent && <span className="truncate text-caption text-muted-foreground">{parent.name}</span>}
+                  </span>
+                  {chosen && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                </Radio.Root>;
+              })}
+            </div>
+          </RadioGroup>
+          {shareFailure && <p role="alert" className="text-caption text-destructive">{shareFailure}</p>}
+        </div>
+        <DialogFooter variant="bare" className="items-center">
+          <Button variant="ghost" disabled={shareBusy} onClick={() => setSharing(null)}>Cancel</Button>
+          <Button loading={shareBusy} disabled={!shareTeamId} onClick={() => void confirmShare()}>Share with team</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <WorkflowSettingsDialog open={settingsOpen} snapshot={settings} onClose={() => setSettingsOpen(false)} onSaved={next => { setSettings(next); void refreshList(); }}/>
   </div></div>;
 }

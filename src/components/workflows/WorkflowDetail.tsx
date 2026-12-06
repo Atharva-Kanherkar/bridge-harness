@@ -1,9 +1,9 @@
-import { ArrowLeft, Pause, Pencil, Play, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Pause, Pencil, Play, Share2, ShieldCheck, Trash2 } from "lucide-react";
 import type { Project, Workflow, WorkflowRun } from "../../protocol/generated/protocol";
 import { Button } from "@/components/ui/button";
 import { ScreenHeading } from "../ui/screen";
 import { RUN_STATUS_LABEL, relativeTime, runTone, triggerSummary } from "./format";
-import { CHIP, Card, Dot, Section, StatusChip } from "./parts";
+import { CHIP, Card, Dot, OwnerBadge, Section, StatusChip, ownerLabel } from "./parts";
 import { stepFiles, stepServers } from "./WorkflowEditor";
 import { RowButton } from "@/components/ui/row";
 import { useNow } from "../../useNow";
@@ -21,7 +21,7 @@ function runTriggerLabel(run: WorkflowRun): string {
   return "schedule";
 }
 
-export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBack, onRun, onToggle, onApprove, onEdit, onDelete, onOpenRun }: {
+export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBack, onRun, onToggle, onApprove, onEdit, onDelete, onOpenRun, onCopy, onShare }: {
   workflow: Workflow;
   runs: WorkflowRun[];
   projects: Project[];
@@ -34,6 +34,10 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
   onEdit: () => void;
   onDelete: () => void;
   onOpenRun: (run: WorkflowRun) => void;
+  /** "Copy to personal", offered on a shared workflow. */
+  onCopy?: () => void;
+  /** "Share with team", offered on a personal workflow when the person is in a team. */
+  onShare?: () => void;
 }) {
   const definition = workflow.definition;
   const step = definition.steps[0];
@@ -44,7 +48,12 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
   const now = useNow(60_000);
   // Approval and "always allow" are per person; an older daemon sends neither field.
   const approved = workflow.approvedByMe ?? workflow.approved;
-  const alwaysAllowed = workflow.myAlwaysAllow ?? definition.alwaysAllow ?? [];
+  // Only the person's own grants: a definition's `alwaysAllow` never decides anything.
+  const alwaysAllowed = workflow.myAlwaysAllow ?? [];
+  // A shared workflow is the team's: approving it is for you only, and no one
+  // deletes it here. A member who cannot write it copies it to change it.
+  const shared = Boolean(workflow.owner);
+  const readOnly = workflow.readOnly === true;
   const status = !approved ? { label: "needs approval", tone: "warn" as const }
     : !workflow.enabled ? { label: workflow.disabledReason === "project_removed" ? "project gone" : "paused", tone: "warn" as const }
     : { label: "active", tone: "ok" as const };
@@ -54,15 +63,21 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
   return <div>
     <Button variant="text" size="xs" className="mb-3" onClick={onBack}><ArrowLeft size={12}/>Workflows</Button>
     <ScreenHeading title={definition.name}
-      description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={status.label} tone={status.tone}/><span>{[project, stepSummary, next ? `next run ${next}` : null].filter(Boolean).join(" · ")}</span></span>}
+      description={<span className="inline-flex flex-wrap items-center gap-2"><OwnerBadge owner={workflow.owner}/><StatusChip label={status.label} tone={status.tone}/><span>{[project, stepSummary, next ? `next run ${next}` : null].filter(Boolean).join(" · ")}</span></span>}
       action={<>
-        {!approved && <Button size="xs" disabled={busy} onClick={onApprove}><ShieldCheck size={11}/>Approve</Button>}
+        {!approved && <Button size="xs" disabled={busy} onClick={onApprove}><ShieldCheck size={11}/>{shared ? "Approve for me" : "Approve"}</Button>}
         <Button size="xs" variant={approved ? "default" : "secondary"} disabled={busy || !approved || !workflow.enabled} onClick={() => onRun(false)}><Play size={11}/>Run now</Button>
         <Button size="xs" variant="secondary" disabled={busy || !workflow.enabled} onClick={() => onRun(true)}>Dry run</Button>
         <Button size="xs" variant="secondary" disabled={busy} onClick={onToggle}>{workflow.enabled ? <><Pause size={11}/>Pause</> : <><Play size={11}/>Resume</>}</Button>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}><Pencil size={11}/>Edit</Button>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={onDelete} aria-label="Delete workflow"><Trash2 size={11}/></Button>
+        {!readOnly && <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}><Pencil size={11}/>Edit</Button>}
+        {shared && onCopy && <Button size="xs" variant="ghost" disabled={busy} onClick={onCopy}><Copy size={11}/>Copy to personal</Button>}
+        {!shared && onShare && <Button size="xs" variant="ghost" disabled={busy} onClick={onShare}><Share2 size={11}/>Share with team</Button>}
+        {!shared && <Button size="xs" variant="ghost" disabled={busy} onClick={onDelete} aria-label="Delete workflow"><Trash2 size={11}/></Button>}
       </>}/>
+    {shared && <p className="mb-4 text-caption text-muted-foreground">
+      {`Shared by ${ownerLabel(workflow.owner)}. It runs on your Mac with your connectors, and approving it is for you only.`}
+      {readOnly ? " Read-only: copy it to personal to change it." : ""}
+    </p>}
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
       <Card>
         {definition.steps.length === 1
