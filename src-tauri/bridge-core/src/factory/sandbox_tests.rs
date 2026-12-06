@@ -291,7 +291,7 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
 
 /// A well-formed injected secret named `env`, for any provider's tests.
 pub(crate) fn injected_secret(env: &str) -> InjectedSecret {
-    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()] }
+    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()], placeholder: None }
 }
 
 fn grant(secrets: Vec<InjectedSecret>) -> ScopedSecretGrant {
@@ -345,6 +345,22 @@ fn injected_secrets_are_well_formed_at_the_edges() {
     let mut wildcard = good("KEY");
     wildcard.hosts = vec!["*.anthropic.com".into()];
     assert!(!refused(wildcard), "a subdomain wildcard is a host rule");
+}
+
+#[test]
+fn custom_placeholders_are_printable_sized_unique_and_apart_from_the_value() {
+    let with = |env: &str, placeholder: &str| InjectedSecret { placeholder: Some(placeholder.into()), ..injected_secret(env) };
+    let shortest = "p".repeat(MIN_PLACEHOLDER_BYTES);
+    let longest = "p".repeat(MAX_PLACEHOLDER_BYTES);
+    assert!(grant(vec![with("A_KEY", &shortest), with("B_KEY", &longest)]).validate_injected().is_ok());
+    assert!(grant(vec![with("A_KEY", "eyJhbGciOiJub25lIn0.eyJleHAiOjF9.placeholder")]).validate_injected().is_ok());
+    let too_short = "p".repeat(MIN_PLACEHOLDER_BYTES - 1);
+    let too_long = "p".repeat(MAX_PLACEHOLDER_BYTES + 1);
+    // The value is `model-key-0123456789`.
+    for placeholder in [too_short.as_str(), too_long.as_str(), "has a space inside it", "tab\there-is-not-printable", "new\nline-is-not-printable", "non-ascii-é-placeholder", "prefix-model-key-0123456789", "del-key-0123456789"] {
+        assert!(refused(with("KEY", placeholder)), "`{placeholder}` is refused");
+    }
+    assert!(grant(vec![with("A_KEY", &shortest), with("B_KEY", &shortest)]).validate_injected().is_err(), "a placeholder is used once");
 }
 
 #[test]

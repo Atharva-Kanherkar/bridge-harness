@@ -16,10 +16,12 @@
 //! Unix sockets under it, and macOS caps a socket path at 104 bytes.
 //!
 //! The repository goes in and the task branch comes out as git bundles, as
-//! for E2B. No GitHub token enters the VM. An injected secret reaches `msb
-//! create` only through its environment (`--secret ENV@host`): the VM sees a
-//! placeholder, and msb's host-side proxy swaps in the value on requests to
-//! the allowed hosts and refuses the placeholder anywhere else.
+//! for E2B. No GitHub token enters the VM. An injected secret's value
+//! reaches `msb create` only through its environment; the `--secret-conf`
+//! file names it by reference with its allowed hosts and, when the harness
+//! needs one, a placeholder of its own. The VM sees the placeholder, and
+//! msb's host-side proxy swaps in the value on requests to the allowed hosts
+//! and refuses the placeholder anywhere else.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -351,6 +353,31 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+/// A file only this user can read or write.
+fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents.as_bytes())
+}
+
+/// msb's `--secret-conf` map for the grant's injected secrets: each value is
+/// a reference to `msb create`'s environment (`$msb_env`), never the value.
+/// A custom placeholder is passed when the harness needs one shaped like its
+/// credential (Codex parses its access token).
+pub fn secret_conf(secrets: &ScopedSecretGrant) -> serde_json::Value {
+    let entries = secrets.injected.iter().map(|secret| {
+        let mut entry = serde_json::json!({ "value": { "$msb_env": secret.env }, "allow": secret.hosts });
+        if let Some(placeholder) = &secret.placeholder {
+            entry["placeholder"] = serde_json::Value::String(placeholder.clone());
+        }
+        (secret.env.clone(), entry)
+    });
+    serde_json::Value::Object(entries.collect())
+}
+
 /// `msb --version` prints `msb 0.8.4`.
 fn parse_version(stdout: &str) -> Option<String> {
     let token = stdout.split_whitespace().last()?.trim_start_matches('v');
@@ -459,9 +486,14 @@ impl SandboxProvider for MicrosandboxProvider {
             MSB_LABEL.into(),
         ];
         args.extend(msb_network_args(egress));
-        for secret in &secrets.injected {
-            args.push("--secret".into());
-            args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
+        let conf = (!secrets.injected.is_empty()).then(|| vm.staging.join("secrets.json"));
+        if let Some(conf) = &conf {
+            if let Err(error) = write_private_file(conf, &secret_conf(secrets).to_string()) {
+                std::fs::remove_dir_all(&vm.staging).ok();
+                return Err(SandboxError::Runtime(format!("write {}: {error}", conf.display())));
+            }
+            args.push("--secret-conf".into());
+            args.push(conf.to_string_lossy().to_string());
         }
         let env: Vec<(&str, &str)> = secrets.injected.iter().map(|secret| (secret.env.as_str(), secret.value.as_str())).collect();
         let created = cli

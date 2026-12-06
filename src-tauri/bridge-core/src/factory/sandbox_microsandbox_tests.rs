@@ -8,6 +8,8 @@ use crate::factory::sandbox::InjectedSecret;
 use crate::factory::test_git::seed_repo;
 
 const SECRET: &str = "sk-ant-oat01-not-a-real-token-123456";
+const SECOND_SECRET: &str = "chatgpt-access-not-a-real-token-7890";
+const PLACEHOLDER: &str = "eyJhbGciOiJub25lIn0.eyJleHAiOjF9.placeholder";
 
 /// One recorded `msb` call.
 #[derive(Debug, Clone)]
@@ -179,7 +181,15 @@ fn provider(msb: &Arc<FakeMsb>) -> MicrosandboxProvider {
 
 fn injected() -> ScopedSecretGrant {
     ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: "CLAUDE_CODE_OAUTH_TOKEN".into(), value: Zeroizing::new(SECRET.into()), hosts: vec!["api.anthropic.com".into()] }],
+        injected: vec![
+            InjectedSecret { env: "CLAUDE_CODE_OAUTH_TOKEN".into(), value: Zeroizing::new(SECRET.into()), hosts: vec!["api.anthropic.com".into()], placeholder: None },
+            InjectedSecret {
+                env: "FACTORY_CHATGPT_TOKEN".into(),
+                value: Zeroizing::new(SECOND_SECRET.into()),
+                hosts: vec!["chatgpt.com".into(), "*.chatgpt.com".into()],
+                placeholder: Some(PLACEHOLDER.into()),
+            },
+        ],
         ..ScopedSecretGrant::default()
     }
 }
@@ -288,21 +298,40 @@ fn injected_secrets_reach_msb_only_through_its_environment() {
     let provider = provider(&msb);
     let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &injected()).unwrap();
     let create = msb.calls_to("create").remove(0);
-    assert!(create.args.windows(2).any(|w| w[0] == "--secret" && w[1] == "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com"), "{:?}", create.args);
-    assert_eq!(create.env, vec![("CLAUDE_CODE_OAUTH_TOKEN".to_string(), SECRET.to_string())]);
+    assert!(!create.args.iter().any(|arg| arg == "--secret"), "{:?}", create.args);
+    let conf = PathBuf::from(&create.args[create.args.iter().position(|arg| arg == "--secret-conf").unwrap() + 1]);
+    let written = std::fs::read_to_string(&conf).unwrap();
+    assert!(!written.contains(SECRET) && !written.contains(SECOND_SECRET), "the conf holds references, never values: {written}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+        serde_json::json!({
+            "CLAUDE_CODE_OAUTH_TOKEN": { "value": { "$msb_env": "CLAUDE_CODE_OAUTH_TOKEN" }, "allow": ["api.anthropic.com"] },
+            "FACTORY_CHATGPT_TOKEN": { "value": { "$msb_env": "FACTORY_CHATGPT_TOKEN" }, "allow": ["chatgpt.com", "*.chatgpt.com"], "placeholder": PLACEHOLDER },
+        })
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&conf).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(
+        create.env,
+        vec![("CLAUDE_CODE_OAUTH_TOKEN".to_string(), SECRET.to_string()), ("FACTORY_CHATGPT_TOKEN".to_string(), SECOND_SECRET.to_string())]
+    );
     for call in msb.calls.lock().unwrap().iter() {
-        assert!(!call.args.iter().any(|arg| arg.contains(SECRET)), "the value is never in argv: {:?}", call.args);
+        assert!(!call.args.iter().any(|arg| arg.contains(SECRET) || arg.contains(SECOND_SECRET)), "the value is never in argv: {:?}", call.args);
         if call.args[0] != "create" {
             assert!(call.env.is_empty(), "only `msb create` gets the value: {:?}", call.args);
         }
     }
-    let out = sh(&provider, &handle, &format!("echo leaked={SECRET} | tee report.txt"));
-    assert!(!out.stdout.contains(SECRET), "{out:?}");
-    assert_eq!(out.redactions, 1);
+    let out = sh(&provider, &handle, &format!("echo leaked={SECRET} {SECOND_SECRET} | tee report.txt"));
+    assert!(!out.stdout.contains(SECRET) && !out.stdout.contains(SECOND_SECRET), "{out:?}");
+    assert_eq!(out.redactions, 2);
     let artifacts = provider.collect_artifacts(&handle, &["report.txt".into()]).unwrap();
     assert!(!String::from_utf8_lossy(&artifacts[0].bytes).contains(SECRET));
-    assert_eq!(artifacts[0].redactions, 1);
+    assert_eq!(artifacts[0].redactions, 2);
     provider.teardown(&handle).unwrap();
+    assert!(!conf.exists(), "the conf goes with the staging directory");
 }
 
 #[test]
