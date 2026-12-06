@@ -433,6 +433,11 @@ returns expired leases to the queue.
 
 One organization's runners, jobs and tokens are a 404 to another's.
 
+`node cloud/scripts/runner-live.mjs` runs the Rust runner (`RunnerClient` and
+`RunnerAgent`, with a scripted sandbox) against this coordinator in `wrangler
+dev`: register, heartbeat, three leased jobs with real renewals, and what the
+coordinator recorded for each.
+
 ## Environments
 
 `wrangler.jsonc` keeps local development at the top level. Staging and

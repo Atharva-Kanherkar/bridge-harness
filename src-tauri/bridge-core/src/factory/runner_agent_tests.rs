@@ -264,3 +264,49 @@ fn output_is_clipped_the_way_the_coordinator_counts() {
     assert_eq!(clip_utf16("a😀b", 3), "a😀");
     assert_eq!(clip_utf16("short", MAX_OUTPUT_UNITS), "short");
 }
+
+/// The whole loop against a live coordinator: `cloud/scripts/runner-live.mjs`
+/// starts Bridge Cloud in `wrangler dev`, mints a registration token, queues
+/// three `container` jobs (one that passes, one whose command fails, one
+/// that names no repository) and runs this with the token, then checks what
+/// the coordinator recorded. The commands pause so the lease is renewed for
+/// real.
+#[test]
+#[ignore = "needs a live Bridge Cloud; run by cloud/scripts/runner-live.mjs"]
+fn a_live_coordinator_leases_renews_and_records_every_job() {
+    use crate::cloud_sync::runner::{Registration, RunnerClient};
+    let base = std::env::var("BRIDGE_RUNNER_LIVE_API").expect("BRIDGE_RUNNER_LIVE_API");
+    let token = std::env::var("BRIDGE_RUNNER_LIVE_TOKEN").expect("BRIDGE_RUNNER_LIVE_TOKEN");
+    let registration = Registration {
+        token,
+        name: "live-runner".into(),
+        labels: vec!["linux".into()],
+        providers: vec!["container".into()],
+        credential_sources: vec!["api_key".into()],
+    };
+    let (info, credential) = RunnerClient::register(&base, &registration).expect("register");
+    assert!(info.online);
+    assert_eq!(info.providers, ["container"]);
+    let client = RunnerClient::new(&base, credential).expect("client");
+    client.heartbeat().expect("heartbeat");
+    let provider = FakeProvider {
+        script: Mutex::new(VecDeque::from([Ok((0, "ok\n")), Ok((1, "1 test failed\n"))])),
+        pause: Duration::from_millis(1_200),
+        digest: Some(DIGEST.into()),
+        ..FakeProvider::default()
+    };
+    let agent = RunnerAgent {
+        runner_id: info.id.clone(),
+        org_id: None,
+        coordinator: &client,
+        provider: &provider,
+        egress: EgressPolicy::deny_all(),
+        renew_every: Duration::from_millis(300),
+    };
+    let passes: Vec<Pass> = (0..4).map(|_| agent.run_once().expect("pass")).collect();
+    assert!(matches!(&passes[0], Pass::Completed { exit_code: 0, .. }), "{passes:?}");
+    assert!(matches!(&passes[1], Pass::Completed { exit_code: 1, .. }), "{passes:?}");
+    assert!(matches!(&passes[2], Pass::Failed { error, .. } if error == "The job names no repository."), "{passes:?}");
+    assert_eq!(passes[3], Pass::Idle);
+    println!("LIVE_RUNNER {}", info.id);
+}
