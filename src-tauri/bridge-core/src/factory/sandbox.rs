@@ -291,6 +291,94 @@ pub struct ScopedSecretGrant {
     /// The repository token the git gateway adds upstream. Revoked at
     /// teardown.
     pub git_token: Option<Arc<EphemeralToken>>,
+    /// Secrets the sandbox's commands may use without holding them, such as
+    /// a model API key. Only a provider that swaps the value in outside the
+    /// sandbox accepts these; the rest refuse them.
+    pub injected: Vec<InjectedSecret>,
+}
+
+/// A secret the sandbox sees only as a placeholder under `env`. The provider
+/// substitutes `value` on requests to `hosts`, outside the sandbox, and
+/// refuses the placeholder anywhere else.
+#[derive(Clone)]
+pub struct InjectedSecret {
+    pub env: String,
+    pub value: Zeroizing<String>,
+    /// Hostnames or `*.` wildcards, without ports.
+    pub hosts: Vec<String>,
+}
+
+impl std::fmt::Debug for InjectedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InjectedSecret").field("env", &self.env).field("value", &REDACTED).field("hosts", &self.hosts).finish()
+    }
+}
+
+/// Name prefixes an injected secret may not use.
+const RESERVED_SECRET_PREFIXES: [&str; 9] = ["GIT_", "BRIDGE_", "MSB_", "SSL_", "NODE_", "DOCKER_", "LD_", "DYLD_", "RUST_"];
+
+/// The most injected secrets one sandbox takes.
+pub const MAX_INJECTED_SECRETS: usize = 8;
+/// The most hosts one injected secret may reach.
+pub const MAX_SECRET_HOSTS: usize = 8;
+
+impl ScopedSecretGrant {
+    /// Every injected secret is well formed: an env-shaped, unreserved name
+    /// used once, a value long enough to scrub, and real host names.
+    pub fn validate_injected(&self) -> Result<(), SandboxError> {
+        let invalid = |message: String| SandboxError::invalid("invalid_secret", message);
+        if self.injected.len() > MAX_INJECTED_SECRETS {
+            return Err(invalid(format!("At most {MAX_INJECTED_SECRETS} injected secrets.")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for secret in &self.injected {
+            let name = secret.env.as_str();
+            let shaped = name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            // The value travels in the environment of the provider's own
+            // process on the host (`msb create`), so nothing that steers that
+            // process (its loader, HOME, Docker config, msb state) is a name.
+            let reserved = RESERVED_ENV.contains(&name)
+                || RESERVED_SECRET_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+                || ["PATH", "HOME", "TMPDIR", "SHELL", "USER"].contains(&name);
+            if !shaped || reserved || name.len() > 64 {
+                return Err(invalid(format!("`{name}` cannot be the name of an injected secret.")));
+            }
+            if !seen.insert(name) {
+                return Err(invalid(format!("`{name}` is injected twice.")));
+            }
+            if secret.value.len() < 8 || secret.value.len() > MAX_ARG_BYTES || secret.value.contains('\0') {
+                return Err(invalid(format!("The value of `{name}` must be 8 to {MAX_ARG_BYTES} bytes with no NUL.")));
+            }
+            if secret.hosts.is_empty() || secret.hosts.len() > MAX_SECRET_HOSTS {
+                return Err(invalid(format!("`{name}` needs 1 to {MAX_SECRET_HOSTS} hosts.")));
+            }
+            for host in &secret.hosts {
+                if host.contains(':') || host.contains(',') || HostRule::parse(host).is_err() {
+                    return Err(invalid(format!("`{host}` is not a host name `{name}` may be sent to.")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// For a provider that would have to put an injected secret inside the
+    /// sandbox: refuse rather than leak it.
+    pub fn refuse_injected(&self, provider: &str) -> Result<(), SandboxError> {
+        if self.injected.is_empty() {
+            Ok(())
+        } else {
+            Err(SandboxError::invalid(
+                "secret_injection_unsupported",
+                format!("A {provider} sandbox cannot keep an injected secret outside the sandbox. Use the microsandbox provider."),
+            ))
+        }
+    }
+
+    /// The injected values, for a provider's scrubber.
+    pub fn injected_values(&self) -> impl Iterator<Item = String> + '_ {
+        self.injected.iter().map(|secret| secret.value.as_str().to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -733,6 +821,65 @@ pub(super) fn prepare_worktree(root: &Path, task: &TaskSpec, redactor: Redactor)
 /// Who commits inside a sandbox that has no git identity of its own.
 pub(super) const FALLBACK_COMMITTER: (&str, &str) = ("Bridge Factory", "factory@bridge.invalid");
 
+/// The largest repository bundle Bridge moves into or out of a VM.
+pub const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Writes a bundle of `base` from the host repository to `path`, through a
+/// short-lived hidden ref (a bundle records refs, not bare commits). A VM
+/// inits a repository and fetches `refs/bridge-factory/*` from it: a plain
+/// `git clone` of the bundle would copy nothing, its one ref being outside
+/// `refs/heads`.
+pub(super) fn write_base_bundle(repo: &Path, base: &str, path: &Path) -> Result<(), SandboxError> {
+    let refname = format!("refs/bridge-factory/{}", new_sandbox_id()?);
+    let created = git(repo, &["update-ref", &refname, base], GIT_TIMEOUT)?;
+    if !created.success() {
+        return Err(SandboxError::Runtime(format!("git update-ref failed: {}", created.stderr_text())));
+    }
+    let target = path.to_string_lossy().to_string();
+    let bundled = git(repo, &["bundle", "create", "--quiet", &target, &refname], GIT_TIMEOUT);
+    git(repo, &["update-ref", "-d", &refname], GIT_TIMEOUT).ok();
+    let bundled = bundled?;
+    if !bundled.success() {
+        return Err(SandboxError::Runtime(format!("git bundle failed: {}", bundled.stderr_text())));
+    }
+    let size = std::fs::metadata(path).map_err(|error| SandboxError::Runtime(error.to_string()))?.len();
+    if size > MAX_BUNDLE_BYTES {
+        std::fs::remove_file(path).ok();
+        return Err(SandboxError::invalid("repository_too_large", "The repository bundle is larger than 2 GiB."));
+    }
+    Ok(())
+}
+
+/// Fetches only `refs/heads/<branch>` from a bundle a VM made into the
+/// source repository, with objects checked as they arrive and hooks off, and
+/// counts the commits past `base`. `head` is what the VM reported; a bundle
+/// whose ref points elsewhere is refused.
+pub(super) fn fetch_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBranch, base: &str, head: String) -> Result<ExportedBranch, SandboxError> {
+    let size = std::fs::metadata(bundle).map_err(|error| SandboxError::Runtime(error.to_string()))?.len();
+    if size > MAX_BUNDLE_BYTES {
+        return Err(SandboxError::invalid("branch_too_large", "The task branch bundle is larger than 2 GiB."));
+    }
+    let refname = format!("refs/heads/{}", branch.as_str());
+    let source = bundle.to_string_lossy().to_string();
+    let refspec = format!("+{refname}:{refname}");
+    let fetched = git(
+        repo,
+        &["-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &source, &refspec],
+        GIT_TIMEOUT,
+    )?;
+    if !fetched.success() {
+        return Err(SandboxError::Runtime(format!("git fetch from the VM's bundle failed: {}", fetched.stderr_text())));
+    }
+    let landed = git(repo, &["rev-parse", "--verify", "--quiet", &refname], GIT_TIMEOUT)?;
+    if String::from_utf8_lossy(&landed.stdout).trim() != head {
+        return Err(SandboxError::Runtime(format!("The VM's bundle did not carry {} at {head}.", branch.as_str())));
+    }
+    let range = format!("{base}..{head}");
+    let counted = git(repo, &["rev-list", "--count", &range], GIT_TIMEOUT)?;
+    let commits = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap_or(0);
+    Ok(ExportedBranch { branch: branch.as_str().to_string(), head, base: base.to_string(), commits })
+}
+
 /// The exported branch's commit count past its base, read from the source.
 pub(super) fn exported(checkout: &WorktreeCheckout, head: String) -> Result<ExportedBranch, SandboxError> {
     let range = format!("{}..{head}", checkout.base);
@@ -869,6 +1016,7 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
         if secrets.git_token.is_some() {
             return Err(SandboxError::invalid("token_not_allowed", "A local worktree never holds a Factory GitHub token."));
         }
+        secrets.refuse_injected("local worktree")?;
         let (id, checkout) = prepare_worktree(&self.root, task, Redactor::default())?;
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), checkout);
         Ok(SandboxHandle {
@@ -932,4 +1080,4 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
 
 #[cfg(test)]
 #[path = "sandbox_tests.rs"]
-mod tests;
+pub(crate) mod tests;

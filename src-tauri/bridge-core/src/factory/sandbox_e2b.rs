@@ -36,10 +36,10 @@ use zeroize::Zeroizing;
 use super::egress::{EgressMode, EgressPolicy};
 use super::git_tokens::TaskBranch;
 use super::sandbox::{
-    git, new_sandbox_id, scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec, CollectedArtifact, ExecOutput,
+    fetch_bundled_branch, new_sandbox_id, write_base_bundle, scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec, CollectedArtifact, ExecOutput,
     ExecSpec, ExportedBranch, PreflightCheck, PreflightReport, PreflightRequest, ProcessOutput, Redactor, SandboxError,
     SandboxHandle, SandboxProvider, SandboxProviderKind, ScopedSecretGrant, TaskSpec, DEFAULT_EXEC_OUTPUT_BYTES,
-    MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES,
+    MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES, MAX_BUNDLE_BYTES,
 };
 
 pub const DEFAULT_E2B_API_URL: &str = "https://api.e2b.app";
@@ -54,8 +54,6 @@ const ENVD_PORT: u16 = 49983;
 pub const E2B_WORKSPACE: &str = "/home/user/workspace";
 /// Where bundles land inside the VM.
 const E2B_BUNDLES: &str = "/home/user/.bridge";
-/// The largest repository bundle Bridge uploads.
-const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 /// Address space a guardrail-mode VM may never reach.
 const GUARDRAIL_DENY_OUT: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"];
@@ -444,28 +442,12 @@ impl LiveE2bSandbox {
     }
 }
 
-/// A bundle of `base` from the host repository, made through a short-lived
-/// hidden ref (a bundle records refs, not bare commits).
+/// A bundle of `base` from the host repository, as bytes to upload.
 fn bundle_base(repo: &std::path::Path, base: &str, path: &std::path::Path) -> Result<Vec<u8>, SandboxError> {
-    let refname = format!("refs/bridge-factory/{}", new_sandbox_id()?);
-    let timeout = SETUP_TIMEOUT;
-    let created = git(repo, &["update-ref", &refname, base], timeout)?;
-    if !created.success() {
-        return Err(SandboxError::Runtime(format!("git update-ref failed: {}", created.stderr_text())));
-    }
-    let target = path.to_string_lossy().to_string();
-    let bundled = git(repo, &["bundle", "create", "--quiet", &target, &refname], timeout);
-    git(repo, &["update-ref", "-d", &refname], timeout).ok();
-    let bundled = bundled?;
-    if !bundled.success() {
-        return Err(SandboxError::Runtime(format!("git bundle failed: {}", bundled.stderr_text())));
-    }
-    let bytes = std::fs::read(path).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    write_base_bundle(repo, base, path)?;
+    let bytes = std::fs::read(path).map_err(|error| SandboxError::Runtime(error.to_string()));
     std::fs::remove_file(path).ok();
-    if bytes.len() as u64 > MAX_BUNDLE_BYTES {
-        return Err(SandboxError::invalid("repository_too_large", "The repository bundle is larger than 2 GiB."));
-    }
-    Ok(bytes)
+    bytes
 }
 
 /// Factory sandbox provider backed by E2B Firecracker microVMs.
@@ -571,6 +553,7 @@ impl SandboxProvider for E2bSandboxProvider {
         if secrets.git_token.is_some() {
             return Err(SandboxError::invalid("token_not_allowed", "An E2B sandbox never holds a Factory GitHub token: the branch comes out as a bundle."));
         }
+        secrets.refuse_injected("E2B")?;
         let repo = task
             .local_repo
             .clone()
@@ -694,22 +677,9 @@ impl SandboxProvider for E2bSandboxProvider {
             let bytes = transport.read_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &out_path, MAX_BUNDLE_BYTES)?;
             let local = std::env::temp_dir().join(format!("bridge-e2b-out-{}.bundle", new_sandbox_id()?));
             std::fs::write(&local, &bytes).map_err(|error| SandboxError::Runtime(error.to_string()))?;
-            let local_str = local.to_string_lossy().to_string();
-            let refspec = format!("+{refname}:{refname}");
-            let fetched = git(
-                &sandbox.repo,
-                &["-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &local_str, &refspec],
-                SETUP_TIMEOUT,
-            );
+            let exported = fetch_bundled_branch(&sandbox.repo, &local, &sandbox.branch, &sandbox.base, head);
             std::fs::remove_file(&local).ok();
-            let fetched = fetched?;
-            if !fetched.success() {
-                return Err(SandboxError::Runtime(format!("git fetch from the VM's bundle failed: {}", fetched.stderr_text())));
-            }
-            let range = format!("{}..{head}", sandbox.base);
-            let counted = git(&sandbox.repo, &["rev-list", "--count", &range], SETUP_TIMEOUT)?;
-            let commits = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap_or(0);
-            Ok(ExportedBranch { branch: branch.to_string(), head, base: sandbox.base.clone(), commits })
+            exported
         })
     }
 
