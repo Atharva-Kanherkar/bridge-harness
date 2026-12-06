@@ -7,9 +7,23 @@
       "description": "Where a Factory task runs.",
       "oneOf": [
         {
-          "description": "A rootless Docker or Podman container with no host mounts and default-deny egress. The default.",
+          "description": "E2B Firecracker microVMs (hosted at api.e2b.app or self-hosted via E2B_API_URL). Plug-and-play cloud isolation.",
           "enum": [
-            "container"
+            "e2b"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Anthropic's open-source `@anthropic-ai/sandbox-runtime` (`srt`), wrapping macOS Seatbelt and Linux bubblewrap with workspace guardrails.",
+          "enum": [
+            "sandboxRuntime"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Delegates process and filesystem sandboxing to the agent harness itself (Claude Code, Codex, OpenCode) inside an isolated git worktree.",
+          "enum": [
+            "harnessNative"
           ],
           "type": "string"
         },

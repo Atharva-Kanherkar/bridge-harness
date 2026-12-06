@@ -121,9 +121,17 @@ wire_enum! {
 wire_enum! {
     /// Where a Factory task runs.
     FactorySandboxProvider {
-        /// A rootless Docker or Podman container with no host mounts and
-        /// default-deny egress. The default.
-        Container => "container",
+        /// E2B Firecracker microVMs (hosted at api.e2b.app or self-hosted via
+        /// E2B_API_URL). Plug-and-play cloud isolation.
+        E2b => "e2b",
+        /// Anthropic's open-source `@anthropic-ai/sandbox-runtime` (`srt`),
+        /// wrapping macOS Seatbelt and Linux bubblewrap with workspace
+        /// guardrails.
+        SandboxRuntime => "sandboxRuntime",
+        /// Delegates process and filesystem sandboxing to the agent harness
+        /// itself (Claude Code, Codex, OpenCode) inside an isolated git
+        /// worktree.
+        HarnessNative => "harnessNative",
         /// A plain git worktree on the host. No egress control, so only for a
         /// person's own runs at L0 or L1, by explicit choice.
         LocalWorktree => "localWorktree",
@@ -428,9 +436,10 @@ pub struct SandboxPreflightParams {
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPreflightResult {
     pub providers: Vec<FactorySandboxStatus>,
-    pub egress_proxy: FactoryEgressProxyStatus,
+    /// Provider that auto mode picks on this host (and for `runId` when given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<FactorySandboxProvider>,
     pub github_app: FactoryGithubAppStatus,
-    pub snapshots: FactorySnapshotCacheStatus,
     /// Ids of the sandboxes this process has running.
     pub live_sandboxes: Vec<String>,
 }
@@ -459,7 +468,7 @@ pub struct FactorySandboxStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactorySandboxCheck {
-    /// A stable snake_case name, such as `engine_reachable`.
+    /// A stable snake_case name, such as `srt_found` or `api_key_set`.
     pub name: String,
     pub ok: bool,
     pub detail: String,
@@ -478,32 +487,12 @@ pub struct FactorySandboxAdmission {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct FactoryEgressProxyStatus {
-    pub listening: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-    /// Why it is not listening.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct FactoryGithubAppStatus {
     /// Whether the app id, installation id and key file are all set.
     pub configured: bool,
     /// Why a set configuration cannot be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FactorySnapshotCacheStatus {
-    /// Snapshot images this process built or used.
-    pub cached: u32,
-    /// How many it keeps before evicting the least recently used.
-    pub capacity: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -585,7 +574,7 @@ mod tests {
         assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"provider": "vm"})).is_err());
         assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"bogus": 1})).is_err());
         let status = FactorySandboxStatus {
-            kind: FactorySandboxProvider::Container,
+            kind: FactorySandboxProvider::E2b,
             available: false,
             engine: None,
             version: None,
@@ -596,6 +585,6 @@ mod tests {
             admission: None,
         };
         let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));
+        assert_eq!(json, serde_json::json!({"kind": "e2b", "available": false, "egressEnforced": true, "checks": []}));
     }
 }

@@ -263,7 +263,7 @@ L1 only, and under an organization only when the locked org policy allows it.
 
 | Method | Answers |
 | --- | --- |
-| `factory/sandbox_preflight` | `{ provider?, runId? }` → `{ providers: [{ kind, available, engine?, version?, rootless?, vmIsolated?, egressEnforced, checks: [{ name, ok, detail }], admission? }], egressProxy: { listening, port?, error? }, githubApp: { configured, error? }, snapshots: { cached, capacity }, liveSandboxes }`. With `runId`, `admission` is `{ admitted, code?, reason? }` for that run's tier, organization and policy, for example `local_worktree_tier` or `local_worktree_org_disabled`. Nothing is audited. An engine that is missing or stopped is reported as unavailable with a failed check, not as an error. The first call that finds an engine starts the egress proxy |
+| `factory/sandbox_preflight` | `{ provider?, runId? }` → `{ providers: [{ kind, available, engine?, version?, rootless?, vmIsolated?, egressEnforced, checks: [{ name, ok, detail }], admission? }], recommended?, githubApp: { configured, error? }, liveSandboxes }`. Providers are plug-and-play (`e2b`, `sandboxRuntime`, `harnessNative`, `localWorktree`); `recommended` is the provider auto mode selects. With `runId`, `admission` is `{ admitted, code?, reason? }` for that run's tier, organization and policy. Nothing is audited |
 
 ## Clients
 

@@ -42,7 +42,7 @@ pub struct AdmissionRequest<'a> {
 pub enum AdmissionRefusal {
     #[error("A local worktree is only for L0 and L1 runs; this run is {0}.")]
     LocalWorktreeTier(AutonomyTier),
-    #[error("This organization has not allowed local worktrees. Use the container sandbox.")]
+    #[error("This organization requires an isolated sandbox (E2B or srt) unless local worktrees are allowed.")]
     LocalWorktreeOrgDisabled,
     #[error("A policy layer turned local worktrees off for this run.")]
     LocalWorktreeRefused,
@@ -86,19 +86,38 @@ pub fn decide(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Resul
 /// Whether a run at `tier`, in an org or not, may use `provider`. The part
 /// of [`decide`] a preflight can answer before any credential is chosen.
 pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org: bool, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
-    if provider != SandboxProviderKind::LocalWorktree {
-        return Ok(());
+    match provider {
+        // Externally isolated sandboxes (hosted/self-hosted Firecracker microVMs
+        // or OS-enforced `@anthropic-ai/sandbox-runtime`) are admitted at all
+        // tiers and in organizations.
+        SandboxProviderKind::E2b | SandboxProviderKind::SandboxRuntime => Ok(()),
+        // Harness-native sandboxing delegates isolation to the agent harness
+        // (Claude Code, Codex, OpenCode) inside a git worktree: admitted for
+        // solo auto mode at any tier; org runs require an explicit org grant
+        // or an isolated provider (`e2b` / `sandboxRuntime`).
+        SandboxProviderKind::HarnessNative => {
+            if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
+                return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
+            }
+            if !in_org && policy.allow_local_worktree == Some(false) {
+                return Err(AdmissionRefusal::LocalWorktreeRefused);
+            }
+            Ok(())
+        }
+        // Plain host worktree without harness or external sandbox: L0/L1 only.
+        SandboxProviderKind::LocalWorktree => {
+            if tier >= AutonomyTier::L2 {
+                return Err(AdmissionRefusal::LocalWorktreeTier(tier));
+            }
+            if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
+                return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
+            }
+            if !in_org && policy.allow_local_worktree == Some(false) {
+                return Err(AdmissionRefusal::LocalWorktreeRefused);
+            }
+            Ok(())
+        }
     }
-    if tier >= AutonomyTier::L2 {
-        return Err(AdmissionRefusal::LocalWorktreeTier(tier));
-    }
-    if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
-        return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
-    }
-    if !in_org && policy.allow_local_worktree == Some(false) {
-        return Err(AdmissionRefusal::LocalWorktreeRefused);
-    }
-    Ok(())
 }
 
 fn decide_credential(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {

@@ -405,10 +405,11 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// a 1.85 client, which needs the new methods.
 ///
 /// **1.86 adds Factory sandboxes**: `factory/sandbox_preflight
-/// { provider?, runId? }` reports each sandbox provider's readiness, the
-/// egress proxy, the GitHub App and, with a `runId`, whether that run may use
-/// each provider. Additive: a 1.85 client pairs and never calls it; a 1.85
-/// daemon refuses a 1.86 client.
+/// { provider?, runId? }` reports each plug-and-play sandbox provider's
+/// readiness (`e2b`, `sandboxRuntime`, `harnessNative`, `localWorktree`), the
+/// recommended auto-mode provider, the GitHub App and, with a `runId`, whether
+/// that run may use each provider. Additive: a 1.85 client pairs and never
+/// calls it; a 1.85 daemon refuses a 1.86 client.
 ///
 /// **1.87 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
 /// complete, ask, activity, assists, work sessions, history, the dashboard

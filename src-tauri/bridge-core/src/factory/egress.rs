@@ -339,15 +339,43 @@ pub fn parse_private_cidr(cidr: &str) -> Result<IpNet, EgressError> {
     Ok(net.trunc())
 }
 
+/// How an egress policy treats public internet destinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EgressMode {
+    /// Allow public internet destinations by default (web search, docs,
+    /// package installs), while blocking cloud metadata, loopback, link-local,
+    /// reserved, and unopened private networks.
+    Guardrail,
+    /// Default-deny: only explicitly declared host rules (and org-opened
+    /// private CIDRs) are allowed.
+    #[default]
+    Allowlist,
+}
+
 /// The destinations one sandbox may reach.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EgressPolicy {
+    mode: EgressMode,
     rules: Vec<HostRule>,
     private: Vec<IpNet>,
 }
 
 impl EgressPolicy {
-    /// No destination at all.
+    /// Guardrail default: public internet allowed, SSRF/metadata/local/private
+    /// destinations refused.
+    pub fn guardrail() -> Self {
+        Self { mode: EgressMode::Guardrail, rules: Vec::new(), private: Vec::new() }
+    }
+
+    /// Guardrail mode with org-permitted private CIDRs opened alongside public
+    /// internet access.
+    pub fn guardrail_with_private(private: &[String]) -> Result<Self, EgressError> {
+        let mut policy = Self::parse(&[], private)?;
+        policy.mode = EgressMode::Guardrail;
+        Ok(policy)
+    }
+
+    /// Strict default-deny: no destination at all.
     pub fn deny_all() -> Self {
         Self::default()
     }
@@ -365,14 +393,18 @@ impl EgressPolicy {
         let mut rules = rules;
         rules.sort_by_key(ToString::to_string);
         rules.dedup();
-        Ok(Self { rules, private })
+        Ok(Self { mode: EgressMode::Allowlist, rules, private })
     }
 
-    /// Build from rule strings and CIDR strings.
+    /// Build a strict allowlist policy from rule strings and CIDR strings.
     pub fn parse(rules: &[String], private: &[String]) -> Result<Self, EgressError> {
         let rules = rules.iter().map(|rule| HostRule::parse(rule)).collect::<Result<Vec<_>, _>>()?;
         let private = private.iter().map(|cidr| parse_private_cidr(cidr)).collect::<Result<Vec<_>, _>>()?;
         Self::new(rules, private)
+    }
+
+    pub fn mode(&self) -> EgressMode {
+        self.mode
     }
 
     pub fn rules(&self) -> &[HostRule] {
@@ -384,19 +416,17 @@ impl EgressPolicy {
     }
 
     /// The first check: is `host` (a name, or an IP literal, with or without
-    /// IPv6 brackets) declared on `port`?
+    /// IPv6 brackets) allowed on `port`?
     pub fn check_destination(&self, host: &str, port: u16) -> Result<Destination, Denial> {
         let bare = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(host);
         if let Ok(ip) = bare.parse::<IpAddr>() {
-            // A literal is never public: names are declared, addresses are
-            // not. Only an org-opened private network takes a literal, on
-            // any port: an org CIDR opens the whole network.
             if port == 0 {
                 return Err(Denial::InvalidHost);
             }
             self.check_address(ip)?;
             return match classify(ip) {
                 AddressClass::Private => Ok(Destination::Literal(ip)),
+                AddressClass::Public if self.mode == EgressMode::Guardrail => Ok(Destination::Literal(ip)),
                 _ => Err(Denial::HostNotDeclared),
             };
         }
@@ -404,6 +434,12 @@ impl EgressPolicy {
             return Err(Denial::InvalidHost);
         }
         let name = normalize_hostname(bare).ok_or(Denial::InvalidHost)?;
+        if self.mode == EgressMode::Guardrail {
+            if name == "localhost" || name.ends_with(".localhost") || name == "metadata.google.internal" {
+                return Err(Denial::LocalAddress);
+            }
+            return Ok(Destination::Name(name));
+        }
         let mut named = false;
         for rule in &self.rules {
             if rule.name_matches(&name) {

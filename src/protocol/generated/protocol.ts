@@ -2992,12 +2992,6 @@ export interface FactoryDecision {
   taskId?: string | null;
 }
 
-export interface FactoryEgressProxyStatus {
-  error?: string | null;
-  listening: boolean;
-  port?: number | null;
-}
-
 export interface FactoryGithubAppStatus {
   configured: boolean;
   error?: string | null;
@@ -3079,7 +3073,7 @@ export interface FactorySandboxCheck {
   ok: boolean;
 }
 
-export type FactorySandboxProvider = "container" | "localWorktree";
+export type FactorySandboxProvider = "e2b" | "sandboxRuntime" | "harnessNative" | "localWorktree";
 
 export interface FactorySandboxStatus {
   admission?: FactorySandboxAdmission | null;
@@ -3091,11 +3085,6 @@ export interface FactorySandboxStatus {
   rootless?: boolean | null;
   version?: string | null;
   vmIsolated?: boolean | null;
-}
-
-export interface FactorySnapshotCacheStatus {
-  cached: number;
-  capacity: number;
 }
 
 export interface FactoryTask {
@@ -7436,11 +7425,10 @@ export interface SandboxPreflightParams {
 }
 
 export interface SandboxPreflightResult {
-  egressProxy: FactoryEgressProxyStatus;
   githubApp: FactoryGithubAppStatus;
   liveSandboxes: string[];
   providers: FactorySandboxStatus[];
-  snapshots: FactorySnapshotCacheStatus;
+  recommended?: FactorySandboxProvider | null;
 }
 
 export interface ListOutgoingParams {

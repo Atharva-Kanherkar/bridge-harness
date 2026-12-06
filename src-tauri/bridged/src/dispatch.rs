@@ -2067,13 +2067,15 @@ mod tests {
             assert_eq!(result["providers"].as_array().unwrap().len(), 1);
             assert_eq!(result["providers"][0]["kind"], "localWorktree");
             assert_eq!(result["providers"][0]["egressEnforced"], false);
-            assert_eq!(result["egressProxy"]["listening"], false);
             result["providers"][0]["admission"].clone()
         };
         assert_eq!(local(&low), json!({"admitted": true}));
         let refused = local(&high);
         assert_eq!(refused["admitted"], false);
         assert_eq!(refused["code"], "local_worktree_tier");
+        // Full preflight on a high-tier solo run recommends an admitted plug-and-play provider (e.g. harnessNative/srt/e2b).
+        let full = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"runId": high}))).unwrap();
+        assert!(full["recommended"].as_str().is_some(), "auto mode picks an available provider: {full}");
         let audit_before = bridge_core::factory::store::list_audit_events(&core.db.lock().unwrap(), &bridge_core::factory::store::OwnerScope::new("local:person", None), Some(&high)).unwrap().len();
         local(&high);
         let audit_after = bridge_core::factory::store::list_audit_events(&core.db.lock().unwrap(), &bridge_core::factory::store::OwnerScope::new("local:person", None), Some(&high)).unwrap().len();

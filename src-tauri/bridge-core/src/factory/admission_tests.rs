@@ -19,7 +19,9 @@ fn request(provider: SandboxProviderKind, tier: AutonomyTier, org: Option<&str>,
 }
 
 const LOCAL: SandboxProviderKind = SandboxProviderKind::LocalWorktree;
-const CONTAINER: SandboxProviderKind = SandboxProviderKind::Container;
+const E2B: SandboxProviderKind = SandboxProviderKind::E2b;
+const SRT: SandboxProviderKind = SandboxProviderKind::SandboxRuntime;
+const HARNESS: SandboxProviderKind = SandboxProviderKind::HarnessNative;
 
 #[test]
 fn a_person_may_opt_into_a_local_worktree_at_l0_and_l1_only() {
@@ -58,33 +60,33 @@ fn org_tasks_need_a_metered_credential_unless_the_org_allows_subscriptions() {
     let org = Some("org-1");
     let undecided = EffectivePolicy::platform_defaults();
     for source in [AuthSource::ApiKey, AuthSource::CloudProvider] {
-        assert_eq!(decide(&request(CONTAINER, AutonomyTier::L3, org, source), &undecided), Ok(()));
+        assert_eq!(decide(&request(E2B, AutonomyTier::L3, org, source), &undecided), Ok(()));
     }
-    assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Subscription), &undecided).unwrap_err().code(), "consumer_subscription");
+    assert_eq!(decide(&request(E2B, AutonomyTier::L2, org, AuthSource::Subscription), &undecided).unwrap_err().code(), "consumer_subscription");
     for source in [AuthSource::SignedOut, AuthSource::Unknown] {
-        assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, source), &undecided).unwrap_err().code(), "credential_unverified");
+        assert_eq!(decide(&request(E2B, AutonomyTier::L2, org, source), &undecided).unwrap_err().code(), "credential_unverified");
     }
     let by_team = merge(&[layer(PolicyLayerKind::Team, None, Some(true))]).unwrap();
-    assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Subscription), &by_team).unwrap_err().code(), "consumer_subscription");
+    assert_eq!(decide(&request(E2B, AutonomyTier::L2, org, AuthSource::Subscription), &by_team).unwrap_err().code(), "consumer_subscription");
     let by_org = merge(&[layer(PolicyLayerKind::LockedOrg, None, Some(true))]).unwrap();
-    assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Subscription), &by_org), Ok(()));
+    assert_eq!(decide(&request(E2B, AutonomyTier::L2, org, AuthSource::Subscription), &by_org), Ok(()));
     // A grant does not admit what Bridge cannot identify.
-    assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Unknown), &by_org).unwrap_err().code(), "credential_unverified");
+    assert_eq!(decide(&request(E2B, AutonomyTier::L2, org, AuthSource::Unknown), &by_org).unwrap_err().code(), "credential_unverified");
     // Without an org, a person's own subscription is fine.
-    assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, None, AuthSource::Subscription), &undecided), Ok(()));
+    assert_eq!(decide(&request(E2B, AutonomyTier::L2, None, AuthSource::Subscription), &undecided), Ok(()));
 }
 
 #[test]
 fn the_deployment_credential_policy_applies_to_every_task() {
     let policy = EffectivePolicy::platform_defaults();
-    let mut solo_subscription = request(CONTAINER, AutonomyTier::L1, None, AuthSource::Subscription);
+    let mut solo_subscription = request(E2B, AutonomyTier::L1, None, AuthSource::Subscription);
     solo_subscription.credential_policy = CredentialPolicy::ApiKeyOnly;
     assert_eq!(decide(&solo_subscription, &policy).unwrap_err().code(), "credential_policy_violation");
     let granted = merge(&[layer(PolicyLayerKind::LockedOrg, None, Some(true))]).unwrap();
-    let mut org_subscription = request(CONTAINER, AutonomyTier::L1, Some("org-1"), AuthSource::Subscription);
+    let mut org_subscription = request(E2B, AutonomyTier::L1, Some("org-1"), AuthSource::Subscription);
     org_subscription.credential_policy = CredentialPolicy::ApiKeyOnly;
     assert_eq!(decide(&org_subscription, &granted).unwrap_err().code(), "credential_policy_violation", "an org grant never loosens the deployment");
-    let mut enterprise = request(CONTAINER, AutonomyTier::L1, Some("org-1"), AuthSource::ApiKey);
+    let mut enterprise = request(E2B, AutonomyTier::L1, Some("org-1"), AuthSource::ApiKey);
     enterprise.credential_policy = CredentialPolicy::EnterpriseManaged;
     assert_eq!(decide(&enterprise, &policy).unwrap_err().code(), "credential_policy_violation");
     enterprise.auth_source = AuthSource::CloudProvider;
@@ -101,7 +103,7 @@ fn a_refusal_is_audited_on_the_chain_and_an_admission_writes_nothing() {
     let target = AdmissionTarget { scope: &scope, run_id: &run.id, task_id: Some("task-a"), actor: &actor };
     let policy = EffectivePolicy::platform_defaults();
 
-    admit(&db, &target, &request(CONTAINER, AutonomyTier::L2, None, AuthSource::Subscription), &policy, t0()).unwrap();
+    admit(&db, &target, &request(E2B, AutonomyTier::L2, None, AuthSource::Subscription), &policy, t0()).unwrap();
     assert_eq!(store::list_audit_events(&db, &scope, Some(&run.id)).unwrap().len(), before, "admitted: nothing written");
 
     let error = admit(&db, &target, &request(LOCAL, AutonomyTier::L2, None, AuthSource::ApiKey), &policy, t0()).unwrap_err();
@@ -130,15 +132,15 @@ fn every_refusal_code_is_audited_with_its_code_and_the_chain_holds() {
     let undecided = EffectivePolicy::platform_defaults();
     let off = merge(&[layer(PolicyLayerKind::Repo, Some(false), None)]).unwrap();
     let org = Some("org-1");
-    let mut api_key_only = request(CONTAINER, AutonomyTier::L1, None, AuthSource::Subscription);
+    let mut api_key_only = request(E2B, AutonomyTier::L1, None, AuthSource::Subscription);
     api_key_only.credential_policy = CredentialPolicy::ApiKeyOnly;
     let cases = [
         ("local_worktree_tier", request(LOCAL, AutonomyTier::L3, None, AuthSource::ApiKey), &undecided),
         ("local_worktree_org_disabled", request(LOCAL, AutonomyTier::L1, org, AuthSource::ApiKey), &undecided),
         ("local_worktree_refused", request(LOCAL, AutonomyTier::L0, None, AuthSource::ApiKey), &off),
         ("credential_policy_violation", api_key_only, &undecided),
-        ("consumer_subscription", request(CONTAINER, AutonomyTier::L1, org, AuthSource::Subscription), &undecided),
-        ("credential_unverified", request(CONTAINER, AutonomyTier::L1, org, AuthSource::SignedOut), &undecided),
+        ("consumer_subscription", request(E2B, AutonomyTier::L1, org, AuthSource::Subscription), &undecided),
+        ("credential_unverified", request(E2B, AutonomyTier::L1, org, AuthSource::SignedOut), &undecided),
     ];
     let before = store::list_audit_events(&db, &scope, Some(&run.id)).unwrap().len();
     for (code, asked, policy) in &cases {
@@ -169,4 +171,24 @@ fn every_refusal_and_source_has_a_distinct_stable_name() {
     let sources = [AuthSource::ApiKey, AuthSource::CloudProvider, AuthSource::Subscription, AuthSource::SignedOut, AuthSource::Unknown];
     let names: std::collections::BTreeSet<_> = sources.iter().map(|source| auth_source_name(*source)).collect();
     assert_eq!(names.len(), sources.len());
+}
+
+#[test]
+fn external_and_harness_native_providers_admit_plug_and_play_auto_mode() {
+    let undecided = EffectivePolicy::platform_defaults();
+    let org = Some("org-1");
+    for tier in [AutonomyTier::L0, AutonomyTier::L1, AutonomyTier::L2, AutonomyTier::L3, AutonomyTier::L4] {
+        // E2B and srt are admitted at every tier, solo or org.
+        assert_eq!(decide(&request(E2B, tier, org, AuthSource::ApiKey), &undecided), Ok(()));
+        assert_eq!(decide(&request(SRT, tier, org, AuthSource::ApiKey), &undecided), Ok(()));
+        // Harness-native works for solo auto mode at every tier without extra setup.
+        assert_eq!(decide(&request(HARNESS, tier, None, AuthSource::Subscription), &undecided), Ok(()));
+    }
+    // Under an org, harness-native requires an explicit org grant (else use E2B or srt).
+    assert_eq!(
+        decide(&request(HARNESS, AutonomyTier::L2, org, AuthSource::ApiKey), &undecided).unwrap_err().code(),
+        "local_worktree_org_disabled"
+    );
+    let granted = merge(&[layer(PolicyLayerKind::LockedOrg, Some(true), None)]).unwrap();
+    assert_eq!(decide(&request(HARNESS, AutonomyTier::L3, org, AuthSource::ApiKey), &granted), Ok(()));
 }
