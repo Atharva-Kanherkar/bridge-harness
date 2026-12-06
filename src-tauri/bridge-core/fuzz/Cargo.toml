@@ -7,6 +7,7 @@
 #   cargo +nightly fuzz run chats_history corpus/chats_history seeds/chats_history -- -max_total_time=300
 #   cargo +nightly fuzz run recovery_record corpus/recovery_record seeds/recovery_record -- -max_total_time=300
 #   cargo +nightly fuzz run shared_capabilities corpus/shared_capabilities seeds/shared_capabilities -- -max_total_time=300
+#   cargo +nightly fuzz run clone_guard_scrub corpus/clone_guard_scrub seeds/clone_guard_scrub -- -max_total_time=300
 #   cargo +nightly fuzz run workflow_import corpus/workflow_import seeds/workflow_import -- -max_total_time=300
 #   cargo +nightly fuzz run factory_blueprint corpus/factory_blueprint seeds/factory_blueprint -- -max_total_time=300
 #   cargo +nightly fuzz run factory_machine corpus/factory_machine seeds/factory_machine -- -max_total_time=300
@@ -89,6 +90,13 @@ bench = false
 [[bin]]
 name = "completion_reverify"
 path = "fuzz_targets/completion_reverify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clone_guard_scrub"
+path = "fuzz_targets/clone_guard_scrub.rs"
 test = false
 doc = false
 bench = false

@@ -16427,17 +16427,19 @@ mod submit_input_tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn clone_application_request_approval_handoff_and_turn_cleanup_repeat() {
-        fn invoke(path: &std::path::Path, value: serde_json::Value) -> (bool, serde_json::Value) {
-            let output = std::process::Command::new(path).arg(value.to_string()).output().unwrap();
-            (output.status.success(), serde_json::from_slice(&output.stdout).unwrap())
-        }
-        let (_fixture, mut core, _managed_root) = core_with_chat("ready");
+    fn invoke_clone_tool(path: &std::path::Path, value: serde_json::Value) -> (bool, serde_json::Value) {
+        let output = std::process::Command::new(path).arg(value.to_string()).output().unwrap();
+        (output.status.success(), serde_json::from_slice(&output.stdout).unwrap())
+    }
+
+    /// A ready Codex chat whose clone orchestrator drives the synthetic
+    /// browser, the browser's directory, and an unpacked extension to load.
+    #[cfg(target_os = "macos")]
+    fn chat_with_synthetic_clones() -> (ChatFixture, tempfile::TempDir, std::path::PathBuf) {
+        let (fixture, mut core, managed_root) = core_with_chat("ready");
         let browser = tempfile::tempdir_in("/tmp").unwrap();
-        let directory = browser.path().join("tool");
         let supervisor = crate::browser_clone::tests::synthetic_supervisor(browser.path(), true);
-        let tool = crate::clone_browser_tool::CloneBrowserTool::new(Arc::clone(&supervisor), directory.clone()).unwrap();
+        let tool = crate::clone_browser_tool::CloneBrowserTool::new(Arc::clone(&supervisor), browser.path().join("tool")).unwrap();
         let owner = Arc::get_mut(&mut core).unwrap();
         owner.browser_clones = supervisor;
         owner.browser_clone_orchestrator = crate::clone_orchestrator::CloneOrchestrator::new(Arc::clone(&owner.browser_clones), tool);
@@ -16447,52 +16449,89 @@ mod submit_input_tests {
         let extension = browser.path().join("extension");
         std::fs::create_dir(&extension).unwrap();
         std::fs::write(extension.join("manifest.json"), r#"{"manifest_version":3,"name":"Synthetic fixture","version":"1.0"}"#).unwrap();
-        for _ in 0..2 {
-            submit_input(&core, "chat".into(), "Test my local extension with a browser".into()).unwrap();
-            // Clones are not offered on a turn (`OFFER_BROWSER_CLONES`), so the
-            // request capability is minted here the way a turn would mint it.
-            let offered = core.browser_clone_orchestrator.request_capability_context("chat", std::process::id()).unwrap();
-            assert!(offered.contains("clone-request-chat") && offered.contains("user's existing signed-in browser state"));
-            let request_tool = directory.join("clone-request-chat");
-            let (ok, asked) = invoke(&request_tool, serde_json::json!({"kind":"request","domain":"example.test","extensionPath":extension,"additionalDomains":["cdn.example.test"]}));
-            assert!(ok);
-            let id = asked["requestId"].as_str().unwrap();
-            assert_eq!(api::clone_requests(&core).len(), 1);
-            assert!(api::resolve_clone_request(&core, "chat", true, "stale", wire::CloneSignInPath::SignInInside, 10, None, None).is_err());
-            let snapshot = api::resolve_clone_request(&core, "chat", true, id, wire::CloneSignInPath::SignInInside, 10, None, None).unwrap().unwrap();
-            assert_eq!(snapshot.status, "waiting_for_you");
-            let guard = core.browser_clones.clone_guard(&snapshot.clone_id).unwrap();
-            let guard = guard.lock().unwrap();
-            assert!(guard.host_allowed("cdn.example.test"));
-            assert!(!guard.host_allowed("unapproved.test"));
-            drop(guard);
-            let (ok, approved) = invoke(&request_tool, serde_json::json!({"kind":"request_status","requestId":id}));
-            assert!(ok);
-            assert_eq!(approved["awaiting"], false);
-            assert!(approved["tool"].as_str().unwrap().contains("clone-browser-chat"));
-            let drive = directory.join("clone-browser-chat");
-            let paused = invoke(&drive, serde_json::json!({"kind":"status"})).1;
-            assert_eq!(paused["ok"], true);
-            assert_eq!(paused["paused"], true);
-            assert_eq!(paused["waitingForUser"], true);
-            assert!(paused["message"].as_str().unwrap().contains("Hand back"));
-            assert!(!invoke(&drive, serde_json::json!({"kind":"inspect"})).0, "reads must pause during sign-in");
-            api::takeover_clone(&core, "chat").unwrap();
-            api::clone_input(&core, "chat", &wire::CloneInputEvent::Type { text: "123456".into() }).unwrap();
-            api::hand_back_clone(&core, "chat").unwrap();
+        ((fixture, core, managed_root), browser, extension)
+    }
+
+    /// Start a turn, have the agent request a clone, approve it for sign-in
+    /// inside with `agent_vision`, then type `typed` as the person during a
+    /// takeover and hand back. Returns the request and drive tools.
+    #[cfg(target_os = "macos")]
+    fn clone_signed_in_by_the_person(core: &Arc<BridgeCore>, browser: &std::path::Path, extension: &std::path::Path, agent_vision: Option<bool>, typed: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let directory = browser.join("tool");
+        submit_input(core, "chat".into(), "Test my local extension with a browser".into()).unwrap();
+        // Clones are not offered on a turn (`OFFER_BROWSER_CLONES`), so the
+        // request capability is minted here the way a turn would mint it.
+        let offered = core.browser_clone_orchestrator.request_capability_context("chat", std::process::id()).unwrap();
+        assert!(offered.contains("clone-request-chat") && offered.contains("user's existing signed-in browser state"));
+        let request_tool = directory.join("clone-request-chat");
+        let (ok, asked) = invoke_clone_tool(&request_tool, serde_json::json!({"kind":"request","domain":"example.test","extensionPath":extension,"additionalDomains":["cdn.example.test"]}));
+        assert!(ok);
+        let id = asked["requestId"].as_str().unwrap();
+        assert_eq!(api::clone_requests(core).len(), 1);
+        assert!(api::resolve_clone_request(core, "chat", true, "stale", wire::CloneSignInPath::SignInInside, 10, agent_vision, None).is_err());
+        let snapshot = api::resolve_clone_request(core, "chat", true, id, wire::CloneSignInPath::SignInInside, 10, agent_vision, None).unwrap().unwrap();
+        assert_eq!(snapshot.status, "waiting_for_you");
+        let guard = core.browser_clones.clone_guard(&snapshot.clone_id).unwrap();
+        let guard = guard.lock().unwrap();
+        assert!(guard.host_allowed("cdn.example.test"));
+        assert!(!guard.host_allowed("unapproved.test"));
+        drop(guard);
+        let (ok, approved) = invoke_clone_tool(&request_tool, serde_json::json!({"kind":"request_status","requestId":id}));
+        assert!(ok);
+        assert_eq!(approved["awaiting"], false);
+        assert!(approved["tool"].as_str().unwrap().contains("clone-browser-chat"));
+        let drive = directory.join("clone-browser-chat");
+        let paused = invoke_clone_tool(&drive, serde_json::json!({"kind":"status"})).1;
+        assert_eq!(paused["ok"], true);
+        assert_eq!(paused["paused"], true);
+        assert_eq!(paused["waitingForUser"], true);
+        assert!(paused["message"].as_str().unwrap().contains("Hand back"));
+        assert!(!invoke_clone_tool(&drive, serde_json::json!({"kind":"inspect"})).0, "reads must pause during sign-in");
+        api::takeover_clone(core, "chat").unwrap();
+        api::clone_input(core, "chat", &wire::CloneInputEvent::Type { text: typed.into() }).unwrap();
+        api::hand_back_clone(core, "chat").unwrap();
+        (request_tool, drive)
+    }
+
+    /// The whole clone path twice on one chat: request, approval, sign-in
+    /// takeover, hand back, guarded reads and turn cleanup. The fake browser
+    /// echoes typed text into read_page and the screenshot's title, so the
+    /// person's password stays out of the agent's replies only because the
+    /// guard tracked it. The first clone has vision off and the second the
+    /// saved default (on), so a blind clone does not leave the next one blind.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_application_request_approval_handoff_and_turn_cleanup_repeat() {
+        const PASSWORD: &str = "correct-horse-9";
+        let ((_fixture, core, _managed_root), browser, extension) = chat_with_synthetic_clones();
+        for agent_vision in [Some(false), None] {
+            let (request_tool, drive) = clone_signed_in_by_the_person(&core, browser.path(), &extension, agent_vision, PASSWORD);
+            let sees = agent_vision.unwrap_or(true);
+            assert_eq!(core.browser_clone_orchestrator.agent_vision("chat"), sees);
             std::fs::write(browser.path().join("google-rejected"), "synthetic").unwrap();
             let blocked = api::clone_state(&core, "chat").unwrap().unwrap();
             assert_eq!(blocked.waiting_reason.as_deref(), Some(crate::clone_browser_tool::GOOGLE_SIGNIN_MESSAGE));
             std::fs::remove_file(browser.path().join("google-rejected")).unwrap();
             assert!(api::clone_state(&core, "chat").unwrap().unwrap().waiting_reason.is_none());
-            let (ok, inspected) = invoke(&drive, serde_json::json!({"kind":"inspect"}));
-            assert!(ok);
-            assert!(!inspected.to_string().contains("123456"), "the person's typed secret leaked");
-            assert!(!invoke(&drive, serde_json::json!({"kind":"screenshot"})).0);
-            assert!(invoke(&drive, serde_json::json!({"kind":"click","x":10,"y":20})).0);
+            let (ok, inspected) = invoke_clone_tool(&drive, serde_json::json!({"kind":"inspect"}));
+            assert!(ok, "{inspected}");
+            let outline = inspected["result"].as_str().unwrap();
+            assert!(!outline.contains(PASSWORD), "the person's typed password leaked: {outline}");
+            assert!(outline.contains(r#"value="[redacted]""#) && outline.contains("echo:[redacted]"), "the typed password was not redacted: {outline}");
+            let (ok, shot) = invoke_clone_tool(&drive, serde_json::json!({"kind":"screenshot"}));
+            if sees {
+                assert!(ok, "vision is on, yet the screenshot was refused: {shot}");
+                assert_eq!(shot["title"], "echo:[redacted]", "{shot}");
+                assert!(std::path::Path::new(shot["path"].as_str().unwrap()).exists());
+            } else {
+                assert!(!ok, "vision is off, yet a screenshot reached the agent: {shot}");
+                assert!(shot["error"].as_str().unwrap().contains("turned off screenshots"), "{shot}");
+            }
+            assert!(!shot.to_string().contains(PASSWORD), "the person's typed password leaked: {shot}");
+            assert!(invoke_clone_tool(&drive, serde_json::json!({"kind":"click","x":10,"y":20})).0);
             api::takeover_clone(&core, "chat").unwrap();
-            assert!(!invoke(&drive, serde_json::json!({"kind":"inspect"})).0);
-            assert!(!invoke(&drive, serde_json::json!({"kind":"click","x":10,"y":20})).0);
+            assert!(!invoke_clone_tool(&drive, serde_json::json!({"kind":"inspect"})).0);
+            assert!(!invoke_clone_tool(&drive, serde_json::json!({"kind":"click","x":10,"y":20})).0);
             api::hand_back_clone(&core, "chat").unwrap();
             handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-1".into()))), &codex_turn_completed());
             assert!(core.browser_clone_orchestrator.view("chat").is_none());
@@ -16503,6 +16542,23 @@ mod submit_input_tests {
         }
         let commands = std::fs::read_to_string(browser.path().join("commands.jsonl")).unwrap();
         assert_eq!(commands.lines().filter(|line| line.contains("Extensions.loadUnpacked")).count(), 2);
+    }
+
+    /// Short typed values (a PIN, a one-time code) reach the agent by design:
+    /// the guard tracks typed text only from `MIN_SECRET_LEN` characters, so
+    /// ordinary short text on the page is not scrubbed from every reply.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_short_typed_text_is_not_redacted() {
+        let ((_fixture, core, _managed_root), browser, extension) = chat_with_synthetic_clones();
+        let (_request_tool, drive) = clone_signed_in_by_the_person(&core, browser.path(), &extension, None, "123456");
+        let (ok, inspected) = invoke_clone_tool(&drive, serde_json::json!({"kind":"inspect"}));
+        assert!(ok, "{inspected}");
+        let outline = inspected["result"].as_str().unwrap();
+        assert!(outline.contains(r#"value="123456""#) && outline.contains("echo:123456"), "a short typed value was redacted: {outline}");
+        assert!(!outline.contains("[redacted]"), "{outline}");
+        handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-1".into()))), &codex_turn_completed());
+        assert!(!drive.exists());
     }
 
     /// Clones are switched off: a turn tells the agent about the ordinary
