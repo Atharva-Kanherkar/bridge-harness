@@ -74,21 +74,22 @@ fn fences_follow_commonmark_rules() {
     ] {
         assert!(parse_blueprint(&text).is_ok(), "{text:?}");
     }
-    // A shorter or different closing marker does not close the block; the
-    // block runs to the end, without that last fence line.
-    assert_eq!(extract_block(&format!("````{BLUEPRINT_FENCE}\n{body}\n```\n"), BLUEPRINT_FENCE), Ok(format!("{body}\n").as_str()));
-    assert_eq!(extract_block(&format!("```{BLUEPRINT_FENCE}\n{body}\n~~~\n"), BLUEPRINT_FENCE), Ok(format!("{body}\n").as_str()));
+    // A shorter or different closing marker does not close the block.
+    assert_eq!(
+        extract_block(&format!("````{BLUEPRINT_FENCE}\n{body}\n```\n"), BLUEPRINT_FENCE),
+        Err(BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE })
+    );
+    assert_eq!(
+        extract_block(&format!("```{BLUEPRINT_FENCE}\n{body}\n~~~\n"), BLUEPRINT_FENCE),
+        Err(BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE })
+    );
     // Four spaces of indent is a code block, not a fence.
     assert_eq!(
         extract_block(&format!("    ```{BLUEPRINT_FENCE}\n{body}\n    ```\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE })
     );
-    // The fence name among the info string's words, or a lone `json` block,
-    // is read; a longer word is not the fence name.
-    for info in [format!("{BLUEPRINT_FENCE} extra"), "json".to_owned()] {
-        assert!(extract_block(&format!("```{info}\n{body}\n```\n"), BLUEPRINT_FENCE).is_ok(), "{info}");
-    }
-    for info in [format!("{BLUEPRINT_FENCE}-v2"), format!("x{BLUEPRINT_FENCE}")] {
+    // The info string must be exactly the fence name.
+    for info in [format!("{BLUEPRINT_FENCE}-v2"), format!("{BLUEPRINT_FENCE} extra"), "json".to_owned(), format!("x{BLUEPRINT_FENCE}")] {
         assert_eq!(
             extract_block(&format!("```{info}\n{body}\n```\n"), BLUEPRINT_FENCE),
             Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }),
@@ -113,6 +114,26 @@ fn fences_follow_commonmark_rules() {
     assert!(extract_block(&other_open, BLUEPRINT_FENCE).is_ok());
     assert_eq!(extract_block("```\n```", BLUEPRINT_FENCE), Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }));
     assert_eq!(extract_block("", BLUEPRINT_FENCE), Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }));
+}
+
+#[test]
+fn proposals_read_what_strict_extraction_refuses() {
+    // Lessons and verdicts read through the strict `extract_block`;
+    // proposals through the forgiving locator. Each case below is refused by
+    // the first and read by the second.
+    let value = blueprint_json(vec![task("a", &[])]);
+    let body = value.to_string();
+    for (text, refused) in [
+        (format!("{}{}", reply(&value), reply(&value)), BlueprintError::AmbiguousBlock { fence: BLUEPRINT_FENCE, count: 2 }),
+        (format!("```{BLUEPRINT_FENCE}\n{body}\n"), BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE }),
+        (format!("````{BLUEPRINT_FENCE}\n{body}\n```\n"), BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE }),
+        (format!("```{BLUEPRINT_FENCE} extra\n{body}\n```\n"), BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }),
+        (format!("```json\n{body}\n```\n"), BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }),
+        (body.clone(), BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }),
+    ] {
+        assert_eq!(extract_block(&text, BLUEPRINT_FENCE), Err(refused), "{text:?}");
+        assert!(parse_blueprint(&text).is_ok(), "{text:?}");
+    }
 }
 
 #[test]

@@ -171,10 +171,58 @@ impl From<BlueprintError> for crate::BridgeError {
     }
 }
 
-/// The body of the one block in `text` that holds the `fence` document. See
-/// [`super::proposal::locate_block`] for what it forgives.
+/// The body of the one block in `text` whose info string is exactly `fence`.
+///
+/// Strict on purpose: lessons and verifier verdicts read through this, and a
+/// second or half-closed block there is refused, not guessed at. Proposals use
+/// the forgiving [`super::proposal::locate_block`] instead.
 pub fn extract_block<'a>(text: &'a str, fence: &'static str) -> Result<&'a str, BlueprintError> {
-    super::proposal::locate_block(text, fence).map(|located| located.body)
+    let mut found: Vec<&str> = Vec::new();
+    let mut offset = 0usize;
+    let mut open: Option<(char, usize, bool, usize)> = None; // marker, run length, ours, body start
+    for line in text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let content = line.trim_end_matches(['\n', '\r']);
+        let indent = content.len() - content.trim_start_matches(' ').len();
+        if indent > 3 {
+            continue;
+        }
+        let trimmed = &content[indent..];
+        let Some(marker) = trimmed.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            continue;
+        };
+        let run = trimmed.chars().take_while(|c| *c == marker).count();
+        if run < 3 {
+            continue;
+        }
+        let rest = &trimmed[run..];
+        match open {
+            None => {
+                // A backtick fence's info string may not contain a backtick.
+                if marker == '`' && rest.contains('`') {
+                    continue;
+                }
+                open = Some((marker, run, rest.trim() == fence, offset));
+            }
+            Some((open_marker, open_run, ours, body_start)) => {
+                if marker == open_marker && run >= open_run && rest.trim().is_empty() {
+                    if ours {
+                        found.push(&text[body_start..line_start]);
+                    }
+                    open = None;
+                }
+            }
+        }
+    }
+    if let Some((_, _, true, _)) = open {
+        return Err(BlueprintError::UnclosedBlock { fence });
+    }
+    match found.len() {
+        0 => Err(BlueprintError::MissingBlock { fence }),
+        1 => Ok(found[0]),
+        count => Err(BlueprintError::AmbiguousBlock { fence, count }),
+    }
 }
 
 fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, BlueprintError> {
