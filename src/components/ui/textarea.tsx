@@ -10,6 +10,8 @@ export type TextareaProps = React.ComponentPropsWithoutRef<"textarea"> &
     /** `bare`: no box of its own, for a field drawn inside a composer or popover frame. */
     size?: "sm" | "default" | "lg" | "bare" | number;
     unstyled?: boolean;
+    /** Code-like text: a config file, a script. */
+    mono?: boolean;
   };
 
 // forwardRef: React 18 drops `ref` from a function component's props.
@@ -17,6 +19,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
   className,
   size = "default",
   unstyled = false,
+  mono = false,
   ...props
 }, ref): React.ReactElement {
   return (
@@ -50,6 +53,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
                 "min-h-16.5 px-[calc(--spacing(2.5)-1px)] py-[calc(--spacing(1)-1px)] max-sm:min-h-19.5",
               size === "lg" &&
                 "min-h-18.5 py-[calc(--spacing(2)-1px)] max-sm:min-h-21.5",
+              mono && "font-mono",
             )}
             data-slot="textarea"
             {...mergeProps(defaultProps, props)}

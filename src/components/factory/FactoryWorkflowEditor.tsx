@@ -7,11 +7,18 @@ import { useEffect, useId, useRef, useState } from "react";
 import { CircleAlert, CircleCheck, Lock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { SkeletonDot } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { LOCK_CODES, effectiveRows, fieldLabel, formatPolicyValue, problemMessage, problemPlace } from "../../factoryConfig";
 import type { ConfigValidateResult } from "../../protocol/generated/protocol";
+
+interface Answer {
+  text: string;
+  result?: ConfigValidateResult;
+  error?: string;
+}
 
 export type FactoryConfigApi = Pick<typeof bridgeApi, "factoryConfigValidate">;
 
@@ -30,39 +37,33 @@ export function FactoryWorkflowEditor({
   onChange?: (text: string) => void;
 }) {
   const [text, setText] = useState(initialText);
-  const [result, setResult] = useState<ConfigValidateResult>();
-  const [checking, setChecking] = useState(true);
-  const [error, setError] = useState<string>();
+  // The latest answer and the text it was for: the file is being checked
+  // while that text is not what is in the box.
+  const [answer, setAnswer] = useState<Answer>();
   // Only the answer to the latest text counts; a slow earlier one is dropped.
   const asked = useRef(0);
   const problemsId = useId();
 
   useEffect(() => {
     const ticket = ++asked.current;
-    setChecking(true);
     const timer = setTimeout(() => {
       api.factoryConfigValidate(text).then(
-        next => {
-          if (ticket !== asked.current) return;
-          setResult(next);
-          setError(undefined);
-          setChecking(false);
-        },
-        failure => {
-          if (ticket !== asked.current) return;
-          setError(friendlyError(failure, "Couldn't check the factory file."));
-          setChecking(false);
-        },
+        result => { if (ticket === asked.current) setAnswer({ text, result }); },
+        failure => { if (ticket === asked.current) setAnswer({ text, error: friendlyError(failure, "Couldn't check the factory file.") }); },
       );
     }, delayMs);
     return () => clearTimeout(timer);
   }, [api, text, delayMs]);
 
+  const checking = answer?.text !== text;
+  const result = answer?.result;
+  const error = answer?.error;
   const empty = text.trim() === "";
   const problems = result?.problems ?? [];
   const locked = result?.locked ?? [];
   const rows = effectiveRows(result?.effective, locked);
-  const status = checking ? <Badge variant="muted">Checking…</Badge>
+  // A wait is drawn, not narrated.
+  const status = checking ? <SkeletonDot label="Checking the file" />
     : error ? <Badge variant="error">Not checked</Badge>
     : problems.length ? <Badge variant="error">{problems.length === 1 ? "1 problem" : `${problems.length} problems`}</Badge>
     : empty ? <Badge variant="muted">No file</Badge>
@@ -81,7 +82,7 @@ export function FactoryWorkflowEditor({
         aria-label="Factory file text"
         aria-invalid={problems.length > 0 || undefined}
         aria-describedby={problems.length ? problemsId : undefined}
-        className="font-mono text-caption"
+        mono
         spellCheck={false}
         rows={22}
         value={text}

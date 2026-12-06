@@ -91,7 +91,7 @@ describe("FactoryWorkflowEditor", () => {
     await type("schema_version = 1\n[autonomy]");
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(calls).toHaveLength(1);
-    expect(container.textContent).toContain("Checking…");
+    expect(container.querySelector('[role="status"][aria-label="Checking the file"]')).not.toBeNull();
     await flush();
     expect(calls).toEqual(["schema_version = 1\n", "schema_version = 1\n[autonomy]"]);
   });
