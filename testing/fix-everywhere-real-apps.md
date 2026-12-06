@@ -38,12 +38,18 @@ causes:
     (`contenteditable`): the ordinary field on that element.
   - No editable ancestor (a read-only page with a caret or selection): no
     field, no request.
+- A page field's draft runs from the page's start to the first blank line
+  after the caret; the rest of the page (the quoted message, a signature) is
+  visible text, not the field.
 - A page field inserts by typing (WebKit ignores `AXSelectedText` writes on a
   page) and keeps the same limits as other fields: 2,000 characters before,
   500 after, 2,000 selected.
-- Tab twice on a page field: write and rewrite of the current selection and
-  expand of the whole field work; a replace of any other range refuses rather
-  than guessing.
+- Tab twice on a page field: write and rewrite of the current selection,
+  expand of the whole draft, and Esc to undo, each by selecting the exact
+  range through text markers and typing over it. When the page will not take
+  that exact selection, or the range no longer holds the expected text, it
+  refuses rather than guessing (never select all: that would take the quoted
+  message too).
 
 ### Electron apps
 - When an app whose bundle contains `Contents/Frameworks/Electron
