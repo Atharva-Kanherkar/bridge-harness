@@ -121,16 +121,23 @@ wire_enum! {
 wire_enum! {
     /// Where a Factory task runs.
     FactorySandboxProvider {
-        /// E2B Firecracker microVMs (hosted at api.e2b.app or self-hosted via
-        /// E2B_API_URL). Plug-and-play cloud isolation.
+        /// A rootless Docker or Podman container with no host mounts and
+        /// default-deny egress through Bridge's egress proxy. The strongest
+        /// local isolation, when an engine is installed.
+        Container => "container",
+        /// An E2B Firecracker microVM, configured by
+        /// `BRIDGE_FACTORY_E2B_API_KEY` (and `_API_URL` for a self-hosted
+        /// control plane). The repository goes in and the task branch comes
+        /// out as git bundles; no token enters the VM.
         E2b => "e2b",
-        /// Anthropic's open-source `@anthropic-ai/sandbox-runtime` (`srt`),
-        /// wrapping macOS Seatbelt and Linux bubblewrap with workspace
-        /// guardrails.
+        /// Anthropic's open-source `@anthropic-ai/sandbox-runtime` (`srt`):
+        /// macOS Seatbelt or Linux bubblewrap around a private clone, with
+        /// host credential stores unreadable and egress decided by srt's
+        /// proxy. The isolated provider that needs no Docker and no cloud.
         SandboxRuntime => "sandboxRuntime",
-        /// Delegates process and filesystem sandboxing to the agent harness
-        /// itself (Claude Code, Codex, OpenCode) inside an isolated git
-        /// worktree.
+        /// A private clone on the host, for an agent harness that sandboxes
+        /// itself (Claude Code, Codex, OpenCode). Bridge enforces nothing,
+        /// so it is held to the same L0/L1 limit as a local worktree.
         HarnessNative => "harnessNative",
         /// A plain git worktree on the host. No egress control, so only for a
         /// person's own runs at L0 or L1, by explicit choice.
@@ -436,10 +443,18 @@ pub struct SandboxPreflightParams {
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPreflightResult {
     pub providers: Vec<FactorySandboxStatus>,
-    /// Provider that auto mode picks on this host (and for `runId` when given).
+    /// The provider auto mode would pick: the most isolated one that is
+    /// available and, with a `runId`, admitted for that run. Absent when no
+    /// provider qualifies; `recommendedReason` then says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<FactorySandboxProvider>,
+    /// Why nothing is recommended, or why an explicit
+    /// `BRIDGE_FACTORY_SANDBOX_PROVIDER` choice was not honored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_reason: Option<String>,
+    pub egress_proxy: FactoryEgressProxyStatus,
     pub github_app: FactoryGithubAppStatus,
+    pub snapshots: FactorySnapshotCacheStatus,
     /// Ids of the sandboxes this process has running.
     pub live_sandboxes: Vec<String>,
 }
@@ -468,7 +483,7 @@ pub struct FactorySandboxStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactorySandboxCheck {
-    /// A stable snake_case name, such as `srt_found` or `api_key_set`.
+    /// A stable snake_case name, such as `engine_reachable` or `srt_runs`.
     pub name: String,
     pub ok: bool,
     pub detail: String,
@@ -487,12 +502,32 @@ pub struct FactorySandboxAdmission {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct FactoryEgressProxyStatus {
+    pub listening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Why it is not listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct FactoryGithubAppStatus {
     /// Whether the app id, installation id and key file are all set.
     pub configured: bool,
     /// Why a set configuration cannot be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySnapshotCacheStatus {
+    /// Snapshot images this process built or used.
+    pub cached: u32,
+    /// How many it keeps before evicting the least recently used.
+    pub capacity: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +609,7 @@ mod tests {
         assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"provider": "vm"})).is_err());
         assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"bogus": 1})).is_err());
         let status = FactorySandboxStatus {
-            kind: FactorySandboxProvider::E2b,
+            kind: FactorySandboxProvider::Container,
             available: false,
             engine: None,
             version: None,
@@ -585,6 +620,6 @@ mod tests {
             admission: None,
         };
         let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json, serde_json::json!({"kind": "e2b", "available": false, "egressEnforced": true, "checks": []}));
+        assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));
     }
 }
