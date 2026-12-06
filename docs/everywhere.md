@@ -53,11 +53,36 @@ flowchart LR
 | `everywhere/list_everywhere_sessions`, `everywhere/delete_everywhere_history` | Memory → Sessions, Settings → History |
 | `everywhere/get_everywhere_overview`, `everywhere/list_everywhere_connectors` | Settings → Everywhere |
 
-The shell also answers `everywhere_native_status`, `request_everywhere_access`
-and `open_everywhere_practice` itself: the native layer lives in the app
-process, never in the daemon. After a save the webview sends
+The shell also answers `everywhere_native_status` (which carries the last
+try, below), `request_everywhere_access` and `open_everywhere_practice`
+itself: the native layer lives in the app process, never in the daemon. After a save the webview sends
 `bridge-everywhere-settings-changed`; the shell sends the same event after the
 edge handle pauses, and both the native layer and the dashboard reread.
+
+## Fields in other apps
+
+- **Text fields** are read through Accessibility's selection range and
+  character reads, and written by setting the selection's text (typed instead
+  when the app ignores that).
+- **Pages editable as a whole** (Mail's compose body, `designMode`) report the
+  page (`AXWebArea`) as focused, with no selection range. Everywhere follows
+  the caret's editable ancestor: when that is the page itself, it reads and
+  selects through WebKit's text markers and types its text in. The draft ends
+  at the first blank line after the caret, so the quoted message is context,
+  not part of the field. A `contenteditable` element holding the caret is an
+  ordinary field; a read-only page is no field.
+- **Electron apps** (Slack, Discord, Notion and others) build their pages'
+  accessibility tree only when an assistive app sets `AXManualAccessibility`.
+  When one comes to the front and Everywhere may read it, the native layer
+  sets it once per process; Chromium turns the tree on about two seconds
+  later. Their rich-text boxes report no character bounds, so the caret comes
+  from character-sized text-marker bounds, else from the last text run when it
+  is one line and ends the draft. Otherwise no ghost text is shown rather than
+  ghost text in the wrong place.
+- **Why nothing appeared:** Settings → Everywhere → Last try names the app and
+  what happened the last time you paused: suggested, nothing to suggest, no
+  text field here, caret position unknown, Everywhere does not read this app,
+  or the error. It is kept in memory only and holds no draft text.
 
 ## Privacy
 
