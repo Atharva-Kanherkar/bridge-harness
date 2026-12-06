@@ -244,7 +244,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
       .first<{ policy: string }>();
     if (!stored) throw notFound();
     const before = publicPolicy(parsePolicy(stored.policy));
-    const after = { ...before, ...patch };
+    const after = { ...before, ...patch, factory: { ...before.factory, ...patch.factory } };
     if (samePolicy(before, after)) return json(200, { policy: before });
     const [updated] = await db.batch([
       db
@@ -255,7 +255,8 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.about_me_memory', ?4,
              '$.personal_sync', ?5,
              '$.share_needs_team_admin', json(?6),
-             '$.evidence_retention_days', ?7)
+             '$.evidence_retention_days', ?7,
+             '$.factory', json(?8))
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
         .bind(
@@ -266,6 +267,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.personal_sync,
           JSON.stringify(after.share_needs_team_admin),
           after.evidence_retention_days,
+          JSON.stringify(after.factory),
         ),
       auditStatement(
         db,

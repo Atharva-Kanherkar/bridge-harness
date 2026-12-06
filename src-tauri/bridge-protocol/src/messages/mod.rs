@@ -475,6 +475,7 @@ typed_methods![
     (SnoozeFactoryDecision, DecisionSnoozeParams, FactoryDecisionResult),
     (EscalateFactoryDecision, DecisionEscalateParams, FactoryDecisionResult),
     (ReadFactoryAnalytics, AnalyticsGetParams, AnalyticsGetResult),
+    (ExportFactoryAudit, AuditExportParams, AuditExportResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

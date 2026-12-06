@@ -62,6 +62,7 @@ pub enum PolicyField {
     CiRequired,
     CrossFamilyVerification,
     EvidenceRetentionDays,
+    AllowedProviders,
 }
 
 impl PolicyField {
@@ -79,6 +80,7 @@ impl PolicyField {
             Self::CiRequired => "ciRequired",
             Self::CrossFamilyVerification => "crossFamilyVerification",
             Self::EvidenceRetentionDays => "evidenceRetentionDays",
+            Self::AllowedProviders => "allowedProviders",
         }
     }
 }
@@ -121,6 +123,10 @@ pub struct PolicyConstraints {
     /// may shorten what a layer above it set, never lengthen it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_retention_days: Option<u32>,
+    /// Model providers (`anthropic`, `openai`, ...) Factory work may route
+    /// to. A layer may only narrow what a layer above allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_providers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +169,10 @@ pub struct EffectivePolicy {
     /// default, so older policies hash as they did.
     #[serde(default = "default_retention_days", skip_serializing_if = "is_default_retention")]
     pub evidence_retention_days: u32,
+    /// Sorted provider ids; `None` allows every provider. Absent from the
+    /// JSON while `None`, so older policies hash as they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_providers: Option<Vec<String>>,
     /// Fields a layer set. A field missing here still has its default.
     pub provenance: BTreeMap<PolicyField, PolicyLayerKind>,
 }
@@ -186,6 +196,9 @@ fn is_default_retention(days: &u32) -> bool {
     *days == DEFAULT_EVIDENCE_RETENTION_DAYS
 }
 
+/// The most providers a layer may list.
+pub const MAX_ALLOWED_PROVIDERS: usize = 32;
+
 /// The ceiling for every field: the loosest any run may be.
 pub const PLATFORM_MAX_PARALLEL_TASKS: u32 = 16;
 
@@ -205,6 +218,7 @@ impl EffectivePolicy {
             ci_required: false,
             cross_family_verification: false,
             evidence_retention_days: DEFAULT_EVIDENCE_RETENTION_DAYS,
+            allowed_providers: None,
             provenance: BTreeMap::new(),
         }
     }
@@ -217,6 +231,11 @@ impl EffectivePolicy {
             _ => None,
         };
         value == Some(true) && self.provenance.get(&field) == Some(&PolicyLayerKind::LockedOrg)
+    }
+
+    /// Whether Factory work may route to `provider`.
+    pub fn allows_provider(&self, provider: &str) -> bool {
+        self.allowed_providers.as_ref().is_none_or(|allowed| allowed.iter().any(|id| id.eq_ignore_ascii_case(provider)))
     }
 
     /// SHA-256 of the canonical JSON of this policy, provenance included.
@@ -247,6 +266,8 @@ pub enum PolicyMergeError {
     InvalidCidr { layer: &'static str, cidr: String, reason: String },
     #[error("The {layer} policy keeps evidence for {days} days; choose 30, 90 or 365.")]
     UnsupportedRetention { layer: &'static str, days: u32 },
+    #[error("The {layer} policy lists {provider:?} in allowedProviders: {reason}")]
+    InvalidProvider { layer: &'static str, provider: String, reason: &'static str },
 }
 
 impl PolicyMergeError {
@@ -258,6 +279,7 @@ impl PolicyMergeError {
             Self::Zero { .. } => "zero_limit",
             Self::InvalidCidr { .. } => "invalid_cidr",
             Self::UnsupportedRetention { .. } => "unsupported_retention",
+            Self::InvalidProvider { .. } => "invalid_provider",
         }
     }
 }
@@ -413,7 +435,39 @@ impl Merger {
         if let Some(require) = c.cross_family_verification {
             self.require(layer, PolicyField::CrossFamilyVerification, require)?;
         }
+        if let Some(providers) = &c.allowed_providers {
+            self.providers(layer, providers)?;
+        }
         self.apply_sandbox(layer)
+    }
+
+    /// Allowed model providers: a set each layer may only narrow.
+    fn providers(&mut self, layer: &PolicyLayer, requested: &[String]) -> Result<(), PolicyMergeError> {
+        let invalid = |provider: &str, reason| PolicyMergeError::InvalidProvider { layer: layer.kind.as_str(), provider: provider.to_owned(), reason };
+        if requested.len() > MAX_ALLOWED_PROVIDERS {
+            return Err(invalid(&format!("{} providers", requested.len()), "at most 32 may be listed."));
+        }
+        let mut ids = Vec::with_capacity(requested.len());
+        for provider in requested {
+            let id = provider.trim().to_ascii_lowercase();
+            let shaped = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            if !shaped {
+                return Err(invalid(provider, "a provider id is letters, digits, dots, dashes and underscores."));
+            }
+            ids.push(id);
+        }
+        ids.sort();
+        ids.dedup();
+        let field = PolicyField::AllowedProviders;
+        if let Some(current) = &self.policy.allowed_providers {
+            if !ids.iter().all(|id| current.contains(id)) {
+                let show = |list: &[String]| format!("[{}]", list.join(", "));
+                return Err(self.loosening(layer, field, show(current), show(&ids)));
+            }
+        }
+        self.policy.allowed_providers = Some(ids);
+        self.policy.provenance.insert(field, layer.kind);
+        Ok(())
     }
 
     /// A requirement: any layer may turn it on; none below may turn it off.

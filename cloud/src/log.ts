@@ -20,7 +20,7 @@ export function logRequest(line: RequestLine): void {
 /** A scheduled job's one line: its fixed name, a count, the duration. */
 export type CronLine =
   | { job: "evidence_purge"; deleted: number; ms: number }
-  | { job: "factory_sweep"; resurfaced: number; escalated: number; ms: number };
+  | { job: "factory_sweep"; resurfaced: number; escalated: number; requeued: number; ms: number };
 
 export function logCron(line: CronLine): void {
   console.log(JSON.stringify({ event: "cron", ...line }));

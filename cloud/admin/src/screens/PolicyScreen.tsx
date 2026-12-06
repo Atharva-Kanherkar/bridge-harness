@@ -4,9 +4,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { SelectField } from "@/components/ui/select";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import type { Policy, PolicyPatch } from "../api";
+import { NO_FACTORY_RULES, type Policy, type PolicyPatch } from "../api";
 import type { ScreenProps } from "../Console";
 import { ConfirmDialog, Heading, Notice } from "../ui";
+import { FactorySection, factoryChanges, factoryProblems, factorySentences } from "./FactoryPolicy";
 
 /** The collections a policy can name, in the order they appear. */
 export const COLLECTIONS: { name: string; label: string }[] = [
@@ -35,6 +36,8 @@ export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   if (before.share_needs_team_admin !== after.share_needs_team_admin) {
     patch.share_needs_team_admin = after.share_needs_team_admin;
   }
+  const factory = factoryChanges(before.factory ?? NO_FACTORY_RULES, after.factory ?? NO_FACTORY_RULES);
+  if (Object.keys(factory).length > 0) patch.factory = factory;
   return patch;
 }
 
@@ -63,6 +66,7 @@ export function changeSentences(patch: PolicyPatch): string[] {
   } else if (patch.share_needs_team_admin === false) {
     out.push("Members may share into their teams without a team admin, for teams without their own setting.");
   }
+  if (patch.factory) out.push(...factorySentences(patch.factory));
   return out;
 }
 
@@ -104,6 +108,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   }, [load]);
 
   const patch = saved && draft ? policyChanges(saved, draft) : {};
+  const problems = draft?.factory ? factoryProblems(draft.factory) : [];
   const changed = Object.keys(patch).length > 0;
   const limited = draft?.collections_allowed ?? null;
 
@@ -235,8 +240,17 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               />
             </Row>
           </div>
+          {/* A Bridge Cloud that predates the Factory rules leaves them out. */}
+          {draft.factory ? <FactorySection rules={draft.factory} onChange={(factory) => setDraft({ ...draft, factory })} /> : null}
+          {problems.length ? (
+            <ul className="mt-3 flex flex-col gap-1 text-meta text-destructive" aria-label="Fix before saving">
+              {problems.map((problem) => (
+                <li key={problem}>{problem}</li>
+              ))}
+            </ul>
+          ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button disabled={!changed} onClick={() => setConfirming(true)}>
+            <Button disabled={!changed || problems.length > 0} onClick={() => setConfirming(true)}>
               Review changes
             </Button>
             <Button variant="ghost" disabled={!changed} onClick={() => setDraft(saved)}>

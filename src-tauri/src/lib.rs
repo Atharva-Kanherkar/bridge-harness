@@ -582,6 +582,18 @@ async fn decision_escalate(decision_id: String, state: State<'_, Arc<BridgeCore>
 }
 
 #[tauri::command]
+async fn audit_export(
+    format: wire::FactoryAuditExportFormat,
+    since: Option<String>,
+    until: Option<String>,
+    run_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::AuditExportResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("export the factory audit log", move || api::factory_audit_export(&core, &wire::AuditExportParams { format, since, until, run_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn analytics_get(repo_id: Option<String>, since: Option<String>, until: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AnalyticsGetResult, BridgeError> {
     let core = state.inner().clone();
     blocking("read factory analytics", move || api::factory_analytics_get(&core, &wire::AnalyticsGetParams { repo_id, since, until }).map_err(BridgeError::from)).await
@@ -4942,6 +4954,7 @@ pub fn run() -> i32 {
             decision_snooze,
             decision_escalate,
             analytics_get,
+            audit_export,
             list_trails,
             read_trail,
             create_trail,

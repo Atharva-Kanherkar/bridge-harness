@@ -20,6 +20,13 @@ pub(crate) struct OrgPolicy {
     /// `off` keeps everything out of a managed person's own owner.
     #[serde(default)]
     pub personal_sync: Option<String>,
+    /// Days Factory evidence is kept (30, 90 or 365).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_retention_days: Option<u32>,
+    /// The locked Factory rules, read strictly by `factory::org_policy` so a
+    /// rule this build does not know refuses runs instead of being skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory: Option<serde_json::Value>,
 }
 
 impl OrgPolicy {

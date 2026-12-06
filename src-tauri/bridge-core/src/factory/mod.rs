@@ -12,6 +12,7 @@
 pub mod admission;
 pub mod analytics;
 pub mod attestation;
+pub mod audit_export;
 pub mod blueprint;
 pub mod budget;
 pub mod cockpit;
@@ -29,12 +30,15 @@ pub mod integrator;
 pub mod key_file;
 pub mod scheduler;
 pub mod machine;
+pub mod org_policy;
 pub mod policy_merge;
 pub mod proof;
 pub mod roles;
 pub mod routing;
+pub mod runner_agent;
 pub mod sandbox;
 pub mod sandbox_container;
+pub mod sandbox_remote;
 pub mod sandbox_service;
 pub mod store;
 pub mod test_mutation;
@@ -152,10 +156,15 @@ pub fn read_initiative(
     })
 }
 
-/// Start a solo run under the platform policy. Organization, team and repo
-/// layers join the merge when those policies exist.
+/// Start a run under the platform policy and, in an owner an organization
+/// governs, its locked Factory rules. Team and repo layers join the merge
+/// when those policies exist.
 pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
+        let layers: Vec<policy_merge::PolicyLayer> = match actor {
+            Actor::Person(person) => org_policy::locked_org_layer(db, scope, person)?.into_iter().collect(),
+            _ => Vec::new(),
+        };
         let request = store::StartRun {
             initiative_id: params.initiative_id.clone(),
             autonomy_tier: Some(params.autonomy_tier),
@@ -167,7 +176,7 @@ pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wir
             budget_runtime_seconds: params.budget_runtime_seconds,
             base_branch: params.base_branch.clone(),
         };
-        Ok(wire::FactoryRunResult { run: store::start_run(db, scope, actor, &request, &[], Utc::now())? })
+        Ok(wire::FactoryRunResult { run: store::start_run(db, scope, actor, &request, &layers, Utc::now())? })
     })
 }
 
@@ -456,6 +465,12 @@ pub fn inbox(core: &BridgeCore, params: &wire::InboxParams) -> Result<wire::Inbo
 
 pub fn analytics_get(core: &BridgeCore, params: &wire::AnalyticsGetParams) -> Result<wire::AnalyticsGetResult, FactoryError> {
     read_personal(core, |db, scope| analytics::analytics(db, scope, params))
+}
+
+/// The person's audit log, verified end to end, in the format asked for.
+/// The export is itself audited.
+pub fn audit_export(core: &BridgeCore, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, FactoryError> {
+    with_personal(core, |db, scope, actor| audit_export::export(db, scope, &actor.label(), params, Utc::now()))
 }
 
 /// Record an agent's reply on one of the person's runs: a prototype take or

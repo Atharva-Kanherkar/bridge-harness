@@ -162,6 +162,25 @@ Missing keys read as their defaults, which allow everything.
 | `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
 | `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
 | `evidence_retention_days` | `30`, `90` or `365`: how long Factory evidence uploaded to an owner in the organization is kept (see Evidence) | `30` |
+| `factory` | Locked Bridge Factory rules (below) | every rule off |
+
+`factory` holds the rules every Factory run in a governed owner merges as its
+locked organization layer: no team, repo, Blueprint or agent setting may ask
+for more, and a run that does is refused before it starts. A `PATCH` may send
+any subset of these keys; the others keep their values. The desktop reads
+exactly these keys and refuses a governed run on rules it cannot read, so a
+new key ships in the desktop first.
+
+| `factory` key | Values | Default |
+| --- | --- | --- |
+| `max_tier` | `l0` to `l4`: the highest autonomy tier a run may ask for, or `null` | `null` |
+| `ci_required` | CI must pass before a task is verified | `false` |
+| `cross_family_verification` | The verifier must come from another model family than the builder | `false` |
+| `require_human_blueprint_approval` | A person approves every Blueprint | `false` |
+| `allow_consumer_subscriptions` | `false` keeps consumer subscriptions out of runs; `null` sets no rule for runs. Org runners that declare a subscription are admitted only when it is `true` | `null` |
+| `max_budget_usd_cents` | 1 to 100,000,000, or `null` | `null` |
+| `max_parallel_tasks` | 1 to 64, or `null` | `null` |
+| `allowed_providers` | Model provider ids (lowercase, at most 32), or `null` for all | `null` |
 
 | Route | Does |
 | --- | --- |
@@ -224,6 +243,9 @@ fails when code writes one that is not here):
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
 | `audit.export` | Someone exported the log |
 | `factory.decision` | A Factory card in an organization was answered, snoozed, escalated (by hand or past its SLA) or came back from a snooze; `detail.event` says which |
+| `runner.token_create` | An org admin minted a runner registration token (`detail.token_id`, `detail.expires_at`; never the token) |
+| `runner.register` | A runner registered with a token (`detail.runner_id`, `detail.token_id`, its name, labels, providers and credential sources) |
+| `runner.revoke` | An org admin revoked a runner (`detail.runner_id`); its leased jobs went back to the queue |
 
 ## Enterprise sign-in
 
@@ -371,6 +393,50 @@ escalates once; a snoozed card (up to 7 days) comes back when due. The
 | `POST /v1/owners/{owner_id}/factory/decisions/{id}/escalate` | Anyone in the owner; escalating twice changes nothing |
 
 Every route answers 404 outside the owner.
+
+### Factory runners
+
+Machines an organization runs in its own network (a VPC, a microVM host) to
+do Factory work for its owners, modeled on Buildkite agents and GitHub
+Actions self-hosted runners: every call is outbound from the runner, so its
+network needs no inbound hole. An org admin mints a registration token (one
+hour, single use, shown once); the runner trades it for its own secret
+(`brn1.<runner id>.<secret>`) and from then on sends
+`Authorization: Bearer <secret>`. Tokens and secrets are stored as SHA-256
+hashes (`migrations/0003_runners.sql`).
+
+A runner declares the sandbox providers it offers (`container`,
+`vpcRunner`, `cloudMicrovm`) and where its harnesses' model credentials
+come from (`api_key`, `cloud_provider`, `subscription`). One declaring
+`subscription` is refused `403 credential_policy_violation` unless the
+organization's `factory.allow_consumer_subscriptions` is `true`, at
+registration and again on every heartbeat and claim.
+
+A claim leases the oldest job of the runner's organization whose sandbox it
+offers and whose labels it has, queued or with an expired lease, for 60
+seconds, and bumps the job's epoch. Renew and complete carry the epoch; a
+stale one is `409 lease_lost` and changes nothing. The `*/15 * * * *` cron
+returns expired leases to the queue.
+
+| Route | Who and what |
+| --- | --- |
+| `POST /v1/organizations/{org_id}/factory/runner-tokens` | Org owner or org admin (`403 role_required` for another member). `201 {id, token, expires_at}` |
+| `GET /v1/organizations/{org_id}/factory/runners` | Org owner or org admin. `{runners}`: name, labels, providers, credential sources, `online` (seen in the last 90 seconds) and the `jobs` it holds |
+| `DELETE /v1/organizations/{org_id}/factory/runners/{runner_id}` | Org owner or org admin. Its secret stops working and its leased jobs go back to the queue: `{revoked, requeued}` |
+| `POST /v1/factory/runners/register` | The token only. `{token, name, labels, providers, credential_sources}`. `201 {runner, secret}`; `401 registration_token_invalid` for a used, expired or unknown token |
+| `POST /v1/factory/runners/{runner_id}/heartbeat` | The runner. `{runner}` |
+| `POST /v1/factory/runners/{runner_id}/claim` | The runner. `{job}`: id, run and task, sandbox, labels, `spec` and `epoch`, or `null` when nothing waits |
+| `POST /v1/factory/runners/{runner_id}/jobs/{job_id}/renew` | The holder. `{epoch}`; `409 lease_lost` |
+| `POST /v1/factory/runners/{runner_id}/jobs/{job_id}/complete` | The holder. `{epoch, status: completed, exit_code, outputs, sandbox_digest}` or `{epoch, status: failed, error}`; `409 lease_lost` |
+| `POST /v1/owners/{owner_id}/factory/jobs` | Registered device of anyone in an owner inside an organization (`403 organization_required` outside one). `{run_id, task_id, attempt, sandbox, labels, spec: {commands, timeout_seconds, repo, base_sha, image}}`; the same task and attempt again answers the job already queued |
+| `GET /v1/owners/{owner_id}/factory/jobs/{job_id}` | Anyone in the owner. `{job}` with its state, runner, result and sandbox digest |
+
+One organization's runners, jobs and tokens are a 404 to another's.
+
+`node cloud/scripts/runner-live.mjs` runs the Rust runner (`RunnerClient` and
+`RunnerAgent`, with a scripted sandbox) against this coordinator in `wrangler
+dev`: register, heartbeat, three leased jobs with real renewals, and what the
+coordinator recorded for each.
 
 ## Environments
 

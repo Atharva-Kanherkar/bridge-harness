@@ -395,6 +395,27 @@ fresh attestation) and `snoozed`. Decisions gain `codeowners` and
 `decision_resurfaced`; an answer, snooze or escalation from Bridge Cloud is
 audited with `via: "cloud"` (escalations with reason `cloud`).
 
+## Bridge Factory compliance (1.92)
+
+The person's Factory audit log for an auditor or a SIEM, and the two sandbox
+kinds that run elsewhere (`bridge_core::factory::{audit_export,
+sandbox_remote, runner_agent}`; contract in
+`testing/feat-factory-p7-enterprise.md`). The log is a hash chain: each event
+carries the previous event's hash and its own over its canonical contents.
+An export verifies the whole chain first and is refused
+`audit_chain_broken`, naming the first bad sequence number, when any row was
+changed, removed or reordered.
+
+| Method | Answers |
+| --- | --- |
+| `factory/audit_export` | `{ format, since?, until?, runId? }` → `{ verified, events, headHash, data }`. `format` is `jsonl` (one event per line as stored, `payloadJson` verbatim so each hash can be recomputed), `csv` (the same columns, RFC 4180 quoting, a formula-leading cell prefixed with `'`) or `siem` (Elastic Common Schema: `@timestamp`, `event.action`, `event.sequence`, `event.hash`, `event.prev_hash`, `user.id`, `organization.id`, `bridge.run_id`, `bridge.task_id`, `bridge.payload`). `headHash` is the chain's last hash before the export, which is itself audited `audit_exported` |
+
+Sandbox provider kinds gain `vpcRunner` (a runner the organization hosts,
+reached through Bridge Cloud, `cloud/README.md`, Factory runners) and
+`cloudMicrovm` (Firecracker with `/dev/kvm`, or a Kata runtime in the
+container engine). `factory/sandbox_preflight` reports both with their checks
+and never as available: neither runs a task yet.
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

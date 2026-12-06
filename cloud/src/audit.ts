@@ -40,6 +40,9 @@ export const AUDIT_ACTIONS = [
   "policy.remove_records",
   "audit.export",
   "factory.decision",
+  "runner.token_create",
+  "runner.register",
+  "runner.revoke",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

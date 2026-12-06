@@ -127,6 +127,11 @@ wire_enum! {
         /// A plain git worktree on the host. No egress control, so only for a
         /// person's own runs at L0 or L1, by explicit choice.
         LocalWorktree => "localWorktree",
+        /// A runner the organization hosts in its own network, reached
+        /// through the Factory coordinator. Detected, not yet dispatched to.
+        VpcRunner => "vpcRunner",
+        /// A Firecracker or Kata microVM. Detected, not yet driven.
+        CloudMicrovm => "cloudMicrovm",
     }
 }
 
@@ -1266,6 +1271,48 @@ pub struct DecisionEscalateParams {
 #[serde(rename_all = "camelCase")]
 pub struct FactoryDecisionResult {
     pub decision: FactoryDecision,
+}
+
+wire_enum! {
+    /// The shape of an audit export.
+    FactoryAuditExportFormat {
+        /// One event per line as stored, hashes included, for verifying
+        /// the chain independently.
+        Jsonl => "jsonl",
+        /// The same columns as CSV, for a spreadsheet: RFC 4180 quoting,
+        /// and a cell a spreadsheet would run as a formula starts with `'`.
+        Csv => "csv",
+        /// One Elastic Common Schema object per line, for a SIEM.
+        Siem => "siem",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuditExportParams {
+    pub format: FactoryAuditExportFormat,
+    /// RFC 3339; events recorded at or after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// RFC 3339; events recorded before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+/// The owner's audit log, exported after its whole chain was verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditExportResult {
+    /// Events in the owner's chain that were verified, all of them.
+    pub verified: u64,
+    /// Events in this export, after the filters.
+    pub events: u64,
+    /// The chain's last hash when it was verified, before the export's own
+    /// `audit_exported` event: what an auditor checks the export against.
+    pub head_hash: String,
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

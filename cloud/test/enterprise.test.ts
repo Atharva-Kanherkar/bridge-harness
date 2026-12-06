@@ -367,6 +367,77 @@ describe("directory users", () => {
     expect(await directoryRowCount()).toBe(before);
   });
 
+  it("offboarding ends Factory access at once: no decision answers and no evidence links", async () => {
+    const org = await organization();
+    const ana = await employee(org, "ana");
+    await userAdded(org, ana, next("directory_group"));
+    const asAdmin = { token: org.admin.token, device: org.admin.device };
+    const cards = ["dec_one", "dec_two"].map((id) => ({
+      id,
+      run_id: "run_offboard",
+      kind: "release",
+      question: "Ship it?",
+      options: ["approve", "reject"],
+      required_approvers: [],
+      codeowners: [],
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+    }));
+    const synced = await callJson(`/v1/owners/${org.ownerId}/factory/sync`, {
+      method: "POST",
+      ...asAdmin,
+      body: { runs: [{ id: "run_offboard", title: "Ship", stage: "build", overlay: "running", spent_cents: 0 }], decisions: cards },
+    });
+    expect(synced.status).toBe(200);
+    const bytes = new TextEncoder().encode("exit: 0\n");
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    const uploaded = await worker.fetch(
+      new Request(`https://cloud.test/v1/owners/${org.ownerId}/evidence/${digest}`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${org.admin.token}`,
+          "x-bridge-device": org.admin.device,
+          "content-type": "text/plain",
+          "x-bridge-evidence-kind": "log",
+        },
+        body: bytes,
+      }),
+      env,
+    );
+    expect(uploaded.status).toBe(201);
+    const act = (who: Person, id: string, verb: string, body: Record<string, unknown> = {}) =>
+      callJson<{ error?: string }>(`/v1/owners/${org.ownerId}/factory/decisions/${id}/${verb}`, {
+        method: "POST",
+        token: who.token,
+        device: who.device,
+        body,
+      });
+    const link = (who: Person) =>
+      callJson<{ error?: string }>(`/v1/owners/${org.ownerId}/evidence/${digest}/link`, {
+        method: "POST",
+        token: who.token,
+        device: who.device,
+      });
+    // While employed, Ana answers and opens evidence.
+    expect((await act(ana, "dec_one", "resolve", { answer: "approve" })).status).toBe(200);
+    expect((await link(ana)).status).toBe(200);
+
+    await deliver("dsync.user.updated", directoryUser(org, ana.email, "inactive"));
+
+    // Her old device and session are revoked; in a new session she is outside the owner.
+    expect((await act(ana, "dec_two", "resolve", { answer: "approve" })).status).toBe(401);
+    expect((await link(ana)).status).toBe(401);
+    const again = { ...(await signIn(key, ana.sub, `${next("device")}_mac`, next("session"))), sub: ana.sub };
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    for (const [verb, body] of [["resolve", { answer: "approve" }], ["snooze", { until }], ["escalate", {}]] as const) {
+      expect(await act(again, "dec_two", verb, body), verb).toEqual({ status: 404, body: { error: "not_found" } });
+    }
+    expect(await link(again)).toEqual({ status: 404, body: { error: "not_found" } });
+    const open = await env.DB.prepare("SELECT answer FROM factory_decisions WHERE id = ?1").bind("dec_two").first<{ answer: string | null }>();
+    expect(open?.answer ?? null).toBeNull();
+  });
+
   it("offboard a managed person: memberships, devices and their own cloud copy go", async () => {
     const org = await organization();
     const groupId = next("directory_group");

@@ -171,6 +171,7 @@ mod workflows;
 mod org;
 mod evidence;
 mod factory_sync;
+mod runner;
 
 use crate::runtime::BridgeCore;
 use engine::{Auth, Idle, Outcome, PassError};

@@ -283,6 +283,11 @@ impl ContainerSandboxProvider {
         Self { cli, proxy, minter, config, cache: Mutex::new(cache), live: Mutex::default() }
     }
 
+    /// The engine CLI this provider drives, for checks beside it (a Kata runtime).
+    pub fn cli(&self) -> Arc<dyn ContainerCli> {
+        self.cli.clone()
+    }
+
     pub fn live_ids(&self) -> Vec<String> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
     }

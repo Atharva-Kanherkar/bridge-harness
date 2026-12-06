@@ -33,6 +33,10 @@ fn run_with(db: &Connection, budgets: Budgets) -> (FactoryRun, FactoryTask) {
 }
 
 fn run_in(db: &Connection, initiative_id: &str, budgets: Budgets) -> (FactoryRun, FactoryTask) {
+    run_under(db, initiative_id, budgets, &[])
+}
+
+fn run_under(db: &Connection, initiative_id: &str, budgets: Budgets, layers: &[crate::factory::policy_merge::PolicyLayer]) -> (FactoryRun, FactoryTask) {
     let request = StartRun {
         initiative_id: initiative_id.to_owned(),
         autonomy_tier: Some(AutonomyTier::L2),
@@ -42,7 +46,7 @@ fn run_in(db: &Connection, initiative_id: &str, budgets: Budgets) -> (FactoryRun
         project_id: budgets.project.map(str::to_owned),
         ..Default::default()
     };
-    let run = start_run(db, &solo(), &person(), &request, &[], at(1)).unwrap();
+    let run = start_run(db, &solo(), &person(), &request, layers, at(1)).unwrap();
     let revision = record_blueprint(db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
     approve_blueprint(db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(1)).unwrap();
     store::apply_command(db, &solo(), &run.id, &person(), &RunCommand::Advance { to: RunStage::Build }, at(1)).unwrap();
@@ -324,4 +328,23 @@ fn a_turn_is_refused_without_a_model_a_live_task_or_the_lease() {
     assert_eq!(begin_turn(&db, &solo(), &crossed, Rates { descriptors: &catalog, pricing: &pricing }, &agent(), at(4)).unwrap_err().code(), "not_found");
     store::acquire_run_lease(&db, &solo(), &other.id, "worker-2", at(4), chrono::Duration::seconds(60)).unwrap();
     assert_eq!(begin(&db, &pricing, &other, &other_task, at(5)).unwrap_err().code(), "lease_held");
+}
+
+#[test]
+fn a_turn_on_a_provider_the_locked_policy_leaves_out_is_refused_and_audited() {
+    use crate::factory::policy_merge::{PolicyConstraints, PolicyLayer, PolicyLayerKind};
+    let db = configured();
+    let pricing = priced(&db);
+    let initiative = create_initiative(&db, &solo(), &person(), "I", "G", None, at(0)).unwrap();
+    let only_b = PolicyLayer {
+        kind: PolicyLayerKind::LockedOrg,
+        source: "organization org-1".into(),
+        constraints: PolicyConstraints { allowed_providers: Some(vec!["provider-b".into()]), ..PolicyConstraints::default() },
+    };
+    let (run, task) = run_under(&db, &initiative.id, Budgets::default(), &[only_b]);
+    let error = begin(&db, &pricing, &run, &task, at(3)).unwrap_err();
+    assert_eq!(error.code(), "provider_not_allowed");
+    assert!(error.to_string().contains("provider-a"), "{error}");
+    let kinds: Vec<String> = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().into_iter().map(|event| event.event_kind).collect();
+    assert_eq!(kinds.last().map(String::as_str), Some("transition_rejected"));
 }

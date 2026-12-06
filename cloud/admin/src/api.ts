@@ -18,9 +18,55 @@ export interface Policy {
   share_needs_team_admin: boolean;
   /** Factory evidence retention; the console does not set it yet. */
   evidence_retention_days?: 30 | 90 | 365;
+  /** Locked Bridge Factory rules; absent from a Bridge Cloud that predates them. */
+  factory?: FactoryPolicy;
 }
 
-export type PolicyPatch = Partial<Omit<Policy, "version">>;
+export type FactoryTier = "l0" | "l1" | "l2" | "l3" | "l4";
+
+/** `organizations.policy.factory` (`cloud/src/policy.ts`). `null` and `false` set no rule. */
+export interface FactoryPolicy {
+  max_tier: FactoryTier | null;
+  ci_required: boolean;
+  cross_family_verification: boolean;
+  require_human_blueprint_approval: boolean;
+  allow_consumer_subscriptions: boolean | null;
+  max_budget_usd_cents: number | null;
+  max_parallel_tasks: number | null;
+  allowed_providers: string[] | null;
+}
+
+export const NO_FACTORY_RULES: FactoryPolicy = {
+  max_tier: null,
+  ci_required: false,
+  cross_family_verification: false,
+  require_human_blueprint_approval: false,
+  allow_consumer_subscriptions: null,
+  max_budget_usd_cents: null,
+  max_parallel_tasks: null,
+  allowed_providers: null,
+};
+
+export type PolicyPatch = Partial<Omit<Policy, "version" | "factory">> & { factory?: Partial<FactoryPolicy> };
+
+/** A Factory runner as the org admin list shows it (`cloud/src/runners.ts`). */
+export interface Runner {
+  id: string;
+  name: string;
+  labels: string[];
+  providers: string[];
+  credential_sources: string[];
+  registered_at: string;
+  last_seen_at: string | null;
+  online: boolean;
+  jobs: { id: string; run_id: string; task_id: string; attempt: number; lease_expires_at: string }[];
+}
+
+export interface RunnerToken {
+  id: string;
+  token: string;
+  expires_at: string;
+}
 
 export interface Owner {
   id: string;
@@ -311,6 +357,18 @@ export class Api {
   async removeForbidden(orgId: string): Promise<Record<string, number>> {
     return (await this.request<{ removed: Record<string, number> }>("POST", `/v1/organizations/${enc(orgId)}/policy/remove_records`))
       .removed;
+  }
+
+  async runners(orgId: string): Promise<Runner[]> {
+    return (await this.request<{ runners: Runner[] }>("GET", `/v1/organizations/${enc(orgId)}/factory/runners`)).runners;
+  }
+
+  createRunnerToken(orgId: string): Promise<RunnerToken> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/factory/runner-tokens`);
+  }
+
+  async revokeRunner(orgId: string, runnerId: string): Promise<{ revoked: boolean; requeued: number }> {
+    return this.request("DELETE", `/v1/organizations/${enc(orgId)}/factory/runners/${enc(runnerId)}`);
   }
 
   /** Every record in an owner, following pages to the end. */

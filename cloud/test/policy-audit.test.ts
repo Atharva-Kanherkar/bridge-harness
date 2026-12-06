@@ -285,7 +285,19 @@ interface PolicyView {
   personal_sync: "allowed" | "off";
   share_needs_team_admin: boolean;
   evidence_retention_days: 30 | 90 | 365;
+  factory: Record<string, unknown>;
 }
+
+const DEFAULT_FACTORY = {
+  max_tier: null,
+  ci_required: false,
+  cross_family_verification: false,
+  require_human_blueprint_approval: false,
+  allow_consumer_subscriptions: null,
+  max_budget_usd_cents: null,
+  max_parallel_tasks: null,
+  allowed_providers: null,
+};
 
 const DEFAULT_POLICY: PolicyView = {
   version: 1,
@@ -294,6 +306,7 @@ const DEFAULT_POLICY: PolicyView = {
   personal_sync: "allowed",
   share_needs_team_admin: false,
   evidence_retention_days: 30,
+  factory: DEFAULT_FACTORY,
 };
 
 function readPolicy(org: Org, who: Person) {
@@ -386,6 +399,68 @@ describe("policy", () => {
     expect(JSON.stringify((await readPolicy(org, org.member)).body)).not.toMatch(/pending_invites|team_share_approval|inv_keep/);
   });
 
+  it("factory_rules_validate_merge_and_audit", async () => {
+    const org = await organization();
+    const tooMany = Array.from({ length: 33 }, (_, i) => `p${i}`);
+    for (const factory of [
+      "strict",
+      { nope: true },
+      { max_tier: "l5" },
+      { max_tier: "L2" },
+      { ci_required: "yes" },
+      { ci_required: null },
+      { allow_consumer_subscriptions: "no" },
+      { max_budget_usd_cents: 0 },
+      { max_budget_usd_cents: 1.5 },
+      { max_budget_usd_cents: 100_000_001 },
+      { max_parallel_tasks: 65 },
+      { allowed_providers: "openai" },
+      { allowed_providers: ["OpenAI"] },
+      { allowed_providers: ["anthropic", "anthropic"] },
+      { allowed_providers: tooMany },
+    ]) {
+      expect((await writePolicy(org, org.owner, { factory })).status, JSON.stringify(factory)).toBe(400);
+    }
+    expect((await writePolicy(org, org.member, { factory: { ci_required: true } })).status).toBe(403);
+
+    const locked = await writePolicy(org, org.admin, {
+      factory: { max_tier: "l2", ci_required: true, cross_family_verification: true, allowed_providers: ["openai", "anthropic"] },
+    });
+    expect(locked.status).toBe(200);
+    const lockedFactory = {
+      ...DEFAULT_FACTORY,
+      max_tier: "l2",
+      ci_required: true,
+      cross_family_verification: true,
+      allowed_providers: ["anthropic", "openai"],
+    };
+    expect(locked.body.policy).toEqual({ ...DEFAULT_POLICY, factory: lockedFactory });
+    // A partial patch keeps the other rules; the same rules again write no row.
+    const budget = await writePolicy(org, org.owner, { factory: { max_budget_usd_cents: 50_000, allow_consumer_subscriptions: false } });
+    expect(budget.body.policy.factory).toEqual({ ...lockedFactory, max_budget_usd_cents: 50_000, allow_consumer_subscriptions: false });
+    expect((await writePolicy(org, org.owner, { factory: { ci_required: true } })).status).toBe(200);
+    expect((await storedPolicy(org.id)).factory).toEqual(budget.body.policy.factory);
+
+    const rows = (await readLog(org, org.owner, "?action=policy.update")).body.events;
+    expect(rows).toHaveLength(2);
+    expect(rows[1]?.detail).toEqual({ before: DEFAULT_POLICY, after: locked.body.policy });
+    expect(rows[0]?.detail).toEqual({ before: locked.body.policy, after: budget.body.policy });
+
+    // Cleared again, everything reads as no rule.
+    const cleared = await writePolicy(org, org.owner, {
+      factory: { max_tier: null, ci_required: false, cross_family_verification: false, allowed_providers: null, max_budget_usd_cents: null, allow_consumer_subscriptions: null },
+    });
+    expect(cleared.body.policy.factory).toEqual(DEFAULT_FACTORY);
+  });
+
+  it("factory_rules_read_defensively: a stored value out of range reads as no rule", async () => {
+    const org = await organization();
+    await env.DB.prepare("UPDATE organizations SET policy = json_set(policy, '$.factory', json(?2)) WHERE id = ?1")
+      .bind(org.id, JSON.stringify({ max_tier: "l9", ci_required: "true", max_parallel_tasks: 1e9, allowed_providers: ["Bad Id"], future_rule: 1 }))
+      .run();
+    expect((await readPolicy(org, org.member)).body.policy.factory).toEqual(DEFAULT_FACTORY);
+  });
+
   it("me_carries_policy_on_org_owners", async () => {
     const org = await organization();
     type MeOwner = { id: string; kind: string; policy?: PolicyView };
@@ -393,9 +468,14 @@ describe("policy", () => {
       (await callJson<{ owners: MeOwner[] }>("/v1/me", { token: org.teamAdmin.token, device: org.teamAdmin.device })).body.owners;
     const before = await me();
     expect(before.find((owner) => owner.id === org.ownerId)?.policy).toEqual(DEFAULT_POLICY);
-    await writePolicy(org, org.admin, { collections_allowed: ["taste_rule"] });
+    await writePolicy(org, org.admin, { collections_allowed: ["taste_rule"], factory: { max_tier: "l1", allowed_providers: ["openai"] } });
     const after = await me();
     expect(after.find((owner) => owner.id === org.ownerId)?.policy?.collections_allowed).toEqual(["taste_rule"]);
+    expect(after.find((owner) => owner.id === org.ownerId)?.policy?.factory).toEqual({
+      ...DEFAULT_FACTORY,
+      max_tier: "l1",
+      allowed_providers: ["openai"],
+    });
     for (const listed of after.filter((owner) => owner.kind !== "org")) expect(listed).not.toHaveProperty("policy");
     expect(after.some((owner) => owner.kind === "team")).toBe(true);
   });

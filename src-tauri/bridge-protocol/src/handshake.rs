@@ -449,10 +449,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// request, failures by dimension and spend by stage and model. Decisions
 /// gain `codeowners` and `escalatedAt`. Additive: a 1.90 client pairs and
 /// never calls them; a 1.90 daemon refuses a 1.91 client.
+///
+/// **1.92 adds Factory compliance**: `factory/audit_export` verifies the
+/// person's whole audit chain and exports it as JSON Lines, CSV or Elastic
+/// Common Schema lines, refusing `audit_chain_broken` on a changed row; the
+/// sandbox provider kinds gain `vpcRunner` and `cloudMicrovm`, which preflight
+/// reports and never offers as available. Additive: a 1.91 client pairs and
+/// never calls it; a 1.91 daemon refuses a 1.92 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_TEAM_MINOR,
+    minor: FACTORY_COMPLIANCE_MINOR,
 };
+
+/// The first minor with the Factory audit export and remote sandbox kinds.
+pub const FACTORY_COMPLIANCE_MINOR: u32 = 92;
 
 /// The first minor with the Factory team inbox and analytics methods.
 pub const FACTORY_TEAM_MINOR: u32 = 91;
@@ -1545,12 +1555,22 @@ mod tests {
     fn factory_team_is_additive_over_1_90() {
         let before = ProtocolVersion { major: 1, minor: FACTORY_EVIDENCE_MINOR };
         let team = ProtocolVersion { major: 1, minor: FACTORY_TEAM_MINOR };
-        assert_eq!(PROTOCOL_VERSION, team);
+        assert!(PROTOCOL_VERSION.accepts(team));
         assert!(team.accepts(before), "a 1.90 client never calls the inbox or analytics");
         assert!(!before.accepts(team), "a 1.91 client needs them");
         for method in ["factory/inbox", "factory/decision_snooze", "factory/decision_escalate", "factory/analytics_get"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn factory_compliance_is_additive_over_1_91() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_TEAM_MINOR };
+        let compliance = ProtocolVersion { major: 1, minor: FACTORY_COMPLIANCE_MINOR };
+        assert_eq!(PROTOCOL_VERSION, compliance);
+        assert!(compliance.accepts(before), "a 1.91 client never calls the audit export");
+        assert!(!before.accepts(compliance), "a 1.92 client needs it");
+        assert!(MethodName::parse("factory/audit_export").is_some());
     }
 
 }

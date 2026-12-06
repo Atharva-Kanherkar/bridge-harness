@@ -309,7 +309,12 @@ pub fn begin_turn<'c>(
                 return Err(FactoryError::Invalid(format!("A {} task runs no model turns.", task.state)));
             }
         }
-        routing::route(&tx, rates.descriptors, request.stage)
+        let route = routing::route(&tx, rates.descriptors, request.stage)?;
+        if record.policy.allows_provider(&route.profile.provider) {
+            Ok(route)
+        } else {
+            Err(FactoryError::ProviderNotAllowed { provider: route.profile.provider.clone() })
+        }
     });
     let route = match gate {
         Ok(route) => route,

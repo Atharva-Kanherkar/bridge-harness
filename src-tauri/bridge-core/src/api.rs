@@ -1192,6 +1192,10 @@ pub fn factory_analytics_get(core: &Arc<BridgeCore>, params: &wire::AnalyticsGet
     crate::factory::analytics_get(core, params)
 }
 
+pub fn factory_audit_export(core: &Arc<BridgeCore>, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, crate::factory::store::FactoryError> {
+    crate::factory::audit_export(core, params)
+}
+
 pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
     crate::factory::sandbox_preflight(core, params)
 }

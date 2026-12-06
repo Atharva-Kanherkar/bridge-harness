@@ -107,7 +107,7 @@ fn asking_for_the_local_worktree_alone_never_touches_the_engine() {
 fn admission_is_reported_per_provider_with_its_code_and_reason() {
     let refuse_local = |kind: SandboxProviderKind| match kind {
         SandboxProviderKind::LocalWorktree => Err(AdmissionRefusal::LocalWorktreeTier(crate::factory::machine::AutonomyTier::L3)),
-        SandboxProviderKind::Container => Ok(()),
+        _ => Ok(()),
     };
     let result = service(None, &[]).preflight(None, Some(&refuse_local));
     let container = status(&result, SandboxProviderKind::Container);
@@ -118,6 +118,22 @@ fn admission_is_reported_per_provider_with_its_code_and_reason() {
     assert!(local.reason.unwrap().contains("L0 and L1"));
     let unasked = service(None, &[]).preflight(None, None);
     assert!(unasked.providers.iter().all(|status| status.admission.is_none()));
+}
+
+#[test]
+fn the_remote_kinds_are_reported_but_never_available() {
+    let engine = Arc::new(FakeEngine::default());
+    let result = service(Some(engine), &[]).preflight(None, None);
+    let kinds: Vec<_> = result.providers.iter().map(|status| status.kind).collect();
+    assert_eq!(kinds, SandboxProviderKind::ALL);
+    let vpc = status(&result, SandboxProviderKind::VpcRunner);
+    assert!(!vpc.available);
+    assert_eq!(vpc.checks[0].name, "runner_tunnel");
+    let microvm = status(&result, SandboxProviderKind::CloudMicrovm);
+    assert!(!microvm.available);
+    assert_eq!(microvm.vm_isolated, Some(true));
+    let names: Vec<_> = microvm.checks.iter().map(|check| check.name.as_str()).collect();
+    assert_eq!(names, ["kvm", "firecracker", "kata", "runs_tasks"]);
 }
 
 #[test]

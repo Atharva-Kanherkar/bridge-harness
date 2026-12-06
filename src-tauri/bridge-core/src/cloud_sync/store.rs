@@ -507,6 +507,16 @@ pub(crate) fn managing_policy(db: &Connection, person_id: &str) -> Result<Option
     Ok(row.map(|(name, policy)| (name, serde_json::from_str(&policy).unwrap_or_default())))
 }
 
+/// Organization `org_id`'s policy as `/v1/me` last listed it to `person_id`.
+pub(crate) fn org_policy(db: &Connection, person_id: &str, org_id: &str) -> Result<Option<OrgPolicy>, BridgeError> {
+    let policy: Option<String> = db
+        .query_row("SELECT policy FROM sync_org_policy WHERE person_id = ?1 AND org_id = ?2", [person_id, org_id], |row| row.get(0))
+        .optional()?;
+    policy
+        .map(|policy| serde_json::from_str(&policy).map_err(|error| BridgeError::Invalid(format!("The stored organization policy is unreadable: {error}"))))
+        .transpose()
+}
+
 /// The collections, of `names`, the managing organization keeps out of the
 /// person's own owner, and that organization's name.
 pub(crate) fn held_collections<'a>(db: &Connection, person_id: &str, names: impl IntoIterator<Item = &'a str>) -> Result<(BTreeSet<&'a str>, String), BridgeError> {

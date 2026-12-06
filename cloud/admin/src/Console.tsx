@@ -9,6 +9,7 @@ import { AuditScreen } from "./screens/AuditScreen";
 import { PeopleScreen } from "./screens/PeopleScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
+import { RunnersScreen } from "./screens/RunnersScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
 import { Notice } from "./ui";
@@ -36,6 +37,7 @@ export const SCREENS = [
   { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen },
   { slug: "policy", label: "Policy", Screen: PolicyScreen },
   { slug: "rules", label: "Rules", Screen: RulesScreen },
+  { slug: "runners", label: "Runners", Screen: RunnersScreen },
   { slug: "audit", label: "Audit log", Screen: AuditScreen },
 ] as const;
 

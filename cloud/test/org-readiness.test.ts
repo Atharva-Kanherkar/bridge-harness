@@ -490,17 +490,18 @@ async function sha256(text: string): Promise<string> {
 describe("the schema C5 proves", () => {
   // Pinned to main before C5. A change here is the finding C5 exists to
   // produce: post it on the epic before changing these values. 0002 adds the
-  // Factory coordinator's own tables (#1364); the directory tables are as
-  // C1 left them.
+  // Factory coordinator's own tables (#1364) and 0003 its runners' (#1365);
+  // the directory tables are as C1 left them.
   const DIRECTORY_MIGRATIONS = [
     { name: "0001_directory.sql", sha256: "1974f1f07a9865605ceab2a56024efd3d7098496404181bf63d05f83fbefd5c5" },
     { name: "0002_factory.sql", sha256: "ff9b5b076bf40efa028a5f8aae20f0409fb95c344aeb392160a1b21662ad60d7" },
+    { name: "0003_runners.sql", sha256: "54ed48cc397dc3c5da2a919e66bfc7b9ee6396805587d6d8c60af044eaf3dbb6" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
   it("is byte-identical to C1 and C3's migrations", async () => {
     expect(JSON.parse(env.MIGRATION_DIGESTS)).toEqual(DIRECTORY_MIGRATIONS);
-    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_factory.sql"]);
+    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_factory.sql", "0003_runners.sql"]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
     const directory = await env.DB.prepare(
@@ -515,6 +516,10 @@ describe("the schema C5 proves", () => {
       "index:factory_decisions_open",
       "index:factory_decisions_snoozed",
       "index:factory_decisions_waiting",
+      "index:factory_jobs_leases",
+      "index:factory_jobs_queue",
+      "index:factory_jobs_runner",
+      "index:factory_runners_org",
       "index:memberships_person",
       "index:organization_domains_verified",
       "index:owners_directory_group",
@@ -523,6 +528,9 @@ describe("the schema C5 proves", () => {
       "table:audit_events",
       "table:devices",
       "table:factory_decisions",
+      "table:factory_jobs",
+      "table:factory_runner_tokens",
+      "table:factory_runners",
       "table:factory_runs",
       "table:memberships",
       "table:organization_domains",

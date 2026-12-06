@@ -448,6 +448,8 @@ pub enum FactoryError {
     Invalid(String),
     #[error("Policy allows a budget of at most {max} for {field}; {requested} was asked for.")]
     BudgetAbovePolicy { field: &'static str, requested: i64, max: i64 },
+    #[error("Policy does not allow Factory work on {provider} models.")]
+    ProviderNotAllowed { provider: String },
     #[error("Another worker ({holder}) holds this run until {expires_at}.")]
     LeaseHeld { holder: String, expires_at: String },
     #[error("This worker no longer holds the lease.")]
@@ -503,6 +505,7 @@ impl FactoryError {
             Self::NotFound { .. } => "not_found",
             Self::Invalid(_) => "invalid",
             Self::BudgetAbovePolicy { .. } => "budget_above_policy",
+            Self::ProviderNotAllowed { .. } => "provider_not_allowed",
             Self::LeaseHeld { .. } => "lease_held",
             Self::LeaseLost => "lease_lost",
             Self::ShaMismatch { .. } => "sha_mismatch",
