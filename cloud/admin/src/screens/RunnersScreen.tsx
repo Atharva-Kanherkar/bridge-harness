@@ -144,9 +144,9 @@ export function RunnersScreen({ api, org }: ScreenProps) {
               <div className="min-w-0 flex-1 basis-64">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-ui font-medium">{runner.name}</span>
-                  <Badge variant={runner.online ? "success" : "muted"}>{runner.online ? "Online" : "Offline"}</Badge>
+                  <Badge variant={runner.online ? "outline" : "muted"}>{runner.online ? "Online" : "Offline"}</Badge>
                   {runner.labels.map((label) => (
-                    <Badge key={label} variant="outline">
+                    <Badge key={label} variant="secondary">
                       {label}
                     </Badge>
                   ))}

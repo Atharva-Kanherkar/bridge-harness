@@ -54,6 +54,14 @@ async function apiCall(method, path, who, body) {
   return text ? JSON.parse(text) : null;
 }
 
+async function runnerCall(path, secret, body) {
+  const headers = { 'content-type': 'application/json' };
+  if (secret) headers.authorization = `Bearer ${secret}`;
+  const response = await fetch(`${API}/v1/factory/runners${path}`, { method: 'POST', headers, body: JSON.stringify(body ?? {}) });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) : null };
+}
+
 function sql(persist, command) {
   run('npx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--persist-to', persist, '--command', command], CLOUD);
 }
@@ -131,6 +139,7 @@ const SCREENS = [
   ['people', 'People'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
+  ['runners', 'Runners'],
   ['rules', 'Rules'],
   ['audit', 'Audit log'],
 ];
@@ -159,7 +168,7 @@ async function main() {
   let browser;
   try {
     await waitFor(`${API}/v1/me`);
-    const { orgId, ada } = await seed(fake, persist);
+    const { orgId, orgOwner, ada } = await seed(fake, persist);
     const axeSource = readFileSync(createRequire(join(ROOT, 'package.json')).resolve('axe-core/axe.min.js'), 'utf8');
     const { chromium } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? 'playwright');
     browser = await chromium.launch();
@@ -295,6 +304,91 @@ async function main() {
       await context.close();
     }
 
+    // Factory in light: the locked rules, then a runner registered with a
+    // token minted in the console, given a job, and revoked from the console.
+    {
+      const { context, page } = await open('light');
+      await signIn(page, 'Ada');
+      await visit(page, 'policy', 'Policy');
+      await page.getByRole('combobox', { name: 'Tier ceiling' }).click();
+      await page.getByRole('option', { name: 'L2, a person approves merges' }).click();
+      await page.getByRole('combobox', { name: 'Consumer subscriptions' }).click();
+      await page.getByRole('option', { name: 'Not allowed', exact: true }).click();
+      await page.getByRole('spinbutton', { name: 'Parallel tasks' }).fill('0');
+      check(await page.getByRole('button', { name: 'Review changes' }).isDisabled(), 'an out-of-range Factory rule blocks Review');
+      check((await page.getByRole('list', { name: 'Fix before saving' }).textContent()).includes('Parallel tasks'), 'the console says which rule to fix');
+      await page.getByRole('spinbutton', { name: 'Parallel tasks' }).fill('8');
+      await page.getByRole('heading', { name: 'Bridge Factory' }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(OUT, 'policy-factory-light.png'), fullPage: true });
+      await page.getByRole('button', { name: 'Review changes' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.waitFor();
+      const said = await dialog.textContent();
+      check(said.includes('may not go above L2') && said.includes('runners that declare one are refused') && said.includes('At most 8 tasks'), 'the confirm step says what the Factory rules do');
+      await page.waitForTimeout(300);
+      await axe(page, 'factory policy confirm dialog (light)');
+      const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/policy'));
+      await dialog.getByRole('button', { name: 'Save policy' }).click();
+      const savedResponse = await saved;
+      check(savedResponse.status() === 200, 'Factory policy change answered 200');
+      check(
+        JSON.stringify(JSON.parse(savedResponse.request().postData())) === '{"factory":{"max_tier":"l2","allow_consumer_subscriptions":false,"max_parallel_tasks":8}}',
+        `the PATCH carries only the changed Factory rules (${savedResponse.request().postData()})`,
+      );
+
+      await visit(page, 'runners', 'Runners');
+      check(await page.getByText('No runners yet').isVisible(), 'an organization without runners says so');
+      await page.getByRole('button', { name: 'Create registration token' }).click();
+      const tokenBox = page.getByRole('textbox', { name: 'Registration token' });
+      await tokenBox.waitFor();
+      const token = await tokenBox.inputValue();
+      check(/^brt1\.[A-Za-z0-9_-]{43}$/.test(token), 'the console shows a registration token once');
+      await axe(page, 'runner token (light)');
+      const spec = { name: 'vpc-runner-1', labels: ['linux'], providers: ['vpcRunner'] };
+      const refused = await runnerCall('/register', null, { token, ...spec, credential_sources: ['subscription'] });
+      check(refused.status === 403, `a runner declaring a consumer subscription is refused (${refused.status} ${refused.body?.error})`);
+      const registered = await runnerCall('/register', null, { token, ...spec, credential_sources: ['api_key'] });
+      check(registered.status === 201, `the same token registers a runner once the refusal is fixed (${registered.status})`);
+      const again = await runnerCall('/register', null, { token, ...spec, credential_sources: ['api_key'] });
+      check(again.status === 401, 'the token works only once');
+      const first = { id: registered.body.runner.id, secret: registered.body.secret };
+      const second = await apiCall('POST', `/v1/organizations/${orgId}/factory/runner-tokens`, ada);
+      await runnerCall('/register', null, { token: second.token, name: 'vpc-runner-2', labels: ['gpu', 'linux'], providers: ['container', 'vpcRunner'], credential_sources: ['api_key', 'cloud_provider'] });
+      await apiCall('POST', `/v1/owners/${orgOwner}/factory/jobs`, ada, {
+        run_id: 'run-e2e', task_id: 'task-e2e', attempt: 1, sandbox: 'vpcRunner', spec: { commands: ['npm test'] },
+      });
+      const claimed = await runnerCall(`/${first.id}/claim`, first.secret);
+      check(claimed.status === 200 && claimed.body.job?.task_id === 'task-e2e', 'the runner leases the queued job');
+
+      await page.getByRole('button', { name: 'Done' }).click();
+      // A reload would sign in again (the console keeps its tokens in memory), so go away and back.
+      await visit(page, 'rules', 'Rules');
+      await visit(page, 'runners', 'Runners');
+      const row = page.getByRole('listitem', { name: 'vpc-runner-1' });
+      const rowText = await row.textContent();
+      check(rowText.includes('Online') && rowText.includes('Working on task-e2e of run-e2e'), `the list shows the runner online and its job (${rowText})`);
+      await axe(page, 'Runners with runners (light)');
+      await page.screenshot({ path: join(OUT, 'runners-light.png'), fullPage: true });
+
+      await row.getByRole('button', { name: 'Revoke' }).click();
+      const confirm = page.getByRole('dialog');
+      await confirm.waitFor();
+      await page.waitForTimeout(300);
+      await axe(page, 'revoke runner dialog (light)');
+      await confirm.getByRole('button', { name: 'Revoke runner' }).click();
+      await page.getByText('Revoked vpc-runner-1. Its job went back to the queue.').waitFor();
+      check(!(await page.getByRole('listitem', { name: 'vpc-runner-1' }).count()), 'the revoked runner leaves the list');
+      const after = await runnerCall(`/${first.id}/heartbeat`, first.secret);
+      check(after.status === 401, `the revoked runner's secret stops working (${after.status})`);
+
+      await visit(page, 'audit', 'Audit log');
+      const actions = await page.locator('tbody tr td:nth-child(3)').allTextContents();
+      for (const label of ['Created a runner registration token', 'Registered a runner', 'Revoked a runner']) {
+        check(actions.includes(label), `the audit log shows "${label}"`);
+      }
+      await context.close();
+    }
+
     // The org owner in dark: every screen once more.
     {
       const { context, page } = await open('dark');
@@ -308,6 +402,8 @@ async function main() {
       await page.screenshot({ path: join(OUT, 'teams-dark.png'), fullPage: true });
       await visit(page, 'policy', 'Policy');
       await page.screenshot({ path: join(OUT, 'policy-dark.png'), fullPage: true });
+      await visit(page, 'runners', 'Runners');
+      await page.screenshot({ path: join(OUT, 'runners-dark.png'), fullPage: true });
 
       // Sign out: the console's device is revoked, and the page waits for the person.
       const consoleDevice = await page.evaluate(() => JSON.parse(sessionStorage.getItem('bridge-admin-device') ?? '{}').id);
