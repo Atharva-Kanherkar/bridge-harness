@@ -297,6 +297,44 @@ pub fn dispatch(
             let p: wire::AnalyticsGetParams = decode(method, params)?;
             reply_factory(api::factory_analytics_get(core, &p))
         }
+        MethodName::ValidateFactoryConfig => {
+            let p: wire::ConfigValidateParams = decode(method, params)?;
+            reply_factory(api::factory_config_validate(core, &p))
+        }
+        MethodName::CheckFactoryProposal => {
+            let p: wire::ProposalCheckParams = decode(method, params)?;
+            if p.reply.len() > wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES {
+                return Err(RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("invalid params for {}: reply is over {} bytes", method.as_str(), wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES),
+                ));
+            }
+            reply_factory(api::factory_proposal_check(&p))
+        }
+        MethodName::ReadFactoryProposalInstructions => {
+            let p: wire::ProposalInstructionsParams = decode(method, params)?;
+            encode(api::factory_proposal_instructions(&p))
+        }
+        MethodName::SubmitFactorySignal => {
+            let p: wire::SignalSubmitParams = decode(method, params)?;
+            reply_factory(api::factory_signal_submit(core, &p))
+        }
+        MethodName::CheckFactoryMergeEligibility => {
+            let p: wire::MergeEligibilityParams = decode(method, params)?;
+            reply_factory(api::factory_merge_eligibility(core, &p))
+        }
+        MethodName::ReportFactoryWatchAlert => {
+            let p: wire::WatchAlertParams = decode(method, params)?;
+            reply_factory(api::factory_watch_alert(core, &p))
+        }
+        MethodName::SubmitFactoryLesson => {
+            let p: wire::LessonSubmitParams = decode(method, params)?;
+            reply_factory(api::factory_lesson_submit(core, &p))
+        }
+        MethodName::ListFactoryLessons => {
+            let p: wire::LessonsListParams = decode(method, params)?;
+            reply_factory(api::factory_lessons_list(core, &p))
+        }
         MethodName::ExportFactoryAudit => {
             let p: wire::AuditExportParams = decode(method, params)?;
             reply_factory(api::factory_audit_export(core, &p))
@@ -2360,6 +2398,109 @@ mod tests {
         core.db.lock().unwrap().execute("UPDATE factory_audit_events SET payload_json = '{}' WHERE seq = 1", []).unwrap();
         let refused = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "csv"}))).unwrap_err();
         assert!(format!("{refused:?}").contains("audit_chain_broken"), "{refused:?}");
+    }
+
+    #[test]
+    fn the_factory_file_is_checked_without_storing_anything() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let valid = dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "schema_version = 1\n[autonomy]\ndefault_tier = \"L2\"\n"}))).unwrap();
+        assert_eq!(valid["valid"], true, "{valid}");
+        assert_eq!(valid["effective"]["maxAutonomyTier"], "l2");
+        assert_eq!(valid["locked"], json!([]), "a personal owner has no organization");
+        let invalid = dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "schema_version = 1\n[repo]\nci = true\n"}))).unwrap();
+        assert_eq!(invalid["valid"], false);
+        assert_eq!(invalid["problems"][0]["path"], "repo.ci");
+        assert_eq!(invalid["problems"][0]["code"], "unknown_field");
+        assert!(dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "", "path": "x"}))).is_err());
+        let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
+        assert_eq!(exported["events"], 0, "checking a file is not audited: it changes nothing");
+    }
+
+    #[test]
+    fn proposals_are_checked_without_storing_anything() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        // A reply with small mistakes reads, with every repair named.
+        let body = json!({"blueprint": {"title": "T", "goal": "G", "summary": "S",
+            "tasks": [{"key": "Data Base", "title": "D", "risk": "Low"}, {"key": "api", "title": "A", "risk": "low", "deps": ["data base"]}]}});
+        let repaired = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "blueprint", "reply": format!("```json\n{body}\n```")}))).unwrap();
+        assert_eq!(repaired["valid"], true, "{repaired}");
+        assert_eq!(repaired["document"]["tasks"][1]["dependsOn"], json!(["data-base"]));
+        assert!(repaired["sha256"].as_str().is_some_and(|sha| sha.len() == 64));
+        let codes: Vec<&str> = repaired["repairs"].as_array().unwrap().iter().filter_map(|note| note["code"].as_str()).collect();
+        for code in ["unlabelled_fence", "unwrapped", "version_defaulted", "task_key_slugged", "enum_case", "key_renamed", "dependency_matched"] {
+            assert!(codes.contains(&code), "{code} in {codes:?}");
+        }
+        assert!(repaired.get("repairPrompt").is_none());
+        // What can't be read comes back all at once, with the prompt.
+        let refused = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "prototypeTake", "reply": "```bridge-factory-prototype\n{\"title\": \"\"}\n```"}))).unwrap();
+        assert_eq!(refused["valid"], false);
+        let paths: Vec<&str> = refused["problems"].as_array().unwrap().iter().filter_map(|note| note["path"].as_str()).collect();
+        assert_eq!(paths, ["summary", "approach", "estimatedTasks", "title"]);
+        assert!(refused["repairPrompt"].as_str().unwrap().contains("- title: title is empty."), "{refused}");
+        // Over the limit, or with an unknown field, the params are refused.
+        let huge = "x".repeat(wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES + 1);
+        let error = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "blueprint", "reply": huge}))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        let error = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "blueprint", "reply": "", "record": true}))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        // Instructions for both kinds, each with its fence.
+        for (kind, fence) in [("blueprint", "bridge-factory-blueprint"), ("prototypeTake", "bridge-factory-prototype")] {
+            let answer = dispatch(&core, MethodName::ReadFactoryProposalInstructions, Some(json!({"kind": kind}))).unwrap();
+            assert_eq!(answer["fence"], fence);
+            assert!(answer["instructions"].as_str().unwrap().contains(&format!("```{fence}\n{{")), "{answer}");
+        }
+        let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
+        assert_eq!(exported["events"], 0, "checking a proposal is not audited: it changes nothing");
+    }
+
+    #[test]
+    fn a_signal_starts_one_run_and_its_repeats_coalesce() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let signal = |delivery: &str| json!({"source": "sentry", "deliveryId": delivery, "subject": "issue-42", "title": "500s", "body": "trace"});
+        let accepted = dispatch(&core, MethodName::SubmitFactorySignal, Some(signal("d1"))).unwrap();
+        assert_eq!(accepted["outcome"], "accepted", "{accepted}");
+        assert_eq!(accepted["workflow"], "bug_triage");
+        let run_id = accepted["runId"].as_str().unwrap().to_owned();
+        let again = dispatch(&core, MethodName::SubmitFactorySignal, Some(signal("d2"))).unwrap();
+        assert_eq!(again["outcome"], "coalesced");
+        assert_eq!(again["runId"], run_id.as_str());
+        assert_eq!(again["deliveries"], 2);
+        let mut with_tier = signal("d3");
+        with_tier["autonomyTier"] = json!("l4");
+        assert!(dispatch(&core, MethodName::SubmitFactorySignal, Some(with_tier)).is_err(), "a signal has no tier field");
+    }
+
+    #[test]
+    fn merge_eligibility_and_watch_alerts_check_their_input_and_scope() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let ask = |params: Value| dispatch(&core, MethodName::CheckFactoryMergeEligibility, Some(params));
+        let missing = ask(json!({"taskId": "nope", "paths": ["src/a.rs"]})).unwrap_err();
+        assert!(format!("{missing:?}").contains("not_found"), "{missing:?}");
+        let traversal = ask(json!({"taskId": "nope", "paths": ["../etc/passwd"]})).unwrap_err();
+        assert!(format!("{traversal:?}").contains("repository path"), "{traversal:?}");
+        assert!(ask(json!({"taskId": "nope", "paths": [], "autonomyTier": "l4"})).is_err(), "no tier field");
+
+        let alert = |source: &str| json!({"source": source, "firedAt": "2026-12-01T00:00:00Z", "summary": "5xx up"});
+        let ignored = dispatch(&core, MethodName::ReportFactoryWatchAlert, Some(alert("sentry"))).unwrap();
+        assert_eq!(ignored, json!({"regressed": [], "repeated": [], "ignored": true}));
+        assert!(dispatch(&core, MethodName::ReportFactoryWatchAlert, Some(alert("pagerduty"))).is_err());
+    }
+
+    #[test]
+    fn a_lesson_without_cites_is_refused_and_lessons_list_answers_for_the_repository() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let lesson = json!({"title": "Await", "kind": "taste_rule", "body": "b", "cites": [], "change": {"verb": "avoid", "rule": "x"}});
+        let reply = format!("```bridge-factory-lesson\n{lesson}\n```");
+        let refused = dispatch(&core, MethodName::SubmitFactoryLesson, Some(json!({"repoId": "acme/app", "reply": reply}))).unwrap();
+        assert_eq!(refused["refused"], "ungrounded", "{refused}");
+        assert!(dispatch(&core, MethodName::SubmitFactoryLesson, Some(json!({"repoId": "not a repo", "reply": reply}))).is_err());
+        let listed = dispatch(&core, MethodName::ListFactoryLessons, Some(json!({"repoId": "acme/app"}))).unwrap();
+        assert_eq!(listed, json!({"lessons": [], "recurring": []}));
     }
 
     #[test]

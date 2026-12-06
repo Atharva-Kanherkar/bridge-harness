@@ -22,7 +22,8 @@ use bridge_protocol::messages::{
     FactoryRun, FactoryTask, MAX_FACTORY_GOAL_CHARS, MAX_FACTORY_TITLE_CHARS,
 };
 
-use super::blueprint::{self, BlueprintError};
+use super::blueprint::{self, BlueprintError, Pinned};
+use super::proposal;
 use super::dag::{self, Readiness};
 use super::canonical::{canonical_json, sha256_hex};
 use super::machine::{self, Actor, AutonomyTier, Rejection, RunCommand, RunOverlay, RunSnapshot, RunStage, TaskState};
@@ -404,6 +405,13 @@ const COLUMNS_P6: [(&str, &str, &str); 3] = [
     ("factory_decisions", "snoozed_by", "TEXT"),
 ];
 
+/// Migration 132: signal intake, post-merge watches and lessons.
+pub fn install_p8(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    super::intake::install_store(transaction)?;
+    super::autonomy::install_store(transaction)?;
+    super::lessons::install_store(transaction)
+}
+
 pub fn install_p6(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     for (table, column, definition) in COLUMNS_P6 {
         crate::store::add_column_if_missing(transaction, table, column, definition)?;
@@ -492,6 +500,8 @@ pub enum FactoryError {
     BudgetUnpriced { model: String },
     #[error("Bridge is still loading your account. Try again in a moment.")]
     OwnerPending,
+    #[error("The project's .bridge/factory.toml has {problems} problem(s), the first at {first}. Check it with factory/config_validate.")]
+    FactoryFileInvalid { problems: usize, first: String },
     #[error(transparent)]
     Store(#[from] BridgeError),
 }
@@ -524,6 +534,7 @@ impl FactoryError {
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::BudgetUnpriced { .. } => "budget_unpriced",
             Self::OwnerPending => "owner_pending",
+            Self::FactoryFileInvalid { .. } => "factory_file_invalid",
             Self::Store(_) => "store",
         }
     }
@@ -1682,12 +1693,10 @@ fn record_revision(
         return refuse(tx, scope, Some(run_id), actor, attempted, error, now);
     }
     let parsed = match kind {
-        FactoryRevisionKind::PrototypeTake => blueprint::parse_prototype(reply)
-            .map(|pinned| (blueprint::prototype_markdown(&pinned), pinned.canonical_json, pinned.sha256)),
-        FactoryRevisionKind::Blueprint => blueprint::parse_blueprint(reply)
-            .map(|pinned| (blueprint::blueprint_markdown(&pinned), pinned.canonical_json, pinned.sha256)),
+        FactoryRevisionKind::PrototypeTake => read_reply(proposal::check_prototype(reply), blueprint::prototype_markdown),
+        FactoryRevisionKind::Blueprint => read_reply(proposal::check_blueprint(reply), blueprint::blueprint_markdown),
     };
-    let (markdown, canonical_json, sha256) = match parsed {
+    let (markdown, canonical_json, sha256, repairs) = match parsed {
         Ok(parsed) => parsed,
         Err(error) => return refuse(tx, scope, Some(run_id), actor, attempted, error.into(), now),
     };
@@ -1705,7 +1714,7 @@ fn record_revision(
         None,
         &actor.label(),
         "revision_recorded",
-        &json!({"revisionId": id, "kind": kind, "sha256": sha256, "stageFrom": snapshot.stage, "stageTo": target}),
+        &json!({"revisionId": id, "kind": kind, "sha256": sha256, "stageFrom": snapshot.stage, "stageTo": target, "repairs": repairs}),
         now,
     )?;
     enqueue(
@@ -1725,6 +1734,18 @@ fn record_revision(
     notify_run_changed(&tx, scope, run_id, &event, now)?;
     tx.commit()?;
     get_revision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "revision" })
+}
+
+/// A reply read forgivingly: its Notes page, canonical JSON, hash and the
+/// repairs made (`{path, code}`), or a refusal whose message is the repair
+/// prompt to send back.
+fn read_reply<T>(checked: proposal::Checked<T>, markdown: fn(&Pinned<T>) -> String) -> Result<(String, String, String, Vec<Value>), BlueprintError> {
+    if let Some(refusal) = checked.refusal() {
+        return Err(refusal);
+    }
+    let repairs = checked.repairs.iter().map(|note| json!({"path": note.path, "code": note.code})).collect();
+    let pinned = checked.into_result()?;
+    Ok((markdown(&pinned), pinned.canonical_json, pinned.sha256, repairs))
 }
 
 /// Record a prototype take from an agent's reply. The first take moves a
@@ -1982,6 +2003,8 @@ pub fn transition_task<'c>(
     // A merged parent's stacked children move to the base branch.
     if to == TaskState::Merged {
         super::integrator::mark_after_merge(&tx, &record, &task, &actor.label(), now)?;
+        // An L4 merge is watched for its window.
+        super::autonomy::open_watch_after_merge(&tx, &record, &task, &actor.label(), now)?;
     }
     let event = append_audit_event(
         &tx,

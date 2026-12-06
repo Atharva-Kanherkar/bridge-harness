@@ -299,3 +299,162 @@ fn commit_checks_read_runs_and_statuses_with_a_read_only_token_and_revoke_it() {
     assert_eq!((seen[3].method.as_str(), seen[6].method.as_str()), ("DELETE", "DELETE"), "revoked both times");
     assert_eq!(seen.len(), 7);
 }
+
+const HEAD_SHA: &str = "1111111111111111111111111111111111111111";
+const PR_TOKEN: &str = r#"{"token":"ghs_merge","expires_at":"2026-12-05T11:00:00Z"}"#;
+
+#[test]
+fn queueing_a_merge_checks_the_head_and_files_then_enqueues_at_that_head() {
+    let (_, pkcs1) = generated_keys();
+    let (base, seen) = fake_api(vec![
+        (201, PR_TOKEN),
+        (200, r#"{"state":"open","node_id":"PR_kw1","head":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (200, r#"[{"filename":"src/app.rs"},{"filename":"docs/new.md","previous_filename":"docs/old.md"}]"#),
+        (200, r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_1"}}}}"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    let checked = ["src/app.rs", "docs/new.md", "docs/old.md"].map(str::to_owned);
+    assert_eq!(minter.enqueue_pull_request(&repo, 7, HEAD_SHA, &checked).unwrap(), MergeQueue::Queued);
+
+    let seen = seen.lock().unwrap();
+    let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body["permissions"], json!({"contents": "write", "pull_requests": "write", "metadata": "read"}));
+    assert_eq!(seen[1].url, "/repos/acme/app/pulls/7");
+    assert_eq!(seen[2].url, "/repos/acme/app/pulls/7/files?per_page=100&page=1");
+    assert_eq!((seen[3].method.as_str(), seen[3].url.as_str()), ("POST", "/graphql"));
+    assert_eq!(seen[3].headers["authorization"], "Bearer ghs_merge");
+    let query: Value = serde_json::from_str(&seen[3].body).unwrap();
+    assert!(query["query"].as_str().unwrap().contains("enqueuePullRequest"));
+    assert_eq!(query["variables"], json!({"pullRequestId": "PR_kw1", "expectedHeadOid": HEAD_SHA}));
+    assert_eq!((seen[4].method.as_str(), seen.len()), ("DELETE", 5));
+}
+
+#[test]
+fn a_moved_head_closed_pull_request_or_unchecked_path_queues_nothing() {
+    let (_, pkcs1) = generated_keys();
+    let (base, seen) = fake_api(vec![
+        (201, PR_TOKEN),
+        (200, r#"{"state":"open","node_id":"PR_kw1","head":{"sha":"2222222222222222222222222222222222222222"}}"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"{"state":"closed","node_id":"PR_kw1","head":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"{"state":"open","node_id":"PR_kw1","head":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (200, r#"[{"filename":"src/app.rs"},{"filename":".github/workflows/ci.yml"}]"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"{"state":"open","node_id":"PR_kw1","head":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (200, r#"[{"filename":"src/app.rs"}]"#),
+        (200, r#"{"errors":[{"message":"Pull request is not mergeable"}]}"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    let checked = ["src/app.rs".to_owned()];
+    let code = |outcome: MergeQueue| match outcome {
+        MergeQueue::Refused { code, .. } => code,
+        MergeQueue::Queued => "queued",
+    };
+    assert_eq!(code(minter.enqueue_pull_request(&repo, 7, HEAD_SHA, &checked).unwrap()), "head_moved");
+    assert_eq!(code(minter.enqueue_pull_request(&repo, 7, HEAD_SHA, &checked).unwrap()), "not_open");
+    match minter.enqueue_pull_request(&repo, 7, HEAD_SHA, &checked).unwrap() {
+        MergeQueue::Refused { code, message } => assert_eq!((code, message.contains(".github/workflows/ci.yml")), ("paths_changed", true)),
+        MergeQueue::Queued => panic!("an unchecked path was queued"),
+    }
+    let refused = minter.enqueue_pull_request(&repo, 7, HEAD_SHA, &checked).unwrap_err();
+    assert_eq!(refused, TokenError::Refused { status: 200, message: "Pull request is not mergeable".into() });
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().filter(|call| call.method == "DELETE").count(), 4, "revoked every time");
+    assert_eq!(seen.iter().filter(|call| call.url == "/graphql").count(), 1, "only the last one asked GitHub to queue");
+}
+
+#[test]
+fn reverting_opens_one_revert_pull_request_and_a_retry_finds_it() {
+    let (_, pkcs1) = generated_keys();
+    let marker = "<!-- bridge-factory-watch:w1 -->";
+    let (base, seen) = fake_api(vec![
+        (201, PR_TOKEN),
+        (200, r#"{"merged":true,"node_id":"PR_kw7"}"#),
+        (200, r#"[{"number":3,"body":"unrelated","html_url":"https://github.com/acme/app/pull/3"}]"#),
+        (200, r#"{"data":{"revertPullRequest":{"revertPullRequest":{"number":12,"url":"https://github.com/acme/app/pull/12"}}}}"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"{"merged":true,"node_id":"PR_kw7"}"#),
+        (200, r#"[{"number":12,"body":"Reverts #7\n\n<!-- bridge-factory-watch:w1 -->","html_url":"https://github.com/acme/app/pull/12"}]"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"{"merged":false,"node_id":"PR_kw8"}"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    let opened = Revert::Opened { number: 12, url: "https://github.com/acme/app/pull/12".into() };
+    assert_eq!(minter.revert_pull_request(&repo, 7, marker, "Revert #7", &format!("Evidence\n\n{marker}")).unwrap(), opened);
+    assert_eq!(minter.revert_pull_request(&repo, 7, marker, "Revert #7", "again").unwrap(), opened, "found, not opened twice");
+    assert!(matches!(minter.revert_pull_request(&repo, 8, marker, "Revert #8", "x").unwrap(), Revert::Refused { code: "not_merged", .. }));
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[2].url, "/repos/acme/app/pulls?state=all&sort=created&direction=desc&per_page=100");
+    let query: Value = serde_json::from_str(&seen[3].body).unwrap();
+    assert!(query["query"].as_str().unwrap().contains("revertPullRequest"));
+    assert_eq!(query["variables"]["pullRequestId"], "PR_kw7");
+    assert!(query["variables"]["body"].as_str().unwrap().contains(marker));
+    assert_eq!(seen.iter().filter(|call| call.url == "/graphql").count(), 1);
+    assert_eq!(seen.iter().filter(|call| call.method == "DELETE").count(), 3);
+}
+
+#[test]
+fn graphql_beside_enterprise_server_is_under_api() {
+    let (_, pkcs1) = generated_keys();
+    let (base, seen) = fake_api(vec![
+        (201, PR_TOKEN),
+        (200, r#"{"state":"open","node_id":"PR_kw1","head":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (200, r#"[]"#),
+        (200, r#"{"data":{}}"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &format!("{base}/api/v3"));
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    assert_eq!(minter.enqueue_pull_request(&repo, 7, HEAD_SHA, &[]).unwrap(), MergeQueue::Queued);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[1].url, "/api/v3/repos/acme/app/pulls/7");
+    assert_eq!(seen[3].url, "/api/graphql");
+}
+
+#[test]
+fn a_lesson_pull_request_adds_one_file_on_a_new_branch_and_a_retry_finds_it() {
+    let (_, pkcs1) = generated_keys();
+    let (base, seen) = fake_api(vec![
+        (201, PR_TOKEN),
+        (200, "[]"),
+        (200, r#"{"default_branch":"main"}"#),
+        (200, r#"{"object":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (422, r#"{"message":"Reference already exists"}"#),
+        (201, r#"{"content":{"path":".bridge/lessons/l1.md"}}"#),
+        (201, r#"{"number":31,"html_url":"https://github.com/acme/app/pull/31"}"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"[{"number":31,"html_url":"https://github.com/acme/app/pull/31"}]"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    let opened = (31, "https://github.com/acme/app/pull/31".to_owned());
+    assert_eq!(minter.open_file_pull_request(&repo, "bridge/lesson-l1", ".bridge/lessons/l1.md", "# Await\n", "Factory lesson: Await", "body").unwrap(), opened);
+    assert_eq!(minter.open_file_pull_request(&repo, "bridge/lesson-l1", ".bridge/lessons/l1.md", "# Await\n", "Factory lesson: Await", "body").unwrap(), opened);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[1].url, "/repos/acme/app/pulls?state=all&head=acme:bridge/lesson-l1&per_page=1");
+    assert_eq!(seen[3].url, "/repos/acme/app/git/ref/heads/main");
+    assert_eq!((seen[4].method.as_str(), seen[4].url.as_str()), ("POST", "/repos/acme/app/git/refs"));
+    assert_eq!(serde_json::from_str::<Value>(&seen[4].body).unwrap(), json!({"ref": "refs/heads/bridge/lesson-l1", "sha": "1111111111111111111111111111111111111111"}));
+    assert_eq!((seen[5].method.as_str(), seen[5].url.as_str()), ("PUT", "/repos/acme/app/contents/.bridge/lessons/l1.md"));
+    let put: Value = serde_json::from_str(&seen[5].body).unwrap();
+    assert_eq!((put["branch"].as_str(), put["content"].as_str()), (Some("bridge/lesson-l1"), Some(STANDARD.encode("# Await\n").as_str())));
+    let pull: Value = serde_json::from_str(&seen[6].body).unwrap();
+    assert_eq!(pull, json!({"title": "Factory lesson: Await", "head": "bridge/lesson-l1", "base": "main", "body": "body"}));
+    assert_eq!(seen.len(), 11, "the retry only looked the pull request up");
+}

@@ -1192,6 +1192,41 @@ pub fn factory_analytics_get(core: &Arc<BridgeCore>, params: &wire::AnalyticsGet
     crate::factory::analytics_get(core, params)
 }
 
+pub fn factory_config_validate(core: &Arc<BridgeCore>, params: &wire::ConfigValidateParams) -> Result<wire::ConfigValidateResult, crate::factory::store::FactoryError> {
+    crate::factory::config_validate(core, params)
+}
+
+/// Read a model's prototype take or Blueprint reply the way recording it
+/// does, with every repair and problem. Stores nothing.
+pub fn factory_proposal_check(params: &wire::ProposalCheckParams) -> Result<wire::ProposalCheckResult, crate::factory::store::FactoryError> {
+    crate::factory::proposal::proposal_check(params).map_err(Into::into)
+}
+
+/// The generated instructions for writing a prototype take or Blueprint.
+pub fn factory_proposal_instructions(params: &wire::ProposalInstructionsParams) -> wire::ProposalInstructionsResult {
+    crate::factory::proposal::instructions(params)
+}
+
+pub fn factory_signal_submit(core: &Arc<BridgeCore>, params: &wire::SignalSubmitParams) -> Result<wire::SignalSubmitResult, crate::factory::store::FactoryError> {
+    crate::factory::signal_submit(core, params)
+}
+
+pub fn factory_merge_eligibility(core: &Arc<BridgeCore>, params: &wire::MergeEligibilityParams) -> Result<wire::MergeEligibilityResult, crate::factory::store::FactoryError> {
+    crate::factory::merge_eligibility(core, params)
+}
+
+pub fn factory_watch_alert(core: &Arc<BridgeCore>, params: &wire::WatchAlertParams) -> Result<wire::WatchAlertResult, crate::factory::store::FactoryError> {
+    crate::factory::watch_alert(core, params)
+}
+
+pub fn factory_lesson_submit(core: &Arc<BridgeCore>, params: &wire::LessonSubmitParams) -> Result<wire::LessonSubmitResult, crate::factory::store::FactoryError> {
+    crate::factory::lesson_submit(core, params)
+}
+
+pub fn factory_lessons_list(core: &Arc<BridgeCore>, params: &wire::LessonsListParams) -> Result<wire::LessonsListResult, crate::factory::store::FactoryError> {
+    crate::factory::lessons_list(core, params)
+}
+
 pub fn factory_audit_export(core: &Arc<BridgeCore>, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, crate::factory::store::FactoryError> {
     crate::factory::audit_export(core, params)
 }

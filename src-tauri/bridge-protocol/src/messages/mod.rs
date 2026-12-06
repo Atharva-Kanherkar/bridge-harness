@@ -476,6 +476,14 @@ typed_methods![
     (EscalateFactoryDecision, DecisionEscalateParams, FactoryDecisionResult),
     (ReadFactoryAnalytics, AnalyticsGetParams, AnalyticsGetResult),
     (ExportFactoryAudit, AuditExportParams, AuditExportResult),
+    (ValidateFactoryConfig, ConfigValidateParams, ConfigValidateResult),
+    (SubmitFactorySignal, SignalSubmitParams, SignalSubmitResult),
+    (CheckFactoryMergeEligibility, MergeEligibilityParams, MergeEligibilityResult),
+    (ReportFactoryWatchAlert, WatchAlertParams, WatchAlertResult),
+    (SubmitFactoryLesson, LessonSubmitParams, LessonSubmitResult),
+    (ListFactoryLessons, LessonsListParams, LessonsListResult),
+    (CheckFactoryProposal, ProposalCheckParams, ProposalCheckResult),
+    (ReadFactoryProposalInstructions, ProposalInstructionsParams, ProposalInstructionsResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

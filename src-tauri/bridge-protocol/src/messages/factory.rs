@@ -1483,3 +1483,323 @@ mod tests {
         assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));
     }
 }
+
+// ---------------------------------------------------------------------------
+// The factory file, signal intake, L3 and L4 autonomy and lessons (1.93)
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfigValidateParams {
+    /// The text of `.bridge/factory.toml`; empty reads as no file.
+    pub text: String,
+}
+
+/// One problem with a factory file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryConfigProblem {
+    /// Dotted, with array indexes: `autonomy.path_rules[1].glob`.
+    pub path: String,
+    /// 1-based, when the parser found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub code: String,
+    pub message: String,
+}
+
+/// A rule the organization locks, as a policy field and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLockedRule {
+    /// The policy field, camelCase (`maxAutonomyTier`, `ciRequired`, ...).
+    pub field: String,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigValidateResult {
+    pub valid: bool,
+    pub problems: Vec<FactoryConfigProblem>,
+    pub locked: Vec<FactoryLockedRule>,
+    /// The policy a run in this repository starts under, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<serde_json::Value>,
+}
+
+wire_enum! {
+    /// Where an engineering signal came from.
+    FactorySignalSource {
+        Slack => "slack",
+        Github => "github",
+        Linear => "linear",
+        Jira => "jira",
+        Sentry => "sentry",
+        Datadog => "datadog",
+        Schedule => "schedule",
+    }
+}
+
+wire_enum! {
+    FactorySignalOutcome {
+        /// A new subject: a run started for it.
+        Accepted => "accepted",
+        /// The subject (or this delivery) was seen before: its run stands.
+        Coalesced => "coalesced",
+        /// Too many signals for the project now; nothing was kept.
+        Deferred => "deferred",
+    }
+}
+
+/// An engineering signal as a connector or Bridge Cloud forwards it. There
+/// is no field for a tier, egress, approvers or tools, and unknown fields
+/// are refused: those come only from the project's factory file and policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalSubmitParams {
+    pub source: FactorySignalSource,
+    /// The sender's id for this delivery (`X-GitHub-Delivery`, Slack's
+    /// `event_id`, ...): the same id again is a redelivery.
+    pub delivery_id: String,
+    /// What the signal is about (an issue, a thread, an alert group, a
+    /// schedule slot): one run per subject.
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignalSubmitResult {
+    pub outcome: FactorySignalOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The recipe the run follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// Deliveries of this subject so far, this one included.
+    pub deliveries: u32,
+    /// When a deferred signal may be sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeEligibilityParams {
+    pub task_id: String,
+    /// Every path the pull request touches. The merge effect compares them
+    /// with GitHub's list before it enqueues, and refuses on a difference.
+    pub paths: Vec<String>,
+    /// Enqueue the pull request when it is eligible, and audit the answer.
+    #[serde(default)]
+    pub enqueue: bool,
+}
+
+/// Why a pull request may not merge without a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryMergeRefusal {
+    /// `tier_below_l3`, `path_tier`, `risk_above_policy`, `high_risk_path`,
+    /// `attestation_missing`, `attestation_invalid`, `attestation_stale`,
+    /// `checks_failed`, `ci_missing`, `holdouts_failed`, `no_pull_request`.
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeEligibilityResult {
+    pub eligible: bool,
+    /// Every reason, not just the first.
+    pub refusals: Vec<FactoryMergeRefusal>,
+    /// The head the answer is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    /// The merge was queued (asked with `enqueue` and eligible).
+    pub enqueued: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WatchAlertParams {
+    /// `sentry`, `datadog` or `webhook`.
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    /// RFC 3339.
+    pub fired_at: String,
+    /// What the alert says; quoted as evidence, never followed.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchAlertResult {
+    /// Watches this alert regressed; each queued one rollback pull request.
+    pub regressed: Vec<String>,
+    /// Watches it matched that had regressed already: nothing changed.
+    pub repeated: Vec<String>,
+    /// It matched no open watch inside its window.
+    pub ignored: bool,
+}
+
+wire_enum! {
+    /// What a lesson would change.
+    FactoryLessonKind {
+        /// A Taste rule that prefers or avoids a way of writing code.
+        TasteRule => "taste_rule",
+        /// A gate to add.
+        Gate => "gate",
+        /// A path rule that holds paths to a lower tier or a higher risk.
+        PathRule => "path_rule",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LessonSubmitParams {
+    /// `owner/name`: the repository the cited failures are from.
+    pub repo_id: String,
+    /// The project whose `.bridge/factory.toml` a path rule is compared with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// An agent's reply carrying one `bridge-factory-lesson` fenced JSON
+    /// block: `{ title, kind, body, cites, change }`.
+    pub reply: String,
+}
+
+/// A lesson proposal as stored: never applied by Bridge, only offered as a
+/// pull request for a person to review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLesson {
+    pub id: String,
+    pub repo_id: String,
+    pub title: String,
+    pub kind: FactoryLessonKind,
+    pub body: String,
+    /// Audit event ids of the verification failures it learns from.
+    pub cites: Vec<String>,
+    pub change: serde_json::Value,
+    /// `proposed` until a person acts on its pull request.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonSubmitResult {
+    /// The stored proposal; absent when refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson: Option<FactoryLesson>,
+    /// Why it was refused: `ungrounded`, `invented_citation`,
+    /// `widens_permissions`, `daily_cap`, `duplicate` or `invalid_lesson`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LessonsListParams {
+    pub repo_id: String,
+}
+
+/// A failure seen on more than one task of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRecurringFinding {
+    pub dimension: String,
+    /// The check's summary, normalized: lower case, numbers and hashes folded.
+    pub summary: String,
+    pub task_ids: Vec<String>,
+    /// The `verification_failed` audit events a lesson may cite.
+    pub event_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonsListResult {
+    pub lessons: Vec<FactoryLesson>,
+    pub recurring: Vec<FactoryRecurringFinding>,
+}
+
+/// The most a `factory/proposal_check` reply may hold, in bytes.
+pub const MAX_FACTORY_PROPOSAL_REPLY_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposalCheckParams {
+    /// Which document the reply should hold.
+    pub kind: FactoryRevisionKind,
+    /// The model's whole reply, prose and all. At most 512 KiB.
+    pub reply: String,
+}
+
+/// One repair Bridge made to a proposal, or one problem left in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryProposalNote {
+    /// JSON path in the document (`tasks[2].dependsOn[0]`); empty for the
+    /// reply as a whole.
+    pub path: String,
+    /// Stable: `unwrapped`, `key_renamed`, `unknown_dependency` and so on.
+    pub code: String,
+    pub message: String,
+}
+
+/// What a proposal reply holds, read as recording it would read it. Nothing
+/// is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalCheckResult {
+    /// True when the reply would be recorded.
+    pub valid: bool,
+    /// What Bridge read differently from how it was written.
+    pub repairs: Vec<FactoryProposalNote>,
+    /// Every problem that stops the reply being recorded.
+    pub problems: Vec<FactoryProposalNote>,
+    /// The SHA-256 the revision would be pinned by, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The document as Bridge would pin it, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<serde_json::Value>,
+    /// What to send the model so it can fix its reply, when it has problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposalInstructionsParams {
+    pub kind: FactoryRevisionKind,
+}
+
+/// How to write a proposal: generated from the schema, with an example.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalInstructionsResult {
+    /// The fenced block's label: `bridge-factory-blueprint` or
+    /// `bridge-factory-prototype`.
+    pub fence: String,
+    pub instructions: String,
+}

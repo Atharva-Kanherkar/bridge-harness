@@ -582,6 +582,78 @@ async fn decision_escalate(decision_id: String, state: State<'_, Arc<BridgeCore>
 }
 
 #[tauri::command]
+async fn proposal_check(kind: wire::FactoryRevisionKind, reply: String) -> Result<wire::ProposalCheckResult, BridgeError> {
+    if reply.len() > wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES {
+        return Err(BridgeError::Invalid(format!("The reply is over {} bytes.", wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES)));
+    }
+    blocking("check a factory proposal", move || api::factory_proposal_check(&wire::ProposalCheckParams { kind, reply }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn proposal_instructions(kind: wire::FactoryRevisionKind) -> Result<wire::ProposalInstructionsResult, BridgeError> {
+    Ok(api::factory_proposal_instructions(&wire::ProposalInstructionsParams { kind }))
+}
+
+#[tauri::command]
+async fn config_validate(text: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ConfigValidateResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("check a factory file", move || api::factory_config_validate(&core, &wire::ConfigValidateParams { text }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn signal_submit(
+    source: wire::FactorySignalSource,
+    delivery_id: String,
+    subject: String,
+    project_id: Option<String>,
+    title: String,
+    body: Option<String>,
+    url: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::SignalSubmitResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::SignalSubmitParams { source, delivery_id, subject, project_id, title, body: body.unwrap_or_default(), url };
+    blocking("take a factory signal", move || api::factory_signal_submit(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn merge_eligibility(task_id: String, paths: Vec<String>, enqueue: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::MergeEligibilityResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::MergeEligibilityParams { task_id, paths, enqueue: enqueue.unwrap_or(false) };
+    blocking("check a factory merge", move || api::factory_merge_eligibility(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn lesson_submit(repo_id: String, project_id: Option<String>, reply: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::LessonSubmitResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::LessonSubmitParams { repo_id, project_id, reply };
+    blocking("take a factory lesson", move || api::factory_lesson_submit(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn lessons_list(repo_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::LessonsListResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("list factory lessons", move || api::factory_lessons_list(&core, &wire::LessonsListParams { repo_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn watch_alert(
+    source: String,
+    service: Option<String>,
+    environment: Option<String>,
+    fired_at: String,
+    summary: String,
+    url: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::WatchAlertResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::WatchAlertParams { source, service, environment, fired_at, summary, url };
+    blocking("report a factory watch alert", move || api::factory_watch_alert(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn audit_export(
     format: wire::FactoryAuditExportFormat,
     since: Option<String>,
@@ -4955,6 +5027,14 @@ pub fn run() -> i32 {
             decision_escalate,
             analytics_get,
             audit_export,
+            config_validate,
+            proposal_check,
+            proposal_instructions,
+            signal_submit,
+            merge_eligibility,
+            watch_alert,
+            lesson_submit,
+            lessons_list,
             list_trails,
             read_trail,
             create_trail,

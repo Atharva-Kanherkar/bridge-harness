@@ -416,6 +416,41 @@ reached through Bridge Cloud, `cloud/README.md`, Factory runners) and
 container engine). `factory/sandbox_preflight` reports both with their checks
 and never as available: neither runs a task yet.
 
+## Bridge Factory autonomy (1.93)
+
+A repository's own Factory settings, engineering signals as run requests,
+L3 merges and L4 post-merge watches, and lessons from verified failures
+(`bridge_core::factory::{config_toml, intake, autonomy, lessons}`; contract
+in `testing/feat-factory-p8-intake-autonomy.md`). Nothing a signal carries
+can raise a tier, open egress or skip an approval.
+
+| Method | Answers |
+| --- | --- |
+| `factory/config_validate` | `{ text }` → `{ valid, problems: [{ path, line?, code, message }], locked: [{ field, value }], effective? }`. Checks `.bridge/factory.toml` (`schema_version = 1`, unknown keys refused at every depth) and merges it as the `repo` policy layer under the caller's locked organization rules: a tier above the organization's ceiling is `tier_above_policy` at its path, any other field asking for more is `loosening`. `locked` lists the fields the organization sets; `effective` is the policy a run would start under. Stores nothing |
+| `factory/signal_submit` | `{ source, deliveryId, subject, projectId?, title, body?, url? }` → `{ outcome, signalId?, runId?, workflow?, deliveries, retryAfter? }`. `source` is `slack`, `github`, `linear`, `jira`, `sentry`, `datadog` or `schedule`. One signal per `(source, subject)` and per `deliveryId`, claimed with unique keys kept 14 days: a repeat is `coalesced` into the first one's run. At most 20 accepted an hour and 5 with unfinished runs per project, past which it is `deferred` with `retryAfter` and nothing is kept. An accepted signal starts a run whose tier, budget and base branch come only from the project's `.bridge/factory.toml` (merged as the `repo` layer under the locked organization rules), recipe `bug_triage` for alerts, `spec_driven` otherwise, or a schedule's named recipe; its text is the run's goal only as spotlighted data (fenced by a nonce boundary, whitespace marked `ˆ`). Refused `factory_file_invalid` when the project's file does not parse. Audited `signal_accepted`, `signal_coalesced`, `signal_deferred` |
+| `factory/merge_eligibility` | `{ taskId, paths, enqueue? }` → `{ eligible, refusals: [{ code, message, path? }], headSha?, enqueued }`. Whether the task's pull request may merge without a person, with every reason it may not: `tier_below_l3` (the run's tier, or the stricter of the policy at its start and now), `path_tier` (a path held below L3 by `.bridge/factory.toml`, the strictest matching rule else the default), `risk_above_policy`, `high_risk_path` (auth, billing and payments, migrations and `*.sql`, `.bridge/`, `.github/workflows/`, `CODEOWNERS`; allowed only when the locked organization layer sets `maxAutoMergeRisk` to `high`), `attestation_missing`, `attestation_invalid`, `attestation_stale`, `checks_failed` (a failed, errored or pending check, or a raised signal), `ci_missing` (no passed `ci` check on the head), `holdouts_failed`, `no_pull_request`. With `enqueue`, an eligible task queues outbox `enqueue_merge`, which reads the pull request on GitHub, refuses a moved head or a path outside `paths`, then calls `enqueuePullRequest` with `expectedHeadOid`; audited `auto_merge_enqueued`, or `auto_merge_refused` with the codes |
+| `factory/watch_alert` | `{ source, service?, environment?, firedAt, summary, url? }` → `{ regressed, repeated, ignored }`. `source` is `sentry`, `datadog` or `webhook`. An L4 run's merged task is watched for its file's `[watch] window_minutes` (audited `watch_opened`); an alert matching a selector (source, and service and environment when the selector names them, case-insensitive) fired inside the window regresses the watch once: outbox `open_rollback_pr` (GitHub's `revertPullRequest`, the alert quoted as evidence) and a `watch_regressed` inbox card, audited `watch_regressed` and `rollback_requested`. A repeat is counted and changes nothing; anything else is `ignored`. Watches past their window close on the outbox sweep (`watch_closed`) |
+| `factory/lesson_submit` | `{ repoId, projectId?, reply }` → `{ lesson?, refused?, message? }`. `reply` carries one `bridge-factory-lesson` fenced JSON block `{ title, kind, body, cites, change }`, `kind` one of `taste_rule` (`{ verb: prefer\|avoid, rule }`), `gate` (`{ name, kind: deterministic\|specialist, command?\|reviewer?, appliesTo? }`) or `path_rule` (`{ glob, maxTier, riskClass?, requiredApprovers? }`). Refused `invalid_lesson`, `ungrounded` (no cites), `invented_citation` (a cite that is not the owner's `verification_failed` audit event for `repoId`), `widens_permissions` (raising a path's tier against `projectId`'s factory file or lowering its risk, removing a gate, a gate of another kind, any egress key, `ciRequired` or `crossFamilyVerification` false, a budget above the file's, a taste rule that does not prefer or avoid), `duplicate` (the same change, keys in any order) or `daily_cap` (3 accepted per repository per UTC day). Accepted: stored `proposed` with outbox `open_lesson_pr`, which opens a pull request adding `.bridge/lessons/<id>.md` on `bridge/lesson-<id>`; nothing is applied. Audited `lesson_proposed`, `lesson_refused`, `lesson_pr_opened` |
+| `factory/lessons_list` | `{ repoId }` → `{ lessons, recurring: [{ dimension, summary, taskIds, eventIds }] }`. `recurring` groups the repository's recent `verification_failed` events (written when verification sends a task back, holdouts only by their symptom) by dimension and normalized summary, kept when seen on at least 2 tasks |
+
+## Bridge Factory model contract (1.94)
+
+How a model's prototype take or Blueprint is read
+(`bridge_core::factory::proposal`; contract in
+`testing/feat-factory-p9-model-contract.md`). Syntax a model gets wrong is
+repaired when it has one reading, every repair is reported, and everything
+else comes back at once with a repair prompt. A repair never decides
+anything: unknown fields never reach the pinned JSON, and a missing risk
+reads as `high`. Recording an agent's reply (`factory::record_agent_reply`)
+reads it the same way, keeps the repairs in its `revision_recorded` audit
+event, and refuses with the repair prompt as its message. Bridge's MCP server offers the same check
+as the `factory_check_proposal` tool when started with `BRIDGE_MCP_FACTORY=1`.
+
+| Method | Answers |
+| --- | --- |
+| `factory/proposal_check` | `{ kind: "prototypeTake" \| "blueprint", reply }` → `{ valid, repairs: [{ path, code, message }], problems: [...], sha256?, document?, repairPrompt? }`. Reads a model's reply the way recording it does: the block is found forgivingly (a loose fence label, a lone `json` block, a bare object, an unclosed fence), comments and trailing commas are dropped, field spellings and aliases are matched, unknown fields are dropped, a missing risk reads as `high`, and dependencies are matched by key, original key, spelling or a unique title. Every repair and every problem comes back at its JSON path, with the repair prompt to send the model. `reply` over 512 KiB is refused `-32602`. Stores nothing (1.94) |
+| `factory/proposal_instructions` | `{ kind }` → `{ fence, instructions }`: the generated instructions for writing a prototype take or Blueprint, every field with its limits and one complete example (1.94) |
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

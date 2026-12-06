@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::guard::RepeatGuard;
 use super::notes_tools::NotesLink;
-use super::{lint, spec, tool};
+use super::{factory_tool, lint, spec, tool};
 use crate::tool_limit;
 
 /// Protocol revisions this server speaks. It answers with the client's
@@ -27,6 +27,8 @@ pub struct VisualServer {
     guard: RepeatGuard,
     /// The chat's notes, when the server was launched for one.
     notes: Option<NotesLink>,
+    /// Whether `factory_check_proposal` is listed (`BRIDGE_MCP_FACTORY=1`).
+    factory: bool,
 }
 
 fn reply(id: &Value, result: Value) -> Value {
@@ -102,7 +104,14 @@ pub fn forwards_to_core(name: &str) -> bool {
 
 impl VisualServer {
     pub fn with_notes(notes: Option<NotesLink>) -> Self {
-        Self { guard: RepeatGuard::default(), notes }
+        Self { guard: RepeatGuard::default(), notes, factory: false }
+    }
+
+    /// List `factory_check_proposal` too.
+    #[must_use]
+    pub fn with_factory(mut self, factory: bool) -> Self {
+        self.factory = factory;
+        self
     }
 
     /// Run one `visualize` call: validate, lint, guard, then summarise.
@@ -135,10 +144,15 @@ impl VisualServer {
     /// for each group of chat tools the core lists for this chat.
     fn instructions(&self) -> String {
         let visualize = "Use visualize to draw a chart, diagram or sourced findings inline when a visual carries the answer better than prose. Most turns need none.";
-        match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
+        let mut text = match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
             Some(chat_tools) => format!("{visualize} {chat_tools}"),
             None => visualize.to_owned(),
+        };
+        if self.factory {
+            text.push(' ');
+            text.push_str(&factory_tool::instructions());
         }
+        text
     }
 
     /// Handle one JSON-RPC message. `None` for notifications.
@@ -184,6 +198,9 @@ impl VisualServer {
                 if let Some(notes) = &self.notes {
                     tools.extend(notes.definitions());
                 }
+                if self.factory {
+                    tools.push(factory_tool::definition());
+                }
                 reply(id, json!({"tools": tools}))
             }
             // Each reply passes the limiter here, the one point that every
@@ -194,6 +211,11 @@ impl VisualServer {
                 if let (Some(notes), true) = (&self.notes, forwards_to_core(name)) {
                     let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                     reply(id, tool_limit::bound_reply(name, &arguments, notes.call(name, &arguments)))
+                } else if self.factory && name == factory_tool::TOOL_NAME {
+                    // The answer is bounded by the check itself: the repair
+                    // prompt lists at most 25 problems of at most 300
+                    // characters, and the structured result at most 50 notes.
+                    reply(id, factory_tool::call(&params.get("arguments").cloned().unwrap_or(Value::Null)))
                 } else if name != tool::TOOL_NAME {
                     failure(id, -32602, &format!("unknown tool \"{name}\""))
                 } else {
@@ -337,6 +359,29 @@ mod tests {
             self.calls.lock().unwrap().push((path.to_owned(), body.clone()));
             Ok(json!({"id": "o1", "state": "draft", "rendered": body["body"]}))
         }
+    }
+
+    #[test]
+    fn the_factory_check_is_listed_only_when_asked_for() {
+        let names = |server: &mut VisualServer| -> Vec<String> {
+            let response = server.handle(&request(1, "tools/list", json!({}))).unwrap();
+            response["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+        };
+        let mut plain = VisualServer::default();
+        assert!(!names(&mut plain).contains(&factory_tool::TOOL_NAME.to_owned()));
+        let call = json!({"name": factory_tool::TOOL_NAME, "arguments": {"kind": "prototype", "reply": "x"}});
+        let refused = plain.handle(&request(2, "tools/call", call.clone())).unwrap();
+        assert_eq!(refused["error"]["code"], -32602, "unlisted means unknown: {refused}");
+        let initialized = plain.handle(&request(3, "initialize", json!({}))).unwrap();
+        assert!(!initialized["result"]["instructions"].as_str().unwrap().contains(factory_tool::TOOL_NAME));
+
+        let mut factory = VisualServer::default().with_factory(true);
+        assert!(names(&mut factory).contains(&factory_tool::TOOL_NAME.to_owned()));
+        let answered = factory.handle(&request(4, "tools/call", call)).unwrap();
+        assert_eq!(answered["result"]["isError"], true);
+        assert_eq!(answered["result"]["structuredContent"]["problems"][0]["code"], "missing_block");
+        let initialized = factory.handle(&request(5, "initialize", json!({}))).unwrap();
+        assert!(initialized["result"]["instructions"].as_str().unwrap().contains(factory_tool::TOOL_NAME));
     }
 
     #[test]

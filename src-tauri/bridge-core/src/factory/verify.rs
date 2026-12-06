@@ -771,7 +771,7 @@ fn decide<D: Deref<Target = Connection>>(
     let failures: Vec<FactoryCheck> = checks.iter().filter(|check| is_blocking(check, &optional)).cloned().collect();
     let sanitizer = Sanitizer::new(holdouts);
     if !failures.is_empty() {
-        return rework_or_fail(context, record, task, commit, &failures, &sanitizer);
+        return rework_or_fail(context, repo, record, task, commit, &failures, &sanitizer);
     }
     let mutation = checks.iter().find(|check| check.kind == FactoryCheckKind::Signal && check.name == SIGNAL_TEST_MUTATION && check.status == FactoryCheckStatus::Failed);
     let Some(mutation) = mutation else {
@@ -779,7 +779,7 @@ fn decide<D: Deref<Target = Connection>>(
     };
     match mutation_answer(context, record, task, commit)? {
         Some(answer) if answer == ANSWER_ACCEPT => attest(context, verifier, repo, record, task, commit, &checks, holdouts, vec![SIGNAL_TEST_MUTATION.to_owned()]),
-        Some(_) => rework_or_fail(context, record, task, commit, std::slice::from_ref(mutation), &sanitizer),
+        Some(_) => rework_or_fail(context, repo, record, task, commit, std::slice::from_ref(mutation), &sanitizer),
         None => Ok(Outcome::HeldForReview),
     }
 }
@@ -898,8 +898,10 @@ fn finish_attested<D: Deref<Target = Connection>>(context: &Context<'_, D>, task
     Ok(Outcome::Attested { attestation_id: id })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rework_or_fail<D: Deref<Target = Connection>>(
     context: &Context<'_, D>,
+    repo: &str,
     record: &store::RunRecord,
     task: &FactoryTask,
     commit: &str,
@@ -909,6 +911,7 @@ fn rework_or_fail<D: Deref<Target = Connection>>(
     let packet = remediation_packet(task, commit, failures, sanitizer)?;
     let now = (context.clock)();
     let db = (context.lock)();
+    audit_failures(&db, repo, record, task, commit, failures, sanitizer, now)?;
     store::set_remediation(&db, &task.id, Some(&packet))?;
     store::set_verify_after(&db, &task.id, None)?;
     match store::transition_task(&db, context.scope, &task.id, TaskState::Running, context.caller, now) {
@@ -938,6 +941,38 @@ fn rework_or_fail<D: Deref<Target = Connection>>(
         }
         Err(error) => Err(error),
     }
+}
+
+/// The failed checks, audited: what a lesson cites as its evidence. Said
+/// the way the remediation packet says them: a holdout only by its
+/// symptom, every text through the sanitizer.
+#[allow(clippy::too_many_arguments)]
+fn audit_failures(
+    db: &Connection,
+    repo: &str,
+    record: &store::RunRecord,
+    task: &FactoryTask,
+    commit: &str,
+    failures: &[FactoryCheck],
+    sanitizer: &Sanitizer,
+    now: DateTime<Utc>,
+) -> Result<(), FactoryError> {
+    let clean = |text: &str| sanitizer.clean(text).0;
+    let failed: Vec<serde_json::Value> = failures
+        .iter()
+        .map(|check| {
+            let holdout = check.kind == FactoryCheckKind::Holdout;
+            json!({"checkId": check.id, "dimension": check.dimension, "name": if holdout { "holdout".to_owned() } else { clean(&check.name) }, "kind": check.kind, "summary": clean(&check.summary)})
+        })
+        .collect();
+    let payload = json!({"repo": repo, "commitSha": commit, "failures": failed});
+    if sanitizer.leaks(&payload.to_string()) {
+        return Err(FactoryError::Invalid("The failure record would reveal a holdout.".into()));
+    }
+    let tx = store::begin(db)?;
+    store::append_audit_event(&tx, &record.scope(), Some(&record.run.id), Some(&task.id), &Actor::System(ACTOR.into()).label(), "verification_failed", &payload, now)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn refuse_cross_family<D: Deref<Target = Connection>>(context: &Context<'_, D>, record: &store::RunRecord, task: &FactoryTask, reason: &str) -> Result<(), FactoryError> {

@@ -1878,6 +1878,62 @@
       "resultSchema": "audit-export-result.json"
     },
     {
+      "command": "config_validate",
+      "domain": "factory",
+      "method": "factory/config_validate",
+      "paramsSchema": "config-validate-params.json",
+      "resultSchema": "config-validate-result.json"
+    },
+    {
+      "command": "signal_submit",
+      "domain": "factory",
+      "method": "factory/signal_submit",
+      "paramsSchema": "signal-submit-params.json",
+      "resultSchema": "signal-submit-result.json"
+    },
+    {
+      "command": "merge_eligibility",
+      "domain": "factory",
+      "method": "factory/merge_eligibility",
+      "paramsSchema": "merge-eligibility-params.json",
+      "resultSchema": "merge-eligibility-result.json"
+    },
+    {
+      "command": "watch_alert",
+      "domain": "factory",
+      "method": "factory/watch_alert",
+      "paramsSchema": "watch-alert-params.json",
+      "resultSchema": "watch-alert-result.json"
+    },
+    {
+      "command": "lesson_submit",
+      "domain": "factory",
+      "method": "factory/lesson_submit",
+      "paramsSchema": "lesson-submit-params.json",
+      "resultSchema": "lesson-submit-result.json"
+    },
+    {
+      "command": "lessons_list",
+      "domain": "factory",
+      "method": "factory/lessons_list",
+      "paramsSchema": "lessons-list-params.json",
+      "resultSchema": "lessons-list-result.json"
+    },
+    {
+      "command": "proposal_check",
+      "domain": "factory",
+      "method": "factory/proposal_check",
+      "paramsSchema": "proposal-check-params.json",
+      "resultSchema": "proposal-check-result.json"
+    },
+    {
+      "command": "proposal_instructions",
+      "domain": "factory",
+      "method": "factory/proposal_instructions",
+      "paramsSchema": "proposal-instructions-params.json",
+      "resultSchema": "proposal-instructions-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3315,7 +3371,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 92
+    "minor": 94
   },
   "reserved": {
     "cancel": "$/cancel",

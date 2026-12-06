@@ -290,6 +290,8 @@ impl World {
         let mut text: Vec<String> = lines.into_iter().map(|line| line.text).collect();
         text.extend(self.logs.lock().unwrap().iter().cloned());
         text.extend(store::remediation(&db, &solo(), &self.task.id).unwrap());
+        // The audit log too: lessons quote its failure records to agents.
+        text.extend(store::list_audit_events(&db, &solo(), Some(&self.task.run_id)).unwrap().into_iter().map(|event| event.payload_json));
         text.join("\n")
     }
 }
@@ -335,6 +337,13 @@ fn a_builder_that_fakes_its_tests_and_fails_a_holdout_is_blocked_flagged_and_tol
     let holdout = parsed.failures.iter().find(|item| item.dimension == Dimension::HoldoutScenarios).unwrap();
     assert_eq!((holdout.check.as_deref(), holdout.summary.as_str()), (None, SYMPTOM));
     assert!(holdout.findings.is_empty());
+
+    // The failure is audited for lessons to cite, the holdout by its symptom.
+    let events = store::list_audit_events(&world.db(), &solo(), Some(&world.task.run_id)).unwrap();
+    let failed = events.iter().find(|event| event.event_kind == "verification_failed").expect("audited");
+    let payload: serde_json::Value = serde_json::from_str(&failed.payload_json).unwrap();
+    assert_eq!((payload["commitSha"].as_str(), payload["repo"].as_str()), (Some(head.as_str()), Some("acme/app")));
+    assert!(payload["failures"].as_array().unwrap().iter().any(|item| item["name"] == "holdout" && item["summary"] == SYMPTOM));
 
     let everything = world.all_text();
     for secret in ["40 2", "forty plus two", "check.sh", HOLDOUT_NAME, "HOLDOUT_DIR"] {

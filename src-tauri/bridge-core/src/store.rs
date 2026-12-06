@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 131;
+const LATEST_SCHEMA_VERSION: i64 = 132;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1019,6 +1019,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             130 => crate::factory::store::install_p5(&transaction)?,
             // Factory P6: CODEOWNERS, snooze and escalation on decision cards.
             131 => crate::factory::store::install_p6(&transaction)?,
+            // Factory P8: signals, post-merge watches and lesson proposals.
+            132 => crate::factory::store::install_p8(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

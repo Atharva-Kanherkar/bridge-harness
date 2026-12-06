@@ -18,6 +18,8 @@ pub mod budget;
 pub mod cockpit;
 pub mod canonical;
 pub mod codeowners;
+pub mod autonomy;
+pub mod config_toml;
 pub mod dag;
 pub mod egress;
 pub mod evidence_scrub;
@@ -26,6 +28,8 @@ pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
 pub mod holdouts;
+pub mod intake;
+pub mod lessons;
 pub mod integrator;
 pub mod key_file;
 pub mod scheduler;
@@ -33,6 +37,7 @@ pub mod machine;
 pub mod org_policy;
 pub mod policy_merge;
 pub mod proof;
+pub mod proposal;
 pub mod roles;
 pub mod routing;
 pub mod runner_agent;
@@ -469,6 +474,134 @@ pub fn analytics_get(core: &BridgeCore, params: &wire::AnalyticsGetParams) -> Re
 
 /// The person's audit log, verified end to end, in the format asked for.
 /// The export is itself audited.
+/// A project's `.bridge/factory.toml`, parsed, when it has one. A file that
+/// is not a regular file, is too large or does not parse refuses.
+fn project_factory_file(db: &Connection, project_id: &str) -> Result<Option<config_toml::FactoryFile>, FactoryError> {
+    autonomy::project_file(db, project_id)
+}
+
+/// Take an engineering signal: coalesce it, defer it, or start a run for it
+/// under the project's factory file and the organization's locked rules.
+pub fn signal_submit(core: &BridgeCore, params: &wire::SignalSubmitParams) -> Result<wire::SignalSubmitResult, FactoryError> {
+    with_personal(core, |db, scope, actor| {
+        let file = match params.project_id.as_deref() {
+            Some(project_id) => project_factory_file(db, project_id)?,
+            None => None,
+        };
+        let now = Utc::now();
+        let claimed = intake::claim(db, scope, &actor.label(), params, now)?;
+        let mut result = claimed.result;
+        let Some(start) = claimed.start else { return Ok(result) };
+        let mut layers: Vec<policy_merge::PolicyLayer> = match actor {
+            Actor::Person(person) => org_policy::locked_org_layer(db, scope, person)?.into_iter().collect(),
+            _ => Vec::new(),
+        };
+        layers.extend(file.as_ref().map(config_toml::FactoryFile::repo_layer));
+        let initiative = store::create_initiative(db, scope, actor, &start.title, &start.goal, file.as_ref().and_then(|file| file.budget.max_usd_cents), now)?;
+        let request = intake::run_request(file.as_ref(), initiative.id, params.project_id.clone(), start.workflow);
+        let run = store::start_run(db, scope, actor, &request, &layers, now)?;
+        intake::record_run(db, scope, &start.signal_id, &run.id, now)?;
+        result.run_id = Some(run.id);
+        Ok(result)
+    })
+}
+
+/// Check a `.bridge/factory.toml` text against the caller's locked
+/// organization rules. Stores nothing.
+pub fn config_validate(core: &BridgeCore, params: &wire::ConfigValidateParams) -> Result<wire::ConfigValidateResult, FactoryError> {
+    let db = lock(core);
+    let (scope, actor) = personal_scope(&db)?;
+    let org = match &actor {
+        Actor::Person(person) => org_policy::locked_org_layer(&db, &scope, person)?,
+        _ => None,
+    };
+    Ok(config_toml::validate(&params.text, org.as_ref()))
+}
+
+/// `factory/merge_eligibility`: whether a task may merge at L3, with every
+/// reason it may not; with `enqueue`, queue it when it may and audit either way.
+pub fn merge_eligibility(core: &BridgeCore, params: &wire::MergeEligibilityParams) -> Result<wire::MergeEligibilityResult, FactoryError> {
+    autonomy::check_paths(&params.paths)?;
+    let now = Utc::now();
+    let (task, run_tier, limits, file, checks, attestation, envelope, actor) = {
+        let db = lock(core);
+        let (scope, actor) = personal_scope(&db)?;
+        let task = require(store::get_task(&db, &scope, &params.task_id)?, "task")?;
+        let record = store::get_run_record(&db, &scope, &task.run_id)?.ok_or(FactoryError::NotFound { what: "run" })?;
+        if record.snapshot().is_terminal() {
+            return Err(machine::Rejection::RunTerminal.into());
+        }
+        let file = match record.run.project_id.as_deref() {
+            Some(project_id) => autonomy::project_file(&db, project_id)?,
+            None => None,
+        };
+        let org = match &actor {
+            Actor::Person(person) => org_policy::locked_org_layer(&db, &record.scope(), person)?,
+            _ => None,
+        };
+        let layers: Vec<policy_merge::PolicyLayer> = org.iter().cloned().chain(file.as_ref().map(config_toml::FactoryFile::repo_layer)).collect();
+        let current = policy_merge::merge(&layers).map_err(|error| FactoryError::FactoryFileInvalid { problems: 1, first: error.to_string() })?;
+        let limits = autonomy::Limits::new(&record.policy, &current, org.as_ref());
+        let checks = match &task.head_sha {
+            Some(head) => store::list_checks(&db, &scope, &task.id, head)?,
+            None => Vec::new(),
+        };
+        let attestation = store::latest_attestation(&db, &scope, &task.id)?;
+        let envelope = match &attestation {
+            Some(summary) => store::get_attestation(&db, &scope, &summary.id)?.map(|(_, envelope)| envelope),
+            None => None,
+        };
+        (task, record.run.autonomy_tier, limits, file, checks, attestation, envelope, actor)
+    };
+    let attestation_valid = match (&attestation, &envelope) {
+        (Some(summary), Some(envelope)) => check_signature(core, summary, envelope)?.is_ok(),
+        _ => false,
+    };
+    let facts = autonomy::Facts {
+        task: &task,
+        run_tier,
+        limits,
+        file: file.as_ref(),
+        paths: &params.paths,
+        checks: &checks,
+        attestation: attestation.as_ref(),
+        attestation_valid,
+    };
+    let refusals = autonomy::eligibility(&facts);
+    let enqueued = if params.enqueue {
+        let db = lock(core);
+        let (scope, _) = personal_scope(&db)?;
+        autonomy::record_answer(&db, &scope, &task.id, task.head_sha.as_deref(), &params.paths, &refusals, &actor.label(), now)?
+    } else {
+        false
+    };
+    Ok(wire::MergeEligibilityResult { eligible: refusals.is_empty(), refusals, head_sha: task.head_sha, enqueued })
+}
+
+/// `factory/watch_alert`: an alert from production for L4's watches.
+pub fn watch_alert(core: &BridgeCore, params: &wire::WatchAlertParams) -> Result<wire::WatchAlertResult, FactoryError> {
+    let db = lock(core);
+    let (scope, _) = personal_scope(&db)?;
+    autonomy::watch_alert(&db, &scope, params, Utc::now())
+}
+
+/// `factory/lesson_submit`: take a lesson an agent proposed from repeated
+/// failures, or refuse it with a code.
+pub fn lesson_submit(core: &BridgeCore, params: &wire::LessonSubmitParams) -> Result<wire::LessonSubmitResult, FactoryError> {
+    with_personal(core, |db, scope, actor| {
+        let file = match params.project_id.as_deref() {
+            Some(project_id) => autonomy::project_file(db, project_id)?,
+            None => None,
+        };
+        lessons::submit(db, scope, &actor.label(), params, file.as_ref(), Utc::now())
+    })
+}
+
+/// `factory/lessons_list`: a repository's lessons and recurring failures.
+pub fn lessons_list(core: &BridgeCore, params: &wire::LessonsListParams) -> Result<wire::LessonsListResult, FactoryError> {
+    read_personal(core, |db, scope| Ok(wire::LessonsListResult { lessons: lessons::list_lessons(db, scope, &params.repo_id)?, recurring: lessons::recurring(db, scope, &params.repo_id)? }))
+}
+
 pub fn audit_export(core: &BridgeCore, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, FactoryError> {
     with_personal(core, |db, scope, actor| audit_export::export(db, scope, &actor.label(), params, Utc::now()))
 }
@@ -515,6 +648,22 @@ pub trait OutboxEffects {
     /// Upload a stored artifact's scrubbed bytes to Bridge Cloud under
     /// `owner_id`. An error is retried with the outbox's backoff.
     fn upload_evidence(&self, owner_id: &str, artifact: &wire::FactoryEvidence) -> Result<crate::cloud_sync::evidence::Upload, BridgeError>;
+    /// Queue pull request `number` for merging at `head_sha`, if GitHub
+    /// shows it open there touching only `paths`.
+    fn enqueue_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, head_sha: &str, paths: &[String]) -> Result<git_tokens::MergeQueue, BridgeError>;
+    /// Open (or find, by `marker`) a pull request reverting merged `number`.
+    fn revert_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, marker: &str, title: &str, body: &str) -> Result<git_tokens::Revert, BridgeError>;
+    /// Open (or find) a pull request adding `path` on `branch`; returns its
+    /// number and URL.
+    fn open_file_pull_request(&self, repo: &git_tokens::RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str) -> Result<(u64, String), BridgeError>;
+}
+
+fn github_app(what: &str) -> Result<git_tokens::GithubAppMinter, BridgeError> {
+    let failed = |error: git_tokens::TokenError| BridgeError::Invalid(format!("{what} failed: {error}"));
+    let config = git_tokens::GithubAppConfig::from_env(|key| std::env::var(key).ok())
+        .ok_or_else(|| BridgeError::Invalid(format!("The Factory GitHub App is not set up, so {what} cannot happen.")))?
+        .map_err(failed)?;
+    git_tokens::GithubAppMinter::new(config).map_err(failed)
 }
 
 struct CoreEffects<'a>(&'a Arc<BridgeCore>);
@@ -568,6 +717,27 @@ impl OutboxEffects for CoreEffects<'_> {
             .ok_or_else(|| BridgeError::Invalid("The Factory GitHub App is not set up, so pull requests cannot be retargeted.".into()))?
             .map_err(failed)?;
         git_tokens::GithubAppMinter::new(config).map_err(failed)?.retarget_pull_request(repo, number, base).map_err(failed)
+    }
+
+    fn enqueue_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, head_sha: &str, paths: &[String]) -> Result<git_tokens::MergeQueue, BridgeError> {
+        let what = format!("queueing pull request #{number}");
+        github_app(&what)?
+            .enqueue_pull_request(repo, number, head_sha, paths)
+            .map_err(|error| BridgeError::Invalid(format!("{what} failed: {error}")))
+    }
+
+    fn revert_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, marker: &str, title: &str, body: &str) -> Result<git_tokens::Revert, BridgeError> {
+        let what = format!("reverting pull request #{number}");
+        github_app(&what)?
+            .revert_pull_request(repo, number, marker, title, body)
+            .map_err(|error| BridgeError::Invalid(format!("{what} failed: {error}")))
+    }
+
+    fn open_file_pull_request(&self, repo: &git_tokens::RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str) -> Result<(u64, String), BridgeError> {
+        let what = "opening a lesson pull request";
+        github_app(what)?
+            .open_file_pull_request(repo, branch, path, content, title, body)
+            .map_err(|error| BridgeError::Invalid(format!("{what} failed: {error}")))
     }
 }
 
@@ -664,6 +834,9 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
             effects.retarget_pull_request(&repo, number, payload_str(&item.payload, "base")?)?;
             Ok(())
         }
+        autonomy::OUTBOX_ENQUEUE_MERGE => enqueue_merge(lock, effects, &scope, &item.payload),
+        autonomy::OUTBOX_OPEN_ROLLBACK_PR => open_rollback(lock, effects, &scope, &item.payload),
+        lessons::OUTBOX_OPEN_LESSON_PR => open_lesson_pr(lock, effects, &scope, &item.payload),
         store::OUTBOX_UPLOAD_EVIDENCE => {
             use crate::cloud_sync::evidence::Upload;
             let id = payload_str(&item.payload, "evidenceId")?;
@@ -687,6 +860,48 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
         }
         other => Err(FactoryError::Invalid(format!("unknown outbox kind {other}"))),
     }
+}
+
+fn payload_repo_and_number(payload: &Value) -> Result<(git_tokens::RepoSlug, u64), FactoryError> {
+    let repo = git_tokens::RepoSlug::parse(payload_str(payload, "repo")?).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let number = payload.get("prNumber").and_then(Value::as_u64).filter(|number| *number > 0);
+    Ok((repo, number.ok_or_else(|| FactoryError::Invalid("outbox payload has no prNumber".into()))?))
+}
+
+/// `enqueue_merge`: only while the task is still open at the head that was
+/// checked; what GitHub refuses is audited, not retried.
+fn enqueue_merge<D: Deref<Target = Connection>>(lock: &dyn Fn() -> D, effects: &dyn OutboxEffects, scope: &OwnerScope, payload: &Value) -> Result<(), FactoryError> {
+    let (repo, number) = payload_repo_and_number(payload)?;
+    let head = payload_str(payload, "headSha")?;
+    let task_id = payload_str(payload, "taskId")?;
+    let paths: Vec<String> = payload.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let task = store::get_task(&lock(), scope, task_id)?;
+    if !task.is_some_and(|task| task.state == machine::TaskState::PrOpen && task.head_sha.as_deref() == Some(head)) {
+        return autonomy::record_github_refusal(&lock(), scope, task_id, "head_moved", "The task moved on before the merge was queued.", Utc::now());
+    }
+    match effects.enqueue_pull_request(&repo, number, head, &paths)? {
+        git_tokens::MergeQueue::Queued => Ok(()),
+        git_tokens::MergeQueue::Refused { code, message } => autonomy::record_github_refusal(&lock(), scope, task_id, code, &message, Utc::now()),
+    }
+}
+
+/// `open_rollback_pr`: ask GitHub for the revert and keep it on the watch.
+fn open_rollback<D: Deref<Target = Connection>>(lock: &dyn Fn() -> D, effects: &dyn OutboxEffects, scope: &OwnerScope, payload: &Value) -> Result<(), FactoryError> {
+    let (repo, number) = payload_repo_and_number(payload)?;
+    let revert = effects.revert_pull_request(&repo, number, payload_str(payload, "marker")?, payload_str(payload, "title")?, payload_str(payload, "body")?)?;
+    autonomy::record_rollback(&lock(), scope, payload_str(payload, "watchId")?, &revert, Utc::now())
+}
+
+/// `open_lesson_pr`: a pull request adding the lesson as a file to read,
+/// once; nothing in the repository's config changes.
+fn open_lesson_pr<D: Deref<Target = Connection>>(lock: &dyn Fn() -> D, effects: &dyn OutboxEffects, scope: &OwnerScope, payload: &Value) -> Result<(), FactoryError> {
+    let lesson = lessons::get_lesson(&lock(), scope, payload_str(payload, "lessonId")?)?;
+    let Some(lesson) = lesson.filter(|lesson| lesson.pr_url.is_none()) else { return Ok(()) };
+    let repo = git_tokens::RepoSlug::parse(&lesson.repo_id).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let title = format!("Factory lesson: {}", lesson.title);
+    let body = format!("{}\n\nBridge Factory proposes this lesson from repeated verification failures. It changes nothing until you apply it.", lesson.body.trim());
+    let (number, url) = effects.open_file_pull_request(&repo, &lessons::branch(&lesson), &lessons::file_path(&lesson), &lessons::markdown(&lesson), &title, &body)?;
+    lessons::record_pull_request(&lock(), scope, &lesson.id, number, &url, Utc::now())
 }
 
 /// What one drain did.
@@ -764,6 +979,7 @@ pub fn worker_id() -> &'static str {
 /// escalating overdue ones (which may queue notifications).
 pub fn drain(core: &Arc<BridgeCore>) -> Result<DrainReport, FactoryError> {
     store::sweep_decisions(&lock(core), Utc::now())?;
+    autonomy::sweep_watches(&lock(core), Utc::now())?;
     drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), &Utc::now)
 }
 

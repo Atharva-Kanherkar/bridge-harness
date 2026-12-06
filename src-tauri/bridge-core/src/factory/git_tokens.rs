@@ -7,6 +7,7 @@
 //! never holds it, which is also why a crash cannot leak one: an unrevoked
 //! token is in no file and expires on its own within the hour.
 
+use std::collections::BTreeSet;
 use std::time::Duration as StdDuration;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -427,6 +428,214 @@ impl GithubAppMinter {
                 .map(|status| CommitStatusState { context: text(status, "context"), state: text(status, "state") })
                 .collect(),
         })
+    }
+}
+
+/// What GitHub did with a request to queue a pull request for merging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeQueue {
+    Queued,
+    /// The pull request on GitHub is not the one Bridge checked: nothing was
+    /// queued. `code` is `not_open`, `head_moved`, `paths_changed` or
+    /// `too_many_files`.
+    Refused { code: &'static str, message: String },
+}
+
+/// What GitHub did with a request to revert a merged pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Revert {
+    /// The revert pull request, opened now or by an earlier attempt.
+    Opened { number: u64, url: String },
+    /// `not_merged`: there is nothing to revert.
+    Refused { code: &'static str, message: String },
+}
+
+/// GitHub lists at most this many files of a pull request.
+const MAX_PULL_FILES: usize = 3000;
+const FILES_PAGE: usize = 100;
+
+impl GithubAppMinter {
+    fn graphql(&self, query: &str, variables: Value, authorization: &str) -> Result<Value, TokenError> {
+        // `/graphql` on api.github.com; `/api/graphql` beside Enterprise
+        // Server's `/api/v3`.
+        let url = match self.api_base.strip_suffix("/api/v3") {
+            Some(host) => format!("{host}/api/graphql"),
+            None => format!("{}/graphql", self.api_base),
+        };
+        let response = self
+            .http
+            .post(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "bridge-factory")
+            .header("Authorization", authorization)
+            .json(&json!({"query": query, "variables": variables}))
+            .send()
+            .map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(refusal(response));
+        }
+        let body: Value = response.json().map_err(|error| TokenError::Response(error.to_string()))?;
+        // GraphQL answers 200 with `errors` when it refuses.
+        if let Some(error) = body.get("errors").and_then(Value::as_array).and_then(|errors| errors.first()) {
+            let message = error.get("message").and_then(Value::as_str).unwrap_or("no message");
+            return Err(TokenError::Refused { status: 200, message: message.chars().take(300).collect() });
+        }
+        Ok(body.get("data").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Every path the pull request touches, renames counted under both
+    /// names. `None` past what GitHub lists.
+    fn pull_files(&self, repo: &RepoSlug, number: u64, authorization: &str) -> Result<Option<BTreeSet<String>>, TokenError> {
+        let mut paths = BTreeSet::new();
+        for page in 1..=MAX_PULL_FILES / FILES_PAGE {
+            let path = format!("/repos/{}/{}/pulls/{number}/files?per_page={FILES_PAGE}&page={page}", repo.owner(), repo.name());
+            let files = self.get_json(&path, authorization)?;
+            let files = files.as_array().cloned().unwrap_or_default();
+            for file in &files {
+                for key in ["filename", "previous_filename"] {
+                    if let Some(name) = file.get(key).and_then(Value::as_str) {
+                        paths.insert(name.to_owned());
+                    }
+                }
+            }
+            if files.len() < FILES_PAGE {
+                return Ok(Some(paths));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Queue pull request `number` for merging at `head_sha`
+    /// (`enqueuePullRequest` with `expectedHeadOid`, so GitHub refuses a
+    /// head pushed since), only if it is open at that head and touches no
+    /// path outside `checked`. The token may write contents and pull
+    /// requests, and is revoked as soon as the calls return.
+    pub fn enqueue_pull_request(&self, repo: &RepoSlug, number: u64, head_sha: &str, checked: &[String]) -> Result<MergeQueue, TokenError> {
+        let token = self.mint_with(repo, json!({"contents": "write", "pull_requests": "write", "metadata": "read"}))?;
+        let authorization = Zeroizing::new(format!("Bearer {}", token.expose()));
+        let outcome = self.enqueue_with(repo, number, head_sha, checked, &authorization);
+        let revoked = self.revoke(&token);
+        let outcome = outcome?;
+        revoked?;
+        Ok(outcome)
+    }
+
+    fn enqueue_with(&self, repo: &RepoSlug, number: u64, head_sha: &str, checked: &[String], authorization: &str) -> Result<MergeQueue, TokenError> {
+        let pull = self.get_json(&format!("/repos/{}/{}/pulls/{number}", repo.owner(), repo.name()), authorization)?;
+        if pull.get("state").and_then(Value::as_str) != Some("open") {
+            return Ok(MergeQueue::Refused { code: "not_open", message: format!("Pull request #{number} is not open.") });
+        }
+        let head = pull.pointer("/head/sha").and_then(Value::as_str).unwrap_or_default();
+        if head != head_sha {
+            return Ok(MergeQueue::Refused { code: "head_moved", message: format!("Pull request #{number} is at {head}, not the checked {head_sha}.") });
+        }
+        let Some(files) = self.pull_files(repo, number, authorization)? else {
+            return Ok(MergeQueue::Refused { code: "too_many_files", message: format!("Pull request #{number} touches more files than GitHub lists.") });
+        };
+        let checked: BTreeSet<&str> = checked.iter().map(String::as_str).collect();
+        let unchecked: Vec<&str> = files.iter().map(String::as_str).filter(|path| !checked.contains(path)).take(5).collect();
+        if !unchecked.is_empty() {
+            return Ok(MergeQueue::Refused { code: "paths_changed", message: format!("Pull request #{number} touches paths the check did not cover: {}.", unchecked.join(", ")) });
+        }
+        let node_id = pull.get("node_id").and_then(Value::as_str).ok_or_else(|| TokenError::Response("the pull request has no node_id".into()))?;
+        self.graphql(
+            "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid}) { mergeQueueEntry { id } } }",
+            json!({"pullRequestId": node_id, "expectedHeadOid": head_sha}),
+            authorization,
+        )?;
+        Ok(MergeQueue::Queued)
+    }
+
+    /// Open a pull request reverting merged pull request `number`
+    /// (`revertPullRequest`, GitHub's Revert button), with `body`. A retry
+    /// finds the one an earlier attempt opened by `marker` in its body.
+    pub fn revert_pull_request(&self, repo: &RepoSlug, number: u64, marker: &str, title: &str, body: &str) -> Result<Revert, TokenError> {
+        let token = self.mint_with(repo, json!({"contents": "write", "pull_requests": "write", "metadata": "read"}))?;
+        let authorization = Zeroizing::new(format!("Bearer {}", token.expose()));
+        let outcome = self.revert_with(repo, number, marker, title, body, &authorization);
+        let revoked = self.revoke(&token);
+        let outcome = outcome?;
+        revoked?;
+        Ok(outcome)
+    }
+
+    fn revert_with(&self, repo: &RepoSlug, number: u64, marker: &str, title: &str, body: &str, authorization: &str) -> Result<Revert, TokenError> {
+        let prefix = format!("/repos/{}/{}/pulls", repo.owner(), repo.name());
+        let pull = self.get_json(&format!("{prefix}/{number}"), authorization)?;
+        if pull.get("merged").and_then(Value::as_bool) != Some(true) {
+            return Ok(Revert::Refused { code: "not_merged", message: format!("Pull request #{number} is not merged.") });
+        }
+        let recent = self.get_json(&format!("{prefix}?state=all&sort=created&direction=desc&per_page=100"), authorization)?;
+        let earlier = recent.as_array().into_iter().flatten().find(|pull| pull.get("body").and_then(Value::as_str).is_some_and(|text| text.contains(marker)));
+        if let Some(earlier) = earlier {
+            if let (Some(number), Some(url)) = (earlier.get("number").and_then(Value::as_u64), earlier.get("html_url").and_then(Value::as_str)) {
+                return Ok(Revert::Opened { number, url: url.to_owned() });
+            }
+        }
+        let node_id = pull.get("node_id").and_then(Value::as_str).ok_or_else(|| TokenError::Response("the pull request has no node_id".into()))?;
+        let data = self.graphql(
+            "mutation($pullRequestId: ID!, $title: String!, $body: String!) { revertPullRequest(input: {pullRequestId: $pullRequestId, title: $title, body: $body, draft: false}) { revertPullRequest { number url } } }",
+            json!({"pullRequestId": node_id, "title": title, "body": body}),
+            authorization,
+        )?;
+        let opened = data.pointer("/revertPullRequest/revertPullRequest").cloned().unwrap_or(Value::Null);
+        match (opened.get("number").and_then(Value::as_u64), opened.get("url").and_then(Value::as_str)) {
+            (Some(number), Some(url)) => Ok(Revert::Opened { number, url: url.to_owned() }),
+            _ => Err(TokenError::Response("GitHub opened no revert pull request".into())),
+        }
+    }
+}
+
+impl GithubAppMinter {
+    /// Send `body` as JSON; a status in `tolerated` answers `None` (the
+    /// thing exists already, from an earlier attempt).
+    fn send_json(&self, method: reqwest::Method, path: &str, authorization: &str, body: &Value, tolerated: &[u16]) -> Result<Option<Value>, TokenError> {
+        let response = self.request(method, path, authorization).json(body).send().map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
+        if tolerated.contains(&response.status().as_u16()) {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(refusal(response));
+        }
+        response.json().map(Some).map_err(|error| TokenError::Response(error.to_string()))
+    }
+
+    /// Open a pull request adding one file at `path` on a new `branch` from
+    /// the default branch. A retry finds the pull request an earlier attempt
+    /// opened, and reuses a branch or file it made. Returns its number and URL.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_file_pull_request(&self, repo: &RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str) -> Result<(u64, String), TokenError> {
+        let token = self.mint_with(repo, json!({"contents": "write", "pull_requests": "write", "metadata": "read"}))?;
+        let authorization = Zeroizing::new(format!("Bearer {}", token.expose()));
+        let opened = self.file_pull_request_with(repo, branch, path, content, title, body, &authorization);
+        let revoked = self.revoke(&token);
+        let opened = opened?;
+        revoked?;
+        Ok(opened)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn file_pull_request_with(&self, repo: &RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str, authorization: &str) -> Result<(u64, String), TokenError> {
+        let prefix = format!("/repos/{}/{}", repo.owner(), repo.name());
+        let pull = |value: &Value| match (value.get("number").and_then(Value::as_u64), value.get("html_url").and_then(Value::as_str)) {
+            (Some(number), Some(url)) => Some((number, url.to_owned())),
+            _ => None,
+        };
+        let earlier = self.get_json(&format!("{prefix}/pulls?state=all&head={}:{branch}&per_page=1", repo.owner()), authorization)?;
+        if let Some(found) = earlier.as_array().and_then(|pulls| pulls.first()).and_then(pull) {
+            return Ok(found);
+        }
+        let base = self.get_json(&prefix, authorization)?;
+        let base = base.get("default_branch").and_then(Value::as_str).ok_or_else(|| TokenError::Response("the repository has no default branch".into()))?.to_owned();
+        let head = self.get_json(&format!("{prefix}/git/ref/heads/{base}"), authorization)?;
+        let head = head.pointer("/object/sha").and_then(Value::as_str).ok_or_else(|| TokenError::Response("the default branch has no head".into()))?.to_owned();
+        self.send_json(reqwest::Method::POST, &format!("{prefix}/git/refs"), authorization, &json!({"ref": format!("refs/heads/{branch}"), "sha": head}), &[422])?;
+        let encoded = STANDARD.encode(content.as_bytes());
+        self.send_json(reqwest::Method::PUT, &format!("{prefix}/contents/{path}"), authorization, &json!({"message": title, "content": encoded, "branch": branch}), &[422])?;
+        let opened = self
+            .send_json(reqwest::Method::POST, &format!("{prefix}/pulls"), authorization, &json!({"title": title, "head": branch, "base": base, "body": body}), &[])?
+            .unwrap_or(Value::Null);
+        pull(&opened).ok_or_else(|| TokenError::Response("GitHub opened no pull request".into()))
     }
 }
 
