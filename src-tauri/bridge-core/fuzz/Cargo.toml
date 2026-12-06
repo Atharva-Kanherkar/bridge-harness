@@ -9,6 +9,7 @@
 #   cargo +nightly fuzz run shared_capabilities corpus/shared_capabilities seeds/shared_capabilities -- -max_total_time=300
 #   cargo +nightly fuzz run workflow_grants corpus/workflow_grants seeds/workflow_grants -- -max_total_time=300
 #   cargo +nightly fuzz run workflow_backfill corpus/workflow_backfill seeds/workflow_backfill -- -max_total_time=300
+#   cargo +nightly fuzz run shared_workflows corpus/shared_workflows seeds/shared_workflows -- -max_total_time=300
 #   cargo +nightly fuzz run workflow_import corpus/workflow_import seeds/workflow_import -- -max_total_time=300
 #   cargo +nightly fuzz run factory_blueprint corpus/factory_blueprint seeds/factory_blueprint -- -max_total_time=300
 #   cargo +nightly fuzz run factory_machine corpus/factory_machine seeds/factory_machine -- -max_total_time=300
@@ -138,6 +139,13 @@ bench = false
 [[bin]]
 name = "factory_git_push"
 path = "fuzz_targets/factory_git_push.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shared_workflows"
+path = "fuzz_targets/shared_workflows.rs"
 test = false
 doc = false
 bench = false
