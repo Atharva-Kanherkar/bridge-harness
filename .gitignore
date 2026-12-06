@@ -17,6 +17,7 @@ testing/evals/visualize/results/
 
 # Personal-app eval runs: live read output from the person's accounts.
 testing/evals/personal-apps/results/
+testing/evals/factory-proposals/results/
 
 # The admin console build (bun run admin:build)
 cloud/admin/dist/

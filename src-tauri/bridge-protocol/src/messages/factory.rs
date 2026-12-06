@@ -1741,3 +1741,65 @@ pub struct LessonsListResult {
     pub lessons: Vec<FactoryLesson>,
     pub recurring: Vec<FactoryRecurringFinding>,
 }
+
+/// The most a `factory/proposal_check` reply may hold, in bytes.
+pub const MAX_FACTORY_PROPOSAL_REPLY_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposalCheckParams {
+    /// Which document the reply should hold.
+    pub kind: FactoryRevisionKind,
+    /// The model's whole reply, prose and all. At most 512 KiB.
+    pub reply: String,
+}
+
+/// One repair Bridge made to a proposal, or one problem left in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryProposalNote {
+    /// JSON path in the document (`tasks[2].dependsOn[0]`); empty for the
+    /// reply as a whole.
+    pub path: String,
+    /// Stable: `unwrapped`, `key_renamed`, `unknown_dependency` and so on.
+    pub code: String,
+    pub message: String,
+}
+
+/// What a proposal reply holds, read as recording it would read it. Nothing
+/// is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalCheckResult {
+    /// True when the reply would be recorded.
+    pub valid: bool,
+    /// What Bridge read differently from how it was written.
+    pub repairs: Vec<FactoryProposalNote>,
+    /// Every problem that stops the reply being recorded.
+    pub problems: Vec<FactoryProposalNote>,
+    /// The SHA-256 the revision would be pinned by, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The document as Bridge would pin it, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<serde_json::Value>,
+    /// What to send the model so it can fix its reply, when it has problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposalInstructionsParams {
+    pub kind: FactoryRevisionKind,
+}
+
+/// How to write a proposal: generated from the schema, with an example.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalInstructionsResult {
+    /// The fenced block's label: `bridge-factory-blueprint` or
+    /// `bridge-factory-prototype`.
+    pub fence: String,
+    pub instructions: String,
+}

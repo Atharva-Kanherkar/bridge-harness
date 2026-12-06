@@ -343,6 +343,8 @@ methods![
     (ReportFactoryWatchAlert, "factory", "watch_alert"),
     (SubmitFactoryLesson, "factory", "lesson_submit"),
     (ListFactoryLessons, "factory", "lessons_list"),
+    (CheckFactoryProposal, "factory", "proposal_check"),
+    (ReadFactoryProposalInstructions, "factory", "proposal_instructions"),
     // outgoing: messages a chat drafts for a person or a place
     (ListOutgoing, "outgoing", "list_outgoing"),
     (UpdateOutgoing, "outgoing", "update_outgoing"),

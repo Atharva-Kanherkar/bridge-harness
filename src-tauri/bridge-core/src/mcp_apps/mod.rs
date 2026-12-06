@@ -13,6 +13,7 @@
 //! shipping another executable.
 
 pub mod catalog;
+pub mod factory_tool;
 pub mod guard;
 pub mod lint;
 pub mod notes_tools;
@@ -204,7 +205,9 @@ pub fn merge_opencode_config(existing: Option<&str>, launch: &ServerLaunch) -> S
 pub fn serve_stdio() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    server::VisualServer::with_notes(notes_tools::NotesLink::from_env()).serve(stdin.lock(), stdout.lock())
+    server::VisualServer::with_notes(notes_tools::NotesLink::from_env())
+        .with_factory(factory_tool::enabled_from_env())
+        .serve(stdin.lock(), stdout.lock())
 }
 
 #[cfg(test)]
