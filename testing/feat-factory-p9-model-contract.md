@@ -92,6 +92,18 @@ dropped. Text inside strings, including `//` and `,}`, is never touched.
   text is expected becomes text (`text_from_number`); a single string where a
   list is expected becomes a one-item list (`list_from_string`); `null` for a
   list or optional field is dropped (`null_dropped`).
+- **Amended after the first live eval** (minimal-prompt baselines, Claude
+  Haiku and Codex): a list of text where text is expected (an `approach`
+  written as steps) is joined one item per line (`text_from_list`), and
+  `estimatedTasks` written as the list of tasks reads as its length
+  (`count_from_list`). A task title over the limit stays refused: shortening
+  it would choose words for the model. Other additions found while building:
+  a GitHub URL in `repo` reads as `owner/name` and an empty `repo` is dropped
+  (`repo_from_url`, `null_dropped`); an absent required field is refused
+  `missing_field`; `factory/proposal_check` refuses an oversized reply in the
+  core as `reply_too_large` (the daemon still answers `-32602`). There is no
+  `factory/revision_record` method: recording goes through
+  `factory::record_agent_reply` and the store, which refuse as described.
 - **Risk:** read case-insensitively and trimmed (`enum_case`). A task with no
   risk is treated as `high`, the cautious choice (`risk_defaulted`). Any
   other word is refused `invalid_risk`.
