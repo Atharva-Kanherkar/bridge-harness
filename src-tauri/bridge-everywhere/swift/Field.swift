@@ -108,6 +108,38 @@ enum Typist {
     }
 }
 
+/// Which element a suggestion reads, from what Accessibility says about the
+/// focused one.
+enum FieldChoice: Equatable {
+    /// The focused element is itself a text field.
+    case focused
+    /// The focused page is editable as a whole (Mail's compose): read it
+    /// through text markers.
+    case page
+    /// The caret sits in an editable text element inside the focused page
+    /// (`contenteditable`).
+    case ancestor
+    case none
+
+    /// What holds the caret of a focused page: the nearest editable ancestor of
+    /// the element at the caret.
+    enum Ancestor: Equatable {
+        case thePage, textField, other
+    }
+
+    /// `ancestor` is asked only for a page, so other fields cost no extra calls.
+    /// A page with no editable ancestor at its caret is read-only: no field.
+    static func choose(focusedIsText: Bool, focusedRole: String, ancestor: () -> Ancestor?) -> FieldChoice {
+        if focusedIsText { return .focused }
+        guard focusedRole == "AXWebArea" else { return .none }
+        switch ancestor() {
+        case .thePage: return .page
+        case .textField: return .ancestor
+        case .other, nil: return .none
+        }
+    }
+}
+
 /// Another app's focused field, over Accessibility.
 final class AXField: EverywhereField {
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
@@ -137,21 +169,55 @@ final class AXField: EverywhereField {
     }
 
     /// The focused text field of the app in front, or nil when focus is not in one.
-    static func focused() -> AXField? {
+    /// A web page reports itself focused while the caret sits in it: the caret's
+    /// editable element is the field then, or the whole page when the page
+    /// itself is editable (Mail's compose).
+    static func focused() -> EverywhereField? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, messagingTimeout)
         guard let element: AXUIElement = AX.element(system, kAXFocusedUIElementAttribute) else { return nil }
+        return field(at: element)
+    }
+
+    /// The field for a focused element of another app.
+    static func field(at element: AXUIElement) -> EverywhereField? {
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
         guard pid != getpid() else { return nil }
         let role = AX.string(element, kAXRoleAttribute) ?? ""
-        let subrole = AX.string(element, kAXSubroleAttribute)
-        let editable = textRoles.contains(role) || (AX.has(element, kAXSelectedTextRangeAttribute) && AX.settable(element, kAXValueAttribute))
-        guard editable else { return nil }
+        var caretAncestor: AXUIElement?
+        let choice = FieldChoice.choose(focusedIsText: isText(element, role: role), focusedRole: role) {
+            guard let ancestor = AX.editableAncestorAtCaret(in: element) else { return nil }
+            caretAncestor = ancestor
+            if CFEqual(ancestor, element) { return .thePage }
+            return isText(ancestor, role: AX.string(ancestor, kAXRoleAttribute) ?? "") ? .textField : .other
+        }
         let app = NSRunningApplication(processIdentifier: pid)
-        let window: AXUIElement? = AX.element(element, kAXWindowAttribute)
-            ?? AX.element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
-        return AXField(element: element, pid: pid, app: app, window: window, role: role, subrole: subrole)
+        switch choice {
+        case .focused:
+            return make(element, pid: pid, app: app)
+        case .ancestor:
+            return caretAncestor.map { make($0, pid: pid, app: app) }
+        case .page:
+            return PageField(element: element, pid: pid, app: app, window: window(of: element, pid: pid))
+        case .none:
+            return nil
+        }
+    }
+
+    /// A text role, or a selection and a value that can be set.
+    static func isText(_ element: AXUIElement, role: String) -> Bool {
+        textRoles.contains(role) || (AX.has(element, kAXSelectedTextRangeAttribute) && AX.settable(element, kAXValueAttribute))
+    }
+
+    static func window(of element: AXUIElement, pid: pid_t) -> AXUIElement? {
+        AX.element(element, kAXWindowAttribute) ?? AX.element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
+    }
+
+    private static func make(_ element: AXUIElement, pid: pid_t, app: NSRunningApplication?) -> AXField {
+        AXField(
+            element: element, pid: pid, app: app, window: window(of: element, pid: pid),
+            role: AX.string(element, kAXRoleAttribute) ?? "", subrole: AX.string(element, kAXSubroleAttribute))
     }
 
     func read() -> FieldText? {
@@ -182,7 +248,19 @@ final class AXField: EverywhereField {
             let caret = index == 0 ? rect : CGRect(x: rect.maxX, y: rect.minY, width: 1, height: rect.height)
             return OverlayGeometry.cocoaRect(fromAX: caret, primaryHeight: AX.primaryHeight)
         }
-        return nil
+        // Chromium (Electron apps such as Slack) answers character bounds only
+        // for plain inputs. In a rich-text box, try its text markers, then the
+        // text run that ends the caret's line.
+        if let markers = AX.selectedMarkerRange(element) {
+            let start = AXTextMarkerRangeCopyStartMarker(markers)
+            let previous = AX.previousMarker(element, before: start).flatMap { AX.bounds(element, from: $0, to: start) }
+            if let caret = OverlayGeometry.caret(collapsed: AX.bounds(element, from: start, to: start), previousCharacter: previous) {
+                return OverlayGeometry.cocoaRect(fromAX: caret, primaryHeight: AX.primaryHeight)
+            }
+        }
+        guard let run = AX.lastTextRun(in: element), let text = read(),
+              let caret = OverlayGeometry.caretAfterRun(frame: run.frame, run: run.text, before: text.before, after: text.after) else { return nil }
+        return OverlayGeometry.cocoaRect(fromAX: caret, primaryHeight: AX.primaryHeight)
     }
 
     func textLeft() -> CGFloat? {
@@ -316,6 +394,87 @@ enum AX {
         guard let raw = parameterized(element, kAXBoundsForRangeParameterizedAttribute, range), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var rect = CGRect.zero
         return AXValueGetValue(raw as! AXValue, .cgRect, &rect) ? rect : nil
+    }
+
+    // MARK: Text markers (WebKit and Chromium pages)
+
+    static func parameterized(_ element: AXUIElement, _ attribute: String, _ parameter: CFTypeRef) -> CFTypeRef? {
+        var out: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, attribute as CFString, parameter, &out) == .success else { return nil }
+        return out
+    }
+
+    static func marker(_ raw: CFTypeRef?) -> AXTextMarker? {
+        guard let raw, CFGetTypeID(raw) == AXTextMarkerGetTypeID() else { return nil }
+        return (raw as! AXTextMarker)
+    }
+
+    static func markerRange(_ raw: CFTypeRef?) -> AXTextMarkerRange? {
+        guard let raw, CFGetTypeID(raw) == AXTextMarkerRangeGetTypeID() else { return nil }
+        return (raw as! AXTextMarkerRange)
+    }
+
+    static func selectedMarkerRange(_ element: AXUIElement) -> AXTextMarkerRange? {
+        markerRange(value(element, "AXSelectedTextMarkerRange"))
+    }
+
+    static func previousMarker(_ element: AXUIElement, before marker: AXTextMarker) -> AXTextMarker? {
+        self.marker(parameterized(element, "AXPreviousTextMarkerForTextMarker", marker))
+    }
+
+    static func nextMarker(_ element: AXUIElement, after marker: AXTextMarker) -> AXTextMarker? {
+        self.marker(parameterized(element, "AXNextTextMarkerForTextMarker", marker))
+    }
+
+    static func marker(_ element: AXUIElement, at index: Int) -> AXTextMarker? {
+        marker(parameterized(element, "AXTextMarkerForIndex", NSNumber(value: index)))
+    }
+
+    static func index(_ element: AXUIElement, of marker: AXTextMarker) -> Int? {
+        (parameterized(element, "AXIndexForTextMarker", marker) as? NSNumber)?.intValue
+    }
+
+    static func string(_ element: AXUIElement, from start: AXTextMarker, to end: AXTextMarker) -> String? {
+        parameterized(element, "AXStringForTextMarkerRange", AXTextMarkerRangeCreate(nil, start, end)) as? String
+    }
+
+    static func bounds(_ element: AXUIElement, from start: AXTextMarker, to end: AXTextMarker) -> CGRect? {
+        guard let raw = parameterized(element, "AXBoundsForTextMarkerRange", AXTextMarkerRangeCreate(nil, start, end)),
+              CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        return AXValueGetValue(raw as! AXValue, .cgRect, &rect) ? rect : nil
+    }
+
+    static func lineStart(_ element: AXUIElement, of marker: AXTextMarker) -> AXTextMarker? {
+        markerRange(parameterized(element, "AXLineTextMarkerRangeForTextMarker", marker)).map { AXTextMarkerRangeCopyStartMarker($0) }
+    }
+
+    /// The nearest editable element holding a page's caret: the page itself
+    /// when the whole page is editable, nil when the caret is in read-only text.
+    static func editableAncestorAtCaret(in page: AXUIElement) -> AXUIElement? {
+        guard let range = selectedMarkerRange(page) else { return nil }
+        let start = AXTextMarkerRangeCopyStartMarker(range)
+        guard let raw = parameterized(page, "AXUIElementForTextMarker", start), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        return element(raw as! AXUIElement, "AXEditableAncestor")
+    }
+
+    /// The last run of text inside a field, depth first, with its frame:
+    /// where its text ends on screen when nothing reports the caret.
+    static func lastTextRun(in field: AXUIElement) -> (text: String, frame: CGRect)? {
+        var found: (text: String, frame: CGRect)?
+        var visited = 0
+        var stack: [(AXUIElement, Int)] = [(field, 0)]
+        while let (node, depth) = stack.popLast(), visited < 120 {
+            visited += 1
+            if string(node, kAXRoleAttribute) == "AXStaticText", let text = string(node, kAXValueAttribute),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let origin = point(node, kAXPositionAttribute), let size = size(node, kAXSizeAttribute), size.height > 0 {
+                found = (text, CGRect(origin: origin, size: size))
+            }
+            guard depth < 6, let children = value(node, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+            for child in children.prefix(60).reversed() { stack.append((child, depth + 1)) }
+        }
+        return found
     }
 
     /// Static text and other fields' text in a window: what the person is

@@ -157,6 +157,60 @@ do {
     check(OverlayGeometry.fontSize(caretHeight: 0) == 13 && OverlayGeometry.fontSize(caretHeight: 400) == 24, "within limits")
 }
 
+// MARK: A caret where the app reports none (Chromium rich text, editable pages)
+
+do {
+    let caret = CGRect(x: 300, y: 560, width: 0, height: 18)
+    let element = CGRect(x: 120, y: 560, width: 195, height: 18)
+    let character = CGRect(x: 292, y: 561, width: 8, height: 16)
+    check(OverlayGeometry.caret(collapsed: caret, previousCharacter: nil) == caret, "a caret-sized empty range is the caret")
+    check(OverlayGeometry.caret(collapsed: element, previousCharacter: character) == CGRect(x: 300, y: 561, width: 1, height: 16), "a whole element is no caret: the character before it places it")
+    check(OverlayGeometry.caret(collapsed: element, previousCharacter: element) == nil, "a whole element for both is no caret")
+    check(OverlayGeometry.caret(collapsed: CGRect(x: 0, y: 982, width: 0, height: 0), previousCharacter: nil) == nil, "Chromium's empty answer is no caret")
+    check(OverlayGeometry.caret(collapsed: nil, previousCharacter: nil) == nil, "no bounds, no caret")
+
+    let run = CGRect(x: 120, y: 560, width: 180, height: 18)
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks for the update, I will", before: "Thanks for the update, I will", after: "") == CGRect(x: 300, y: 560, width: 1, height: 18), "one line that ends the draft puts the caret at its right edge")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "I do not know\u{00A0}", before: "Hi Tom,\nMost importantly, I do not know ", after: "\n") != nil, "only the caret's line counts, and no-break spaces are spaces")
+    check(OverlayGeometry.caretAfterRun(frame: CGRect(x: 120, y: 560, width: 400, height: 44), run: "a sentence long enough to wrap", before: "a sentence long enough to wrap", after: "") == nil, "a run on two lines is no caret")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks for the update", before: "Thanks for the update, I will", after: "") == nil, "a run that does not end the draft is no caret")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks", before: "Thanks", after: "\n\nThanks") == nil, "text after the caret: the last run may be another line")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "   ", before: "Thanks ", after: "") == nil, "a blank run is no caret")
+}
+
+// MARK: Mail and other editable pages
+
+do {
+    var asked = 0
+    func ancestor(_ answer: FieldChoice.Ancestor?) -> () -> FieldChoice.Ancestor? {
+        { asked += 1; return answer }
+    }
+    check(FieldChoice.choose(focusedIsText: true, focusedRole: "AXTextArea", ancestor: ancestor(.other)) == .focused && asked == 0, "an ordinary text field is unchanged and costs no extra calls")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(.thePage)) == .page, "a page editable as a whole is read as a page field")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(.textField)) == .ancestor, "a contenteditable element holding the caret is the field")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(.other)) == .none, "an editable ancestor that is no text field is no field")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(nil)) == .none, "a read-only page is no field")
+    asked = 0
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXButton", ancestor: ancestor(.thePage)) == .none && asked == 0, "anything else is no field, without asking")
+
+    check(PageText.draftEnd(after: "\n\nOn Dec 5, 2026, Tom wrote:\n\n> hi") == 0, "the quoted message is not the draft")
+    check(PageText.draftEnd(after: "rest\nmore\n\nquote") == 9, "the draft runs to the first blank line")
+    check(PageText.draftEnd(after: "rest\n \u{00A0}\nquote") == 4, "a line of spaces is blank")
+    check(PageText.draftEnd(after: "") == 0 && PageText.draftEnd(after: "\n") == 0, "nothing after the caret")
+    check(PageText.draftEnd(after: "abc") == 3 && PageText.draftEnd(after: "abc  \n") == 3, "with no blank line, the end less trailing blanks")
+
+    let mail = PageText.fieldText(
+        caret: 32, selectionLength: 0, before: "Most importantly, I do not know\u{00A0}", selected: "",
+        after: "\n\nOn Dec 5, 2026, Tom wrote:\n\n> the deltas carry null")
+    check(mail.before == "Most importantly, I do not know " && mail.after == "" && mail.length == 32, "Mail's draft: no-break spaces read as spaces, the quote cut off")
+    check(mail.selection == NSRange(location: 32, length: 0), "offsets count from the page's start")
+    check(EverywhereText.caretAtWordEnd(before: mail.before, after: mail.after), "Mail's draft asks for a suggestion")
+    let middle = PageText.fieldText(caret: 4, selectionLength: 3, before: "Hey ", selected: "Tom", after: ", see below\n\nquote")
+    check(middle.selected == "Tom" && middle.after == ", see below" && middle.length == 18, "a selection and the rest of its paragraph")
+    let long = PageText.fieldText(caret: 5000, selectionLength: 0, before: String(repeating: "a", count: 5000), selected: "", after: "")
+    check(long.before.count == FieldText.beforeLimit && long.length == 5000, "the same limits as other fields")
+}
+
 // MARK: The policy mirror agrees with core
 
 do {
