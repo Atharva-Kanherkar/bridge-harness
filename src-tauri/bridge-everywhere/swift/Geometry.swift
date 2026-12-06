@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Where the ghost text goes. Accessibility reports frames from the top-left
 /// of the primary display with y growing down; AppKit places windows from its
@@ -51,6 +52,35 @@ enum OverlayGeometry {
         out.origin.x = min(max(out.minX, visible.minX), visible.maxX - out.width)
         out.origin.y = min(max(out.minY, visible.minY), visible.maxY - out.height)
         return out
+    }
+
+    /// The caret from text-marker bounds, in Accessibility coordinates: the
+    /// empty range at the caret when it is caret-sized, else the right edge of
+    /// the character before it when that is character-sized. Chromium answers
+    /// either with the whole element, which is no caret.
+    static func caret(collapsed: CGRect?, previousCharacter: CGRect?) -> CGRect? {
+        if let rect = collapsed, rect.height > 0, rect.height <= 100, rect.width <= 4, rect.origin != .zero { return rect }
+        if let rect = previousCharacter, rect.height > 0, rect.height <= 100, rect.width <= rect.height * 1.5, rect.origin != .zero {
+            return CGRect(x: rect.maxX, y: rect.minY, width: 1, height: rect.height)
+        }
+        return nil
+    }
+
+    /// Where the caret is when only the field's last run of text has a frame:
+    /// its right edge, if the run is one line and ends the draft. Anything else
+    /// (a wrapped run, text after the caret, a run that is not the draft's
+    /// end) is no caret: better no ghost text than ghost text in the wrong place.
+    static func caretAfterRun(frame: CGRect, run: String, before: String, after: String) -> CGRect? {
+        guard frame.height > 0, frame.height <= 30, frame.width > 0, frame.origin != .zero,
+              after.allSatisfy(\.isWhitespace) else { return nil }
+        let text = runText(run)
+        let line = runText(before.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? "")
+        guard !text.isEmpty, !text.contains("\n"), line.hasSuffix(text) else { return nil }
+        return CGRect(x: frame.maxX, y: frame.minY, width: 1, height: frame.height)
+    }
+
+    private static func runText(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{00A0}", with: " ").trimmingCharacters(in: .whitespaces)
     }
 
     /// The ghost text's size follows the caret's height, within reason.

@@ -54,7 +54,7 @@ beforeEach(() => {
   vi.spyOn(bridgeApi, "getEverywhereSettings").mockResolvedValue(snapshot());
   vi.spyOn(bridgeApi, "getEverywhereOverview").mockResolvedValue(overview);
   vi.spyOn(bridgeApi, "listEverywhereConnectors").mockImplementation(async () => ({ lookups: "ask", connectors }));
-  vi.spyOn(bridgeApi, "everywhereNativeStatus").mockResolvedValue({ supported: true, accessibility: true, running: true });
+  vi.spyOn(bridgeApi, "everywhereNativeStatus").mockResolvedValue({ supported: true, accessibility: true, running: true, lastTry: null });
   save = vi.spyOn(bridgeApi, "saveEverywhereSettings").mockImplementation(async next => snapshot(next));
 });
 
@@ -196,8 +196,8 @@ describe("Settings → Everywhere", () => {
 
   it("opens the practice field through the shell and asks for Accessibility when it is missing", async () => {
     const practice = vi.spyOn(bridgeApi, "openEverywherePractice").mockResolvedValue();
-    const request = vi.spyOn(bridgeApi, "requestEverywhereAccess").mockResolvedValue({ supported: true, accessibility: true, running: true });
-    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: false, running: false });
+    const request = vi.spyOn(bridgeApi, "requestEverywhereAccess").mockResolvedValue({ supported: true, accessibility: true, running: true, lastTry: null });
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: false, running: false, lastTry: null });
     await render();
     expect(container.textContent).toContain("Needs Accessibility");
     await click(buttonNamed("Open practice field"));
@@ -207,15 +207,57 @@ describe("Settings → Everywhere", () => {
     expect(container.textContent).not.toContain("Needs Accessibility");
   });
 
+  it("shows the last try under the status line and follows it while the page is open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await render();
+      expect(container.textContent).toContain("Last try");
+      expect(container.textContent).toContain("Nothing yet. Type in another app, then pause.");
+
+      vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({
+        supported: true, accessibility: true, running: true,
+        lastTry: { app: "Mail", outcome: "no_caret", detail: null, atMs: Date.now() - 120_000 },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(container.textContent).toContain("Mail · caret position unknown · 2m ago");
+
+      vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({
+        supported: true, accessibility: true, running: true,
+        lastTry: { app: "Slack", outcome: "error", detail: "rate_limit", atMs: Date.now() },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(container.textContent).toContain("Slack · error: rate_limit");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows no last try where there is no native layer or Everywhere is off", async () => {
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: false, accessibility: false, running: false, lastTry: null });
+    await render();
+    expect(container.textContent).not.toContain("Last try");
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({
+      supported: true, accessibility: true, running: false,
+      lastTry: { app: "Mail", outcome: "suggested", detail: null, atMs: Date.now() },
+    });
+    vi.mocked(bridgeApi.getEverywhereSettings).mockResolvedValue(snapshot({ ...baseSettings(), enabled: false }));
+    await render();
+    expect(container.textContent).toContain("Off");
+    expect(container.textContent).not.toContain("Last try");
+  });
+
   it("follows a pause the edge handle saved and an Accessibility grant made in System Settings", async () => {
     let changed = () => {};
     const stop = vi.fn();
     vi.spyOn(bridgeApi, "onEverywhereSettingsChanged").mockImplementation(async handler => { changed = handler; return stop; });
-    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: false, running: false });
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: false, running: false, lastTry: null });
     await render();
     expect(container.textContent).toContain("Needs Accessibility");
 
-    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: true, running: true });
+    vi.mocked(bridgeApi.everywhereNativeStatus).mockResolvedValue({ supported: true, accessibility: true, running: true, lastTry: null });
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(container.textContent).not.toContain("Needs Accessibility");
 

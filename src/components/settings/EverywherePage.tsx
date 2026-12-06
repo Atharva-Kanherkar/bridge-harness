@@ -15,7 +15,7 @@ import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import {
   ACCESS_LABEL, ACCESS_OPTIONS, CAPTURE_OPTIONS, CONNECTOR_STATUS, KIND_LABEL, LOOKUP_OPTIONS, NATIVE_UNSUPPORTED, OUTCOME_LABEL,
-  PAUSE_OPTIONS, REASON_LABEL, harnessName, latencyLabel, pauseForAnHour, pausedNow, percentLabel, resume, sourceChipLabel,
+  PAUSE_OPTIONS, REASON_LABEL, harnessName, lastTryWords, latencyLabel, pauseForAnHour, pausedNow, percentLabel, resume, sourceChipLabel,
   statusLine, UNRESTRICTED_HARNESSES, allowsUnrestricted, withAppAccess, withConnector, withUnrestricted, type EverywhereNativeStatus,
 } from "../../everywhere";
 import { MAC_GLYPHS } from "../../lib/platform";
@@ -33,6 +33,8 @@ import {
 
 /** How often the numbers refresh while the page is open. */
 const OVERVIEW_REFRESH_MS = 15_000;
+/** How often the last try refreshes: soon after a pause in another app. */
+const NATIVE_REFRESH_MS = 4_000;
 
 type Deleting = { scope: EverywhereHistoryScope; title: string; description: string };
 
@@ -76,13 +78,15 @@ export function EverywherePage({ adapters, onError }: {
     return () => { active = false; window.clearInterval(timer); };
   }, [onError, refreshOverview]);
 
-  // The edge handle pauses from outside this page, and Accessibility is
-  // granted in System Settings: follow both when they change.
+  // The edge handle pauses from outside this page, Accessibility is granted
+  // in System Settings, and the last try happens in another app: follow all
+  // three while the page is open.
   useEffect(() => {
     let active = true;
     const readNative = () => void bridgeApi.everywhereNativeStatus()
-      .then(next => { if (active) setNative(next); })
+      .then(next => { if (active) { setNative(next); setNow(Date.now()); } })
       .catch(() => undefined);
+    const timer = window.setInterval(readNative, NATIVE_REFRESH_MS);
     const unlisten = bridgeApi.onEverywhereSettingsChanged(() => {
       bridgeApi.getEverywhereSettings()
         .then(next => { if (active) setSnapshot(next); })
@@ -92,6 +96,7 @@ export function EverywherePage({ adapters, onError }: {
     window.addEventListener("focus", readNative);
     return () => {
       active = false;
+      window.clearInterval(timer);
       window.removeEventListener("focus", readNative);
       void unlisten.then(stop => stop());
     };
@@ -180,6 +185,13 @@ export function EverywherePage({ adapters, onError }: {
               saved={isFlashed("enabled")}
               control={<Switch label="Bridge Everywhere" checked={settings.enabled} disabled={busy} onChange={next => void persist({ ...settings, enabled: next }, "enabled")} />}
             />
+            {settings.enabled && native.supported && <SettingsRow
+              anchor="everywhere-last-try"
+              label="Last try"
+              description={native.lastTry
+                ? [lastTryWords(native.lastTry), relativeTime(new Date(native.lastTry.atMs).toISOString(), now)].filter(Boolean).join(" · ")
+                : "Nothing yet. Type in another app, then pause."}
+            />}
             {settings.enabled && native.supported && !native.accessibility && <SettingsRow
               label="Accessibility"
               description="Bridge reads the field you type in, and writes into it, through Accessibility."

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  allowsUnrestricted, formatMinutes, groupSessionsByDay, latencyLabel, pausedNow, percentLabel, sourceChipLabel, statusLine, withAppAccess,
-  withConnector, withUnrestricted,
+  allowsUnrestricted, formatMinutes, groupSessionsByDay, LAST_TRY_LABEL, lastTryWords, latencyLabel, pausedNow, percentLabel, sourceChipLabel,
+  statusLine, withAppAccess, withConnector, withUnrestricted, type EverywhereLastTryOutcome, type EverywhereNativeStatus,
 } from "./everywhere";
 import type { EverywhereSettings, EverywhereWorkSession } from "./protocol/generated/protocol";
 
@@ -11,7 +11,7 @@ const settings = (patch: Partial<EverywhereSettings> = {}): EverywhereSettings =
   showEdgeHandle: true, apps: [], connectorLookups: "ask", connectors: [], ...patch,
 });
 
-const granted = { supported: true, accessibility: true, running: true };
+const granted: EverywhereNativeStatus = { supported: true, accessibility: true, running: true, lastTry: null };
 
 describe("everywhere helpers", () => {
   it("formats durations the way a person reads them", () => {
@@ -44,7 +44,20 @@ describe("everywhere helpers", () => {
     expect(statusLine(settings({ paused: true }), granted, now).label).toBe("Paused");
     expect(statusLine(settings(), { ...granted, accessibility: false }, now).label).toBe("Needs Accessibility");
     expect(statusLine(settings(), granted, now)).toMatchObject({ label: "On", tone: "success" });
-    expect(statusLine(settings(), { supported: false, accessibility: false, running: false }, now).detail).toContain("Mac app");
+    expect(statusLine(settings(), { supported: false, accessibility: false, running: false, lastTry: null }, now).detail).toContain("Mac app");
+  });
+
+  it("says why nothing appeared on the last try, in words a person reads", () => {
+    const at = Date.parse("2026-12-05T12:00:00Z");
+    expect(lastTryWords({ app: "Mail", outcome: "suggested", detail: null, atMs: at })).toBe("Mail · suggested");
+    expect(lastTryWords({ app: "Mail", outcome: "no_field", detail: null, atMs: at })).toBe("Mail · no text field here");
+    expect(lastTryWords({ app: "Slack", outcome: "no_caret", detail: null, atMs: at })).toBe("Slack · caret position unknown");
+    expect(lastTryWords({ app: "iTerm2", outcome: "not_read", detail: null, atMs: at })).toBe("iTerm2 · Everywhere does not read this app");
+    expect(lastTryWords({ app: "Mail", outcome: "nothing_to_suggest", detail: null, atMs: at })).toBe("Mail · nothing to suggest");
+    expect(lastTryWords({ app: "Slack", outcome: "error", detail: "rate_limit", atMs: at })).toBe("Slack · error: rate_limit");
+    expect(lastTryWords({ app: "Mail", outcome: "something_newer" as EverywhereLastTryOutcome, detail: null, atMs: at })).toBe("Mail · something newer");
+    // The same six outcomes the native layer reports (EverywhereLastTry.Outcome).
+    expect(Object.keys(LAST_TRY_LABEL).sort()).toEqual(["error", "no_caret", "no_field", "not_read", "nothing_to_suggest", "suggested"]);
   });
 
   it("treats a pause whose time has passed as over", () => {

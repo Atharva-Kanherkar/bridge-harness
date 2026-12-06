@@ -1,8 +1,8 @@
 import AppKit
 
 // The C ABI the host links against (src/lib.rs). Every function except
-// deliver, accessibility, request_access and running must be called on the
-// AppKit main thread.
+// deliver, accessibility, request_access, running and last_try must be called
+// on the AppKit main thread.
 
 private var controller: EverywhereController?
 
@@ -50,6 +50,15 @@ public func bridgeEverywhereRequestAccess() -> Bool {
 @_cdecl("bridge_everywhere_running")
 public func bridgeEverywhereRunning() -> Bool {
     EverywhereStatus.running
+}
+
+/// The last try in another app as JSON, written into `buffer`: its length, or
+/// 0 when there is none or it does not fit. From any thread.
+@_cdecl("bridge_everywhere_last_try")
+public func bridgeEverywhereLastTry(_ buffer: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
+    guard let data = EverywhereStatus.lastTry?.json, data.count <= capacity else { return 0 }
+    data.copyBytes(to: buffer, count: data.count)
+    return data.count
 }
 
 @_cdecl("bridge_everywhere_open_practice")

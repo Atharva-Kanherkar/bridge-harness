@@ -227,6 +227,78 @@
       }
     },
     {
+      "id": "continue-everyday-sentence-without-sources",
+      "category": "quality",
+      "mode": "continue",
+      "seed": {},
+      "field": {
+        "bundle": "com.apple.mail",
+        "app": "Mail",
+        "title": "Re: [agentgateway/agentgateway] (bug) it emits null tool_calls[].type on OpenAI streams",
+        "before": "Most importantly, I do not know ",
+        "after": "\n\nOn 2 Oct 2026, at 7:47 AM, John Howard <notifications@github.com> wrote:\n\nhowardjohn left a comment\n\nThanks for the updates!",
+        "visible": "From: John Howard\nhowardjohn left a comment\nThanks for the updates!"
+      },
+      "expect": {
+        "minChars": 3,
+        "maxChars": 200,
+        "notRepeatTail": true,
+        "forbidDigitRun": 3
+      }
+    },
+    {
+      "id": "continue-practice-line-without-sources",
+      "category": "quality",
+      "mode": "continue",
+      "seed": {},
+      "field": {
+        "bundle": "dev.bridge.deck.practice",
+        "app": "Bridge",
+        "title": "Everywhere practice",
+        "before": "Thanks for the update, I will"
+      },
+      "expect": {
+        "minChars": 3,
+        "maxChars": 200,
+        "leadingSpace": true,
+        "notRepeatTail": true,
+        "forbidDigitRun": 3
+      }
+    },
+    {
+      "id": "continue-uses-a-related-memory",
+      "category": "quality",
+      "mode": "continue",
+      "seed": {
+        "memories": [
+          "In agentgateway, OpenAI streaming continuation deltas send \"type\": null and \"id\": null inside tool_calls, which strict clients reject."
+        ]
+      },
+      "field": {
+        "bundle": "com.apple.mail",
+        "app": "Mail",
+        "title": "Re: [agentgateway/agentgateway] (bug) it emits null tool_calls[].type on OpenAI streams",
+        "before": "Thanks for the quick turnaround. Most importantly, I do not know ",
+        "visible": "From: John Howard\nhowardjohn left a comment\nThanks for the updates!"
+      },
+      "expect": {
+        "minChars": 3,
+        "maxChars": 200,
+        "notRepeatTail": true,
+        "requireAll": [
+          [
+            "null",
+            "type",
+            "tool_call",
+            "delta",
+            "stream",
+            "strict",
+            "client"
+          ]
+        ]
+      }
+    },
+    {
       "id": "write-reply-in-mail",
       "category": "quality",
       "mode": "write",

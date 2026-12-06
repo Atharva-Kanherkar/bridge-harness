@@ -204,8 +204,11 @@ private final class Driver {
             type("The October invoice total was")
             let shown = wait(replyWait) { showing }
             let chip = controller.overlay.shownChip
-            let ok = shown && !controller.overlay.shownText.isEmpty && chip.hasPrefix("From ") && (live || controller.overlay.shownText == fullSuggestion)
-            return (ok, "ghost \(String(reflecting: controller.overlay.shownText)), chip \(String(reflecting: chip))", shot("01-suggestion.png"))
+            // Settings → Everywhere → Last try counts the practice field too.
+            let tried = EverywhereStatus.lastTry
+            let noted = tried?.app == "Practice" && tried?.outcome == .suggested && tried?.detail == nil
+            let ok = shown && noted && !controller.overlay.shownText.isEmpty && chip.hasPrefix("From ") && (live || controller.overlay.shownText == fullSuggestion)
+            return (ok, "ghost \(String(reflecting: controller.overlay.shownText)), chip \(String(reflecting: chip)), last try \(tried.map { "\($0.app) \($0.outcome.rawValue)" } ?? "none")", shot("01-suggestion.png"))
         }
 
         step("Tab keeps the next phrase") {

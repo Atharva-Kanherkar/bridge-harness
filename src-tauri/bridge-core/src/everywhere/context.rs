@@ -278,7 +278,7 @@ pub enum Task<'a> {
 
 fn task_line(task: &Task<'_>) -> &'static str {
     match task {
-        Task::Continue(_) => "Task: continue the draft from the cursor (▮). Reply with only the words that come next, never the draft itself: at most one sentence, under 200 characters, on one line. If the draft ends in the middle of a word, finish that word with no leading space; otherwise start with a space. Prefer the specific fact a source gives over a vague phrase. Reply with \"text\": \"\" when nothing useful and grounded fits.",
+        Task::Continue(_) => "Task: continue the draft from the cursor (▮). Reply with only the words that come next, never the draft itself: at most one sentence, under 200 characters, on one line. If the draft ends in the middle of a word, finish that word with no leading space; otherwise start with a space. Offer the most likely way the person goes on, in their own voice, even when no source applies. Use a source's specific fact when one fits; never invent a number, name, date, link or claim that no source or the draft supports. Reply with \"text\": \"\" only when the draft is not prose you can continue.",
         Task::Write(_) => "Task: the field is empty. Write the whole message the person would send here next, replying to what is on screen (S1) and using the other sources for facts. Match the length the conversation calls for: one to four sentences in chat; a short email with a greeting and a sign-off in mail. At most 1,500 characters. Reply with \"text\": \"\" when there is nothing to reply to.",
         Task::Expand(_) => "Task: the draft is the person's rough notes. Turn it into the message they mean, in complete sentences and their tone, keeping every point and every fact exactly, adding nothing the notes or sources do not support. Reply with the whole message; it replaces the draft. At most 1,500 characters.",
         Task::Rewrite(_) => "Task: rewrite the selected text so it reads better: clearer and more natural, the same meaning, the same language, about the same length, every fact kept. Reply with only the replacement for the selection.",
@@ -673,6 +673,15 @@ mod tests {
         let quoted = prompt(&Task::Write(&EverywhereFieldSnapshot { app_name: "Ma\"il".into(), ..field("") }), &[], &[]);
         assert!(quoted.contains("App: Ma'il"));
         assert_eq!(fence("a\u{0007}b\u{001b}c\nd"), "abc\nd");
+    }
+
+    #[test]
+    fn continue_offers_the_next_words_without_a_source_but_invents_no_fact() {
+        let line = task_line(&Task::Continue(&field("Most importantly, I do not know ")));
+        assert!(line.contains("even when no source applies"), "an everyday sentence still gets a suggestion");
+        assert!(line.contains("never invent a number, name, date, link or claim"));
+        assert!(line.contains("only when the draft is not prose you can continue"));
+        assert!(!line.contains("grounded"), "nothing grounded is no longer a reason to say nothing");
     }
 
     #[test]

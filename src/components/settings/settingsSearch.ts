@@ -51,6 +51,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "composer", id: "search-model", label: "Search model", description: "Which Claude model chat search uses" },
 
   { page: "everywhere", id: "everywhere-status", label: "Bridge Everywhere", description: "Turn suggestions in every app on or off, and pause them" },
+  { page: "everywhere", id: "everywhere-last-try", label: "Last try", description: "Why a suggestion did or did not appear the last time you paused" },
   { page: "everywhere", id: "everywhere-practice", label: "Practice field", description: "Try a suggestion, Tab twice and Ask in a Bridge window" },
   { page: "everywhere", id: "everywhere-today", label: "Everywhere today", description: "Suggestions shown and accepted, replies written, questions asked" },
   { page: "everywhere", id: "everywhere-recent", label: "Recent suggestions", description: "What Everywhere suggested and where each one came from" },

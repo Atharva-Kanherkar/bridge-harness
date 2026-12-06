@@ -173,5 +173,10 @@ export function mockDeleteEverywhereHistory(scope: EverywhereHistoryScope): Dele
 }
 
 export function mockEverywhereNativeStatus(): EverywhereNativeStatus {
-  return { supported: true, accessibility: true, running: settings.enabled };
+  return {
+    supported: true,
+    accessibility: true,
+    running: settings.enabled,
+    lastTry: settings.enabled ? { app: "Mail", outcome: "suggested", detail: null, atMs: Date.now() - 90_000 } : null,
+  };
 }

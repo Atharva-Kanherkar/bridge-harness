@@ -56,6 +56,8 @@ final class EverywhereController {
     private var routerTimer: Timer?
     private var resumeTimer: Timer?
     private var activationObserver: NSObjectProtocol?
+    private var terminationObserver: NSObjectProtocol?
+    private var electron = ElectronAccess()
 
     private(set) var current: Suggestion?
     private(set) var pending: Pending?
@@ -76,9 +78,23 @@ final class EverywhereController {
         tap.onClick = { [weak self] in self?.clicked() }
         edge.onToggle = { [weak self] in self?.togglePause() }
         ask.onAsk = { [weak self] question, include in self?.asked(question, include: include) }
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+        let workspace = NSWorkspace.shared.notificationCenter
+        activationObserver = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             self?.clicked()
+            self?.prepare(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
         }
+        terminationObserver = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.electron.forget(app.processIdentifier)
+        }
+    }
+
+    /// An app in front that hides its text until asked (Electron) is asked,
+    /// once, when Everywhere may read it.
+    private func prepare(_ app: NSRunningApplication?) {
+        guard let app, watching, active, let config, let bundle = app.bundleIdentifier else { return }
+        let readable = config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable
+        _ = electron.ask(pid: app.processIdentifier, readable: readable, electron: ElectronAccess.isElectron(bundleURL: app.bundleURL))
     }
 
     var watching: Bool { tap.running }
@@ -107,6 +123,7 @@ final class EverywhereController {
             activity.start()
             trustTimer?.invalidate()
             trustTimer = nil
+            prepare(NSWorkspace.shared.frontmostApplication)
         } else {
             tap.stop()
             activity.stop()
@@ -337,13 +354,48 @@ final class EverywhereController {
     /// The person paused. Ask for a suggestion if the caret ends a word in a field Everywhere may read.
     func considerSuggesting() {
         // Not over text Tab twice just wrote: Esc there takes the text back.
-        guard current == nil, pending == nil, !router.undoOpen, active, let field = focusedField(), readable(field),
-              let text = field.read(), text.selection.length == 0,
-              EverywhereText.caretAtWordEnd(before: text.before, after: text.after),
-              field.caretRect() != nil else { return }
+        guard current == nil, pending == nil, !router.undoOpen, active else { return }
+        guard let field = focusedField() else {
+            noteMissingField()
+            return
+        }
+        guard readable(field) else {
+            noteTry(field.appName, .notRead)
+            return
+        }
+        guard let text = field.read() else {
+            noteTry(field.appName, .noField)
+            return
+        }
+        guard text.selection.length == 0, EverywhereText.caretAtWordEnd(before: text.before, after: text.after) else { return }
+        guard field.caretRect() != nil else {
+            noteTry(field.appName, .noCaret)
+            return
+        }
         if quietSignature == text.signature { return }
         quietSignature = nil
         request(.continue, field: field, text: text, fullText: nil)
+    }
+
+    private func noteMissingField() {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid() else { return }
+        let name = front.localizedName ?? ""
+        guard let config, let bundle = front.bundleIdentifier else {
+            noteTry(name, .noField)
+            return
+        }
+        let outcome = EverywhereLastTry.missingFieldOutcome(
+            appReadable: config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable,
+            windowReadable: {
+                guard let title = AX.focusedWindowTitle(pid: front.processIdentifier) else { return true }
+                return config.access(bundleId: bundle, windowTitle: title, role: "", subrole: nil).readable
+            })
+        noteTry(name, outcome)
+    }
+
+    /// What Settings shows under the status line: the app and what happened, never text.
+    private func noteTry(_ app: String, _ outcome: EverywhereLastTry.Outcome, detail: String? = nil) {
+        EverywhereStatus.lastTry = EverywhereLastTry(app: app, outcome: outcome, detail: detail, at: Date())
     }
 
     private func request(_ mode: EverywhereMode, field: EverywhereField, text: FieldText, fullText: String?) {
@@ -380,6 +432,8 @@ final class EverywhereController {
         case .failure(let error):
             lastError = error.message
             log.append("error")
+            // A newer request overtook this one: nothing went wrong.
+            if error.message != Self.superseded { noteTry(pending.field.appName, .error, detail: error.message) }
             return
         }
         // A reply for text that is no longer there is dropped.
@@ -389,18 +443,24 @@ final class EverywhereController {
         }
         guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             log.append("empty")
+            noteTry(pending.field.appName, .nothingToSuggest)
             return
         }
         if pending.mode == .continue {
+            noteTry(pending.field.appName, .suggested)
             current = Suggestion(assistId: reply.assistId, field: pending.field, remaining: reply.text, accepted: "", sources: reply.sources)
             showCurrent()
-        } else {
-            applyTabTwice(reply, pending: pending, text: now)
+        } else if applyTabTwice(reply, pending: pending, text: now) {
+            noteTry(pending.field.appName, .suggested)
         }
     }
 
+    /// The host's refusal for a suggestion a newer one overtook (`bridge_everywhere::SUPERSEDED`).
+    static let superseded = "A newer suggestion was asked for."
+
     private func showCurrent() {
         guard let current, let caret = current.field.caretRect() else {
+            if let current, current.accepted.isEmpty { noteTry(current.field.appName, .noCaret) }
             overlay.hide()
             return
         }
@@ -493,18 +553,18 @@ final class EverywhereController {
         resendTab()
     }
 
-    private func applyTabTwice(_ reply: CompleteResult, pending: Pending, text: FieldText) {
+    private func applyTabTwice(_ reply: CompleteResult, pending: Pending, text: FieldText) -> Bool {
         let output = reply.text
         let field = pending.field
         let range: NSRange
         let original: String
         if pending.mode == .expand {
             guard let whole = pending.fullText,
-                  field.replace(NSRange(location: 0, length: text.length), expected: whole, with: output) else { return }
+                  field.replace(NSRange(location: 0, length: (whole as NSString).length), expected: whole, with: output) else { return false }
             original = whole
             range = NSRange(location: 0, length: (output as NSString).length)
         } else {
-            guard field.insert(output) else { return }
+            guard field.insert(output) else { return false }
             original = text.selected
             range = NSRange(location: text.selection.location, length: (output as NSString).length)
         }
@@ -517,6 +577,7 @@ final class EverywhereController {
             self.undo = nil
             self.record(assist, outcome: "accepted", accepted: output, final: self.finalText(field))
         }
+        return true
     }
 
     private func undoTabTwice() {
@@ -587,9 +648,15 @@ final class EverywhereController {
 enum EverywhereStatus {
     private static let lock = NSLock()
     private static var _running = false
+    private static var _lastTry: EverywhereLastTry?
 
     static var running: Bool {
         get { lock.lock(); defer { lock.unlock() }; return _running }
         set { lock.lock(); _running = newValue; lock.unlock() }
+    }
+
+    static var lastTry: EverywhereLastTry? {
+        get { lock.lock(); defer { lock.unlock() }; return _lastTry }
+        set { lock.lock(); _lastTry = newValue; lock.unlock() }
     }
 }

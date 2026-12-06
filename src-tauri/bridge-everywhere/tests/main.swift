@@ -157,6 +157,115 @@ do {
     check(OverlayGeometry.fontSize(caretHeight: 0) == 13 && OverlayGeometry.fontSize(caretHeight: 400) == 24, "within limits")
 }
 
+// MARK: A caret where the app reports none (Chromium rich text, editable pages)
+
+do {
+    let caret = CGRect(x: 300, y: 560, width: 0, height: 18)
+    let element = CGRect(x: 120, y: 560, width: 195, height: 18)
+    let character = CGRect(x: 292, y: 561, width: 8, height: 16)
+    check(OverlayGeometry.caret(collapsed: caret, previousCharacter: nil) == caret, "a caret-sized empty range is the caret")
+    check(OverlayGeometry.caret(collapsed: element, previousCharacter: character) == CGRect(x: 300, y: 561, width: 1, height: 16), "a whole element is no caret: the character before it places it")
+    check(OverlayGeometry.caret(collapsed: element, previousCharacter: element) == nil, "a whole element for both is no caret")
+    check(OverlayGeometry.caret(collapsed: CGRect(x: 0, y: 982, width: 0, height: 0), previousCharacter: nil) == nil, "Chromium's empty answer is no caret")
+    check(OverlayGeometry.caret(collapsed: nil, previousCharacter: nil) == nil, "no bounds, no caret")
+
+    let run = CGRect(x: 120, y: 560, width: 180, height: 18)
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks for the update, I will", before: "Thanks for the update, I will", after: "") == CGRect(x: 300, y: 560, width: 1, height: 18), "one line that ends the draft puts the caret at its right edge")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "I do not know\u{00A0}", before: "Hi Tom,\nMost importantly, I do not know ", after: "\n") != nil, "only the caret's line counts, and no-break spaces are spaces")
+    check(OverlayGeometry.caretAfterRun(frame: CGRect(x: 120, y: 560, width: 400, height: 44), run: "a sentence long enough to wrap", before: "a sentence long enough to wrap", after: "") == nil, "a run on two lines is no caret")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks for the update", before: "Thanks for the update, I will", after: "") == nil, "a run that does not end the draft is no caret")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks", before: "Thanks", after: "\n\nThanks") == nil, "text after the caret: the last run may be another line")
+    check(OverlayGeometry.caretAfterRun(frame: run, run: "   ", before: "Thanks ", after: "") == nil, "a blank run is no caret")
+}
+
+// MARK: Mail and other editable pages
+
+do {
+    var asked = 0
+    func ancestor(_ answer: FieldChoice.Ancestor?) -> () -> FieldChoice.Ancestor? {
+        { asked += 1; return answer }
+    }
+    check(FieldChoice.choose(focusedIsText: true, focusedRole: "AXTextArea", ancestor: ancestor(.other)) == .focused && asked == 0, "an ordinary text field is unchanged and costs no extra calls")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(.thePage)) == .page, "a page editable as a whole is read as a page field")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(.textField)) == .ancestor, "a contenteditable element holding the caret is the field")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(.other)) == .none, "an editable ancestor that is no text field is no field")
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXWebArea", ancestor: ancestor(nil)) == .none, "a read-only page is no field")
+    asked = 0
+    check(FieldChoice.choose(focusedIsText: false, focusedRole: "AXButton", ancestor: ancestor(.thePage)) == .none && asked == 0, "anything else is no field, without asking")
+
+    check(PageText.draftEnd(after: "\n\nOn Dec 5, 2026, Tom wrote:\n\n> hi") == 0, "the quoted message is not the draft")
+    check(PageText.draftEnd(after: "rest\nmore\n\nquote") == 9, "the draft runs to the first blank line")
+    check(PageText.draftEnd(after: "rest\n \u{00A0}\nquote") == 4, "a line of spaces is blank")
+    check(PageText.draftEnd(after: "") == 0 && PageText.draftEnd(after: "\n") == 0, "nothing after the caret")
+    check(PageText.draftEnd(after: "abc") == 3 && PageText.draftEnd(after: "abc  \n") == 3, "with no blank line, the end less trailing blanks")
+
+    let mail = PageText.fieldText(
+        caret: 32, selectionLength: 0, before: "Most importantly, I do not know\u{00A0}", selected: "",
+        after: "\n\nOn Dec 5, 2026, Tom wrote:\n\n> the deltas carry null")
+    check(mail.before == "Most importantly, I do not know " && mail.after == "" && mail.length == 32, "Mail's draft: no-break spaces read as spaces, the quote cut off")
+    check(mail.selection == NSRange(location: 32, length: 0), "offsets count from the page's start")
+    check(EverywhereText.caretAtWordEnd(before: mail.before, after: mail.after), "Mail's draft asks for a suggestion")
+    let middle = PageText.fieldText(caret: 4, selectionLength: 3, before: "Hey ", selected: "Tom", after: ", see below\n\nquote")
+    check(middle.selected == "Tom" && middle.after == ", see below" && middle.length == 18, "a selection and the rest of its paragraph")
+    let long = PageText.fieldText(caret: 5000, selectionLength: 0, before: String(repeating: "a", count: 5000), selected: "", after: "")
+    check(long.before.count == FieldText.beforeLimit && long.length == 5000, "the same limits as other fields")
+
+    let atLimit = String(repeating: "a", count: 2000)
+    check(PageText.fullDraft(atLimit + "\n\nOn Dec 5, Tom wrote:", caretEnd: 0, limit: 2000, truncated: true) == atLimit, "a draft right at the expand limit before a blank line still expands")
+    check(PageText.fullDraft(atLimit + "b\n\nquote", caretEnd: 0, limit: 2000, truncated: true) == nil, "one character past the expand limit is refused")
+    check(PageText.fullDraft(atLimit, caretEnd: 0, limit: 2000, truncated: true) == nil, "a truncated read with no blank line is refused")
+    let afterCaret = String(repeating: "x", count: 700)
+    check(PageText.fullDraft(afterCaret + "\n\nquote", caretEnd: 0, limit: 2000, truncated: false) == afterCaret, "a draft with more than 500 characters after the caret stays whole")
+}
+
+// MARK: Electron apps are asked for their text once
+
+do {
+    let slack = URL(fileURLWithPath: "/Applications/Slack.app")
+    let present: Set<String> = ["/Applications/Slack.app/Contents/Frameworks/Electron Framework.framework"]
+    check(ElectronAccess.isElectron(bundleURL: slack, exists: present.contains), "an app bundling Electron's framework is Electron")
+    check(!ElectronAccess.isElectron(bundleURL: URL(fileURLWithPath: "/System/Applications/Mail.app"), exists: present.contains), "Mail is not")
+    check(!ElectronAccess.isElectron(bundleURL: nil, exists: { _ in true }), "no bundle, no Electron")
+
+    var access = ElectronAccess()
+    var looked = 0
+    var enabled = 0
+    func electron(_ answer: Bool) -> Bool { looked += 1; return answer }
+    let ok: (pid_t) -> Bool = { _ in enabled += 1; return true }
+    let fail: (pid_t) -> Bool = { _ in enabled += 1; return false }
+    check(!access.ask(pid: 500, readable: false, electron: electron(true), own: 1, enable: ok) && looked == 0 && enabled == 0, "an app Everywhere may not read is never asked, and not even looked at")
+    check(!access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: fail) && enabled == 1, "a failed enable attempt is not cached")
+    check(access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok) && enabled == 2, "a readable Electron app is retried after failure and asked")
+    check(!access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok) && enabled == 2, "never twice after it accepts: Electron would wait two seconds more")
+    check(!access.ask(pid: 1, readable: true, electron: electron(true), own: 1, enable: ok), "never Bridge itself")
+    check(!access.ask(pid: 501, readable: true, electron: electron(false), own: 1, enable: ok), "an app that is not Electron is not asked")
+    check(access.ask(pid: 501, readable: true, electron: electron(true), own: 1, enable: ok), "a refusal for one reason does not stick")
+    access.forget(500)
+    check(access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok), "a process number that comes back after a quit is asked again")
+}
+
+// MARK: Why nothing appeared: the last try
+
+do {
+    let noon = Date(timeIntervalSince1970: 1_796_472_000)
+    let tried = EverywhereLastTry(app: "Mail", outcome: .noCaret, at: noon)
+    let object = (try? JSONSerialization.jsonObject(with: tried.json ?? Data())) as? [String: Any] ?? [:]
+    check(object["app"] as? String == "Mail" && object["outcome"] as? String == "no_caret" && (object["atMs"] as? NSNumber)?.int64Value == 1_796_472_000_000, "the last try's JSON names the app, the outcome and when")
+    check(object["detail"] == nil && Set(object.keys) == ["app", "outcome", "atMs"], "nothing else: no draft text has a place in it")
+    let words = ["suggested", "nothing_to_suggest", "no_field", "no_caret", "not_read", "error"]
+    check(words.allSatisfy { EverywhereLastTry.Outcome(rawValue: $0) != nil }, "every outcome Settings words has a native twin")
+    let failed = EverywhereLastTry(app: "", outcome: .error, detail: String(repeating: "x", count: 900), at: noon)
+    check(failed.app == "Unknown app" && failed.detail?.count == EverywhereLastTry.detailLimit, "an error's message is cut short, and an app always has a name")
+    let decoded = try? JSONDecoder().decode(EverywhereLastTry.self, from: failed.json ?? Data())
+    check(decoded == failed, "the last try round-trips")
+    var checkedWindow = 0
+    check(EverywhereLastTry.missingFieldOutcome(appReadable: false, windowReadable: { checkedWindow += 1; return true }) == .notRead && checkedWindow == 0, "an off or skipped app reports not_read without querying its window")
+    check(EverywhereLastTry.missingFieldOutcome(appReadable: true, windowReadable: { checkedWindow += 1; return false }) == .notRead && checkedWindow == 1, "a private window reports not_read")
+    check(EverywhereLastTry.missingFieldOutcome(appReadable: true, windowReadable: { checkedWindow += 1; return true }) == .noField && checkedWindow == 2, "a readable app with no text field reports no_field")
+    let lib = scanned.first { $0.hasSuffix("src/lib.rs") }.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
+    check(lib.contains("pub const SUPERSEDED: &str = \"\(EverywhereController.superseded)\";"), "an overtaken suggestion is the host's own refusal, not an error to show")
+}
+
 // MARK: The policy mirror agrees with core
 
 do {
