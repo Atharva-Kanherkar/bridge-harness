@@ -74,7 +74,7 @@ optional `owner` and `readOnly`.
 | `Workflow.readOnly` | New optional bool, always sent: true when `can_write_owner` refuses (also on `WorkflowSummary`). |
 | `Workflow.approvedByMe` | New. Whether the current person approved the current revision. |
 | `Workflow.myAlwaysAllow` | New. The current person's grants; `alwaysAllow` on a definition is ignored for decisions. |
-| `WorkflowRunEffect.decidedByPerson` | Deferred to the UI step: there is no effect type on the wire yet. Stored now in `workflow_run_effects.decided_by_person`; the UI step adds the effect type with this field and a display name when the person is known. |
+| `WorkflowRunEffect.decidedByPerson` | Deferred past the UI step: there is no effect type on the wire, and the Workflows page shows no effect list (step 4 decisions). Stored in `workflow_run_effects.decided_by_person`; the step that first shows a run's effects adds the effect type with this field and a display name when the person is known. |
 
 ## Step 2 decisions (sharing with a team)
 
@@ -145,6 +145,33 @@ optional `owner` and `readOnly`.
   pass is back to none. Where the two conflict, privacy wins: no request for anyone without team
   data.
 
+## Step 4 decisions (the Workflows page)
+
+- **Badge.** A shared workflow shows `Team · <name>` or `Org · <name>` in the list and on its
+  detail, drawn like a shared taste rule's badge. A personal workflow shows none.
+- **Read-only and deleting.** `readOnly` hides Edit. Delete is hidden on every shared workflow,
+  writers included, because core refuses it for everyone (`SHARED_NOT_DELETABLE`). "Copy to
+  personal" is offered on every shared workflow; it calls `copy_workflow_to_personal` and opens
+  the copy, which is the person's own, unapproved and without grants.
+- **Approval wording.** On a shared workflow the button reads "Approve for me", and the detail
+  says that approving it is for that person only. Whether it shows is decided by `approvedByMe`
+  (`approved` only for an older daemon). "Always allowed by you" lists `myAlwaysAllow` only; a
+  definition's `alwaysAllow` is never shown.
+- **Share with team.** Offered on a personal workflow when the person is in at least one team.
+  The teams are read (`sync/list_cloud_owners`) only while Workflows sync is on, so with sync off
+  the page asks Bridge Cloud nothing. A dialog picks the team. Refusals show as one plain
+  sentence: core's sentence as written, the portability reason kept whole ("cannot be shared: it
+  is tied to a local project"), and a raw Bridge Cloud code (`approval_required`,
+  `role_required`, `source_changed`, `policy_*`, `not_found`) mapped to core's wording.
+- **Membership failure.** A run with `failure_code = "membership_unconfirmed"` reads "You're no
+  longer a member of <team>, or Bridge couldn't confirm it. Sign in and try again.", with core's
+  summary (the specific reason) under it and no raw code.
+- **Approver name on each write: deferred.** The Workflows page shows no list of effects: a
+  run's writes appear only as the transcript's tool calls and approval cards, and there is no
+  effect type on the wire. So `decidedByPerson` stays stored in core only, no protocol change is
+  made in this step, and test 12's "approver name on each write" moves to the step that first
+  shows a run's effects.
+
 ## Tests
 
 | # | Case | Level |
@@ -160,7 +187,7 @@ optional `owner` and `readOnly`.
 | 9 | `drop_departed` runs with every collection off. | Rust |
 | 10 | Runs, effects and transcripts of a shared workflow never enter the sync outbox. | Rust |
 | 11 | Backfill of migration 127 keeps existing personal workflows approved and their grants intact. | Rust |
-| 12 | Workflows page: team badge, read-only definition, "Approve for me", own grants only, approver name on each write. | Vitest (jsdom) |
+| 12 | Workflows page: team badge, read-only definition, "Approve for me", own grants only, share dialog, membership failure text (approver name on each write deferred, see step 4 decisions). | Vitest (jsdom) |
 
 Before the PR: `cargo mutants` on `workflow_run.rs`, `workflows.rs` and
 `cloud_sync/workflows.rs`, and a fuzz target over shared workflow payloads and grant lookups.
