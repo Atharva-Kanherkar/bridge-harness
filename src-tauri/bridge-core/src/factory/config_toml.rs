@@ -14,6 +14,7 @@
 //! fields the organization locks are listed for the editor to mark.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 use bridge_protocol::messages::{self as wire, FactorySandboxProvider, FactoryWorkStage};
 use regex::Regex;
@@ -222,6 +223,12 @@ impl Problem {
     }
 }
 
+/// A regex compiled once; `None` only if the pattern were wrong, which the
+/// tests would show.
+fn cached(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
+    cell.get_or_init(|| Regex::new(pattern).ok()).as_ref()
+}
+
 /// The 1-based line `offset` falls on.
 fn line_of(text: &str, offset: usize) -> u32 {
     let end = offset.min(text.len());
@@ -231,7 +238,8 @@ fn line_of(text: &str, offset: usize) -> u32 {
 /// The dotted path of the table `offset` is in, with `[n]` for the nth
 /// entry of an array of tables, read from the headers above it.
 fn table_path_at(text: &str, offset: usize) -> String {
-    let header = Regex::new(r"^\s*(\[\[?)\s*([A-Za-z0-9_.\-]+)\s*\]\]?").expect("header regex");
+    static HEADER: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(header) = cached(&HEADER, r"^\s*(\[\[?)\s*([A-Za-z0-9_.\-]+)\s*\]\]?") else { return String::new() };
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut current = String::new();
     let mut seen = 0;
@@ -279,12 +287,13 @@ fn parse_problem(text: &str, error: &toml::de::Error) -> Problem {
     let offset = error.span().map_or(0, |span| span.start);
     let line = line_of(text, offset);
     let table = table_path_at(text, offset);
-    let named = Regex::new(r"unknown field `([^`]+)`").expect("field regex");
-    let (code, key) = match named.captures(&message) {
+    static NAMED: OnceLock<Option<Regex>> = OnceLock::new();
+    static KEY: OnceLock<Option<Regex>> = OnceLock::new();
+    let (code, key) = match cached(&NAMED, r"unknown field `([^`]+)`").and_then(|named| named.captures(&message)) {
         Some(captures) => ("unknown_field", Some(captures[1].to_owned())),
         None => {
             let line_text = text.lines().nth(line as usize - 1).unwrap_or_default();
-            let key = Regex::new(r"^\s*([A-Za-z0-9_\-]+)\s*=").expect("key regex").captures(line_text).map(|c| c[1].to_owned());
+            let key = cached(&KEY, r"^\s*([A-Za-z0-9_\-]+)\s*=").and_then(|key| key.captures(line_text)).map(|c| c[1].to_owned());
             (if message.starts_with("missing field") { "missing_field" } else { "invalid" }, key)
         }
     };
@@ -346,6 +355,15 @@ fn relative_path_ok(path: &str) -> bool {
 /// Every problem a parsed file has.
 pub fn check(file: &FactoryFile) -> Vec<Problem> {
     let mut out = Vec::new();
+    check_repo_and_autonomy(file, &mut out);
+    check_sandbox_routing_and_budget(file, &mut out);
+    let gate_names = check_gates(file, &mut out);
+    check_workflows(file, &gate_names, &mut out);
+    check_watch(file, &mut out);
+    out
+}
+
+fn check_repo_and_autonomy(file: &FactoryFile, out: &mut Vec<Problem>) {
     if let Some(branch) = &file.repo.base_branch {
         let ok = !branch.is_empty() && branch.len() <= 255 && !branch.contains("..") && !branch.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c));
         if !ok {
@@ -354,16 +372,19 @@ pub fn check(file: &FactoryFile) -> Vec<Problem> {
     }
     for (index, rule) in file.autonomy.path_rules.iter().enumerate() {
         let at = format!("autonomy.path_rules[{index}]");
-        glob_problem(format!("{at}.glob"), &rule.glob, &mut out);
+        glob_problem(format!("{at}.glob"), &rule.glob, out);
         for approver in &rule.required_approvers {
             if !codeowners::is_owner(approver) {
                 out.push(Problem::at(format!("{at}.required_approvers"), "invalid_approver", format!("`{approver}` is not an @org/team, @user or email.")));
             }
         }
     }
+}
+
+fn check_sandbox_routing_and_budget(file: &FactoryFile, out: &mut Vec<Problem>) {
     for (key, command) in [("setup_cmd", &file.sandbox.setup_cmd), ("app_cmd", &file.sandbox.app_cmd), ("test_cmd", &file.sandbox.test_cmd)] {
         if let Some(command) = command {
-            command_problem(format!("sandbox.{key}"), command, &mut out);
+            command_problem(format!("sandbox.{key}"), command, out);
         }
     }
     for (index, rule) in file.sandbox.egress_allow.iter().enumerate() {
@@ -394,7 +415,10 @@ pub fn check(file: &FactoryFile) -> Vec<Problem> {
     if budget.max_attempts_per_task.is_some_and(|attempts| attempts == 0 || attempts > MAX_ATTEMPTS_PER_TASK) {
         out.push(Problem::at("budget.max_attempts_per_task", "invalid_budget", format!("Attempts are 1 to {MAX_ATTEMPTS_PER_TASK}.")));
     }
+}
 
+/// Gate problems; returns the gate names steps may refer to.
+fn check_gates<'a>(file: &'a FactoryFile, out: &mut Vec<Problem>) -> BTreeSet<&'a str> {
     let mut gate_names = BTreeSet::new();
     for (index, gate) in file.gate.iter().enumerate() {
         let at = format!("gate[{index}]");
@@ -402,16 +426,19 @@ pub fn check(file: &FactoryFile) -> Vec<Problem> {
             out.push(Problem::at(format!("{at}.name"), "duplicate_name", format!("Another gate is named `{}`.", gate.name)));
         }
         match (gate.kind, &gate.command, &gate.reviewer) {
-            (GateKind::Deterministic, Some(command), None) => command_problem(format!("{at}.command"), command, &mut out),
+            (GateKind::Deterministic, Some(command), None) => command_problem(format!("{at}.command"), command, out),
             (GateKind::Specialist, None, Some(reviewer)) if !reviewer.trim().is_empty() => {}
             (GateKind::Deterministic, _, _) => out.push(Problem::at(at.clone(), "invalid_gate", "A deterministic gate has a command and no reviewer.")),
             (GateKind::Specialist, _, _) => out.push(Problem::at(at.clone(), "invalid_gate", "A specialist gate has a reviewer and no command.")),
         }
         for (glob_index, glob) in gate.applies_to.iter().enumerate() {
-            glob_problem(format!("{at}.applies_to[{glob_index}]"), glob, &mut out);
+            glob_problem(format!("{at}.applies_to[{glob_index}]"), glob, out);
         }
     }
+    gate_names
+}
 
+fn check_workflows(file: &FactoryFile, gate_names: &BTreeSet<&str>, out: &mut Vec<Problem>) {
     let mut workflow_names = BTreeSet::new();
     for (index, workflow) in file.workflow.iter().enumerate() {
         let at = format!("workflow[{index}]");
@@ -444,12 +471,14 @@ pub fn check(file: &FactoryFile) -> Vec<Problem> {
                 }
             }
             for (glob_index, glob) in step.applies_to.iter().enumerate() {
-                glob_problem(format!("{step_at}.applies_to[{glob_index}]"), glob, &mut out);
+                glob_problem(format!("{step_at}.applies_to[{glob_index}]"), glob, out);
             }
             earlier.insert(step.name.as_str());
         }
     }
+}
 
+fn check_watch(file: &FactoryFile, out: &mut Vec<Problem>) {
     if let Some(watch) = &file.watch {
         if !(MIN_WATCH_MINUTES..=MAX_WATCH_MINUTES).contains(&watch.window_minutes) {
             out.push(Problem::at("watch.window_minutes", "invalid_window", format!("A watch lasts {MIN_WATCH_MINUTES} minutes to 7 days.")));
@@ -463,7 +492,6 @@ pub fn check(file: &FactoryFile) -> Vec<Problem> {
             }
         }
     }
-    out
 }
 
 // ---------------------------------------------------------------------------

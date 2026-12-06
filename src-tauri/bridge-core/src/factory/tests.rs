@@ -11,6 +11,11 @@ use super::store::tests::{agent, at, blueprint_reply, person, prototype_reply, s
 use super::store::{self, OutboxStatus, OwnerScope};
 use super::*;
 
+/// A merge queued: repo, number, head, paths.
+pub(crate) type Merge = (String, u64, String, Vec<String>);
+/// A revert asked for: repo, number, marker, title, body.
+pub(crate) type RevertAsked = (String, u64, String, String, String);
+
 /// Effects that remember everything, and Notes pages by tag, the way the
 /// real Notes service would.
 #[derive(Default)]
@@ -33,6 +38,12 @@ pub(crate) struct Recorder {
     pub(crate) uploads: RefCell<Vec<(String, String)>>,
     /// What the next uploads answer: `None` uploads, `Some(Err)` fails.
     upload_answer: RefCell<Option<Result<crate::cloud_sync::evidence::Upload, String>>>,
+    /// Merges queued, as (repo, number, head, paths).
+    pub(crate) merges: RefCell<Vec<Merge>>,
+    /// What the next merge request answers: `None` queues it.
+    pub(crate) merge_answer: RefCell<Option<git_tokens::MergeQueue>>,
+    /// Reverts asked for, as (repo, number, marker, title, body).
+    pub(crate) reverts: RefCell<Vec<RevertAsked>>,
 }
 
 impl OutboxEffects for Recorder {
@@ -86,6 +97,17 @@ impl OutboxEffects for Recorder {
         }
         self.retargets.borrow_mut().push((format!("{}/{}", repo.owner(), repo.name()), number, base.to_owned()));
         Ok(())
+    }
+
+    fn enqueue_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, head_sha: &str, paths: &[String]) -> Result<git_tokens::MergeQueue, BridgeError> {
+        self.merges.borrow_mut().push((format!("{}/{}", repo.owner(), repo.name()), number, head_sha.to_owned(), paths.to_vec()));
+        Ok(self.merge_answer.borrow_mut().take().unwrap_or(git_tokens::MergeQueue::Queued))
+    }
+
+    fn revert_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, marker: &str, title: &str, body: &str) -> Result<git_tokens::Revert, BridgeError> {
+        let mut reverts = self.reverts.borrow_mut();
+        reverts.push((format!("{}/{}", repo.owner(), repo.name()), number, marker.to_owned(), title.to_owned(), body.to_owned()));
+        Ok(git_tokens::Revert::Opened { number: 900 + reverts.len() as u64, url: format!("https://github.com/{}/{}/pull/{}", repo.owner(), repo.name(), 900 + reverts.len()) })
     }
 }
 

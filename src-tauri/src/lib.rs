@@ -588,9 +588,43 @@ async fn config_validate(text: String, state: State<'_, Arc<BridgeCore>>) -> Res
 }
 
 #[tauri::command]
-async fn signal_submit(params: wire::SignalSubmitParams, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SignalSubmitResult, BridgeError> {
+#[allow(clippy::too_many_arguments)]
+async fn signal_submit(
+    source: wire::FactorySignalSource,
+    delivery_id: String,
+    subject: String,
+    project_id: Option<String>,
+    title: String,
+    body: Option<String>,
+    url: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::SignalSubmitResult, BridgeError> {
     let core = state.inner().clone();
+    let params = wire::SignalSubmitParams { source, delivery_id, subject, project_id, title, body: body.unwrap_or_default(), url };
     blocking("take a factory signal", move || api::factory_signal_submit(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn merge_eligibility(task_id: String, paths: Vec<String>, enqueue: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::MergeEligibilityResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::MergeEligibilityParams { task_id, paths, enqueue: enqueue.unwrap_or(false) };
+    blocking("check a factory merge", move || api::factory_merge_eligibility(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn watch_alert(
+    source: String,
+    service: Option<String>,
+    environment: Option<String>,
+    fired_at: String,
+    summary: String,
+    url: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::WatchAlertResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::WatchAlertParams { source, service, environment, fired_at, summary, url };
+    blocking("report a factory watch alert", move || api::factory_watch_alert(&core, &params).map_err(BridgeError::from)).await
 }
 
 #[tauri::command]
@@ -4969,6 +5003,8 @@ pub fn run() -> i32 {
             audit_export,
             config_validate,
             signal_submit,
+            merge_eligibility,
+            watch_alert,
             list_trails,
             read_trail,
             create_trail,

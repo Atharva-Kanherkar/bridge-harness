@@ -1594,6 +1594,8 @@ mod tests {
         assert!(!before.accepts(autonomy), "a 1.93 client needs them");
         assert!(MethodName::parse("factory/config_validate").is_some());
         assert!(MethodName::parse("factory/signal_submit").is_some());
+        assert!(MethodName::parse("factory/merge_eligibility").is_some());
+        assert!(MethodName::parse("factory/watch_alert").is_some());
     }
 
 }

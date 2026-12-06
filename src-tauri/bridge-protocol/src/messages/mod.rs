@@ -478,6 +478,8 @@ typed_methods![
     (ExportFactoryAudit, AuditExportParams, AuditExportResult),
     (ValidateFactoryConfig, ConfigValidateParams, ConfigValidateResult),
     (SubmitFactorySignal, SignalSubmitParams, SignalSubmitResult),
+    (CheckFactoryMergeEligibility, MergeEligibilityParams, MergeEligibilityResult),
+    (ReportFactoryWatchAlert, WatchAlertParams, WatchAlertResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

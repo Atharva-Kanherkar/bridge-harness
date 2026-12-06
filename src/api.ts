@@ -49,7 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, AuditExportParams, AuditExportResult, BlueprintApproveResult, ConfigValidateResult, SignalSubmitParams, SignalSubmitResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
+import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, AuditExportParams, AuditExportResult, BlueprintApproveResult, ConfigValidateResult, SignalSubmitParams, SignalSubmitResult, MergeEligibilityParams, MergeEligibilityResult, WatchAlertParams, WatchAlertResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -2753,6 +2753,12 @@ export const bridgeApi = {
   /** Hand Factory an engineering signal: coalesced by subject, deferred past the project's limits, else a run starts. */
   factorySignalSubmit: (params: SignalSubmitParams): Promise<SignalSubmitResult> =>
     hasBackend() ? call("factory/signal_submit", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Whether a task may merge at L3, with every reason it may not; `enqueue` queues it when it may. */
+  factoryMergeEligibility: (params: MergeEligibilityParams): Promise<MergeEligibilityResult> =>
+    hasBackend() ? call("factory/merge_eligibility", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Report a production alert to L4's post-merge watches. */
+  factoryWatchAlert: (params: WatchAlertParams): Promise<WatchAlertResult> =>
+    hasBackend() ? call("factory/watch_alert", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunPause: (runId: string): Promise<FactoryRunResult> =>
     hasBackend() ? call("factory/run_pause", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunResume: (runId: string): Promise<FactoryRunResult> =>

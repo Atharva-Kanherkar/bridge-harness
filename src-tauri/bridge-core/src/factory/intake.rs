@@ -186,6 +186,47 @@ fn open_count(tx: &Connection, owner_id: &str, project_key: &str) -> Result<i64,
     )?)
 }
 
+/// The signal this delivery repeats: same delivery id, or same subject.
+/// A stored signal: id, run, recipe, title.
+type Existing = (String, Option<String>, String, String);
+
+fn existing_signal(tx: &Connection, scope: &OwnerScope, params: &wire::SignalSubmitParams) -> Result<Option<Existing>, FactoryError> {
+    let source = params.source.as_str();
+    let by_delivery: Option<String> = tx
+        .query_row(
+            "SELECT signal_id FROM factory_signal_deliveries WHERE owner_id = ?1 AND source = ?2 AND delivery_id = ?3",
+            params![scope.owner_id, source, params.delivery_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(tx
+        .query_row(
+            "SELECT id, run_id, workflow, title FROM factory_signals
+              WHERE owner_id = ?1 AND ((source = ?2 AND subject = ?3) OR id = ?4)",
+            params![scope.owner_id, source, params.subject, by_delivery.as_deref().unwrap_or("")],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?)
+}
+
+/// When a new signal for `project_key` must wait, and which limit it hit.
+fn deferral(tx: &Connection, owner_id: &str, project_key: &str, now: DateTime<Utc>) -> Result<Option<(DateTime<Utc>, &'static str)>, FactoryError> {
+    let hour_ago = stamp(now - Duration::hours(1));
+    let (recent, oldest): (i64, Option<String>) = tx.query_row(
+        "SELECT COUNT(*), MIN(received_at) FROM factory_signals WHERE owner_id = ?1 AND project_key = ?2 AND received_at > ?3",
+        params![owner_id, project_key, hour_ago],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if recent >= MAX_PER_HOUR {
+        let oldest = oldest.and_then(|at| DateTime::parse_from_rfc3339(&at).ok()).map_or(now, |at| at.with_timezone(&Utc));
+        return Ok(Some((oldest + Duration::hours(1), "hourly")));
+    }
+    if open_count(tx, owner_id, project_key)? >= MAX_OPEN {
+        return Ok(Some((now + Duration::minutes(OPEN_RETRY_MINUTES), "open")));
+    }
+    Ok(None)
+}
+
 /// Claim a signal: coalesce it, defer it, or accept it. One transaction, so
 /// two deliveries of one subject at once make one signal.
 pub fn claim(
@@ -203,24 +244,9 @@ pub fn claim(
     tx.execute("DELETE FROM factory_signal_deliveries WHERE owner_id = ?1 AND received_at < ?2", params![scope.owner_id, cutoff])?;
     tx.execute("DELETE FROM factory_signals WHERE owner_id = ?1 AND updated_at < ?2", params![scope.owner_id, cutoff])?;
 
-    let by_delivery: Option<String> = tx
-        .query_row(
-            "SELECT signal_id FROM factory_signal_deliveries WHERE owner_id = ?1 AND source = ?2 AND delivery_id = ?3",
-            params![scope.owner_id, source, params.delivery_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let existing: Option<(String, Option<String>, String, String, String)> = tx
-        .query_row(
-            "SELECT id, run_id, workflow, title, subject FROM factory_signals
-              WHERE owner_id = ?1 AND ((source = ?2 AND subject = ?3) OR id = ?4)",
-            params![scope.owner_id, source, params.subject, by_delivery.as_deref().unwrap_or("")],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )
-        .optional()?;
     let stamp_now = stamp(now);
 
-    if let Some((signal_id, run_id, workflow, title, _subject)) = existing {
+    if let Some((signal_id, run_id, workflow, title)) = existing_signal(&tx, scope, params)? {
         tx.execute(
             "UPDATE factory_signals SET deliveries = deliveries + 1, updated_at = ?2 WHERE id = ?1",
             params![signal_id, stamp_now],
@@ -254,21 +280,7 @@ pub fn claim(
         });
     }
 
-    let hour_ago = stamp(now - Duration::hours(1));
-    let (recent, oldest): (i64, Option<String>) = tx.query_row(
-        "SELECT COUNT(*), MIN(received_at) FROM factory_signals WHERE owner_id = ?1 AND project_key = ?2 AND received_at > ?3",
-        params![scope.owner_id, project_key, hour_ago],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let retry_after = if recent >= MAX_PER_HOUR {
-        let oldest = oldest.and_then(|at| DateTime::parse_from_rfc3339(&at).ok()).map_or(now, |at| at.with_timezone(&Utc));
-        Some((oldest + Duration::hours(1), "hourly"))
-    } else if open_count(&tx, &scope.owner_id, &project_key)? >= MAX_OPEN {
-        Some((now + Duration::minutes(OPEN_RETRY_MINUTES), "open"))
-    } else {
-        None
-    };
-    if let Some((at, limit)) = retry_after {
+    if let Some((at, limit)) = deferral(&tx, &scope.owner_id, &project_key, now)? {
         let payload = json!({"source": source, "deliveryId": params.delivery_id, "limit": limit, "retryAfter": stamp(at)});
         store::append_audit_event(&tx, scope, None, None, actor_id, "signal_deferred", &payload, now)?;
         tx.commit()?;

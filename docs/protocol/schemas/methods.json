@@ -1892,6 +1892,20 @@
       "resultSchema": "signal-submit-result.json"
     },
     {
+      "command": "merge_eligibility",
+      "domain": "factory",
+      "method": "factory/merge_eligibility",
+      "paramsSchema": "merge-eligibility-params.json",
+      "resultSchema": "merge-eligibility-result.json"
+    },
+    {
+      "command": "watch_alert",
+      "domain": "factory",
+      "method": "factory/watch_alert",
+      "paramsSchema": "watch-alert-params.json",
+      "resultSchema": "watch-alert-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",

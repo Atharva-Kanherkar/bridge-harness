@@ -305,6 +305,14 @@ pub fn dispatch(
             let p: wire::SignalSubmitParams = decode(method, params)?;
             reply_factory(api::factory_signal_submit(core, &p))
         }
+        MethodName::CheckFactoryMergeEligibility => {
+            let p: wire::MergeEligibilityParams = decode(method, params)?;
+            reply_factory(api::factory_merge_eligibility(core, &p))
+        }
+        MethodName::ReportFactoryWatchAlert => {
+            let p: wire::WatchAlertParams = decode(method, params)?;
+            reply_factory(api::factory_watch_alert(core, &p))
+        }
         MethodName::ExportFactoryAudit => {
             let p: wire::AuditExportParams = decode(method, params)?;
             reply_factory(api::factory_audit_export(core, &p))
@@ -2403,6 +2411,23 @@ mod tests {
         let mut with_tier = signal("d3");
         with_tier["autonomyTier"] = json!("l4");
         assert!(dispatch(&core, MethodName::SubmitFactorySignal, Some(with_tier)).is_err(), "a signal has no tier field");
+    }
+
+    #[test]
+    fn merge_eligibility_and_watch_alerts_check_their_input_and_scope() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let ask = |params: Value| dispatch(&core, MethodName::CheckFactoryMergeEligibility, Some(params));
+        let missing = ask(json!({"taskId": "nope", "paths": ["src/a.rs"]})).unwrap_err();
+        assert!(format!("{missing:?}").contains("not_found"), "{missing:?}");
+        let traversal = ask(json!({"taskId": "nope", "paths": ["../etc/passwd"]})).unwrap_err();
+        assert!(format!("{traversal:?}").contains("repository path"), "{traversal:?}");
+        assert!(ask(json!({"taskId": "nope", "paths": [], "autonomyTier": "l4"})).is_err(), "no tier field");
+
+        let alert = |source: &str| json!({"source": source, "firedAt": "2026-12-01T00:00:00Z", "summary": "5xx up"});
+        let ignored = dispatch(&core, MethodName::ReportFactoryWatchAlert, Some(alert("sentry"))).unwrap();
+        assert_eq!(ignored, json!({"regressed": [], "repeated": [], "ignored": true}));
+        assert!(dispatch(&core, MethodName::ReportFactoryWatchAlert, Some(alert("pagerduty"))).is_err());
     }
 
     #[test]

@@ -1200,6 +1200,14 @@ pub fn factory_signal_submit(core: &Arc<BridgeCore>, params: &wire::SignalSubmit
     crate::factory::signal_submit(core, params)
 }
 
+pub fn factory_merge_eligibility(core: &Arc<BridgeCore>, params: &wire::MergeEligibilityParams) -> Result<wire::MergeEligibilityResult, crate::factory::store::FactoryError> {
+    crate::factory::merge_eligibility(core, params)
+}
+
+pub fn factory_watch_alert(core: &Arc<BridgeCore>, params: &wire::WatchAlertParams) -> Result<wire::WatchAlertResult, crate::factory::store::FactoryError> {
+    crate::factory::watch_alert(core, params)
+}
+
 pub fn factory_audit_export(core: &Arc<BridgeCore>, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, crate::factory::store::FactoryError> {
     crate::factory::audit_export(core, params)
 }

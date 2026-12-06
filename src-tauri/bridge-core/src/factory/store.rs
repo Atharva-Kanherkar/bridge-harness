@@ -406,7 +406,8 @@ const COLUMNS_P6: [(&str, &str, &str); 3] = [
 
 /// Migration 132: signal intake, post-merge watches and lessons.
 pub fn install_p8(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    super::intake::install_store(transaction)
+    super::intake::install_store(transaction)?;
+    super::autonomy::install_store(transaction)
 }
 
 pub fn install_p6(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -1990,6 +1991,8 @@ pub fn transition_task<'c>(
     // A merged parent's stacked children move to the base branch.
     if to == TaskState::Merged {
         super::integrator::mark_after_merge(&tx, &record, &task, &actor.label(), now)?;
+        // An L4 merge is watched for its window.
+        super::autonomy::open_watch_after_merge(&tx, &record, &task, &actor.label(), now)?;
     }
     let event = append_audit_event(
         &tx,

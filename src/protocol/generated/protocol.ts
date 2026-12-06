@@ -277,6 +277,8 @@ export type BridgeMethod =
   | "factory/audit_export"
   | "factory/config_validate"
   | "factory/signal_submit"
+  | "factory/merge_eligibility"
+  | "factory/watch_alert"
   | "outgoing/list_outgoing"
   | "outgoing/update_outgoing"
   | "outgoing/copy_outgoing"
@@ -754,6 +756,8 @@ export const BRIDGE_METHODS = [
   { method: "factory/audit_export", domain: "factory", command: "audit_export" },
   { method: "factory/config_validate", domain: "factory", command: "config_validate" },
   { method: "factory/signal_submit", domain: "factory", command: "signal_submit" },
+  { method: "factory/merge_eligibility", domain: "factory", command: "merge_eligibility" },
+  { method: "factory/watch_alert", domain: "factory", command: "watch_alert" },
   { method: "outgoing/list_outgoing", domain: "outgoing", command: "list_outgoing" },
   { method: "outgoing/update_outgoing", domain: "outgoing", command: "update_outgoing" },
   { method: "outgoing/copy_outgoing", domain: "outgoing", command: "copy_outgoing" },
@@ -1322,6 +1326,8 @@ export interface BridgeMethodParams {
   "factory/audit_export": AuditExportParams;
   "factory/config_validate": ConfigValidateParams;
   "factory/signal_submit": SignalSubmitParams;
+  "factory/merge_eligibility": MergeEligibilityParams;
+  "factory/watch_alert": WatchAlertParams;
   "outgoing/list_outgoing": ListOutgoingParams;
   "outgoing/update_outgoing": UpdateOutgoingParams;
   "outgoing/copy_outgoing": CopyOutgoingParams;
@@ -1832,6 +1838,8 @@ export interface BridgeMethodResults {
   "factory/audit_export": AuditExportResult;
   "factory/config_validate": ConfigValidateResult;
   "factory/signal_submit": SignalSubmitResult;
+  "factory/merge_eligibility": MergeEligibilityResult;
+  "factory/watch_alert": WatchAlertResult;
   "outgoing/list_outgoing": ListOutgoingResult;
   "outgoing/update_outgoing": UpdateOutgoingResult;
   "outgoing/copy_outgoing": CopyOutgoingResult;
@@ -3255,6 +3263,12 @@ export interface FactoryLockedRule {
 }
 
 export type FactoryLogStream = "builder" | "integrator" | "system" | "verifier";
+
+export interface FactoryMergeRefusal {
+  code: string;
+  message: string;
+  path?: string | null;
+}
 
 export interface FactoryRevision {
   approvedAt?: string | null;
@@ -7979,6 +7993,34 @@ export interface SignalSubmitResult {
   runId?: string | null;
   signalId?: string | null;
   workflow?: string | null;
+}
+
+export interface MergeEligibilityParams {
+  enqueue?: boolean;
+  paths: string[];
+  taskId: string;
+}
+
+export interface MergeEligibilityResult {
+  eligible: boolean;
+  enqueued: boolean;
+  headSha?: string | null;
+  refusals: FactoryMergeRefusal[];
+}
+
+export interface WatchAlertParams {
+  environment?: string | null;
+  firedAt: string;
+  service?: string | null;
+  source: string;
+  summary: string;
+  url?: string | null;
+}
+
+export interface WatchAlertResult {
+  ignored: boolean;
+  regressed: string[];
+  repeated: string[];
 }
 
 export interface ListOutgoingParams {

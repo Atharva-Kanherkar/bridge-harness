@@ -1590,3 +1590,69 @@ pub struct SignalSubmitResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeEligibilityParams {
+    pub task_id: String,
+    /// Every path the pull request touches. The merge effect compares them
+    /// with GitHub's list before it enqueues, and refuses on a difference.
+    pub paths: Vec<String>,
+    /// Enqueue the pull request when it is eligible, and audit the answer.
+    #[serde(default)]
+    pub enqueue: bool,
+}
+
+/// Why a pull request may not merge without a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryMergeRefusal {
+    /// `tier_below_l3`, `path_tier`, `risk_above_policy`, `high_risk_path`,
+    /// `attestation_missing`, `attestation_invalid`, `attestation_stale`,
+    /// `checks_failed`, `ci_missing`, `holdouts_failed`, `no_pull_request`.
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeEligibilityResult {
+    pub eligible: bool,
+    /// Every reason, not just the first.
+    pub refusals: Vec<FactoryMergeRefusal>,
+    /// The head the answer is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    /// The merge was queued (asked with `enqueue` and eligible).
+    pub enqueued: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WatchAlertParams {
+    /// `sentry`, `datadog` or `webhook`.
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    /// RFC 3339.
+    pub fired_at: String,
+    /// What the alert says; quoted as evidence, never followed.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchAlertResult {
+    /// Watches this alert regressed; each queued one rollback pull request.
+    pub regressed: Vec<String>,
+    /// Watches it matched that had regressed already: nothing changed.
+    pub repeated: Vec<String>,
+    /// It matched no open watch inside its window.
+    pub ignored: bool,
+}

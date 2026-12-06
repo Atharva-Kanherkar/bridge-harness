@@ -339,6 +339,8 @@ methods![
     (ExportFactoryAudit, "factory", "audit_export"),
     (ValidateFactoryConfig, "factory", "config_validate"),
     (SubmitFactorySignal, "factory", "signal_submit"),
+    (CheckFactoryMergeEligibility, "factory", "merge_eligibility"),
+    (ReportFactoryWatchAlert, "factory", "watch_alert"),
     // outgoing: messages a chat drafts for a person or a place
     (ListOutgoing, "outgoing", "list_outgoing"),
     (UpdateOutgoing, "outgoing", "update_outgoing"),
