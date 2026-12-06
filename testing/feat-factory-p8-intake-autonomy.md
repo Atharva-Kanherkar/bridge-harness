@@ -86,13 +86,20 @@ request. Nothing here starts a model turn by itself.
   hour and 5 open (accepted, not yet finished) at once; beyond either,
   `deferred` with `retryAfter`. Deferred signals are not stored as claimed,
   so a later delivery may be accepted.
-- An accepted signal becomes a run request whose tier, egress, approvers
-  and tools come only from the factory file and policy (the workflow named
-  by the source: sentry/datadog → `bug_triage`, github/linear/jira/slack →
-  `spec_driven`, schedule → the slot's workflow). Its text reaches a model
-  only as a spotlighted brief: a per-request boundary the text cannot
-  contain (removed if present), whitespace datamarked, control characters
-  stripped, at most 8 KiB.
+- An accepted signal starts a Factory run (an initiative and a run in the
+  signal's project) whose tier, budget, egress, approvers and tools come
+  only from the project's `.bridge/factory.toml` and policy: the file's
+  default tier and budget, merged as the `repo` layer under the locked org
+  layer. The workflow is named by the source: sentry/datadog →
+  `bug_triage`, github/linear/jira/slack → `spec_driven`, schedule → the
+  recipe before `/` in its subject when it is one. A project whose file is
+  invalid refuses the signal (`factory_file_invalid`). If the run could not
+  be started after the claim, the next delivery of the subject starts it.
+- The signal's text reaches the run only as a spotlighted goal: a
+  per-request boundary with a random nonce, the markers removed from the
+  text if present, whitespace datamarked with `ˆ`, control characters
+  stripped, the whole goal within the 4,000-character goal limit. The wire
+  type refuses unknown fields, so a payload cannot add a tier field.
 - Audited `signal_accepted`, `signal_coalesced`, `signal_deferred`.
 
 ### Autonomy (`factory/autonomy.rs`)
