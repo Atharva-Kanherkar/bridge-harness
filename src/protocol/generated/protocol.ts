@@ -279,6 +279,8 @@ export type BridgeMethod =
   | "factory/signal_submit"
   | "factory/merge_eligibility"
   | "factory/watch_alert"
+  | "factory/lesson_submit"
+  | "factory/lessons_list"
   | "outgoing/list_outgoing"
   | "outgoing/update_outgoing"
   | "outgoing/copy_outgoing"
@@ -758,6 +760,8 @@ export const BRIDGE_METHODS = [
   { method: "factory/signal_submit", domain: "factory", command: "signal_submit" },
   { method: "factory/merge_eligibility", domain: "factory", command: "merge_eligibility" },
   { method: "factory/watch_alert", domain: "factory", command: "watch_alert" },
+  { method: "factory/lesson_submit", domain: "factory", command: "lesson_submit" },
+  { method: "factory/lessons_list", domain: "factory", command: "lessons_list" },
   { method: "outgoing/list_outgoing", domain: "outgoing", command: "list_outgoing" },
   { method: "outgoing/update_outgoing", domain: "outgoing", command: "update_outgoing" },
   { method: "outgoing/copy_outgoing", domain: "outgoing", command: "copy_outgoing" },
@@ -1328,6 +1332,8 @@ export interface BridgeMethodParams {
   "factory/signal_submit": SignalSubmitParams;
   "factory/merge_eligibility": MergeEligibilityParams;
   "factory/watch_alert": WatchAlertParams;
+  "factory/lesson_submit": LessonSubmitParams;
+  "factory/lessons_list": LessonsListParams;
   "outgoing/list_outgoing": ListOutgoingParams;
   "outgoing/update_outgoing": UpdateOutgoingParams;
   "outgoing/copy_outgoing": CopyOutgoingParams;
@@ -1840,6 +1846,8 @@ export interface BridgeMethodResults {
   "factory/signal_submit": SignalSubmitResult;
   "factory/merge_eligibility": MergeEligibilityResult;
   "factory/watch_alert": WatchAlertResult;
+  "factory/lesson_submit": LessonSubmitResult;
+  "factory/lessons_list": LessonsListResult;
   "outgoing/list_outgoing": ListOutgoingResult;
   "outgoing/update_outgoing": UpdateOutgoingResult;
   "outgoing/copy_outgoing": CopyOutgoingResult;
@@ -3257,6 +3265,22 @@ export interface FactoryLanes {
   runCap: number;
 }
 
+export interface FactoryLesson {
+  body: string;
+  change: unknown;
+  cites: string[];
+  createdAt: string;
+  createdBy: string;
+  id: string;
+  kind: FactoryLessonKind;
+  prUrl?: string | null;
+  repoId: string;
+  state: string;
+  title: string;
+}
+
+export type FactoryLessonKind = "taste_rule" | "gate" | "path_rule";
+
 export interface FactoryLockedRule {
   field: string;
   value: unknown;
@@ -3268,6 +3292,13 @@ export interface FactoryMergeRefusal {
   code: string;
   message: string;
   path?: string | null;
+}
+
+export interface FactoryRecurringFinding {
+  dimension: string;
+  eventIds: string[];
+  summary: string;
+  taskIds: string[];
 }
 
 export interface FactoryRevision {
@@ -8021,6 +8052,27 @@ export interface WatchAlertResult {
   ignored: boolean;
   regressed: string[];
   repeated: string[];
+}
+
+export interface LessonSubmitParams {
+  projectId?: string | null;
+  reply: string;
+  repoId: string;
+}
+
+export interface LessonSubmitResult {
+  lesson?: FactoryLesson | null;
+  message?: string | null;
+  refused?: string | null;
+}
+
+export interface LessonsListParams {
+  repoId: string;
+}
+
+export interface LessonsListResult {
+  lessons: FactoryLesson[];
+  recurring: FactoryRecurringFinding[];
 }
 
 export interface ListOutgoingParams {

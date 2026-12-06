@@ -407,7 +407,8 @@ const COLUMNS_P6: [(&str, &str, &str); 3] = [
 /// Migration 132: signal intake, post-merge watches and lessons.
 pub fn install_p8(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     super::intake::install_store(transaction)?;
-    super::autonomy::install_store(transaction)
+    super::autonomy::install_store(transaction)?;
+    super::lessons::install_store(transaction)
 }
 
 pub fn install_p6(transaction: &Transaction<'_>) -> Result<(), BridgeError> {

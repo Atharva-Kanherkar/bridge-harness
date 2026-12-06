@@ -29,6 +29,7 @@ pub mod git_gateway;
 pub mod git_tokens;
 pub mod holdouts;
 pub mod intake;
+pub mod lessons;
 pub mod integrator;
 pub mod key_file;
 pub mod scheduler;
@@ -583,6 +584,23 @@ pub fn watch_alert(core: &BridgeCore, params: &wire::WatchAlertParams) -> Result
     autonomy::watch_alert(&db, &scope, params, Utc::now())
 }
 
+/// `factory/lesson_submit`: take a lesson an agent proposed from repeated
+/// failures, or refuse it with a code.
+pub fn lesson_submit(core: &BridgeCore, params: &wire::LessonSubmitParams) -> Result<wire::LessonSubmitResult, FactoryError> {
+    with_personal(core, |db, scope, actor| {
+        let file = match params.project_id.as_deref() {
+            Some(project_id) => autonomy::project_file(db, project_id)?,
+            None => None,
+        };
+        lessons::submit(db, scope, &actor.label(), params, file.as_ref(), Utc::now())
+    })
+}
+
+/// `factory/lessons_list`: a repository's lessons and recurring failures.
+pub fn lessons_list(core: &BridgeCore, params: &wire::LessonsListParams) -> Result<wire::LessonsListResult, FactoryError> {
+    read_personal(core, |db, scope| Ok(wire::LessonsListResult { lessons: lessons::list_lessons(db, scope, &params.repo_id)?, recurring: lessons::recurring(db, scope, &params.repo_id)? }))
+}
+
 pub fn audit_export(core: &BridgeCore, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, FactoryError> {
     with_personal(core, |db, scope, actor| audit_export::export(db, scope, &actor.label(), params, Utc::now()))
 }
@@ -634,6 +652,9 @@ pub trait OutboxEffects {
     fn enqueue_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, head_sha: &str, paths: &[String]) -> Result<git_tokens::MergeQueue, BridgeError>;
     /// Open (or find, by `marker`) a pull request reverting merged `number`.
     fn revert_pull_request(&self, repo: &git_tokens::RepoSlug, number: u64, marker: &str, title: &str, body: &str) -> Result<git_tokens::Revert, BridgeError>;
+    /// Open (or find) a pull request adding `path` on `branch`; returns its
+    /// number and URL.
+    fn open_file_pull_request(&self, repo: &git_tokens::RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str) -> Result<(u64, String), BridgeError>;
 }
 
 fn github_app(what: &str) -> Result<git_tokens::GithubAppMinter, BridgeError> {
@@ -708,6 +729,13 @@ impl OutboxEffects for CoreEffects<'_> {
         let what = format!("reverting pull request #{number}");
         github_app(&what)?
             .revert_pull_request(repo, number, marker, title, body)
+            .map_err(|error| BridgeError::Invalid(format!("{what} failed: {error}")))
+    }
+
+    fn open_file_pull_request(&self, repo: &git_tokens::RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str) -> Result<(u64, String), BridgeError> {
+        let what = "opening a lesson pull request";
+        github_app(what)?
+            .open_file_pull_request(repo, branch, path, content, title, body)
             .map_err(|error| BridgeError::Invalid(format!("{what} failed: {error}")))
     }
 }
@@ -807,6 +835,7 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
         }
         autonomy::OUTBOX_ENQUEUE_MERGE => enqueue_merge(lock, effects, &scope, &item.payload),
         autonomy::OUTBOX_OPEN_ROLLBACK_PR => open_rollback(lock, effects, &scope, &item.payload),
+        lessons::OUTBOX_OPEN_LESSON_PR => open_lesson_pr(lock, effects, &scope, &item.payload),
         store::OUTBOX_UPLOAD_EVIDENCE => {
             use crate::cloud_sync::evidence::Upload;
             let id = payload_str(&item.payload, "evidenceId")?;
@@ -860,6 +889,18 @@ fn open_rollback<D: Deref<Target = Connection>>(lock: &dyn Fn() -> D, effects: &
     let (repo, number) = payload_repo_and_number(payload)?;
     let revert = effects.revert_pull_request(&repo, number, payload_str(payload, "marker")?, payload_str(payload, "title")?, payload_str(payload, "body")?)?;
     autonomy::record_rollback(&lock(), scope, payload_str(payload, "watchId")?, &revert, Utc::now())
+}
+
+/// `open_lesson_pr`: a pull request adding the lesson as a file to read,
+/// once; nothing in the repository's config changes.
+fn open_lesson_pr<D: Deref<Target = Connection>>(lock: &dyn Fn() -> D, effects: &dyn OutboxEffects, scope: &OwnerScope, payload: &Value) -> Result<(), FactoryError> {
+    let lesson = lessons::get_lesson(&lock(), scope, payload_str(payload, "lessonId")?)?;
+    let Some(lesson) = lesson.filter(|lesson| lesson.pr_url.is_none()) else { return Ok(()) };
+    let repo = git_tokens::RepoSlug::parse(&lesson.repo_id).map_err(|error| FactoryError::Invalid(error.to_string()))?;
+    let title = format!("Factory lesson: {}", lesson.title);
+    let body = format!("{}\n\nBridge Factory proposes this lesson from repeated verification failures. It changes nothing until you apply it.", lesson.body.trim());
+    let (number, url) = effects.open_file_pull_request(&repo, &lessons::branch(&lesson), &lessons::file_path(&lesson), &lessons::markdown(&lesson), &title, &body)?;
+    lessons::record_pull_request(&lock(), scope, &lesson.id, number, &url, Utc::now())
 }
 
 /// What one drain did.

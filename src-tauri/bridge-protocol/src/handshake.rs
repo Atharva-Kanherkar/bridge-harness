@@ -1596,6 +1596,8 @@ mod tests {
         assert!(MethodName::parse("factory/signal_submit").is_some());
         assert!(MethodName::parse("factory/merge_eligibility").is_some());
         assert!(MethodName::parse("factory/watch_alert").is_some());
+        assert!(MethodName::parse("factory/lesson_submit").is_some());
+        assert!(MethodName::parse("factory/lessons_list").is_some());
     }
 
 }

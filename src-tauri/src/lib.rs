@@ -612,6 +612,19 @@ async fn merge_eligibility(task_id: String, paths: Vec<String>, enqueue: Option<
 }
 
 #[tauri::command]
+async fn lesson_submit(repo_id: String, project_id: Option<String>, reply: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::LessonSubmitResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = wire::LessonSubmitParams { repo_id, project_id, reply };
+    blocking("take a factory lesson", move || api::factory_lesson_submit(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn lessons_list(repo_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::LessonsListResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("list factory lessons", move || api::factory_lessons_list(&core, &wire::LessonsListParams { repo_id }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn watch_alert(
     source: String,
@@ -5005,6 +5018,8 @@ pub fn run() -> i32 {
             signal_submit,
             merge_eligibility,
             watch_alert,
+            lesson_submit,
+            lessons_list,
             list_trails,
             read_trail,
             create_trail,

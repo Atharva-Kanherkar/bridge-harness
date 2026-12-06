@@ -1906,6 +1906,20 @@
       "resultSchema": "watch-alert-result.json"
     },
     {
+      "command": "lesson_submit",
+      "domain": "factory",
+      "method": "factory/lesson_submit",
+      "paramsSchema": "lesson-submit-params.json",
+      "resultSchema": "lesson-submit-result.json"
+    },
+    {
+      "command": "lessons_list",
+      "domain": "factory",
+      "method": "factory/lessons_list",
+      "paramsSchema": "lessons-list-params.json",
+      "resultSchema": "lessons-list-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",

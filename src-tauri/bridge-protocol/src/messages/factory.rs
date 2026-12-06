@@ -1656,3 +1656,88 @@ pub struct WatchAlertResult {
     /// It matched no open watch inside its window.
     pub ignored: bool,
 }
+
+wire_enum! {
+    /// What a lesson would change.
+    FactoryLessonKind {
+        /// A Taste rule that prefers or avoids a way of writing code.
+        TasteRule => "taste_rule",
+        /// A gate to add.
+        Gate => "gate",
+        /// A path rule that holds paths to a lower tier or a higher risk.
+        PathRule => "path_rule",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LessonSubmitParams {
+    /// `owner/name`: the repository the cited failures are from.
+    pub repo_id: String,
+    /// The project whose `.bridge/factory.toml` a path rule is compared with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// An agent's reply carrying one `bridge-factory-lesson` fenced JSON
+    /// block: `{ title, kind, body, cites, change }`.
+    pub reply: String,
+}
+
+/// A lesson proposal as stored: never applied by Bridge, only offered as a
+/// pull request for a person to review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLesson {
+    pub id: String,
+    pub repo_id: String,
+    pub title: String,
+    pub kind: FactoryLessonKind,
+    pub body: String,
+    /// Audit event ids of the verification failures it learns from.
+    pub cites: Vec<String>,
+    pub change: serde_json::Value,
+    /// `proposed` until a person acts on its pull request.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonSubmitResult {
+    /// The stored proposal; absent when refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson: Option<FactoryLesson>,
+    /// Why it was refused: `ungrounded`, `invented_citation`,
+    /// `widens_permissions`, `daily_cap`, `duplicate` or `invalid_lesson`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LessonsListParams {
+    pub repo_id: String,
+}
+
+/// A failure seen on more than one task of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRecurringFinding {
+    pub dimension: String,
+    /// The check's summary, normalized: lower case, numbers and hashes folded.
+    pub summary: String,
+    pub task_ids: Vec<String>,
+    /// The `verification_failed` audit events a lesson may cite.
+    pub event_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonsListResult {
+    pub lessons: Vec<FactoryLesson>,
+    pub recurring: Vec<FactoryRecurringFinding>,
+}

@@ -586,6 +586,59 @@ impl GithubAppMinter {
     }
 }
 
+impl GithubAppMinter {
+    /// Send `body` as JSON; a status in `tolerated` answers `None` (the
+    /// thing exists already, from an earlier attempt).
+    fn send_json(&self, method: reqwest::Method, path: &str, authorization: &str, body: &Value, tolerated: &[u16]) -> Result<Option<Value>, TokenError> {
+        let response = self.request(method, path, authorization).json(body).send().map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
+        if tolerated.contains(&response.status().as_u16()) {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(refusal(response));
+        }
+        response.json().map(Some).map_err(|error| TokenError::Response(error.to_string()))
+    }
+
+    /// Open a pull request adding one file at `path` on a new `branch` from
+    /// the default branch. A retry finds the pull request an earlier attempt
+    /// opened, and reuses a branch or file it made. Returns its number and URL.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_file_pull_request(&self, repo: &RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str) -> Result<(u64, String), TokenError> {
+        let token = self.mint_with(repo, json!({"contents": "write", "pull_requests": "write", "metadata": "read"}))?;
+        let authorization = Zeroizing::new(format!("Bearer {}", token.expose()));
+        let opened = self.file_pull_request_with(repo, branch, path, content, title, body, &authorization);
+        let revoked = self.revoke(&token);
+        let opened = opened?;
+        revoked?;
+        Ok(opened)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn file_pull_request_with(&self, repo: &RepoSlug, branch: &str, path: &str, content: &str, title: &str, body: &str, authorization: &str) -> Result<(u64, String), TokenError> {
+        let prefix = format!("/repos/{}/{}", repo.owner(), repo.name());
+        let pull = |value: &Value| match (value.get("number").and_then(Value::as_u64), value.get("html_url").and_then(Value::as_str)) {
+            (Some(number), Some(url)) => Some((number, url.to_owned())),
+            _ => None,
+        };
+        let earlier = self.get_json(&format!("{prefix}/pulls?state=all&head={}:{branch}&per_page=1", repo.owner()), authorization)?;
+        if let Some(found) = earlier.as_array().and_then(|pulls| pulls.first()).and_then(pull) {
+            return Ok(found);
+        }
+        let base = self.get_json(&prefix, authorization)?;
+        let base = base.get("default_branch").and_then(Value::as_str).ok_or_else(|| TokenError::Response("the repository has no default branch".into()))?.to_owned();
+        let head = self.get_json(&format!("{prefix}/git/ref/heads/{base}"), authorization)?;
+        let head = head.pointer("/object/sha").and_then(Value::as_str).ok_or_else(|| TokenError::Response("the default branch has no head".into()))?.to_owned();
+        self.send_json(reqwest::Method::POST, &format!("{prefix}/git/refs"), authorization, &json!({"ref": format!("refs/heads/{branch}"), "sha": head}), &[422])?;
+        let encoded = STANDARD.encode(content.as_bytes());
+        self.send_json(reqwest::Method::PUT, &format!("{prefix}/contents/{path}"), authorization, &json!({"message": title, "content": encoded, "branch": branch}), &[422])?;
+        let opened = self
+            .send_json(reqwest::Method::POST, &format!("{prefix}/pulls"), authorization, &json!({"title": title, "head": branch, "base": base, "body": body}), &[])?
+            .unwrap_or(Value::Null);
+        pull(&opened).ok_or_else(|| TokenError::Response("GitHub opened no pull request".into()))
+    }
+}
+
 impl TokenMinter for GithubAppMinter {
     fn mint(&self, repo: &RepoSlug) -> Result<EphemeralToken, TokenError> {
         self.mint_with(repo, json!({"contents": "write", "metadata": "read"}))

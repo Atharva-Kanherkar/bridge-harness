@@ -1208,6 +1208,14 @@ pub fn factory_watch_alert(core: &Arc<BridgeCore>, params: &wire::WatchAlertPara
     crate::factory::watch_alert(core, params)
 }
 
+pub fn factory_lesson_submit(core: &Arc<BridgeCore>, params: &wire::LessonSubmitParams) -> Result<wire::LessonSubmitResult, crate::factory::store::FactoryError> {
+    crate::factory::lesson_submit(core, params)
+}
+
+pub fn factory_lessons_list(core: &Arc<BridgeCore>, params: &wire::LessonsListParams) -> Result<wire::LessonsListResult, crate::factory::store::FactoryError> {
+    crate::factory::lessons_list(core, params)
+}
+
 pub fn factory_audit_export(core: &Arc<BridgeCore>, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, crate::factory::store::FactoryError> {
     crate::factory::audit_export(core, params)
 }

@@ -480,6 +480,8 @@ typed_methods![
     (SubmitFactorySignal, SignalSubmitParams, SignalSubmitResult),
     (CheckFactoryMergeEligibility, MergeEligibilityParams, MergeEligibilityResult),
     (ReportFactoryWatchAlert, WatchAlertParams, WatchAlertResult),
+    (SubmitFactoryLesson, LessonSubmitParams, LessonSubmitResult),
+    (ListFactoryLessons, LessonsListParams, LessonsListResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

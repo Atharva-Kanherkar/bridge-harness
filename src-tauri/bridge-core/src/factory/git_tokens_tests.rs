@@ -423,3 +423,38 @@ fn graphql_beside_enterprise_server_is_under_api() {
     assert_eq!(seen[1].url, "/api/v3/repos/acme/app/pulls/7");
     assert_eq!(seen[3].url, "/api/graphql");
 }
+
+#[test]
+fn a_lesson_pull_request_adds_one_file_on_a_new_branch_and_a_retry_finds_it() {
+    let (_, pkcs1) = generated_keys();
+    let (base, seen) = fake_api(vec![
+        (201, PR_TOKEN),
+        (200, "[]"),
+        (200, r#"{"default_branch":"main"}"#),
+        (200, r#"{"object":{"sha":"1111111111111111111111111111111111111111"}}"#),
+        (422, r#"{"message":"Reference already exists"}"#),
+        (201, r#"{"content":{"path":".bridge/lessons/l1.md"}}"#),
+        (201, r#"{"number":31,"html_url":"https://github.com/acme/app/pull/31"}"#),
+        (204, ""),
+        (201, PR_TOKEN),
+        (200, r#"[{"number":31,"html_url":"https://github.com/acme/app/pull/31"}]"#),
+        (204, ""),
+    ]);
+    let minter = minter(&pkcs1, &base);
+    let repo = RepoSlug::parse("acme/app").unwrap();
+    let opened = (31, "https://github.com/acme/app/pull/31".to_owned());
+    assert_eq!(minter.open_file_pull_request(&repo, "bridge/lesson-l1", ".bridge/lessons/l1.md", "# Await\n", "Factory lesson: Await", "body").unwrap(), opened);
+    assert_eq!(minter.open_file_pull_request(&repo, "bridge/lesson-l1", ".bridge/lessons/l1.md", "# Await\n", "Factory lesson: Await", "body").unwrap(), opened);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[1].url, "/repos/acme/app/pulls?state=all&head=acme:bridge/lesson-l1&per_page=1");
+    assert_eq!(seen[3].url, "/repos/acme/app/git/ref/heads/main");
+    assert_eq!((seen[4].method.as_str(), seen[4].url.as_str()), ("POST", "/repos/acme/app/git/refs"));
+    assert_eq!(serde_json::from_str::<Value>(&seen[4].body).unwrap(), json!({"ref": "refs/heads/bridge/lesson-l1", "sha": "1111111111111111111111111111111111111111"}));
+    assert_eq!((seen[5].method.as_str(), seen[5].url.as_str()), ("PUT", "/repos/acme/app/contents/.bridge/lessons/l1.md"));
+    let put: Value = serde_json::from_str(&seen[5].body).unwrap();
+    assert_eq!((put["branch"].as_str(), put["content"].as_str()), (Some("bridge/lesson-l1"), Some(STANDARD.encode("# Await\n").as_str())));
+    let pull: Value = serde_json::from_str(&seen[6].body).unwrap();
+    assert_eq!(pull, json!({"title": "Factory lesson: Await", "head": "bridge/lesson-l1", "base": "main", "body": "body"}));
+    assert_eq!(seen.len(), 11, "the retry only looked the pull request up");
+}

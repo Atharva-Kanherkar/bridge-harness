@@ -313,6 +313,14 @@ pub fn dispatch(
             let p: wire::WatchAlertParams = decode(method, params)?;
             reply_factory(api::factory_watch_alert(core, &p))
         }
+        MethodName::SubmitFactoryLesson => {
+            let p: wire::LessonSubmitParams = decode(method, params)?;
+            reply_factory(api::factory_lesson_submit(core, &p))
+        }
+        MethodName::ListFactoryLessons => {
+            let p: wire::LessonsListParams = decode(method, params)?;
+            reply_factory(api::factory_lessons_list(core, &p))
+        }
         MethodName::ExportFactoryAudit => {
             let p: wire::AuditExportParams = decode(method, params)?;
             reply_factory(api::factory_audit_export(core, &p))
@@ -2428,6 +2436,19 @@ mod tests {
         let ignored = dispatch(&core, MethodName::ReportFactoryWatchAlert, Some(alert("sentry"))).unwrap();
         assert_eq!(ignored, json!({"regressed": [], "repeated": [], "ignored": true}));
         assert!(dispatch(&core, MethodName::ReportFactoryWatchAlert, Some(alert("pagerduty"))).is_err());
+    }
+
+    #[test]
+    fn a_lesson_without_cites_is_refused_and_lessons_list_answers_for_the_repository() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let lesson = json!({"title": "Await", "kind": "taste_rule", "body": "b", "cites": [], "change": {"verb": "avoid", "rule": "x"}});
+        let reply = format!("```bridge-factory-lesson\n{lesson}\n```");
+        let refused = dispatch(&core, MethodName::SubmitFactoryLesson, Some(json!({"repoId": "acme/app", "reply": reply}))).unwrap();
+        assert_eq!(refused["refused"], "ungrounded", "{refused}");
+        assert!(dispatch(&core, MethodName::SubmitFactoryLesson, Some(json!({"repoId": "not a repo", "reply": reply}))).is_err());
+        let listed = dispatch(&core, MethodName::ListFactoryLessons, Some(json!({"repoId": "acme/app"}))).unwrap();
+        assert_eq!(listed, json!({"lessons": [], "recurring": []}));
     }
 
     #[test]

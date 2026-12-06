@@ -13,6 +13,8 @@ use super::*;
 
 /// A merge queued: repo, number, head, paths.
 pub(crate) type Merge = (String, u64, String, Vec<String>);
+/// A lesson pull request asked for: repo, branch, path, content.
+pub(crate) type LessonPr = (String, String, String, String);
 /// A revert asked for: repo, number, marker, title, body.
 pub(crate) type RevertAsked = (String, u64, String, String, String);
 
@@ -44,6 +46,8 @@ pub(crate) struct Recorder {
     pub(crate) merge_answer: RefCell<Option<git_tokens::MergeQueue>>,
     /// Reverts asked for, as (repo, number, marker, title, body).
     pub(crate) reverts: RefCell<Vec<RevertAsked>>,
+    /// Lesson pull requests asked for, as (repo, branch, path, content).
+    pub(crate) lesson_prs: RefCell<Vec<LessonPr>>,
 }
 
 impl OutboxEffects for Recorder {
@@ -108,6 +112,12 @@ impl OutboxEffects for Recorder {
         let mut reverts = self.reverts.borrow_mut();
         reverts.push((format!("{}/{}", repo.owner(), repo.name()), number, marker.to_owned(), title.to_owned(), body.to_owned()));
         Ok(git_tokens::Revert::Opened { number: 900 + reverts.len() as u64, url: format!("https://github.com/{}/{}/pull/{}", repo.owner(), repo.name(), 900 + reverts.len()) })
+    }
+
+    fn open_file_pull_request(&self, repo: &git_tokens::RepoSlug, branch: &str, path: &str, content: &str, _title: &str, _body: &str) -> Result<(u64, String), BridgeError> {
+        let mut asked = self.lesson_prs.borrow_mut();
+        asked.push((format!("{}/{}", repo.owner(), repo.name()), branch.to_owned(), path.to_owned(), content.to_owned()));
+        Ok((800 + asked.len() as u64, format!("https://github.com/{}/{}/pull/{}", repo.owner(), repo.name(), 800 + asked.len())))
     }
 }
 
