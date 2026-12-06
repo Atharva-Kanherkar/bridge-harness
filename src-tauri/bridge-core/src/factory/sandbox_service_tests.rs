@@ -319,7 +319,7 @@ fn live_auto_mode_runs_an_agent_task_and_returns_its_branch() {
     let codex_home = std::env::var("CODEX_HOME").map_or_else(|_| real_home.join(".codex"), PathBuf::from);
     let dir = tempfile::tempdir().unwrap();
     let git = |cwd: &Path, args: &[&str]| {
-        let out = std::process::Command::new("git").current_dir(cwd).args(args).output().unwrap();
+        let out = crate::git::git_command(cwd).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
