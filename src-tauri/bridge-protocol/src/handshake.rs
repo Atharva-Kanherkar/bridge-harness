@@ -1593,6 +1593,7 @@ mod tests {
         assert!(autonomy.accepts(before), "a 1.92 client never calls the new methods");
         assert!(!before.accepts(autonomy), "a 1.93 client needs them");
         assert!(MethodName::parse("factory/config_validate").is_some());
+        assert!(MethodName::parse("factory/signal_submit").is_some());
     }
 
 }

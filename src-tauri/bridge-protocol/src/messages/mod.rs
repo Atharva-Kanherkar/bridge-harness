@@ -477,6 +477,7 @@ typed_methods![
     (ReadFactoryAnalytics, AnalyticsGetParams, AnalyticsGetResult),
     (ExportFactoryAudit, AuditExportParams, AuditExportResult),
     (ValidateFactoryConfig, ConfigValidateParams, ConfigValidateResult),
+    (SubmitFactorySignal, SignalSubmitParams, SignalSubmitResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

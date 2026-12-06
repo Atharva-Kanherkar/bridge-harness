@@ -404,6 +404,11 @@ const COLUMNS_P6: [(&str, &str, &str); 3] = [
     ("factory_decisions", "snoozed_by", "TEXT"),
 ];
 
+/// Migration 132: signal intake, post-merge watches and lessons.
+pub fn install_p8(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    super::intake::install_store(transaction)
+}
+
 pub fn install_p6(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     for (table, column, definition) in COLUMNS_P6 {
         crate::store::add_column_if_missing(transaction, table, column, definition)?;
@@ -492,6 +497,8 @@ pub enum FactoryError {
     BudgetUnpriced { model: String },
     #[error("Bridge is still loading your account. Try again in a moment.")]
     OwnerPending,
+    #[error("The project's .bridge/factory.toml has {problems} problem(s), the first at {first}. Check it with factory/config_validate.")]
+    FactoryFileInvalid { problems: usize, first: String },
     #[error(transparent)]
     Store(#[from] BridgeError),
 }
@@ -524,6 +531,7 @@ impl FactoryError {
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::BudgetUnpriced { .. } => "budget_unpriced",
             Self::OwnerPending => "owner_pending",
+            Self::FactoryFileInvalid { .. } => "factory_file_invalid",
             Self::Store(_) => "store",
         }
     }

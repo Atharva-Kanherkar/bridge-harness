@@ -1885,6 +1885,13 @@
       "resultSchema": "config-validate-result.json"
     },
     {
+      "command": "signal_submit",
+      "domain": "factory",
+      "method": "factory/signal_submit",
+      "paramsSchema": "signal-submit-params.json",
+      "resultSchema": "signal-submit-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",

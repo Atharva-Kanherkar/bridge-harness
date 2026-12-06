@@ -301,6 +301,10 @@ pub fn dispatch(
             let p: wire::ConfigValidateParams = decode(method, params)?;
             reply_factory(api::factory_config_validate(core, &p))
         }
+        MethodName::SubmitFactorySignal => {
+            let p: wire::SignalSubmitParams = decode(method, params)?;
+            reply_factory(api::factory_signal_submit(core, &p))
+        }
         MethodName::ExportFactoryAudit => {
             let p: wire::AuditExportParams = decode(method, params)?;
             reply_factory(api::factory_audit_export(core, &p))
@@ -2381,6 +2385,24 @@ mod tests {
         assert!(dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "", "path": "x"}))).is_err());
         let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
         assert_eq!(exported["events"], 0, "checking a file is not audited: it changes nothing");
+    }
+
+    #[test]
+    fn a_signal_starts_one_run_and_its_repeats_coalesce() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let signal = |delivery: &str| json!({"source": "sentry", "deliveryId": delivery, "subject": "issue-42", "title": "500s", "body": "trace"});
+        let accepted = dispatch(&core, MethodName::SubmitFactorySignal, Some(signal("d1"))).unwrap();
+        assert_eq!(accepted["outcome"], "accepted", "{accepted}");
+        assert_eq!(accepted["workflow"], "bug_triage");
+        let run_id = accepted["runId"].as_str().unwrap().to_owned();
+        let again = dispatch(&core, MethodName::SubmitFactorySignal, Some(signal("d2"))).unwrap();
+        assert_eq!(again["outcome"], "coalesced");
+        assert_eq!(again["runId"], run_id.as_str());
+        assert_eq!(again["deliveries"], 2);
+        let mut with_tier = signal("d3");
+        with_tier["autonomyTier"] = json!("l4");
+        assert!(dispatch(&core, MethodName::SubmitFactorySignal, Some(with_tier)).is_err(), "a signal has no tier field");
     }
 
     #[test]

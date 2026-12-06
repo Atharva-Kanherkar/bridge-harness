@@ -27,6 +27,7 @@ pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
 pub mod holdouts;
+pub mod intake;
 pub mod integrator;
 pub mod key_file;
 pub mod scheduler;
@@ -52,7 +53,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use bridge_protocol::messages as wire;
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::events::CoreEvent;
@@ -470,6 +471,54 @@ pub fn analytics_get(core: &BridgeCore, params: &wire::AnalyticsGetParams) -> Re
 
 /// The person's audit log, verified end to end, in the format asked for.
 /// The export is itself audited.
+/// A project's `.bridge/factory.toml`, parsed, when it has one. A file that
+/// is not a regular file, is too large or does not parse refuses.
+fn project_factory_file(db: &Connection, project_id: &str) -> Result<Option<config_toml::FactoryFile>, FactoryError> {
+    let root: Option<String> = db.query_row("SELECT path FROM projects WHERE id = ?1", rusqlite::params![project_id], |row| row.get(0)).optional()?;
+    let root = root.ok_or(FactoryError::NotFound { what: "project" })?;
+    let path = std::path::Path::new(&root).join(config_toml::FILE_PATH);
+    let unreadable = |reason: String| FactoryError::FactoryFileInvalid { problems: 1, first: reason };
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(format!("{} ({error})", config_toml::FILE_PATH))),
+    };
+    if !metadata.is_file() || metadata.len() > config_toml::MAX_FILE_BYTES as u64 {
+        return Err(unreadable(format!("{} (not a regular file of at most {} bytes)", config_toml::FILE_PATH, config_toml::MAX_FILE_BYTES)));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|error| unreadable(format!("{} ({error})", config_toml::FILE_PATH)))?;
+    config_toml::parse(&text).map(Some).map_err(|problems| FactoryError::FactoryFileInvalid {
+        problems: problems.len(),
+        first: problems.first().map_or_else(String::new, |problem| if problem.path.is_empty() { problem.code.to_owned() } else { problem.path.clone() }),
+    })
+}
+
+/// Take an engineering signal: coalesce it, defer it, or start a run for it
+/// under the project's factory file and the organization's locked rules.
+pub fn signal_submit(core: &BridgeCore, params: &wire::SignalSubmitParams) -> Result<wire::SignalSubmitResult, FactoryError> {
+    with_personal(core, |db, scope, actor| {
+        let file = match params.project_id.as_deref() {
+            Some(project_id) => project_factory_file(db, project_id)?,
+            None => None,
+        };
+        let now = Utc::now();
+        let claimed = intake::claim(db, scope, &actor.label(), params, now)?;
+        let mut result = claimed.result;
+        let Some(start) = claimed.start else { return Ok(result) };
+        let mut layers: Vec<policy_merge::PolicyLayer> = match actor {
+            Actor::Person(person) => org_policy::locked_org_layer(db, scope, person)?.into_iter().collect(),
+            _ => Vec::new(),
+        };
+        layers.extend(file.as_ref().map(config_toml::FactoryFile::repo_layer));
+        let initiative = store::create_initiative(db, scope, actor, &start.title, &start.goal, file.as_ref().and_then(|file| file.budget.max_usd_cents), now)?;
+        let request = intake::run_request(file.as_ref(), initiative.id, params.project_id.clone(), start.workflow);
+        let run = store::start_run(db, scope, actor, &request, &layers, now)?;
+        intake::record_run(db, scope, &start.signal_id, &run.id, now)?;
+        result.run_id = Some(run.id);
+        Ok(result)
+    })
+}
+
 /// Check a `.bridge/factory.toml` text against the caller's locked
 /// organization rules. Stores nothing.
 pub fn config_validate(core: &BridgeCore, params: &wire::ConfigValidateParams) -> Result<wire::ConfigValidateResult, FactoryError> {

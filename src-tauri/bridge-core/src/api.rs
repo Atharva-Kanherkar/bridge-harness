@@ -1196,6 +1196,10 @@ pub fn factory_config_validate(core: &Arc<BridgeCore>, params: &wire::ConfigVali
     crate::factory::config_validate(core, params)
 }
 
+pub fn factory_signal_submit(core: &Arc<BridgeCore>, params: &wire::SignalSubmitParams) -> Result<wire::SignalSubmitResult, crate::factory::store::FactoryError> {
+    crate::factory::signal_submit(core, params)
+}
+
 pub fn factory_audit_export(core: &Arc<BridgeCore>, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, crate::factory::store::FactoryError> {
     crate::factory::audit_export(core, params)
 }

@@ -588,6 +588,12 @@ async fn config_validate(text: String, state: State<'_, Arc<BridgeCore>>) -> Res
 }
 
 #[tauri::command]
+async fn signal_submit(params: wire::SignalSubmitParams, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SignalSubmitResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("take a factory signal", move || api::factory_signal_submit(&core, &params).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn audit_export(
     format: wire::FactoryAuditExportFormat,
     since: Option<String>,
@@ -4962,6 +4968,7 @@ pub fn run() -> i32 {
             analytics_get,
             audit_export,
             config_validate,
+            signal_submit,
             list_trails,
             read_trail,
             create_trail,

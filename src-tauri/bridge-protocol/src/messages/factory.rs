@@ -1526,3 +1526,67 @@ pub struct ConfigValidateResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective: Option<serde_json::Value>,
 }
+
+wire_enum! {
+    /// Where an engineering signal came from.
+    FactorySignalSource {
+        Slack => "slack",
+        Github => "github",
+        Linear => "linear",
+        Jira => "jira",
+        Sentry => "sentry",
+        Datadog => "datadog",
+        Schedule => "schedule",
+    }
+}
+
+wire_enum! {
+    FactorySignalOutcome {
+        /// A new subject: a run started for it.
+        Accepted => "accepted",
+        /// The subject (or this delivery) was seen before: its run stands.
+        Coalesced => "coalesced",
+        /// Too many signals for the project now; nothing was kept.
+        Deferred => "deferred",
+    }
+}
+
+/// An engineering signal as a connector or Bridge Cloud forwards it. There
+/// is no field for a tier, egress, approvers or tools, and unknown fields
+/// are refused: those come only from the project's factory file and policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalSubmitParams {
+    pub source: FactorySignalSource,
+    /// The sender's id for this delivery (`X-GitHub-Delivery`, Slack's
+    /// `event_id`, ...): the same id again is a redelivery.
+    pub delivery_id: String,
+    /// What the signal is about (an issue, a thread, an alert group, a
+    /// schedule slot): one run per subject.
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignalSubmitResult {
+    pub outcome: FactorySignalOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The recipe the run follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// Deliveries of this subject so far, this one included.
+    pub deliveries: u32,
+    /// When a deferred signal may be sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<String>,
+}

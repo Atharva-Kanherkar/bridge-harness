@@ -276,6 +276,7 @@ export type BridgeMethod =
   | "factory/analytics_get"
   | "factory/audit_export"
   | "factory/config_validate"
+  | "factory/signal_submit"
   | "outgoing/list_outgoing"
   | "outgoing/update_outgoing"
   | "outgoing/copy_outgoing"
@@ -752,6 +753,7 @@ export const BRIDGE_METHODS = [
   { method: "factory/analytics_get", domain: "factory", command: "analytics_get" },
   { method: "factory/audit_export", domain: "factory", command: "audit_export" },
   { method: "factory/config_validate", domain: "factory", command: "config_validate" },
+  { method: "factory/signal_submit", domain: "factory", command: "signal_submit" },
   { method: "outgoing/list_outgoing", domain: "outgoing", command: "list_outgoing" },
   { method: "outgoing/update_outgoing", domain: "outgoing", command: "update_outgoing" },
   { method: "outgoing/copy_outgoing", domain: "outgoing", command: "copy_outgoing" },
@@ -1319,6 +1321,7 @@ export interface BridgeMethodParams {
   "factory/analytics_get": AnalyticsGetParams;
   "factory/audit_export": AuditExportParams;
   "factory/config_validate": ConfigValidateParams;
+  "factory/signal_submit": SignalSubmitParams;
   "outgoing/list_outgoing": ListOutgoingParams;
   "outgoing/update_outgoing": UpdateOutgoingParams;
   "outgoing/copy_outgoing": CopyOutgoingParams;
@@ -1828,6 +1831,7 @@ export interface BridgeMethodResults {
   "factory/analytics_get": AnalyticsGetResult;
   "factory/audit_export": AuditExportResult;
   "factory/config_validate": ConfigValidateResult;
+  "factory/signal_submit": SignalSubmitResult;
   "outgoing/list_outgoing": ListOutgoingResult;
   "outgoing/update_outgoing": UpdateOutgoingResult;
   "outgoing/copy_outgoing": CopyOutgoingResult;
@@ -3343,6 +3347,10 @@ export interface FactoryScopeSpend {
   spentRuntimeMs: number;
   spentTokens: number;
 }
+
+export type FactorySignalOutcome = "accepted" | "coalesced" | "deferred";
+
+export type FactorySignalSource = "slack" | "github" | "linear" | "jira" | "sentry" | "datadog" | "schedule";
 
 export interface FactorySnapshotCacheStatus {
   cached: number;
@@ -7952,6 +7960,25 @@ export interface ConfigValidateResult {
   locked: FactoryLockedRule[];
   problems: FactoryConfigProblem[];
   valid: boolean;
+}
+
+export interface SignalSubmitParams {
+  body?: string;
+  deliveryId: string;
+  projectId?: string | null;
+  source: FactorySignalSource;
+  subject: string;
+  title: string;
+  url?: string | null;
+}
+
+export interface SignalSubmitResult {
+  deliveries: number;
+  outcome: FactorySignalOutcome;
+  retryAfter?: string | null;
+  runId?: string | null;
+  signalId?: string | null;
+  workflow?: string | null;
 }
 
 export interface ListOutgoingParams {
