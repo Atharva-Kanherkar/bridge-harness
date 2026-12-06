@@ -1192,6 +1192,10 @@ pub fn factory_analytics_get(core: &Arc<BridgeCore>, params: &wire::AnalyticsGet
     crate::factory::analytics_get(core, params)
 }
 
+pub fn factory_config_validate(core: &Arc<BridgeCore>, params: &wire::ConfigValidateParams) -> Result<wire::ConfigValidateResult, crate::factory::store::FactoryError> {
+    crate::factory::config_validate(core, params)
+}
+
 pub fn factory_audit_export(core: &Arc<BridgeCore>, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, crate::factory::store::FactoryError> {
     crate::factory::audit_export(core, params)
 }

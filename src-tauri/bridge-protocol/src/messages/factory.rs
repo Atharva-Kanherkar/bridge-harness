@@ -1483,3 +1483,46 @@ mod tests {
         assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));
     }
 }
+
+// ---------------------------------------------------------------------------
+// The factory file, signal intake, L3 and L4 autonomy and lessons (1.93)
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfigValidateParams {
+    /// The text of `.bridge/factory.toml`; empty reads as no file.
+    pub text: String,
+}
+
+/// One problem with a factory file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryConfigProblem {
+    /// Dotted, with array indexes: `autonomy.path_rules[1].glob`.
+    pub path: String,
+    /// 1-based, when the parser found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub code: String,
+    pub message: String,
+}
+
+/// A rule the organization locks, as a policy field and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryLockedRule {
+    /// The policy field, camelCase (`maxAutonomyTier`, `ciRequired`, ...).
+    pub field: String,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigValidateResult {
+    pub valid: bool,
+    pub problems: Vec<FactoryConfigProblem>,
+    pub locked: Vec<FactoryLockedRule>,
+    /// The policy a run in this repository starts under, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<serde_json::Value>,
+}

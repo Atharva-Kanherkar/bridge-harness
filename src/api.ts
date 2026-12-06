@@ -49,7 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, AuditExportParams, AuditExportResult, BlueprintApproveResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
+import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, AuditExportParams, AuditExportResult, BlueprintApproveResult, ConfigValidateResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -2747,6 +2747,9 @@ export const bridgeApi = {
     hasBackend() ? call("factory/analytics_get", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryAuditExport: (params: AuditExportParams): Promise<AuditExportResult> =>
     hasBackend() ? call("factory/audit_export", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Check a `.bridge/factory.toml` against the organization's locked rules; stores nothing. */
+  factoryConfigValidate: (text: string): Promise<ConfigValidateResult> =>
+    hasBackend() ? call("factory/config_validate", { text }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunPause: (runId: string): Promise<FactoryRunResult> =>
     hasBackend() ? call("factory/run_pause", { runId }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   factoryRunResume: (runId: string): Promise<FactoryRunResult> =>

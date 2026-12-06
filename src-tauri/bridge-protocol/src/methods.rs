@@ -337,6 +337,7 @@ methods![
     (EscalateFactoryDecision, "factory", "decision_escalate"),
     (ReadFactoryAnalytics, "factory", "analytics_get"),
     (ExportFactoryAudit, "factory", "audit_export"),
+    (ValidateFactoryConfig, "factory", "config_validate"),
     // outgoing: messages a chat drafts for a person or a place
     (ListOutgoing, "outgoing", "list_outgoing"),
     (UpdateOutgoing, "outgoing", "update_outgoing"),

@@ -18,6 +18,7 @@ pub mod budget;
 pub mod cockpit;
 pub mod canonical;
 pub mod codeowners;
+pub mod config_toml;
 pub mod dag;
 pub mod egress;
 pub mod evidence_scrub;
@@ -469,6 +470,18 @@ pub fn analytics_get(core: &BridgeCore, params: &wire::AnalyticsGetParams) -> Re
 
 /// The person's audit log, verified end to end, in the format asked for.
 /// The export is itself audited.
+/// Check a `.bridge/factory.toml` text against the caller's locked
+/// organization rules. Stores nothing.
+pub fn config_validate(core: &BridgeCore, params: &wire::ConfigValidateParams) -> Result<wire::ConfigValidateResult, FactoryError> {
+    let db = lock(core);
+    let (scope, actor) = personal_scope(&db)?;
+    let org = match &actor {
+        Actor::Person(person) => org_policy::locked_org_layer(&db, &scope, person)?,
+        _ => None,
+    };
+    Ok(config_toml::validate(&params.text, org.as_ref()))
+}
+
 pub fn audit_export(core: &BridgeCore, params: &wire::AuditExportParams) -> Result<wire::AuditExportResult, FactoryError> {
     with_personal(core, |db, scope, actor| audit_export::export(db, scope, &actor.label(), params, Utc::now()))
 }

@@ -92,7 +92,8 @@ pub fn slugify(name: &str) -> String {
     slug.trim_end_matches('-').to_owned()
 }
 
-fn compile(pattern: &str) -> Option<Regex> {
+/// A gitignore-style pattern as one anchored regex, `None` when it cannot be read.
+pub(super) fn compile(pattern: &str) -> Option<Regex> {
     if pattern.starts_with('!') || pattern.contains('[') || pattern.contains(']') || pattern.starts_with("\\#") {
         return None;
     }

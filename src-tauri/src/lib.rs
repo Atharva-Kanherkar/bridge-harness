@@ -582,6 +582,12 @@ async fn decision_escalate(decision_id: String, state: State<'_, Arc<BridgeCore>
 }
 
 #[tauri::command]
+async fn config_validate(text: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ConfigValidateResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("check a factory file", move || api::factory_config_validate(&core, &wire::ConfigValidateParams { text }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
 async fn audit_export(
     format: wire::FactoryAuditExportFormat,
     since: Option<String>,
@@ -4955,6 +4961,7 @@ pub fn run() -> i32 {
             decision_escalate,
             analytics_get,
             audit_export,
+            config_validate,
             list_trails,
             read_trail,
             create_trail,

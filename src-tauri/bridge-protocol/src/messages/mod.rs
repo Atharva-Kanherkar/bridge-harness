@@ -476,6 +476,7 @@ typed_methods![
     (EscalateFactoryDecision, DecisionEscalateParams, FactoryDecisionResult),
     (ReadFactoryAnalytics, AnalyticsGetParams, AnalyticsGetResult),
     (ExportFactoryAudit, AuditExportParams, AuditExportResult),
+    (ValidateFactoryConfig, ConfigValidateParams, ConfigValidateResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

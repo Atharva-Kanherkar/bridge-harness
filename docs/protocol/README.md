@@ -416,6 +416,18 @@ reached through Bridge Cloud, `cloud/README.md`, Factory runners) and
 container engine). `factory/sandbox_preflight` reports both with their checks
 and never as available: neither runs a task yet.
 
+## Bridge Factory autonomy (1.93)
+
+A repository's own Factory settings, engineering signals as run requests,
+L3 merges and L4 post-merge watches, and lessons from verified failures
+(`bridge_core::factory::{config_toml, intake, autonomy, lessons}`; contract
+in `testing/feat-factory-p8-intake-autonomy.md`). Nothing a signal carries
+can raise a tier, open egress or skip an approval.
+
+| Method | Answers |
+| --- | --- |
+| `factory/config_validate` | `{ text }` → `{ valid, problems: [{ path, line?, code, message }], locked: [{ field, value }], effective? }`. Checks `.bridge/factory.toml` (`schema_version = 1`, unknown keys refused at every depth) and merges it as the `repo` policy layer under the caller's locked organization rules: a tier above the organization's ceiling is `tier_above_policy` at its path, any other field asking for more is `loosening`. `locked` lists the fields the organization sets; `effective` is the policy a run would start under. Stores nothing |
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

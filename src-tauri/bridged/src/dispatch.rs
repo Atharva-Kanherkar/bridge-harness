@@ -297,6 +297,10 @@ pub fn dispatch(
             let p: wire::AnalyticsGetParams = decode(method, params)?;
             reply_factory(api::factory_analytics_get(core, &p))
         }
+        MethodName::ValidateFactoryConfig => {
+            let p: wire::ConfigValidateParams = decode(method, params)?;
+            reply_factory(api::factory_config_validate(core, &p))
+        }
         MethodName::ExportFactoryAudit => {
             let p: wire::AuditExportParams = decode(method, params)?;
             reply_factory(api::factory_audit_export(core, &p))
@@ -2360,6 +2364,23 @@ mod tests {
         core.db.lock().unwrap().execute("UPDATE factory_audit_events SET payload_json = '{}' WHERE seq = 1", []).unwrap();
         let refused = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "csv"}))).unwrap_err();
         assert!(format!("{refused:?}").contains("audit_chain_broken"), "{refused:?}");
+    }
+
+    #[test]
+    fn the_factory_file_is_checked_without_storing_anything() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let valid = dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "schema_version = 1\n[autonomy]\ndefault_tier = \"L2\"\n"}))).unwrap();
+        assert_eq!(valid["valid"], true, "{valid}");
+        assert_eq!(valid["effective"]["maxAutonomyTier"], "l2");
+        assert_eq!(valid["locked"], json!([]), "a personal owner has no organization");
+        let invalid = dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "schema_version = 1\n[repo]\nci = true\n"}))).unwrap();
+        assert_eq!(invalid["valid"], false);
+        assert_eq!(invalid["problems"][0]["path"], "repo.ci");
+        assert_eq!(invalid["problems"][0]["code"], "unknown_field");
+        assert!(dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "", "path": "x"}))).is_err());
+        let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
+        assert_eq!(exported["events"], 0, "checking a file is not audited: it changes nothing");
     }
 
     #[test]

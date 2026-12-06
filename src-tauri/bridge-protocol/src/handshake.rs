@@ -456,10 +456,23 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// sandbox provider kinds gain `vpcRunner` and `cloudMicrovm`, which preflight
 /// reports and never offers as available. Additive: a 1.91 client pairs and
 /// never calls it; a 1.91 daemon refuses a 1.92 client.
+///
+/// **1.93 adds Factory autonomy**: `factory/config_validate` checks a
+/// repository's `.bridge/factory.toml` against the organization's locked
+/// rules; `factory/signal_submit` takes an engineering signal (an issue, an
+/// alert, a schedule slot) with dedupe and backpressure;
+/// `factory/merge_eligibility` answers whether a task may merge at L3 and
+/// why not; `factory/watch_alert` reports a regression to L4's post-merge
+/// watch; `factory/lesson_submit` and `factory/lessons_list` take and list
+/// grounded lesson proposals. Additive: a 1.92 client pairs and never calls
+/// them; a 1.92 daemon refuses a 1.93 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: FACTORY_COMPLIANCE_MINOR,
+    minor: FACTORY_AUTONOMY_MINOR,
 };
+
+/// The first minor with the factory file, signal intake, L3 and L4 and lessons.
+pub const FACTORY_AUTONOMY_MINOR: u32 = 93;
 
 /// The first minor with the Factory audit export and remote sandbox kinds.
 pub const FACTORY_COMPLIANCE_MINOR: u32 = 92;
@@ -1567,10 +1580,19 @@ mod tests {
     fn factory_compliance_is_additive_over_1_91() {
         let before = ProtocolVersion { major: 1, minor: FACTORY_TEAM_MINOR };
         let compliance = ProtocolVersion { major: 1, minor: FACTORY_COMPLIANCE_MINOR };
-        assert_eq!(PROTOCOL_VERSION, compliance);
         assert!(compliance.accepts(before), "a 1.91 client never calls the audit export");
         assert!(!before.accepts(compliance), "a 1.92 client needs it");
         assert!(MethodName::parse("factory/audit_export").is_some());
+    }
+
+    #[test]
+    fn factory_autonomy_is_additive_over_1_92() {
+        let before = ProtocolVersion { major: 1, minor: FACTORY_COMPLIANCE_MINOR };
+        let autonomy = ProtocolVersion { major: 1, minor: FACTORY_AUTONOMY_MINOR };
+        assert_eq!(PROTOCOL_VERSION, autonomy);
+        assert!(autonomy.accepts(before), "a 1.92 client never calls the new methods");
+        assert!(!before.accepts(autonomy), "a 1.93 client needs them");
+        assert!(MethodName::parse("factory/config_validate").is_some());
     }
 
 }
