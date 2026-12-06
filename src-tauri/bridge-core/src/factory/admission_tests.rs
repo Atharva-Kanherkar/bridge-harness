@@ -174,21 +174,27 @@ fn every_refusal_and_source_has_a_distinct_stable_name() {
 }
 
 #[test]
-fn external_and_harness_native_providers_admit_plug_and_play_auto_mode() {
+fn isolated_providers_are_admitted_at_every_tier_and_harness_native_is_held_like_a_worktree() {
     let undecided = EffectivePolicy::platform_defaults();
     let org = Some("org-1");
     for tier in [AutonomyTier::L0, AutonomyTier::L1, AutonomyTier::L2, AutonomyTier::L3, AutonomyTier::L4] {
-        // E2B and srt are admitted at every tier, solo or org.
+        // E2B and srt confine the task themselves: every tier, solo or org.
         assert_eq!(decide(&request(E2B, tier, org, AuthSource::ApiKey), &undecided), Ok(()));
         assert_eq!(decide(&request(SRT, tier, org, AuthSource::ApiKey), &undecided), Ok(()));
-        // Harness-native works for solo auto mode at every tier without extra setup.
+        assert_eq!(decide(&request(SRT, tier, None, AuthSource::Subscription), &undecided), Ok(()));
+    }
+    // Harness-native runs on the host under the harness's own promise, so it
+    // gets exactly the local worktree's gate: L0 and L1 only.
+    for tier in [AutonomyTier::L0, AutonomyTier::L1] {
         assert_eq!(decide(&request(HARNESS, tier, None, AuthSource::Subscription), &undecided), Ok(()));
     }
-    // Under an org, harness-native requires an explicit org grant (else use E2B or srt).
-    assert_eq!(
-        decide(&request(HARNESS, AutonomyTier::L2, org, AuthSource::ApiKey), &undecided).unwrap_err().code(),
-        "local_worktree_org_disabled"
-    );
+    for tier in [AutonomyTier::L2, AutonomyTier::L3, AutonomyTier::L4] {
+        assert_eq!(decide(&request(HARNESS, tier, None, AuthSource::Subscription), &undecided), Err(AdmissionRefusal::LocalWorktreeTier(tier)));
+    }
     let granted = merge(&[layer(PolicyLayerKind::LockedOrg, Some(true), None)]).unwrap();
-    assert_eq!(decide(&request(HARNESS, AutonomyTier::L3, org, AuthSource::ApiKey), &granted), Ok(()));
+    assert_eq!(decide(&request(HARNESS, AutonomyTier::L3, org, AuthSource::ApiKey), &granted).unwrap_err().code(), "local_worktree_tier");
+    assert_eq!(decide(&request(HARNESS, AutonomyTier::L1, org, AuthSource::ApiKey), &undecided).unwrap_err().code(), "local_worktree_org_disabled");
+    assert_eq!(decide(&request(HARNESS, AutonomyTier::L1, org, AuthSource::ApiKey), &granted), Ok(()));
+    let off = merge(&[layer(PolicyLayerKind::Repo, Some(false), None)]).unwrap();
+    assert_eq!(decide(&request(HARNESS, AutonomyTier::L0, None, AuthSource::ApiKey), &off).unwrap_err().code(), "local_worktree_refused");
 }

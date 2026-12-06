@@ -40,11 +40,11 @@ pub struct AdmissionRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AdmissionRefusal {
-    #[error("A local worktree is only for L0 and L1 runs; this run is {0}.")]
+    #[error("A sandbox Bridge does not confine (a local worktree or harness-native clone) is only for L0 and L1 runs; this run is {0}. Use a container, E2B or srt sandbox.")]
     LocalWorktreeTier(AutonomyTier),
-    #[error("This organization requires an isolated sandbox (E2B or srt) unless local worktrees are allowed.")]
+    #[error("This organization has not allowed sandboxes Bridge does not confine (local worktree, harness-native). Use a container, E2B or srt sandbox.")]
     LocalWorktreeOrgDisabled,
-    #[error("A policy layer turned local worktrees off for this run.")]
+    #[error("A policy layer turned local worktrees and harness-native sandboxes off for this run.")]
     LocalWorktreeRefused,
     #[error("This deployment's credential policy does not admit the credential this task would run on.")]
     CredentialPolicyViolation,
@@ -87,25 +87,14 @@ pub fn decide(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Resul
 /// of [`decide`] a preflight can answer before any credential is chosen.
 pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org: bool, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
     match provider {
-        // Externally isolated sandboxes (hosted/self-hosted Firecracker microVMs
-        // or OS-enforced `@anthropic-ai/sandbox-runtime`) are admitted at all
-        // tiers and in organizations.
-        SandboxProviderKind::E2b | SandboxProviderKind::SandboxRuntime => Ok(()),
-        // Harness-native sandboxing delegates isolation to the agent harness
-        // (Claude Code, Codex, OpenCode) inside a git worktree: admitted for
-        // solo auto mode at any tier; org runs require an explicit org grant
-        // or an isolated provider (`e2b` / `sandboxRuntime`).
-        SandboxProviderKind::HarnessNative => {
-            if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
-                return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
-            }
-            if !in_org && policy.allow_local_worktree == Some(false) {
-                return Err(AdmissionRefusal::LocalWorktreeRefused);
-            }
-            Ok(())
-        }
-        // Plain host worktree without harness or external sandbox: L0/L1 only.
-        SandboxProviderKind::LocalWorktree => {
+        // Isolated by something other than the task's own goodwill: a
+        // container behind Bridge's egress proxy, a microVM, or srt's
+        // Seatbelt/bubblewrap profile. Admitted at every tier, solo or org.
+        SandboxProviderKind::Container | SandboxProviderKind::E2b | SandboxProviderKind::SandboxRuntime => Ok(()),
+        // On the host and confined by nothing Bridge controls: whatever
+        // sandbox a harness applies to itself is the harness's promise, not
+        // a gate. Same rule as a local worktree.
+        SandboxProviderKind::HarnessNative | SandboxProviderKind::LocalWorktree => {
             if tier >= AutonomyTier::L2 {
                 return Err(AdmissionRefusal::LocalWorktreeTier(tier));
             }
