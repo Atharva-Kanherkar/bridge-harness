@@ -1,10 +1,17 @@
-//! Harness-native Factory sandbox provider.
+//! Harness-native Factory sandbox provider: a private clone on the host for
+//! an agent harness that sandboxes itself (Codex `workspace-write`, Claude
+//! Code's sandbox, OpenCode).
 //!
-//! Instead of maintaining a custom OS or container sandbox in Bridge, this
-//! provider isolates the task's checkout in a detached git worktree on its
-//! task branch, scrubs all output and collected artifacts with [`Redactor`],
-//! and delegates command/filesystem sandboxing to the agent harness itself
-//! (Claude Code's built-in sandbox, Codex `workspace-write`, OpenCode).
+//! Bridge enforces nothing here. [`SandboxProvider::exec`] runs its argv on
+//! the host, so whether the task is confined depends entirely on the harness
+//! being started with its own sandbox on. That is why admission holds this
+//! provider to the same L0/L1 limit as a local worktree, and why its
+//! preflight reports isolation as not enforced.
+//!
+//! What it does give a harness: a clone (see [`prepare_clone`]) instead of a
+//! worktree, so a harness confined to its working directory can still
+//! commit, since the clone's `.git` is inside it, and
+//! [`SandboxProvider::export_branch`] to hand the task branch back.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -15,15 +22,13 @@ use chrono::Utc;
 
 use super::egress::EgressPolicy;
 use super::sandbox::{
-    collect_local_artifacts, git_version, host_path, prepare_worktree, remove_worktree, run_process, scrubbed_exec,
-    validate_exec, CollectedArtifact, ExecOutput, ExecSpec, PreflightCheck, PreflightReport, PreflightRequest, Redactor,
+    collect_local_artifacts, export_clone_branch, git_version, host_path, prepare_clone, remove_clone, run_process, scrubbed_exec,
+    validate_exec, CollectedArtifact, ExecOutput, ExecSpec, ExportedBranch, PreflightCheck, PreflightReport, PreflightRequest, Redactor,
     SandboxError, SandboxHandle, SandboxProvider, SandboxProviderKind, ScopedSecretGrant, TaskSpec, WorktreeCheckout,
     DEFAULT_EXEC_OUTPUT_BYTES,
 };
 
-/// Uses an isolated git worktree and delegates runtime sandboxing to the
-/// agent harness itself (Claude Code, Codex, OpenCode). Zero Docker or extra
-/// runtime installs required.
+/// A private clone on the host; isolation is the harness's own job.
 pub struct HarnessNativeSandboxProvider {
     root: PathBuf,
     live: Mutex<BTreeMap<String, WorktreeCheckout>>,
@@ -70,9 +75,9 @@ impl SandboxProvider for HarnessNativeSandboxProvider {
                 version.clone().unwrap_or_else(|| "git was not found on PATH".to_string()),
             ),
             PreflightCheck::new(
-                "harness_sandbox",
-                true,
-                "Delegates workspace sandboxing to the selected agent harness (Claude Code, Codex, OpenCode).",
+                "isolation_enforced",
+                false,
+                "Bridge does not confine this sandbox: the agent harness must run with its own sandbox on. Admitted for L0 and L1 runs only.",
             ),
         ];
         Ok(PreflightReport {
@@ -91,7 +96,7 @@ impl SandboxProvider for HarnessNativeSandboxProvider {
         if secrets.git_token.is_some() {
             return Err(SandboxError::invalid("token_not_allowed", "A harness-native sandbox never holds a Factory GitHub token."));
         }
-        let (id, checkout) = prepare_worktree(&self.root, task, Redactor::default())?;
+        let (id, checkout) = prepare_clone(&self.root, task, Redactor::default())?;
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), checkout);
         Ok(SandboxHandle {
             id,
@@ -114,6 +119,7 @@ impl SandboxProvider for HarnessNativeSandboxProvider {
                 .env_clear()
                 .env("PATH", host_path())
                 .env("HOME", &sandbox.home)
+                .env("TMPDIR", sandbox.home.join("tmp"))
                 .env("LANG", "C.UTF-8")
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .envs(&spec.env);
@@ -127,9 +133,13 @@ impl SandboxProvider for HarnessNativeSandboxProvider {
         self.with_live(handle, |sandbox| collect_local_artifacts(&sandbox.worktree, paths, &sandbox.redactor))
     }
 
+    fn export_branch(&self, handle: &SandboxHandle) -> Result<ExportedBranch, SandboxError> {
+        self.with_live(handle, export_clone_branch)
+    }
+
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
         let Some(sandbox) = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id) else { return Ok(()) };
-        let failures = remove_worktree(&sandbox);
+        let failures = remove_clone(&sandbox);
         if failures.is_empty() {
             Ok(())
         } else {
@@ -196,5 +206,31 @@ mod tests {
         provider.teardown(&handle).unwrap();
         provider.teardown(&handle).unwrap();
         assert!(provider.live_ids().is_empty());
+    }
+
+    #[test]
+    fn harness_native_preflight_admits_it_enforces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = HarnessNativeSandboxProvider::new(dir.path().to_path_buf()).preflight(&PreflightRequest::default()).unwrap();
+        assert!(report.checks.iter().any(|check| check.name == "isolation_enforced" && !check.ok));
+    }
+
+    #[test]
+    fn a_harness_native_task_commits_in_its_clone_and_its_branch_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, home, repo) = seed_repo(dir.path());
+        let provider = HarnessNativeSandboxProvider::new(dir.path().join("worktrees"));
+        let handle = provider.prepare(&task(repo.clone()), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+        let spec = ExecSpec {
+            argv: vec!["sh".into(), "-c".into(), "echo x > x.txt && git add x.txt && git commit -qm x".into()],
+            timeout: Duration::from_secs(10),
+            ..Default::default()
+        };
+        assert_eq!(provider.exec(&handle, &spec).unwrap().exit_code, Some(0));
+        let exported = provider.export_branch(&handle).unwrap();
+        assert_eq!((exported.branch.as_str(), exported.commits), ("factory/t1", 1));
+        let out = crate::factory::test_git::git(&repo, &home, &["rev-parse", "refs/heads/factory/t1"]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), exported.head);
+        provider.teardown(&handle).unwrap();
     }
 }
